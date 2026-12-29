@@ -373,7 +373,11 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     sender: item.sender,
     pending: {
       id: item.id,
-      state: item.sendState,
+      state:
+        item.queueMode === "steer" &&
+        (item.sendState === "submitting" || item.sendState === "sending")
+          ? "waiting-idle"
+          : item.sendState,
       error: item.sendError,
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&

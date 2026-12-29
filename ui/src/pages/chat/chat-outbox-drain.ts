@@ -205,7 +205,7 @@ async function reconcileStoredChatOutboxHead(
   if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
-  if (requiresIdle && !reconcileActiveRun) {
+  if (requiresIdle && !reconcileActiveRun && !item.steerIfRunId) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
         ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
@@ -232,7 +232,8 @@ async function reconcileStoredChatOutboxHead(
   if (anchored && isGatewayCapabilityAdvertised(host, CHAT_SEND_REQUIRE_IDLE)) {
     return isChatBusy(host) ? "blocked" : { status: "send", item, admission: "guarded" };
   }
-  const description = anchored
+  const needsDescription = anchored || item.steerIfRunId;
+  const description = needsDescription
     ? client
         .request<{ session?: GatewaySessionRow }>(
           "sessions.describe",
@@ -244,6 +245,21 @@ async function reconcileStoredChatOutboxHead(
           () => undefined,
         )
     : undefined;
+  if (item.steerIfRunId && !verifyRetry) {
+    const current = await description;
+    if (!isCurrent()) {
+      return "stop";
+    }
+    if (
+      current &&
+      current.lifecycleRevision === item.steerRevision &&
+      isSessionRunStateActive(current) &&
+      !current.activeRunIds?.includes(item.steerIfRunId)
+    ) {
+      return "blocked";
+    }
+    return { status: "send", item };
+  }
   let recovery: typeof import("./chat-outbox-readiness.ts");
   try {
     recovery = await import("./chat-outbox-readiness.ts");
@@ -451,18 +467,6 @@ async function drainStoredChatOutbox(
       blockRoute();
       continue;
     }
-    if (
-      visible &&
-      item.steerIfRunId &&
-      !item.sendAttempts &&
-      hasDirectSessionRun(host) &&
-      (host.chatRunId
-        ? host.chatRunId !== item.steerIfRunId
-        : !review?.activeRunIds?.includes(item.steerIfRunId))
-    ) {
-      blockRoute();
-      continue;
-    }
     if (item.sendState === "failed" && !freshItem) {
       blockRoute();
       continue;
@@ -637,11 +641,7 @@ async function drainStoredChatOutbox(
     if (!freshAdmission || !visible) {
       lane.reconcileActiveRun = false;
     }
-    if (
-      !backgroundRetry &&
-      (!freshAdmission || !visible) &&
-      !(visible && item.steerIfRunId && !item.sendAttempts)
-    ) {
+    if (!backgroundRetry && (!freshAdmission || !visible)) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
