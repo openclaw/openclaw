@@ -104,7 +104,7 @@ If chat can't renew Gateway access, pause the job under **Automations**. Recreat
 
 ### Inference account continuity
 
-Scheduled runs follow the agent's chat settings and fallbacks. An update won't switch a job from a working saved subscription to an API key just because chat prefers the key. Main-session system events use the main session's model. Tool and delivery accounts are separate.
+Jobs follow chat settings and fallbacks, but updates keep working saved subscriptions ahead of API keys. Main-session events use that session's model. Tool and delivery accounts stay separate.
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 

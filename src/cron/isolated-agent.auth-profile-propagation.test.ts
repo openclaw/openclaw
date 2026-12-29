@@ -154,7 +154,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const pinned = kind === "pinned";
     await saveProfiles({
       [platformId]: apiKey(),
-      [subscriptionId]: oauth("openai", kind === "expired" ? 1 : undefined),
+      [subscriptionId]: oauth("openai", kind === "expired" ? 1 : Date.now() + 4 * 60_000),
     });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")

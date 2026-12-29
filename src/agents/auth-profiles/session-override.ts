@@ -547,10 +547,10 @@ async function resolveSessionAuthProfileOverride(
   }
   const saved = params.preferredSubscriptionId;
   if (saved && store.profiles[next]?.type === "api_key" && order.includes(saved)) {
-    const credential = store.profiles[saved];
+    const profile = store.profiles[saved];
     if (
       profileAuthRequirement({ cfg, store, profileId: saved }) === "subscription" &&
-      (credential?.type !== "oauth" || hasUsableOAuthCredential(credential)) &&
+      (profile?.type !== "oauth" || hasUsableOAuthCredential(profile, { refreshMarginMs: 0 })) &&
       !isProfileInCooldown(store, saved, undefined, params.modelId)
     ) {
       return { profileId: saved, store };
