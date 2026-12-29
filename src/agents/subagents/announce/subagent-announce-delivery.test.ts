@@ -1248,7 +1248,9 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         ) {
           throw new Error("Expected an attachment-free generated music completion");
         }
-        const { source, status: eventStatus, attachments } = event;
+        const source = event.source;
+        const eventStatus = event.status;
+        const attachments = event.attachments;
         expect(event.result).toContain(generationResult);
         const dataRanges: RuntimeContextDataRange[] = [];
         const prompt = projectRuntimeContextFragments(
