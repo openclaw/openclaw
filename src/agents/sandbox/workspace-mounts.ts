@@ -140,7 +140,7 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
     await directory.mkdir(path.relative(ancestor, canonicalSource));
     assertCurrent?.();
     for (
-      let createdDirectory = canonicalSource;
+      let createdDirectory = path.resolve(canonicalSource);
       createdDirectory !== ancestor;
       createdDirectory = path.dirname(createdDirectory)
     ) {
