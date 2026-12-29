@@ -54,6 +54,7 @@ import {
   shouldSuppressAssistantEventForLiveChat,
 } from "../gateway/live-chat-projector.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
+import { createSessionPatchCatalogPreparation } from "../gateway/server-methods/sessions-patch-catalog-preparation.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
 import { performGatewaySessionReset } from "../gateway/session-reset-service.js";
 import {
@@ -549,6 +550,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
       key: opts.key,
       agentId: opts.agentId,
     });
+    const catalogs = createSessionPatchCatalogPreparation((agentId) =>
+      loadPreparedModelCatalogSnapshot({ config: cfg, agentId, readOnly: true }),
+    );
     const applied = await applySessionPatchProjection<{ ok: false; error: ErrorShape }>({
       ...(opts.label === undefined ? { sessionKeys: target.storeKeys } : {}),
       storePath: target.storePath,
@@ -570,12 +574,7 @@ export class EmbeddedTuiBackend implements TuiBackend {
           storeKey: primaryKey,
           agentId: target.agentId,
           patch: opts,
-          loadGatewayModelCatalogSnapshot: () =>
-            loadPreparedModelCatalogSnapshot({
-              config: cfg,
-              agentId: target.agentId,
-              readOnly: true,
-            }),
+          loadGatewayModelCatalogSnapshot: () => catalogs.load(target.agentId),
         }),
     });
     if (!applied.ok) {
@@ -587,7 +586,10 @@ export class EmbeddedTuiBackend implements TuiBackend {
       cfg,
       entries: [{ agentId: target.agentId, sessionKey: canonicalKey, entry: applied.entry }],
     });
+    const catalog = await catalogs.available(target.agentId);
     const projected = projectSessionPatchResult({
+      modelCatalog: catalog?.entries,
+      modelCatalogRouteVariants: catalog?.routeVariants,
       canonicalKey,
       cfg,
       entry: applied.entry,

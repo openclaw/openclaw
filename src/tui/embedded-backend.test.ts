@@ -814,6 +814,30 @@ describe("EmbeddedTuiBackend", () => {
     flushMicrotasks,
   });
 
+  it("projects thinking choices from the catalog already used to validate a patch", async () => {
+    const catalog: ModelCatalogEntry[] = [
+      { id: "model", name: "Model", provider: "fixture", api: "openai-completions" },
+    ];
+    loadPreparedModelCatalogMock.mockReturnValue(catalog);
+    projectSessionsPatchEntryMock.mockImplementationOnce(
+      async ({ loadGatewayModelCatalogSnapshot }) => {
+        await loadGatewayModelCatalogSnapshot();
+        return { ok: true, entry: { thinkingLevel: "high" } };
+      },
+    );
+    const backend = new EmbeddedTuiBackend();
+    backend.start();
+    await backend.patchSession({ key: "agent:work:main", thinkingLevel: "high" });
+    expect(projectSessionPatchResultMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelCatalog: catalog,
+        modelCatalogRouteVariants: catalog,
+      }),
+    );
+    expect(loadPreparedModelCatalogMock).toHaveBeenCalledTimes(1);
+    await backend.stop();
+  });
+
   it("rejects a missing harness-owned session before a local patch can create it", async () => {
     const sessionKey = "agent:main:harness:codex:supervision:missing-patch";
     projectSessionsPatchEntryMock.mockResolvedValueOnce({
