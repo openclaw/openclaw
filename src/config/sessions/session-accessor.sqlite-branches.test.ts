@@ -644,7 +644,10 @@ describe("SQLite session branches", () => {
     );
   });
 
-  it("keeps newer scan progress when an older complete list settles", async () => {
+  it.each([
+    ["scan", { scan: [new Uint8Array(1)] }],
+    ["append", { scan: undefined }],
+  ])("keeps newer %s progress when an older complete list settles", async (_, kept) => {
     const { scope } = await createSession();
     const databasePath = openOpenClawAgentDatabase(scope).path;
     const writeToken = readSqliteDatabaseWriteTokenForPath(databasePath);
@@ -653,13 +656,18 @@ describe("SQLite session branches", () => {
       source: { sessionId: scope.sessionId, databaseIdentity: "database" },
       branches: [],
     };
-    const progress = { ...chat, scan: [new Uint8Array(1)], maxSeq: 85_000 };
+    const progress = { ...chat, ...kept, maxSeq: 85_000 };
     advanceSessionBranchScan(databasePath, scope.sessionKey, undefined, progress);
-    const cachedSeq = (maxSeq: number) => {
-      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, { ...chat, maxSeq });
+    const cachedSeq = (maxSeq: number, headline = "") => {
+      const branches = [{ ...summary("leaf", headline, 1), headline }];
+      const list = { ...chat, branches, maxSeq };
+      cacheSessionBranchSummaries(databasePath, scope.sessionKey, writeToken, list);
       return readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
     };
     expect(cachedSeq(80_000)).toBe(85_000);
+    if (kept.scan) {
+      expect(cachedSeq(90_000, "x".repeat(9 * 1024 * 1024))).toBe(85_000);
+    }
     expect(cachedSeq(90_000)).toBe(90_000);
   });
 

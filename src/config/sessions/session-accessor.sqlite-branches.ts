@@ -185,19 +185,14 @@ export function cacheSessionBranchSummaries(
   const cacheKey = sessionBranchCacheKey(databasePath, sessionKey);
   const current = sessionBranchCache.peek(cacheKey)?.snapshot;
   if (
-    current?.scan &&
+    current &&
     (isSameTranscript(current, snapshot)
       ? (current.maxSeq ?? -1) > (snapshot.maxSeq ?? -1)
-      : !isSameTranscript(current, previous))
+      : current.scan && !isSameTranscript(current, previous))
   ) {
     return;
   }
   const branchSize = estimateRetainedDataSize([snapshot.branches]);
-  if (branchSize.truncated || branchSize.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
-    sessionBranchCache.delete(cacheKey);
-    trackRetainedPrefixes();
-    return;
-  }
   const entry = chargedEntry(
     cacheKey,
     {
@@ -210,9 +205,14 @@ export function cacheSessionBranchSummaries(
     },
     branchSize.approximateBytes,
   );
-  if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
-    entry.snapshot = cloneBranchSnapshot(entry.snapshot);
+  if (branchSize.truncated || entry.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
+    if (!current?.scan || !isSameTranscript(current, snapshot)) {
+      sessionBranchCache.delete(cacheKey);
+      trackRetainedPrefixes();
+    }
+    return;
   }
+  entry.snapshot = cloneBranchSnapshot(entry.snapshot);
   retainBranches(cacheKey, entry);
 }
 
