@@ -229,7 +229,7 @@ export function repairStaleAgentModelRefs(
   const configuredModels = asOptionalRecord(cfg.models);
   const replaceMode = configuredModels?.mode === "replace";
   const pluginProviders = collectPluginProviderIds(cfg, options, replaceMode);
-  if (!pluginProviders.providerIds) {
+  if (!pluginProviders.providerIds && !replaceMode) {
     return { config: cfg, changes: [], warnings: pluginProviders.warnings };
   }
 
@@ -238,11 +238,13 @@ export function repairStaleAgentModelRefs(
       .map(normalizeProviderId)
       .filter(Boolean),
   );
-  const baseAvailableProviders = new Set([
-    ...pluginProviders.providerIds,
-    ...configuredProviders,
-    ...(replaceMode ? [] : [normalizeProviderId(DEFAULT_PROVIDER)]),
-  ]);
+  const baseAvailableProviders =
+    pluginProviders.providerIds &&
+    new Set([
+      ...pluginProviders.providerIds,
+      ...configuredProviders,
+      ...(replaceMode ? [] : [normalizeProviderId(DEFAULT_PROVIDER)]),
+    ]);
   const config = structuredClone(cfg);
   const changes: string[] = [];
   const warnings = [...pluginProviders.warnings];
@@ -251,8 +253,8 @@ export function repairStaleAgentModelRefs(
     agentIds: string[],
     aggregation: "union" | "intersection",
   ): Set<string> | undefined => {
-    const available = new Set(baseAvailableProviders);
-    if (replaceMode) {
+    const available = baseAvailableProviders && new Set(baseAvailableProviders);
+    if (replaceMode || !available) {
       return available;
     }
     if (agentIds.length === 0) {
@@ -290,7 +292,7 @@ export function repairStaleAgentModelRefs(
     select: (agent: ReturnType<typeof listAgentEntries>[number]) => string | undefined,
   ): Set<string> | undefined => {
     if (replaceMode) {
-      return new Set(baseAvailableProviders);
+      return baseAvailableProviders;
     }
     return availabilityForAgents(
       listAgentEntries(cfg)
@@ -403,14 +405,12 @@ export function repairStaleAgentModelRefs(
             : undefined
           : availableDefault;
         const fallbacks: unknown[] = Array.isArray(selector?.fallbacks) ? selector.fallbacks : [];
-        const usable = fallbacks.filter(
-          (fallback): fallback is string => typeof fallback === "string" && !isStale(fallback),
-        );
-        const isUnconfigured = makeStaleChecker(configuredProviders, agentId);
+        const isIneligible = replaceMode ? makeStaleChecker(configuredProviders, agentId) : isStale;
         replacement =
-          usable.find((fallback) => !replaceMode || !isUnconfigured(fallback)) ??
-          configuredReplacement ??
-          usable[0];
+          fallbacks.find(
+            (fallback): fallback is string =>
+              typeof fallback === "string" && !isIneligible(fallback),
+          ) ?? configuredReplacement;
         if (replacement) {
           container[key] = replacement;
           changed = true;
