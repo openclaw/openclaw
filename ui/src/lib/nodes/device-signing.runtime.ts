@@ -1,13 +1,31 @@
-import { hashes } from "@noble/ed25519";
+export async function getPublicKeyAsync(seed: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const { getPublicKeyAsync: derivePublicKey } = await import("./device-signing.noble.ts");
+  return derivePublicKey(seed);
+}
 
-export { getPublicKeyAsync, signAsync } from "@noble/ed25519";
+let signingKey: { seed: string; key: Promise<CryptoKey> } | undefined;
 
-// Keep the signer and its insecure-context fallback behind the first signing
-// operation. Reading stored credentials does not need either implementation.
-const subtleSha512Async = hashes.sha512Async;
-hashes.sha512Async = async (message: Uint8Array) => {
-  if (globalThis.crypto?.subtle && subtleSha512Async) {
-    return await subtleSha512Async(message);
+export async function signAsync(
+  message: Uint8Array<ArrayBuffer>,
+  seed: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    try {
+      const identity = seed.toHex();
+      if (signingKey?.seed !== identity) {
+        const key = subtle.importKey(
+          "pkcs8",
+          Uint8Array.of(48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32, ...seed),
+          { name: "Ed25519" },
+          false,
+          ["sign"],
+        );
+        signingKey = { seed: identity, key };
+      }
+      return new Uint8Array(await subtle.sign({ name: "Ed25519" }, await signingKey.key, message));
+    } catch {}
   }
-  return Uint8Array.from((await import("@noble/hashes/sha2.js")).sha512(message));
-};
+  const { signAsync: signNoble } = await import("./device-signing.noble.ts");
+  return signNoble(message, seed);
+}

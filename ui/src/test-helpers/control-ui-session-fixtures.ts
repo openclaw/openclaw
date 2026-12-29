@@ -7,6 +7,7 @@ import type {
   SessionVisibility,
   SessionVisibilitySetResult,
 } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import type { ModelCatalogEntry } from "../api/types.ts";
 
 export type ControlUiSessionFixture = {
   key: string;
@@ -23,7 +24,6 @@ export type ControlUiSessionFixture = {
   [field: string]: unknown;
 };
 
-// Also serialized into the page realm; keep these builders free of module captures.
 export function createControlUiSessionRow(
   key: string,
   label: string,
@@ -61,39 +61,12 @@ export function createControlUiSessionRow(
   );
 }
 
-export function createControlUiMockSessionRow(
-  key: string,
-  label: string,
-  updatedAt: number,
-  options?: { model?: string; modelProvider?: string } & Record<string, unknown>,
-) {
-  return createControlUiSessionRow(
-    key,
-    label,
-    updatedAt,
-    Object.assign({ contextTokens: 200_000 }, options, {
-      model: options?.model ?? "gpt-5-mini",
-      modelProvider: options?.modelProvider ?? "openai",
-    }),
-  );
-}
-
-export function createControlUiChatHistoryMessage(
-  role: "assistant" | "user",
-  text: string,
-  timestamp: number,
-) {
-  return {
-    content: [{ text, type: "text" }],
-    role,
-    timestamp,
-  };
-}
-
 export function createControlUiSessionFixtures(
   input: {
     rows: ControlUiSessionFixture[];
     mainKey: string;
+    models?: ModelCatalogEntry[];
+    hasMessages?: (row: Record<string, unknown>) => boolean | undefined;
   },
   isRecord: (value: unknown) => value is Record<string, unknown>,
 ) {
@@ -111,7 +84,6 @@ export function createControlUiSessionFixtures(
     let value = records.get(key);
     if (!value) {
       value = {
-        // Unseeded case/sequence rows have identity, but no known metadata.
         row: { key, sessionId: `session:${key}` },
         changed: new Set(),
       };
@@ -143,15 +115,13 @@ export function createControlUiSessionFixtures(
     listed.add(key);
   }
   const read = (key: string) => ({ ...record(key).row });
-  // Match Gateway projection clocks so a cached descriptor cannot outrank a fresh list.
-  const sample = <T extends Record<string, unknown>>(row: T, now: number) => ({
-    ...row,
-    snapshotAt: row.snapshotAt ?? now,
-  });
+  const sample = <T extends Record<string, unknown>>(row: T, now: number) =>
+    Object.assign({ hasMessages: input.hasMessages?.(row) }, row, {
+      snapshotAt: row.snapshotAt ?? now,
+    });
   const patch = (key: string, fields: Record<string, unknown>) => {
     const value = record(key);
     const next = { ...value.row };
-    // Validate before touching the owner: rejected or deferred writes must not leak.
     const archived = fields.archived ?? next.archived;
     if (archived && fields.pinned === true) {
       return {
@@ -161,10 +131,9 @@ export function createControlUiSessionFixtures(
         },
       };
     }
-    const changed = new Set<string>();
     const set = (field: string, fieldValue: unknown) => {
       next[field] = fieldValue;
-      changed.add(field);
+      value.changed.add(field);
     };
     for (const field of [
       "model",
@@ -189,7 +158,30 @@ export function createControlUiSessionFixtures(
       }
     }
     if (Object.hasOwn(fields, "model")) {
+      const selectedModel = input.models?.find(
+        (candidate) => fields.model === `${candidate.provider}/${candidate.id}`,
+      );
+      if (selectedModel) {
+        set("model", selectedModel.id);
+        set("modelProvider", selectedModel.provider);
+      }
       set("modelOverrideSource", fields.model == null ? null : "user");
+    }
+    if (fields.agentRuntime !== undefined) {
+      const model = input.models?.find(
+        (candidate) =>
+          `${candidate.provider}/${candidate.id}` === next.model ||
+          (candidate.id === next.model && candidate.provider === next.modelProvider),
+      );
+      const runtime = fields.agentRuntime;
+      const selected = model?.runtimeChoices?.find((choice) => choice.agentRuntime.id === runtime);
+      set("agentRuntimeOverride", runtime ?? undefined);
+      set(
+        "agentRuntime",
+        runtime === null
+          ? (model?.agentRuntime ?? { id: "openclaw", source: "implicit" })
+          : { ...selected?.agentRuntime, id: runtime, source: "session" },
+      );
     }
     if (Object.hasOwn(fields, "unread")) {
       if (fields.unread === true) {
@@ -213,7 +205,6 @@ export function createControlUiSessionFixtures(
       );
       set("pinned", next.pinnedAt !== undefined);
     }
-    // Mirror the Gateway: archive and pin clear a snooze; null wakes; a new wake time restamps.
     if (Object.hasOwn(fields, "snoozedUntil")) {
       const snoozedUntil = fields.snoozedUntil;
       if (typeof snoozedUntil === "number" && next.snoozedUntil !== snoozedUntil) {
@@ -228,17 +219,18 @@ export function createControlUiSessionFixtures(
       set("snoozedUntil", undefined);
       set("snoozedAt", undefined);
     }
-    // Advance the fixture's synthetic timeline without making its later events stale.
     const latestUpdatedAt = Math.max(
       0,
       ...[...records.values()].map(({ row }) => row.updatedAt ?? 0),
     );
     set("updatedAt", latestUpdatedAt + 1);
     value.row = next;
-    for (const field of changed) {
-      value.changed.add(field);
-    }
-    return { ok: true, key: next.key, entry: read(key) };
+    return {
+      ok: true,
+      key: next.key,
+      entry: read(key),
+      resolved: fields.agentRuntime !== undefined ? { agentRuntime: next.agentRuntime } : undefined,
+    };
   };
   type RunStatus = Extract<SessionRunStatus, "running" | "done" | "failed" | "killed">;
   let runEventSequence = 0;
@@ -269,13 +261,11 @@ export function createControlUiSessionFixtures(
       : [];
     let sequence: number;
     if (status === "running") {
-      // A send ACK consumes an earlier terminal outcome once; replay cannot revive it.
       if (previous?.acknowledged) {
         return;
       }
       sequence = previous?.sequence ?? ++runEventSequence;
       runs.set(runId, { status: outcome, acknowledged: true, sequence, errorMessage: diagnostic });
-      // The first delayed ACK must not replay a terminal event over newer lifecycle state.
       if (outcome !== "running" && sequence < (value.lastRunEventSequence ?? 0)) {
         return;
       }
@@ -286,7 +276,6 @@ export function createControlUiSessionFixtures(
       const acknowledged = previous?.acknowledged || activeRunIds.includes(runId);
       sequence = ++runEventSequence;
       runs.set(runId, { status, acknowledged, sequence, errorMessage: diagnostic });
-      // Unrelated terminal events do not mutate a row until its send ACK arrives.
       if (!acknowledged) {
         return;
       }
@@ -296,8 +285,6 @@ export function createControlUiSessionFixtures(
         ? [...new Set([...activeRunIds, runId])]
         : activeRunIds.filter((id) => id !== runId);
     const fields = {
-      // Like the Gateway projection, a newly started sole run has no execution
-      // model until it publishes one; the previous fallback is not evidence.
       ...(outcome === "running" && activeRunIds.length === 0
         ? { activeModel: undefined, activeModelProvider: undefined }
         : {}),
@@ -330,7 +317,6 @@ export function createControlUiSessionFixtures(
     const activeRunIds = Array.isArray(value.row.activeRunIds)
       ? value.row.activeRunIds.filter((id): id is string => typeof id === "string")
       : [];
-    // Explicit abort receipts can precede the send ACK that lists the run locally.
     const candidates = confirmedRunIds ?? activeRunIds;
     const runIds = runId ? candidates.filter((id) => id === runId) : candidates;
     const aborted = runIds.length > 0 || (!runId && value.row.hasActiveRun === true);
@@ -352,14 +338,11 @@ export function createControlUiSessionFixtures(
     };
     value.lastRunEventSequence = sequence;
     value.row = { ...value.row, ...fields };
-    // Lifecycle writes must override stale wire fixtures like other committed edits.
     for (const field of Object.keys(fields)) {
       value.changed.add(field);
     }
     return { ...response, aborted, runIds };
   };
-  // sessions.abort settles the session and its controlled descendants; the Gateway
-  // computes activity at read time, so every later describe/list/history read is idle.
   const settleSessionAbort = (inputKey: string, aborted: boolean) => {
     const key = canonicalKey(inputKey);
     const value = records.get(key);
@@ -394,7 +377,6 @@ export function createControlUiSessionFixtures(
       value.changed.add(field);
     }
   };
-  // Abort receipts are lifecycle writes; a returned receipt replaces the chat.abort reply.
   const commitAbort = (method: string, params: unknown, response: unknown) => {
     if (!isRecord(params) || !isRecord(response)) {
       return undefined;
@@ -412,8 +394,6 @@ export function createControlUiSessionFixtures(
       typeof params.key === "string" &&
       (response.status === "aborted" || response.status === "no-active-run")
     ) {
-      // Like the Gateway, a run-scoped Stop settles only that run; only a
-      // session-wide Stop cascades to every run and controlled descendant.
       if (typeof params.runId !== "string") {
         settleSessionAbort(params.key, response.status === "aborted");
       } else if (response.status === "aborted") {
@@ -465,7 +445,6 @@ export function createControlUiSessionFixtures(
     materialized.add(canonicalKey(key));
     materializedSequence += 1;
     if (runId) {
-      // Creation ACKs share send lifecycle ownership, including terminal-before-ACK ordering.
       trackRun(key, runId, "running");
     }
   };
@@ -484,8 +463,6 @@ export function createControlUiSessionFixtures(
           return row;
         }
         const value = record(row.key);
-        // Wire rows may deliberately carry stale IDs. Fill ordinary defaults,
-        // then replay only committed fields; never learn canonical state from a read.
         const result: Record<string, unknown> = Object.assign({}, value.row, row);
         for (const field of value.changed) {
           result[field] = value.row[field];
@@ -518,8 +495,6 @@ export function createControlUiSessionFixtures(
         return row;
       }
       const next = Object.assign({}, row);
-      // Replay group renames/deletes over static fixtures: the real gateway
-      // rewrites member categories server-side before the next sessions.list.
       let category = typeof next.category === "string" ? next.category : undefined;
       for (const rename of options.renames) {
         if (category === rename.from) {
@@ -542,14 +517,61 @@ export function createControlUiSessionFixtures(
           }
           const controller =
             typeof row.controlOwnerSessionKey === "string" ? row.controlOwnerSessionKey.trim() : "";
-          // Fixtures declare current control and navigation lineage; they do not run a registry.
           return [controller || row.spawnedBy, row.parentSessionKey].some(
             (owner) => typeof owner === "string" && owner.trim() === spawnedBy,
           );
         })
       : projectedSessions;
-    // A complete fixture becomes a complete child window after local projection.
-    // Partial pages retain their explicit server-owned pagination metadata.
+    if (
+      spawnedBy &&
+      isRecord(params) &&
+      (params.subagentView === "working" || params.subagentView === "finished")
+    ) {
+      const matching = childSessions.filter((row) => {
+        if (
+          !isRecord(row) ||
+          (row.classification !== "subagent" &&
+            !(typeof row.key === "string" && row.key.includes(":subagent:")))
+        ) {
+          return false;
+        }
+        const running = row.hasActiveRun === true && (!row.status || row.status === "running");
+        const working =
+          running ||
+          row.status === "queued" ||
+          (row.status === "running" && row.hasActiveRun !== false) ||
+          row.hasActiveSubagentRun === true ||
+          row.subagentRunState === "paused";
+        return (
+          working === (params.subagentView === "working") &&
+          (!options.archiveFiltering ||
+            archivedFilter === "all" ||
+            (row.archived === true) === (archivedFilter === "archived"))
+        );
+      });
+      if (
+        response.hasMore === true ||
+        response.nextOffset != null ||
+        Number(response.offset) > 0 ||
+        (response.totalCount != null && response.totalCount !== response.sessions.length)
+      ) {
+        return { ...response, sessions: matching, count: matching.length };
+      }
+      const offset = typeof params.offset === "number" ? params.offset : 0;
+      const limit = typeof params.limit === "number" ? params.limit : matching.length;
+      const sessions = matching.slice(offset, offset + limit);
+      const nextOffset = offset + sessions.length;
+      const hasMore = nextOffset < matching.length;
+      return {
+        ...response,
+        sessions,
+        count: sessions.length,
+        totalCount: matching.length,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? nextOffset : null,
+      };
+    }
     const completeChildFixture =
       childSessions.length !== projectedSessions.length &&
       typeof response.totalCount === "number" &&
@@ -609,8 +631,6 @@ export function createControlUiSessionFixtures(
           : canonicalKey(requestedKey);
       return listed.has(key) ? { ok: true, ...present(read(key)) } : { ok: false };
     }
-    // Canonical fixtures provide short-key identity; slug-specific routing scenarios
-    // declare explicit wire replies instead of cloning the Gateway's slug matcher.
     const shortId = params.shortId?.toLowerCase();
     const matches = shortId
       ? [...listed]
@@ -629,14 +649,19 @@ export function createControlUiSessionFixtures(
       ? { ok: true, ...only }
       : { ok: false, ...(matches.length ? { candidates: matches.slice(0, 10) } : {}) };
   };
-  // History publishes a full row replacement. An unseeded wire-only fixture
-  // has no canonical metadata to publish until its caller declares the row.
   const sessionInfo = (key: string) =>
     listed.has(canonicalKey(key)) ? sample(read(key), Date.now()) : undefined;
   return {
     read,
     resolve,
     sessionInfo,
+    requireSessionInfo(this: void, key: string) {
+      const row = sessionInfo(key);
+      if (!row) {
+        throw new Error(`Mock Gateway did not return session ${key}`);
+      }
+      return row;
+    },
     readResponse(
       method: string,
       params: unknown,
@@ -708,6 +733,14 @@ export function createControlUiSessionFixtures(
     list,
     listResponse,
     materializedCount: () => materializedSequence,
+    replaceCanonicalRow(this: void, row: ControlUiSessionFixture) {
+      const value = record(row.key);
+      for (const field of [...Object.keys(value.row), ...Object.keys(row)]) {
+        value.changed.add(field);
+      }
+      value.row = { ...row, key: canonicalKey(row.key) };
+      listed.add(value.row.key);
+    },
     replaceCanonicalList(rows: unknown[]) {
       const replacements: ControlUiSessionFixture[] = [];
       for (const row of rows) {

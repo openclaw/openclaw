@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Diagnostic data copy loads with its content; panel headings and labels stay eager.
 const enDebug = {
   debug: {
     snapshotsTitle: "Snapshots",
@@ -11,18 +10,9 @@ const enDebug = {
     status: "Status",
     health: "Health",
     lastHeartbeat: "Last heartbeat",
-    security: {
-      audit: "Security audit",
-      critical: "{count} critical",
-      warnings: "{count} warnings",
-      noCriticalIssues: "No critical issues",
-      info: "{count} info",
-      runPrefix: "Run",
-      runSuffix: "for details.",
-    },
     manualRpcTitle: "Manual RPC",
     manualRpcSubtitle: "Send a raw Gateway method with JSON params.",
-    callFailed: "Couldn’t call this method. Check the parameters and try again.",
+    callFailed: "Call error. Review the details below before retrying.",
     method: "Method",
     selectMethod: "Select a method…",
     paramsJson: "Params (JSON)",
@@ -53,20 +43,20 @@ const enDebug = {
       unavailable: "Unavailable",
       lanes: "Lanes",
       status: "Event loop / status",
-      activeRuns: "Active runs",
+      activeRuns: "Working sessions",
       events: "Events",
       cpu: "CPU",
       memory: "Memory",
       ping: "Ping",
       pingMs: "{value} ms",
-      pingDescription: "Round-trip time for the Gateway diagnostics request",
+      pingDescription: "Gateway round-trip time",
       disk: "Disk",
       memoryMb: "{value} MB",
       gatewayCpu: "Gateway CPU",
       cpuCores: "{value} cores",
       gatewayCpuScope: "Process only",
       cpuScopeDescription:
-        "Build and tool subprocesses are excluded. Process and thread percentages use one core as 100%; host CPU uses all logical CPUs.",
+        "Process/thread: 100% = one core. Host: 100% = all cores. Build and tool subprocesses are excluded.",
       gatewayCpuProcess: "Gateway process",
       cpuBreakdown: "Show Gateway CPU breakdown",
       cpuBreakdownCurrent: "CPU usage",
@@ -83,8 +73,8 @@ const enDebug = {
       totalShort: "{value} total",
       delayP99: "Delay p99",
       uptime: "Uptime",
-      activeRunsCount: "{count} active",
-      noActiveRuns: "No active runs.",
+      activeRunsCount: "{count} working",
+      noActiveRuns: "No working sessions.",
     },
   },
 } satisfies TranslationMap;
@@ -92,7 +82,6 @@ const enDebug = {
 export const registerDebugEnglish = Object.assign(
   () => {
     const { lanes, overlay, ...sections } = enDebug.debug;
-    // Preserve the eager namespaces and their existing readers.
     Object.assign(en.debug, sections);
     Object.assign(en.debug.lanes, lanes);
     Object.assign(en.debug.overlay, overlay);

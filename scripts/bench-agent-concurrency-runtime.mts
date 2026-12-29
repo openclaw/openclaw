@@ -4,7 +4,6 @@ import type { SubagentRunMutationOptions } from "../src/agents/subagents/registr
 import type { SubagentRunRecord } from "../src/agents/subagents/registry/subagent-registry.types.js";
 import type { callGateway } from "../src/gateway/call.js";
 
-/** Install before the worker imports the registry; keep these bindings across its samples. */
 export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable") {
   const handles: Array<{ restore(): void }> = [];
   const replaceModule = (specifier: string, namedExports: object) => {
@@ -90,7 +89,6 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
       completeSubagentRunAttempt: async (context, params) =>
         completion.completeSubagentRunAttempt(context, {
           ...params,
-          // These synthetic runs have no child session or transcript to update.
           suppressSessionEffects: true,
           completionSnapshot: { resultText: null, capturedAt: params.endedAt ?? Date.now() },
         }),

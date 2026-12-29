@@ -44,8 +44,6 @@ async function runToolTurn(params: {
     }),
     compat: { maxTokensField, supportsStrictMode: false, supportsTools: params.supportsTools },
   };
-  // Shape only the tool fixture at an unconstrained budget; the expected output
-  // floors below are independent, fixed values rather than a production result.
   const prepared = buildOpenAICompletionsParams(model, context, options);
   const toolChars = prepared.tools?.length ? JSON.stringify(prepared.tools).length : 0;
   const estimatedInputTokens = Math.ceil(((3_200 + toolChars) / 4) * 1.25);

@@ -1,4 +1,3 @@
-// Diffs tests cover shared SSR preload behavior.
 import { disposeHighlighter } from "@pierre/diffs";
 import * as diffsSsr from "@pierre/diffs/ssr";
 import { afterEach, describe, expect, it, vi } from "vitest";

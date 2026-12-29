@@ -1,3 +1,4 @@
+import { listen } from "../lib/reactive/listener.ts";
 import {
   hovercardBootstrapIntentActive,
   LazyHovercardBootstrap,
@@ -22,7 +23,6 @@ const bootstrap = new LazyHovercardBootstrap<SessionProgressHovercardProvider>({
 installSessionTitleRegistrar((target, label, display) => {
   let active = true;
   let release: (() => void) | undefined;
-  // The registrar promise lets producers finish mounting before this lookup.
   const provider = bootstrap.providerFor(target);
   if (provider) {
     void bootstrap
@@ -41,12 +41,31 @@ installSessionTitleRegistrar((target, label, display) => {
   };
 });
 
+const sidebarSession = (event: Event) => {
+  const target = sessionProgressHoverTargetFromEvent(event);
+  return target?.matches(".sidebar-recent-session") ? target.dataset.sessionKey : undefined;
+};
+let pressed: string | undefined;
+const stopPress = listen(
+  document,
+  "pointerdown",
+  (event) => (pressed = sidebarSession(event)),
+  true,
+);
+
 async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigger): Promise<void> {
+  const session = sidebarSession(event);
+  const eventTarget = event.target;
   if (
-    trigger === "pointer" &&
-    ((event instanceof PointerEvent && event.pointerType === "touch") ||
-      !globalThis.matchMedia?.("(hover: hover)").matches)
+    session !== pressed ||
+    (trigger === "focus" && eventTarget instanceof Element && eventTarget.matches(":focus-visible"))
   ) {
+    pressed = undefined;
+  }
+  if (pressed) {
+    return;
+  }
+  if (trigger === "pointer" && !globalThis.matchMedia?.("(hover: hover)").matches) {
     return;
   }
   const target = sessionProgressHoverTargetFromEvent(event);
@@ -54,8 +73,9 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
     return;
   }
   await bootstrap.define();
-  const eventTarget = event.target;
+  stopPress();
   if (
+    (session && session === pressed) ||
     !(eventTarget instanceof EventTarget) ||
     !target.isConnected ||
     !hovercardBootstrapIntentActive(target, trigger, true)
@@ -70,5 +90,4 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
   );
 }
 
-// The native link/title remains usable when optional hovercard code cannot load.
 bootstrap.install((event, trigger) => activateHovercard(event, trigger).catch(() => undefined));

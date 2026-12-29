@@ -7,15 +7,9 @@ read_when:
 title: "SearXNG search"
 ---
 
-OpenClaw supports [SearXNG](https://docs.searxng.org/) as a **self-hosted,
-key-free** `web_search` provider. SearXNG is an open-source meta-search engine
-that aggregates results from Google, Bing, DuckDuckGo, and other sources.
-
-Advantages:
-
-- **Free and unlimited** -- no API key or commercial subscription required
-- **Privacy / air-gap** -- queries never leave your network
-- **Works anywhere** -- no region restrictions on commercial search APIs
+[SearXNG](https://docs.searxng.org/) is an open-source search engine that you host yourself. It
+combines results from Google, Bing, DuckDuckGo, and other sources. It needs no API key, and
+your queries go only to your own instance and the engines it uses.
 
 ## Setup
 
@@ -34,8 +28,8 @@ Advantages:
     docker run -d -p 8888:8080 searxng/searxng
     ```
 
-    Or use any existing SearXNG deployment you have access to. See the
-    [SearXNG documentation](https://docs.searxng.org/) for production setup.
+    Or use an existing SearXNG instance. Enable the `json` format under `search.formats` in
+    its `settings.yml`. OpenClaw needs it.
 
   </Step>
   <Step title="Configure">
@@ -44,11 +38,7 @@ Advantages:
     # Select "searxng" as the provider
     ```
 
-    Or set the env var and let auto-detection find it:
-
-    ```bash
-    export SEARXNG_BASE_URL="http://localhost:8888"
-    ```
+    Or set `SEARXNG_BASE_URL` in the Gateway environment.
 
   </Step>
 </Steps>
@@ -67,11 +57,10 @@ Advantages:
 }
 ```
 
-SearXNG uses `tools.web.search.maxResults` for the default result count and
-`tools.web.search.timeoutSeconds` for its request deadline. A search's `count`
-argument overrides the configured result count.
+`tools.web.search.maxResults` sets the default result count, and
+`tools.web.search.timeoutSeconds` sets the timeout.
 
-Plugin-level settings for the SearXNG instance:
+Settings for your SearXNG instance:
 
 ```json5
 {
@@ -91,63 +80,29 @@ Plugin-level settings for the SearXNG instance:
 }
 ```
 
-`baseUrl` also accepts a SecretRef object (for example `{ source: "env", id: "SEARXNG_BASE_URL" }`).
-
 ## Environment variable
 
-Set `SEARXNG_BASE_URL` as an alternative to config:
-
-```bash
-export SEARXNG_BASE_URL="http://localhost:8888"
-```
-
-Resolution order: configured `baseUrl` (a string or an allowed env SecretRef),
-then `SEARXNG_BASE_URL` only when `baseUrl` is missing. An explicit SecretRef
-that read-only config inspection blocks does not fall through to the ambient
-environment; fix its provider, default-provider, or env allowlist policy
-instead. When none of the config paths are set and `SEARXNG_BASE_URL` is
-present with no explicit provider chosen, auto-detection picks SearXNG.
+`SEARXNG_BASE_URL` applies only when `baseUrl` is not set. If no search provider is selected,
+OpenClaw can pick SearXNG automatically once it has a base URL.
 
 ## Plugin config reference
 
-| Field        | Description                                                        |
-| ------------ | ------------------------------------------------------------------ |
-| `baseUrl`    | Base URL of your SearXNG instance (required)                       |
-| `categories` | Comma-separated categories such as `general`, `news`, or `science` |
-| `language`   | Language code for results such as `en`, `de`, or `fr`              |
+| Field        | Default   | Description                                                        |
+| ------------ | --------- | ------------------------------------------------------------------ |
+| `baseUrl`    | required  | URL of your SearXNG instance. Also accepts a SecretRef.            |
+| `categories` | `general` | Comma-separated categories such as `general`, `news`, or `science` |
+| `language`   | unset     | Language code for results such as `en`, `de`, or `fr`              |
 
-The `web_search` tool call also accepts `count` (1-10 results), `categories`,
-and `language` as per-call overrides.
+A `web_search` call also accepts `count` (1-10 results), `categories`, and `language`.
 
 ## Notes
 
-- **JSON API** -- uses SearXNG's native `format=json` endpoint, not HTML scraping
-- **Image result URLs** -- image-category results include `img_src` when SearXNG
-  returns a direct image URL
-- **No API key** -- works with any SearXNG instance out of the box
-- **Base URL validation** -- `baseUrl` must be a valid `http://` or `https://`
-  URL
-- **Network guard** -- `http://` base URLs must target a trusted private or
-  loopback host (public hosts must use `https://`); `https://` base URLs that
-  resolve to a private/internal address get the same self-hosted allowance,
-  while `https://` base URLs that resolve publicly keep strict SSRF protection
-- **Auto-detection order** -- SearXNG requires a configured `baseUrl` (order
-  200 among providers that already have their required credential). Key-free
-  providers such as DuckDuckGo or Ollama Web Search never win auto-detection
-  implicitly; they only activate on an explicit `provider` choice
-- **Self-hosted** -- you control the instance, queries, and upstream search engines
-- **Categories** default to `general` when not configured
-- **Category fallback** -- if a non-`general` category request succeeds but
-  returns zero results, OpenClaw retries the same query once with `general`
-  before returning an empty result set
-- **Result caching** -- identical queries (same query, count, categories,
-  language, and base URL) are cached in-process for a short TTL
-- **Version requirement** -- the plugin declares `minHostVersion: >=2026.6.9`
-
-<Tip>
-  For SearXNG JSON API to work, make sure your SearXNG instance has the `json`
-  format enabled in its `settings.yml` under `search.formats`.
-</Tip>
+- `http://` base URLs work only for private or loopback hosts. Public hosts need `https://`.
+- If a search in another category returns nothing, OpenClaw tries once more with `general`.
+- If SearXNG returns no results because its engines are blocked or rate-limited, the search
+  fails with an error that names them.
+- Image results include `img_src` when SearXNG provides a direct image URL.
+- The plugin needs OpenClaw `2026.6.9` or later.
 
 ## Related
 

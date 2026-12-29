@@ -8,6 +8,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
+  isInheritedGroupAddress,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -33,7 +34,6 @@ type PreparedSessionConversation = {
   routeContext?: ConversationRouteContext | null;
 };
 
-/** Keeps a previously observed route peer when a generic session writer has no route facts. */
 function preserveSessionConversationIdentity(params: {
   database: OpenClawAgentDatabase;
   identity: ConversationIdentity;
@@ -106,12 +106,9 @@ type SessionConversationWriteInput = {
   sessionScope: string;
 };
 
-/** Bookkeeping can retain its complete association without reading conversation rows. */
 export function prepareRetainedSessionConversationForWrite(
   params: SessionConversationWriteInput,
 ): { conversation: null; primaryConversationId: string | null } | undefined {
-  // Bookkeeping is not a new route observation. Its committed association owns
-  // the canonical peer and route context until a route or lifecycle changes.
   if (
     !params.observeConversation &&
     params.routeContext === undefined &&
@@ -132,7 +129,6 @@ export function prepareRetainedSessionConversationForWrite(
   return undefined;
 }
 
-/** Shared-main DMs multiplex peers through one context; every other routed session has one primary. */
 export function prepareSessionConversationForWrite(params: SessionConversationWriteInput): {
   conversation: PreparedSessionConversation | null;
   primaryConversationId: string | null;
@@ -165,8 +161,9 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
             ),
           })
         : identity,
-    role:
-      params.sessionScope === "shared-main" && identity.kind === "direct"
+    role: isInheritedGroupAddress(params.entry, identity)
+      ? "related"
+      : params.sessionScope === "shared-main" && identity.kind === "direct"
         ? "participant"
         : "primary",
     ...(routeContext !== undefined ? { routeContext } : {}),
@@ -174,7 +171,13 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   return {
     conversation,
     primaryConversationId:
-      conversation.role === "primary" ? conversation.identity.conversationRef : null,
+      conversation.role === "primary"
+        ? conversation.identity.conversationRef
+        : conversation.role === "related" &&
+            params.previousWindow?.session_id === params.entry.sessionId &&
+            params.previousWindow.primary_conversation_id !== conversation.identity.conversationRef
+          ? params.previousWindow.primary_conversation_id
+          : null,
   };
 }
 
@@ -184,7 +187,6 @@ export function prepareConversationIdentities(
   if (!identities.length) {
     return undefined;
   }
-  // RETURNING order is unspecified; each address must have only its final postimage.
   const current = new Map(identities.map((identity) => [identity.conversationRef, identity]));
   return encodeSqliteStringSet(
     [...current.values()].flatMap((identity) => [
@@ -204,7 +206,6 @@ export function prepareConversationIdentities(
   );
 }
 
-/** Upserts addresses before session rows so their primary-conversation FKs remain valid. */
 export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
   encoded: string | undefined,
@@ -253,7 +254,6 @@ export function upsertConversationIdentities(
             eb.val(updatedAt).as("updated_at"),
           ])
           .where("field.key", ">=", 0)
-          // Separate bound divisors do not identify the same PostgreSQL grouping expression.
           .groupBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"))
           .orderBy((eb) =>
             eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"),
@@ -280,7 +280,6 @@ export function upsertConversationIdentities(
   return conversationPublication.stageRows(database, { catalogues: rows });
 }
 
-/** Links one external address to its local context without conflating the two identities. */
 export function linkSessionConversation(params: {
   database: OpenClawAgentDatabase;
   previousSessionId?: string;
@@ -362,8 +361,6 @@ export function linkSessionConversation(params: {
     }
   }
 
-  // A conversation has exactly one role within a session. Remove stale role rows
-  // before inserting the current one because role participates in the table PK.
   const removed = executeSqliteQuerySync(
     database.db,
     db

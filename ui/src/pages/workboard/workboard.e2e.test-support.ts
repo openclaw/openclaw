@@ -90,7 +90,6 @@ export function createWorkboardProof(
       if (captureEnabled) {
         const filename = path.join(directory, `${name}.png`);
         if (options.captureMode === "webkit") {
-          // The frame encoder requires CDP; WebKit shares only semantic readiness.
           await waitForControlUiProofSurface(surface, content);
           await page.screenshot({ path: filename, animations: "disabled" });
         } else {

@@ -23,5 +23,4 @@ export type RelayApnsRegistration = {
   tokenDebugSuffix?: string;
 };
 
-/** Stored APNs registration for either direct device tokens or official relay handles. */
 export type ApnsRegistration = DirectApnsRegistration | RelayApnsRegistration;

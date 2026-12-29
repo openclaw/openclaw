@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   type CompletionShell,
   formatCompletionReloadCommand,
@@ -19,10 +20,7 @@ import {
 } from "./completion-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const windowsShells = {
   core: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
   legacy: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -52,14 +50,14 @@ const it = completionTest();
 const portableIt = completionTest(true);
 const literalIt = completionTest(false, "completion-$dollar Ada's !42-$state's-");
 
-async function writeText(filePath: string, content: string) {
+async function writeText(filePath: string, content: string | Buffer) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.writeFile(filePath, content, "utf8");
   return filePath;
 }
 const writeCompletionCache = (shell: CompletionShell, content = "# completion\n") =>
   writeText(resolveCompletionCachePath(shell, "openclaw"), content);
-const writeProfile = (shell: CompletionShell, content: string) =>
+const writeProfile = (shell: CompletionShell, content: string | Buffer) =>
   writeText(resolveCompletionProfilePath(shell), content);
 
 const readProfile = (profilePath: string) => fs.readFile(profilePath, "utf8");
@@ -121,10 +119,10 @@ function expectProfileMode(profilePath: string) {
 it.skipIf(process.platform === "win32").for([
   ["zsh", "ZDOTDIR", ".zshrc"],
   ["fish", "XDG_CONFIG_HOME", "fish/config.fish"],
+  ["powershell", "XDG_CONFIG_HOME", "powershell/Microsoft.PowerShell_profile.ps1"],
   ["zsh", "HOME", ".zshrc"],
   ["bash", "HOME", ".bash_profile"],
   ["fish", "HOME", ".config/fish/config.fish"],
-  ["powershell", "HOME", ".config/powershell/Microsoft.PowerShell_profile.ps1"],
 ] as const)(
   "preserves %s profile traversal through symlinked %s before parent components",
   async ([shell, variable, profileName], { homeDir }) => {
@@ -139,7 +137,7 @@ it.skipIf(process.platform === "win32").for([
     await installCompletion(shell, true, "openclaw");
     await expect(readProfile(path.join(profileParent, profileName))).resolves.toContain(cachePath);
     const hintRoot =
-      variable !== "HOME" ? "~/linked-profiles/.." : shell === "powershell" ? startupDir : "~";
+      shell === "powershell" ? startupDir : variable !== "HOME" ? "~/linked-profiles/.." : "~";
     expect(resolveCompletionProfileHint(shell)).toBe(`${hintRoot}/${profileName}`);
   },
 );
@@ -359,18 +357,18 @@ it("preserves unrelated sources during installation and selected-state removal",
     await fs.chmod(file, 0o640);
   }
   const opts = { stateDirs: [stateDir, keptState], preservePaths: [keptState] };
-  const tree = await fs.readdir(homeDir);
+  const tree = (await fs.readdir(homeDir)).toSorted();
   for (const removal of [{ dryRun: true }, { assertCurrent: () => {} }] as const) {
     await expect(removeCompletionRegistrations({ ...opts, ...removal })).resolves.toEqual(profiles);
     for (const file of profiles) {
       await expect(fs.readFile(file)).resolves.toEqual("dryRun" in removal ? content : expected);
       await expectProfileMode(file);
     }
-    expect(await fs.readdir(homeDir)).toEqual(tree);
+    expect((await fs.readdir(homeDir)).toSorted()).toEqual(tree);
   }
 });
 
-it.each([
+it.for([
   ["bash", undefined, 'source <(openclaw completion --shell bash >"$HOME/completion.log")'],
   [
     "bash",
@@ -380,27 +378,26 @@ it.each([
   [
     "powershell",
     "openclaw completion --shell powershell | Out-String | Invoke-Expression",
-    '$refresh = "openclaw completion --write-state"',
+    "$refresh = 'openclaw completion --write-state' # café",
   ],
 ] as const)(
   "migrates %s completion without deleting user commands: %s",
-  async (shell, replaced, retained) => {
-    const cachePath = await writeCompletionCache(shell);
-    const profilePath = await writeProfile(
-      shell,
-      [replaced, retained, ""].filter((line) => line !== undefined).join("\n"),
-    );
-    if (shell === "powershell") {
-      await expect(usesSlowDynamicCompletion(shell, "openclaw")).resolves.toBe(true);
-    }
+  async ([shell, replaced, retained], { stateDir }) => {
+    const bom = shell === "powershell" ? "\uFEFF" : "";
+    const encoding = bom ? "utf16le" : "utf8";
+    await writeCompletionCache(shell);
+    const lines = [replaced, retained, ""].filter((line) => line !== undefined).join("\n");
+    const profilePath = await writeProfile(shell, Buffer.from(bom + lines, encoding));
+    await expect(usesSlowDynamicCompletion(shell, "openclaw")).resolves.toBe(Boolean(replaced));
     await installCompletion(shell, true, "openclaw");
-    const profile = await readProfile(profilePath);
+    const profile = (await fs.readFile(profilePath)).toString(encoding);
     expect(profile).toContain(retained + "\n");
+    await expect(isCompletionInstalled(shell, "openclaw")).resolves.toBe(true);
     if (replaced) {
       expect(profile).not.toContain(replaced);
-      expect(profile).toContain(cachePath);
-    } else {
-      await expect(isCompletionInstalled(shell, "openclaw")).resolves.toBe(true);
+      await expect(removeSelectedCompletion(stateDir)).resolves.toEqual([profilePath]);
+      const removed = Buffer.from(`${bom}${retained}\n\n`, encoding);
+      await expect(fs.readFile(profilePath)).resolves.toEqual(removed);
     }
   },
 );
@@ -431,6 +428,23 @@ it.each([
     );
   }
 });
+
+it.for([
+  ["work", undefined, "openclaw", "openclaw --profile work"],
+  ["dev", undefined, "openclaw", "openclaw --profile dev"],
+  [undefined, "demo", "openclaw", "openclaw --container demo"],
+  [undefined, undefined, "openclaw", "openclaw"],
+  ["work", undefined, "myclaw", "myclaw"],
+] as const)(
+  "suggests the missing-cache command for %s, %s, %s",
+  async ([profile, container, binName, command]) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    await expect(installCompletion("bash", false, binName)).rejects.toThrow(
+      `Run \`${command} completion --write-state\` first.`,
+    );
+  },
+);
 
 it("rejects missing-cache installation and leaves an empty home untouched by removal dry-run", async ({
   homeDir,
@@ -512,5 +526,96 @@ portableIt.skipIf(process.platform === "win32").for([
     await expect(readProfile(profilePath)).resolves.toBe(
       recognized ? hook + "\n" : hook.split("\n")[1] + "\n\n",
     );
+  },
+);
+
+const extglobPrefix = 'shopt -s extglob\nis_ab() { case "$1" in @(a|b)) return 0 ;; esac; }\n';
+const guardedBash = (body: string, after = "", before = "") =>
+  `${before}if command -v openclaw >/dev/null 2>&1; then\n${body}\nfi\nexport AFTER_GUARD=kept\n${after}`;
+const cachedBashHook = (cachePath: string): string =>
+  `# OpenClaw Completion\n[ -f '${cachePath}' ] && source '${cachePath}'`;
+const loadBashProfile = (profilePath: string) =>
+  spawnSync(
+    "bash",
+    [
+      "-c",
+      `openclaw() { :; }; source "${profilePath}" && echo "$AFTER_GUARD"; complete -p openclaw 2>/dev/null`,
+    ],
+    { encoding: "utf8" },
+  );
+
+it.skipIf(process.platform === "win32").for([
+  ["an indented hook", "  source <(openclaw completion --shell bash)", "  true", false, ""],
+  ["a flush-left hook", "source <(openclaw completion --shell bash)", "true", false, ""],
+  [
+    "a marked hook",
+    "  # OpenClaw Completion\n  source <(openclaw completion --shell bash)",
+    "  true",
+    false,
+    "",
+  ],
+  [
+    "a hook beside a top-level hook",
+    '  eval "$(openclaw completion)"\n  alias oc=openclaw',
+    "  alias oc=openclaw",
+    true,
+    "",
+  ],
+  [
+    "a hook in a profile that enables extglob",
+    "  source <(openclaw completion --shell bash)",
+    "  true",
+    false,
+    extglobPrefix,
+  ],
+] as const)(
+  "keeps a guarded Bash block valid when upgrading %s",
+  async ([, body, upgradedBody, topLevel, before], { homeDir }) => {
+    const profilePath = path.join(homeDir, ".bashrc");
+    const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
+    const topLevelHook = `\n${cachedBashHook(cachePath)}\n`;
+    await writeText(profilePath, guardedBash(body, topLevel ? topLevelHook : "", before));
+
+    await installCompletion("bash", true, "openclaw");
+
+    const upgraded = guardedBash(upgradedBody, topLevelHook, before);
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+    await expect(usesSlowDynamicCompletion("bash", "openclaw")).resolves.toBe(false);
+    expect(loadBashProfile(profilePath)).toMatchObject({
+      stderr: "",
+      stdout: "kept\ncomplete -W 'doctor' openclaw\n",
+    });
+    await installCompletion("bash", true, "openclaw");
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+  },
+);
+
+it.skipIf(process.platform === "win32").for([
+  [
+    "with extended patterns",
+    (body: string, after: string) => guardedBash(body, after, extglobPrefix),
+  ],
+  [
+    "in a negated subshell",
+    (body: string, after: string) => `!(\n${body}\n)\nexport AFTER_GUARD=kept\n${after}`,
+  ],
+] as const)(
+  "retires a guarded Bash hook %s in a profile shared with Zsh during state removal",
+  async ([, profile], { homeDir, stateDir }) => {
+    const profilePath = path.join(homeDir, ".bashrc");
+    const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
+    await writeText(
+      profilePath,
+      profile(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
+    );
+    await fs.symlink(profilePath, path.join(homeDir, ".zshrc"));
+
+    await expect(removeSelectedCompletion(stateDir)).resolves.toEqual([
+      path.join(homeDir, ".zshrc"),
+    ]);
+    await fs.rm(cachePath);
+
+    await expect(readProfile(profilePath)).resolves.toBe(profile("true", "\n"));
+    expect(loadBashProfile(profilePath)).toMatchObject({ stderr: "", stdout: "kept\n" });
   },
 );

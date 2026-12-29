@@ -17,7 +17,14 @@ export type ControlUiPageObservation = {
     at: number;
     value: number;
     hadRecentInput: boolean;
-    nodes: Array<{ tag: string; classes: string; before: number[]; after: number[] }>;
+    nodes: Array<{
+      tag: string;
+      classes: string;
+      rowKey: string | null;
+      ancestors: string[];
+      before: number[];
+      after: number[];
+    }>;
   }>;
   elementsBefore: number;
   elementsAfter: number;
@@ -35,7 +42,6 @@ export type ControlUiPageObservation = {
   assetRequests: number;
   assetRequestsCompletedByReady: number | null;
   assetEncodedBytesCompletedByReady: number | null;
-  /** Six-connection HTTP/1.1 capacity floor, not measured dependency depth. */
   http1AssetConnectionWavesByReady: number | null;
 };
 
@@ -55,7 +61,6 @@ declare global {
   }
 }
 
-/** Serialized into the page; keep runtime dependencies inside this function. */
 function installPageObserverInBrowser() {
   if (window.openclawPageBenchmarkObserver) {
     return;
@@ -73,13 +78,44 @@ function installPageObserverInBrowser() {
   const longTasksSupported = supported.includes("longtask");
   const layoutShiftsSupported = supported.includes("layout-shift");
   const tasks: PerformanceEntry[] = [];
-  const shifts: Shift[] = [];
+  const shifts: Array<{
+    startTime: number;
+    value: number;
+    hadRecentInput: boolean;
+    nodes: ControlUiPageObservation["layoutShiftSources"][number]["nodes"];
+  }> = [];
   const taskObserver = longTasksSupported
     ? new PerformanceObserver((list) => tasks.push(...list.getEntries()))
     : undefined;
   const collectShifts = (entries: PerformanceEntry[]) => {
-    // The Layout Instability entry contract supplies value and hadRecentInput.
-    shifts.push(...(entries as Shift[]));
+    for (const shift of entries as Shift[]) {
+      shifts.push({
+        startTime: shift.startTime,
+        value: shift.value,
+        hadRecentInput: shift.hadRecentInput,
+        nodes: shift.sources.map(({ node, previousRect: before, currentRect: after }) => {
+          const element = node instanceof Element ? node : node?.parentElement;
+          const ancestors: string[] = [];
+          for (
+            let parent = element;
+            parent && ancestors.length < 6;
+            parent = parent.parentElement
+          ) {
+            ancestors.push(`${parent.localName}.${[...parent.classList].join(".")}`);
+          }
+          return {
+            tag: node?.nodeName ?? "removed",
+            classes: node instanceof Element ? (node.getAttribute("class") ?? "") : "",
+            rowKey:
+              element?.closest("[data-virtual-row-key]")?.getAttribute("data-virtual-row-key") ??
+              null,
+            ancestors,
+            before: [before.x, before.y, before.width, before.height],
+            after: [after.x, after.y, after.width, after.height],
+          };
+        }),
+      });
+    }
   };
   const shiftObserver = layoutShiftsSupported
     ? new PerformanceObserver((list) => collectShifts(list.getEntries()))
@@ -95,7 +131,6 @@ function installPageObserverInBrowser() {
       shiftObserver?.takeRecords();
       tasks.length = 0;
       shifts.length = 0;
-      // Count only at boundaries, before timing, rather than observing hot-list mutations.
       elementsBefore = document.querySelectorAll("*").length;
       endedAt = undefined;
       startedAt = performance.now();
@@ -107,16 +142,14 @@ function installPageObserverInBrowser() {
     },
     read(actionStartedAt, readyAt, assetStartedAt) {
       const start = actionStartedAt ?? startedAt;
-      // The navigation task starts before its inner asset timestamp; retain it in task/CLS proof.
       const assetStart = assetStartedAt ?? start;
       const end = endedAt ?? performance.now();
       tasks.push(...(taskObserver?.takeRecords() ?? []));
       collectShifts(shiftObserver?.takeRecords() ?? []);
-      const inInterval = (entry: PerformanceEntry) =>
+      const inInterval = (entry: { startTime: number }) =>
         entry.startTime >= start && entry.startTime < end;
       const observedTasks = tasks.filter(inInterval);
       const observedShifts = shifts.filter(inInterval);
-      // Completed resource entries exclude in-flight requests, as in boot evidence.
       const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
       const assets = resources
         .filter(
@@ -183,12 +216,7 @@ function installPageObserverInBrowser() {
           at: shift.startTime - start,
           value: shift.value,
           hadRecentInput: shift.hadRecentInput,
-          nodes: shift.sources.map(({ node, previousRect: before, currentRect: after }) => ({
-            tag: node?.nodeName ?? "removed",
-            classes: node instanceof Element ? (node.getAttribute("class") ?? "") : "",
-            before: [before.x, before.y, before.width, before.height],
-            after: [after.x, after.y, after.width, after.height],
-          })),
+          nodes: shift.nodes,
         })),
         elementsBefore,
         elementsAfter: document.querySelectorAll("*").length,
@@ -208,14 +236,12 @@ function installPageObserverInBrowser() {
   };
 }
 
-/** Install before navigation; also supports an already-loaded document. */
 export async function installControlUiPageObserver(page: Page) {
   const source = `;(() => { const __name = (fn) => fn; (${installPageObserverInBrowser.toString()})(); })();`;
   await page.addInitScript({ content: source });
   await page.evaluate(source);
 }
 
-/** Call before engine measurement so the initial DOM census is outside its CPU interval. */
 export async function resetControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {
@@ -225,7 +251,6 @@ export async function resetControlUiPageObserver(page: Page) {
   });
 }
 
-/** Freeze the browser-local boundary; collect records after engine measurement stops. */
 export async function finishControlUiPageObserver(page: Page) {
   return page.evaluate(() => {
     if (!window.openclawPageBenchmarkObserver) {

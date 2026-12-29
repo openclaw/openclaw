@@ -74,7 +74,7 @@ async function selectRunPullRequests(api, prefix, run, repository, defaultBranch
           head: pullRequest.head.sha,
           ...(run.conclusion === "skipped"
             ? {}
-            : { ciRunId: run.id, ciRunAttempt: run.run_attempt }),
+            : { ciRunId: run.id, ciRunNumber: run.run_number, ciRunAttempt: run.run_attempt }),
         });
       }
     }
@@ -123,7 +123,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
   const upperBound = now - GRACE_MS;
   const createdSince = lowerBound - CREATION_MARGIN_MS;
   const runsById = new Map();
-  async function readRange(start, end) {
+  async function readRange(start, end, retryIncomplete = true) {
     const created = encodeURIComponent(
       `${new Date(start).toISOString()}..${new Date(end).toISOString()}`,
     );
@@ -144,15 +144,15 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       await readRange(midpoint + 1000, end);
       return;
     }
-    const rangeRunIds = new Set();
+    const rangeRuns = new Map();
     for (let page = 1; ; page += 1) {
       const response = page === 1 ? first : await api.request(`${path}&page=${page}`);
       if (!Array.isArray(response.workflow_runs)) {
         throw new Error("CI workflow response has no workflow run list.");
       }
       for (const run of response.workflow_runs) {
-        if (!positiveInteger(run.id)) {
-          throw new Error("CI event has no valid workflow run identifier.");
+        if (!positiveInteger(run.id) || !positiveInteger(run.run_number)) {
+          throw new Error("CI reconciliation response has an invalid run identity.");
         }
         if (
           run.path !== ".github/workflows/ci.yml" ||
@@ -161,8 +161,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
         ) {
           throw new Error("CI completion does not match the repository's CI workflow.");
         }
-        runsById.set(run.id, run);
-        rangeRunIds.add(run.id);
+        rangeRuns.set(run.id, run);
       }
       if (response.workflow_runs.length < PAGE_SIZE) {
         break;
@@ -173,10 +172,19 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
         );
       }
     }
-    if (rangeRunIds.size < first.total_count) {
+    if (rangeRuns.size < first.total_count) {
+      if (retryIncomplete) {
+        console.warn(
+          "CI reconciliation listing is incomplete; retrying this creation range with a fresh listing.",
+        );
+        return readRange(start, end, false);
+      }
       throw new Error(
         "CI reconciliation listing contains fewer distinct runs than its reported total; the covered window does not advance.",
       );
+    }
+    for (const [id, run] of rangeRuns) {
+      runsById.set(id, run);
     }
   }
   await readRange(createdSince, now);
@@ -188,7 +196,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       run.conclusion !== "skipped" &&
       updatedAt >= lowerBound &&
       updatedAt <= upperBound &&
-      (!runsByHead.has(run.head_sha) || run.id > runsByHead.get(run.head_sha).id)
+      (!runsByHead.has(run.head_sha) || run.run_number > runsByHead.get(run.head_sha).run_number)
     ) {
       runsByHead.set(run.head_sha, run);
     }
@@ -371,6 +379,7 @@ async function resolvePullRequests(api, event, eventName, repository) {
   const workflow = await api.request(`${prefix}/actions/workflows/ci.yml`);
   if (
     run.id !== runId ||
+    !positiveInteger(run.run_number) ||
     !positiveInteger(workflow.id) ||
     run.workflow_id !== workflow.id ||
     workflow.path !== ".github/workflows/ci.yml" ||

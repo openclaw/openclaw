@@ -18,13 +18,12 @@ import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-const variant = process.env.OPENCLAW_STEER_NOW_PROOF;
+const enabled = process.env.OPENCLAW_STEER_NOW_PROOF;
 const sessionKey = "agent:main:steer-send-now";
 const prompt = "Check the sample project, then wait for my correction.";
 const correction = "Focus on the startup error first.";
-const answer = "I interrupted the check and will focus on the startup error.";
+const answer = "The check finished. I will focus on the startup error.";
 
-/** Only inference is scripted. The Gateway executes and cancels a real foreground process. */
 async function startProvider() {
   const started = createDeferred();
   const closed = createDeferred();
@@ -55,7 +54,7 @@ async function startProvider() {
           const body = JSON.parse((await buffer(request)).toString()) as { input?: unknown };
           requests++;
           if (requests === 1) {
-            const source = `require("node:http").get("http://127.0.0.1:${reserved.claim.port}/held", r => r.resume())`;
+            const source = `require("node:http").get("http://127.0.0.1:${reserved.claim.port}/held", r => r.pipe(process.stdout))`;
             const item = {
               type: "function_call",
               id: "fc_check",
@@ -74,7 +73,7 @@ async function startProvider() {
           expect(requests).toBe(2);
           expect(processClosed, "next inference must wait for physical command cleanup").toBe(true);
           const input = JSON.stringify(body.input);
-          expect(input).toContain("Interrupted by the user");
+          expect(input).toContain("Check finished");
           expect(input.split(correction)).toHaveLength(2);
           writeOpenAiResponsesText(response, {
             text: answer,
@@ -92,6 +91,10 @@ async function startProvider() {
     requests: () => requests,
     waitStarted: (signal: AbortSignal) =>
       withinTest(Promise.race([started.promise, failure.promise]), signal),
+    finish() {
+      expect(processClosed).toBe(false);
+      held?.end("Check finished");
+    },
     waitClosed: (signal: AbortSignal) =>
       withinTest(Promise.race([closed.promise, failure.promise]), signal),
     async close() {
@@ -103,16 +106,13 @@ async function startProvider() {
   };
 }
 
-describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
+describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
   let instance: OpenClawTestInstance;
   let provider: Awaited<ReturnType<typeof startProvider>>;
   const suite = createControlUiE2eSuite({
-    name: "Send now real Gateway",
+    name: "Steer real Gateway",
     startServerBeforeBrowser: true,
     async startServer() {
-      if (variant !== "baseline" && variant !== "fixed") {
-        throw new Error("OPENCLAW_STEER_NOW_PROOF must be baseline or fixed");
-      }
       provider = await startProvider();
       const close = () =>
         runQaGatewayFixture(
@@ -155,7 +155,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
   });
   suite.define(() => {
     it(
-      "keeps the user bubble, interrupts its running tool, and continues the same turn",
+      "keeps the tool running and delivers the correction once after it finishes",
       (test) =>
         suite.runScenario(test, {
           retainedState: () => instance.stateDir,
@@ -166,7 +166,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const wire = observeBackgroundWorkRpc(page, signal);
                 await page.addInitScript(() =>
                   localStorage.setItem(
-                    "openclaw:control-ui:community-invite:v2",
+                    "openclaw:control-ui:community-invite:v3",
                     JSON.stringify({ dismissedAtMs: 1770000000000 }),
                   ),
                 );
@@ -186,6 +186,8 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const { pane, composer, send, stop } = chatControls(page);
                 await composer.fill(prompt);
                 await send.click();
+                const sent = await wire.waitFor((rpc) => rpc.request.method === "chat.send");
+                expect(sent.response.ok, sent.response.error?.code).toBe(true);
                 await provider.waitStarted(signal);
                 await composer.fill(correction);
                 await composer.press("Control+Enter");
@@ -199,28 +201,20 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const bubble = pane.locator(".chat-group.user", { hasText: correction });
                 await bubble.waitFor();
                 const link = bubble.getByRole("button", { name: "Send now", exact: true });
-                if (variant === "fixed") {
-                  await link.waitFor();
-                } else {
-                  expect(await link.count()).toBe(0);
-                }
+                expect(await link.count()).toBe(0);
                 const frame = await takeControlUiScreenshotFrame(
                   page,
                   bubble,
                   [bubble.getByText(correction, { exact: true })],
                   { animations: "disabled", scrollTo: bubble, elements: [bubble] },
                 );
-                await writeFile(path.join(suite.artifactDir, `${variant}-pending.png`), frame.png);
+                await writeFile(path.join(suite.artifactDir, "steer-pending.png"), frame.png);
                 await writeFile(
-                  path.join(suite.artifactDir, `${variant}-bubble.png`),
+                  path.join(suite.artifactDir, "steer-bubble.png"),
                   frame.elements[0]!.png,
                 );
-                if (variant === "baseline") {
-                  await stop.click();
-                  await provider.waitClosed(signal);
-                  return;
-                }
-                await link.click();
+                expect(provider.requests()).toBe(1);
+                provider.finish();
                 await provider.waitClosed(signal);
                 await pane.getByRole("paragraph").filter({ hasText: answer }).waitFor();
                 await stop.waitFor({ state: "hidden" });

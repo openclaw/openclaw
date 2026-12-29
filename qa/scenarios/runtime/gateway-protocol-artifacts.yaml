@@ -20,7 +20,7 @@ scenario:
   docsRefs:
     - docs/gateway/protocol.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/reference/test.md
+    - contributing/reference/test.md
   codeRefs:
     - packages/gateway-protocol/package.json
     - packages/gateway-protocol/src/schema/protocol-schemas.ts

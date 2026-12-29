@@ -1,11 +1,12 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it } from "vitest";
-import { setRuntimeConfigSnapshot } from "../config/config.js";
+import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createSessionCatalogRequestEntrySnapshot,
+  selectSessionCatalogEntryKeys,
   type SessionCatalogInstances,
 } from "./server-methods/session-catalog-entry-snapshot.js";
 import {
@@ -20,6 +21,41 @@ import {
   seedRow as writeEntry,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { listProjectedSessions, prepareSessionRowSelection } from "./session-utils-list.js";
+
+it("releases superseded display configs while resident row facts remain usable", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = (name: string) => ({ agents: { entries: { main: { identity: { name } } } } });
+    setRuntimeConfigSnapshot(config("Initial"));
+    const keys = Array.from({ length: 4 }, (_, index) => `agent:main:config-retention-${index}`);
+    for (const key of keys) {
+      writeEntry(key, { sessionId: key, updatedAt: 1 });
+    }
+    using _ = holdForeground();
+    using projection = await createTestProjection({
+      cfg: getRuntimeConfigSnapshot()!,
+      getConfig: () => getRuntimeConfigSnapshot()!,
+      modelCatalog: [],
+    });
+    async function refreshConfigs() {
+      const retired: WeakRef<object>[] = [];
+      for (const [index, key] of keys.entries()) {
+        setRuntimeConfigSnapshot(config(`Revision ${index}`));
+        await projection.ensureMaterialized();
+        expect(projection.describe({ agentId: "main", key })).toBeDefined();
+        if (index < keys.length - 1) {
+          retired.push(weak(getRuntimeConfigSnapshot()!));
+        }
+      }
+      setRuntimeConfigSnapshot(config("Current"));
+      return retired;
+    }
+    const retired = await refreshConfigs();
+    await expectCollected(weakControl(), ...retired);
+    for (const key of keys) {
+      expect(projection.snapshot({ agentId: "main", key }, {}).row?.sessionId).toBe(key);
+    }
+  });
+});
 
 it("releases old catalog planning rosters while published adoption identities remain usable", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -46,14 +82,13 @@ it("releases old catalog planning rosters while published adoption identities re
     const retired = capture();
     writeEntry(key, { sessionId: "replacement", updatedAt: 2 });
     await projection.ensureMaterialized();
-    // Publication alone retires the roster; no subsequent catalog request is needed.
     await expectCollected(weakControl(), ...retired);
     expect(instances.get(key)?.sessionId).toBe("original");
     const delivery = createSessionCatalogRequestEntrySnapshot({
       cfg,
       fallbackAgentId: "main",
       projection,
-      sessionKeys: [key],
+      selection: selectSessionCatalogEntryKeys(cfg, "main", [key]),
     });
     expect(delivery.projectHostSessions(host, instances).sessions[0]?.sessionKey).toBeUndefined();
   });
@@ -74,7 +109,6 @@ it("collects superseded resident rows and their materializations after metadata 
     for (const key of keys) {
       write(key, 0);
     }
-    // Optional transcript work must not borrow a row while collection is measured.
     const listeners = readGlobalSingleton(
       Symbol.for("openclaw.internalSessionTranscriptListeners"),
     );
@@ -102,7 +136,7 @@ it("collects superseded resident rows and their materializations after metadata 
     const control = weakControl();
     function refreshEntries(revision: number) {
       for (const row of rows()) {
-        retired.push(...[row, row.entry, row.materialized].map(weak));
+        retired.push(...[row, row.entry, row.materialized, row.materialized.row].map(weak));
         write(row.key, revision);
       }
     }
@@ -126,14 +160,12 @@ it("collects superseded resident rows and their materializations after metadata 
         await captureList(revision);
         captureSelections();
       }
-      // A publication must release the last list even when no subsequent viewer arrives.
       refreshEntries(5);
       await projection.ensureMaterialized();
       await expectCollected(control, ...retired, ...selections, ...snapshots);
       expect(rows()).toHaveLength(keys.length);
       await listProjectedSessions({ projection, opts: {}, acceptsSerializedJson: true });
       const materializations = rows().map((row) => weak(row.materialized));
-      // An unchanged catalog refresh preserves the current materializations until disposal.
       sessionChanges.emit({ all: true, scope: "catalog" });
       await projection.ensureMaterialized();
       rows().forEach((row, index) => {
@@ -171,7 +203,6 @@ it("does not retain a superseded child entry through a held parent display row",
     writeChild(2);
     await projection.ensureMaterialized();
     await expectCollected(retiredChild);
-    // Retained consumers may still hold the old parent; it needs only child display facts.
     expect(heldParent.materialized.source.childLinks?.[0]?.entry.sessionId).toBe("compact-child");
     expect(
       projection.snapshot({ agentId: "main", key: parent }, { now: 2 }).row?.childSessions,

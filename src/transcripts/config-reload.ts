@@ -12,7 +12,6 @@ function withoutTitles(config: TranscriptsConfig | undefined) {
   );
 }
 
-/** Compare full source intent before reading titles, without borrowing new routing authority. */
 export function hasSameTranscriptCaptureIntent(
   previous: TranscriptsConfig | undefined,
   candidate: TranscriptsConfig | undefined,

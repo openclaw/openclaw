@@ -1,4 +1,3 @@
-// Daemon runtime hint tests cover platform-specific daemon guidance.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPlatformRuntimeLogHints, buildPlatformServiceStartHints } from "./runtime-hints.js";
 

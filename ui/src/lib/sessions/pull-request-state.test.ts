@@ -1,11 +1,14 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { interrupted as personalReview } from "../../pages/chat/chat-github-publication.test-support.ts";
+import {
+  interrupted as personalReview,
+  options as personalOptions,
+} from "../../pages/chat/chat-github-publication.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import {
   GitHubPublicationOwner,
@@ -19,6 +22,7 @@ import {
 } from "./session-capability.test-support.ts";
 import type { GitHubPublicationBinding, SessionGateway } from "./session-capability.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
+import { sessionChanged, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 function createGatewayHarness(client: GatewayBrowserClient) {
   const harness = baseGateway(client);
@@ -29,11 +33,7 @@ function createGatewayHarness(client: GatewayBrowserClient) {
       harness.publish(harness.gateway.snapshot.phase === "connected");
     },
     sessionEvent(this: void, session: GatewaySessionRow, reason = "patch", agentId = "main") {
-      harness.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { agentId, reason, session },
-      });
+      harness.emitEvent(sessionChanged({ agentId, reason, session }));
     },
   };
 }
@@ -81,12 +81,12 @@ describe("session pull-request state", () => {
 
   it("retires pull-request state when a session is deleted", async () => {
     const key = "agent:main:deleted-pr";
-    const request = sessionRequest({
-      "sessions.delete": () => ({ ok: true, deleted: true }),
-      "sessions.list": () => sessionsResult([], 2),
-    });
-    const sessions = createTestSessionCapability(
-      createGatewayHarness(createTestGatewayClient(request)).gateway,
+    const { sessions } = sessionRpcHarness(
+      {
+        "sessions.delete": () => ({ ok: true, deleted: true }),
+        "sessions.list": () => sessionsResult([], 2),
+      },
+      createTestGatewayClient,
     );
     const epoch = sessions.capturePullRequestEpoch(key);
     sessions.setPullRequestSummary(key, { numbers: [111532], state: "open" }, epoch);
@@ -195,7 +195,6 @@ function publicationHarness(responses?: {
 async function publicationSettled(binding: GitHubPublicationBinding) {
   const nextChange = publicationChanges.get(binding)!;
   await vi.waitFor(async () => {
-    // Completion can start a queued refresh before this notification resumes us.
     while (binding.view()?.activity !== null) {
       await nextChange();
     }
@@ -276,7 +275,6 @@ describe("application-owned publication custody", () => {
           : expect(removal).resolves.toEqual({ deleted: outcome === "confirmed" });
       expect(sessions.deletionState(session.key)).toBe("pending");
       response.reject(new Error("Publication response lost"));
-      // Let the publication response settle while the independent deletion is still pending.
       await nextTurn();
       expect(binding.view()).toBeUndefined();
       void view.onPublish?.();
@@ -341,7 +339,6 @@ describe("application-owned publication custody", () => {
       void ready.onRefresh();
       ready.onSelect?.("personal");
       expect(request).toHaveBeenCalledTimes(2);
-      // An empty filtered roster cannot retire an admitted operation.
       await sessions.list();
       if (outcome === "unknown") {
         response.reject(new Error("Response lost"));
@@ -465,11 +462,7 @@ it("does not apply another agent's global-session permission event to a retained
 
 it("recovers pending publication observation when the session event subscription is restored", async () => {
   vi.useFakeTimers();
-  const failure = new GatewayRequestError({
-    code: "UNAVAILABLE",
-    message: "Observer unavailable",
-    retryable: true,
-  });
+  const failure = gatewayRequestError("UNAVAILABLE", "Observer unavailable", { retryable: true });
   const delay = sessionRetryDelayMs(failure);
   expect(delay).not.toBeNull();
   let subscriptions = 0;
@@ -504,6 +497,32 @@ it("recovers pending publication observation when the session event subscription
 });
 
 describe("shared publication event ownership", () => {
+  it("discovers an agent-prepared personal publication while My GitHub is selected", async () => {
+    let pendingPersonal: unknown = null;
+    const fixture = publicationHarness({
+      options: () => ({ ...personalOptions, pendingPersonal }),
+    });
+    const binding = fixture.attach();
+    const idle = await publicationSettled(binding);
+    idle.onSelect?.("personal");
+    expect(binding.view()?.selection?.source).toBe("personal");
+    pendingPersonal = personalReview;
+    fixture.emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        sessionKey: fixture.row("publication").key,
+        agentId: "main",
+        reason: "github-publication",
+      },
+    });
+    await vi.waitFor(() =>
+      expect(binding.view()?.result?.requestId).toBe(personalReview.result.requestId),
+    );
+    expect((await publicationSettled(binding)).result?.status).toBe("needs_confirmation");
+    expect(publicationCalls(fixture.request)).toHaveLength(0);
+  });
+
   it("coalesces publication hints into receipt reads without replaying writes", async () => {
     let stored: unknown = { result: acceptedResult, confirmation: null };
     const status = createDeferred<unknown>();
@@ -515,11 +534,9 @@ describe("shared publication event ownership", () => {
     expect((await publicationSettled(binding)).result?.status).toBe("requested");
     const key = fixture.row("publication").key;
     for (let i = 0; i < 10; i += 1) {
-      fixture.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey: key, agentId: "main", reason: "github-publication" },
-      });
+      fixture.emitEvent(
+        sessionChanged({ sessionKey: key, agentId: "main", reason: "github-publication" }),
+      );
     }
     expect(publicationCalls(fixture.request, "status")).toHaveLength(1);
     stored = { result: publishedResult, confirmation: null };

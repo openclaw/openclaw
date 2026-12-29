@@ -1,5 +1,5 @@
 name: Setup ripgrep
-description: Reuse runner ripgrep or install the checksum-pinned release without apt.
+description: Use the checksum-pinned ripgrep version, reusing it when already installed.
 runs:
   using: composite
   steps:
@@ -7,8 +7,10 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if command -v rg >/dev/null 2>&1; then
-          rg --version
+        version=15.2.0
+        if installed=$(rg --version 2>/dev/null) &&
+          [[ "$installed" == "ripgrep $version" || "$installed" == "ripgrep $version"[[:space:]]* ]]; then
+          printf '%s\n' "$installed"
           exit 0
         fi
         case "$RUNNER_OS/$RUNNER_ARCH" in
@@ -24,10 +26,12 @@ runs:
         esac
         install_dir="$(mktemp -d "$RUNNER_TEMP/openclaw-ripgrep.XXXXXX")"
         archive="$install_dir/ripgrep.tar.gz"
-        curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 \
-          "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-$target.tar.gz" \
+        # Retry stalled connections without shortening the budget for a progressing download.
+        curl --fail --location --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 \
+          --speed-limit 1 --speed-time 15 \
+          "https://github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-$target.tar.gz" \
           --output "$archive"
         echo "$checksum  $archive" | sha256sum --check --strict
-        tar -xzf "$archive" -C "$install_dir" --strip-components=1 "ripgrep-15.2.0-$target/rg"
+        tar -xzf "$archive" -C "$install_dir" --strip-components=1 "ripgrep-$version-$target/rg"
         "$install_dir/rg" --version
         echo "$install_dir" >> "$GITHUB_PATH"

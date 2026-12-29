@@ -22,9 +22,7 @@ function collectFailoverDetailCandidates(
       if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
         try {
           collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen);
-        } catch {
-          // Non-JSON detail strings are still useful as direct classifier candidates.
-        }
+        } catch {}
       }
     }
     return;

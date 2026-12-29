@@ -14,8 +14,8 @@ export async function flushPendingToolResultsAfterIdle(opts: {
   agent: Pick<Agent, "waitForIdle"> | null | undefined;
   sessionManager: ToolResultFlushManager | null | undefined;
   timeoutMs?: number;
-  /** Cancels only the optional idle wait, never required transcript persistence. */
   abortSignal?: AbortSignal;
+  stoppedRunText?: string;
 }): Promise<void> {
   const { agent, sessionManager, timeoutMs, abortSignal } = opts;
   const isImmediateTimeout = timeoutMs !== undefined && timeoutMs <= 0;
@@ -27,14 +27,12 @@ export async function flushPendingToolResultsAfterIdle(opts: {
         ref: false,
         signal: abortSignal,
       });
-    } catch {
-      // Best-effort during cleanup.
-    }
+    } catch {}
   }
   if (
     sessionManager?.flushPendingToolResultsAsync &&
     sessionManager.hasPendingToolResults?.() !== false
   ) {
-    await sessionManager.flushPendingToolResultsAsync();
+    await sessionManager.flushPendingToolResultsAsync(opts.stoppedRunText);
   }
 }

@@ -9,13 +9,11 @@ import type {
   WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
 
-/** Durable session workspace ownership is independent of its current worker placement. */
 export type WorkerSessionWorkspace =
   | { kind: "local"; path: string }
   | { kind: "device-folder"; deviceId: string; path: string }
   | { kind: "repository"; repository: SessionRepositoryWorkspaceRecord };
 
-/** Repository roots contain result artifacts only; never use them as execution cwd. */
 export function sessionWorkspaceRoot(workspace: WorkerSessionWorkspace): string {
   if (workspace.kind === "device-folder") {
     throw new Error("A device folder has no Gateway workspace root");
@@ -58,8 +56,6 @@ export function createWorkerWorkspaceReconcileRequest(params: {
   }
   return {
     remoteWorkspaceDir,
-    // Preserve pinned provenance; the node transfer diffs against the separately
-    // acknowledged session checkpoint, not a placement/startup capture.
     baseManifestRef: workspace.repository.baseManifestHash,
     source: {
       kind: "repository",
@@ -80,8 +76,6 @@ export function createWorkerWorkspaceReconcileRequest(params: {
           publish: async () => {
             const accepted = await prepared.publish();
             params.assertCurrent();
-            // The immutable ref is discoverable if the process stops between
-            // checkpoint acceptance and recording its pending-result pointer.
             await stagedResult.record(prepared.checkpointRef, workspace.repository.workspaceId);
             params.assertCurrent();
             await journal.commit(payload.currentManifestRef);

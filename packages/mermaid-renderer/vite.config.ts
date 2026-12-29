@@ -7,7 +7,6 @@ const output = fileURLToPath(new URL("../../apps/shared/mermaid/assets/mermaid",
 
 export default defineConfig({
   base: "./",
-  // Native builds run directly from source, before workspace dist files exist.
   resolve: { tsconfigPaths: true },
   worker: {
     format: "iife",

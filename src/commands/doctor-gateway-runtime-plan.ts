@@ -1,4 +1,3 @@
-/** Builds Doctor service plans while preserving installed runtime and environment intent. */
 import { note } from "../../packages/terminal-core/src/note.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { DurableServiceCliError } from "../daemon/durable-service-entrypoint.js";
@@ -54,7 +53,6 @@ export async function buildExpectedGatewayServicePlan(params: {
   try {
     return await plan();
   } catch (error) {
-    // Doctor never installs: report the explicit reinstall and keep the service's CLI.
     if (!(error instanceof DurableServiceCliError) || !retained) {
       throw error;
     }

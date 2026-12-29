@@ -28,8 +28,6 @@ export function createPluginServiceAutomationCapabilities(params: {
   let mcpEvents: OpenClawPluginServiceContext["mcpEvents"];
   if (params.getCronService && params.resolveGatewayContext) {
     const getCronHost = params.getCronService;
-    // Demand loading happens inside the already-retained service start/call,
-    // never before services.ts has published that startup attempt's cleanup owner.
     const load = createLazyRuntimeSurface(
       () => import("./service-mcp-events.js"),
       (module) => module.createPluginServiceMcpEvents({ ...common, getCron: getCronHost }),
@@ -45,8 +43,9 @@ export function createPluginServiceAutomationCapabilities(params: {
   );
   const sessionWork: PluginServiceSessionWorkV1 = {
     version: 1,
+    withCurrent: async ({ agentId, sessionKey, toolName }, work) =>
+      (await loadSessionWork()).withCurrent({ agentId, sessionKey, toolName }, work),
     admit: async ({ id, agentId, sessionKey, toolName, delegatedTools }) => {
-      // Capture admission before lazy loading yields to the original caller.
       const input = {
         id,
         agentId,

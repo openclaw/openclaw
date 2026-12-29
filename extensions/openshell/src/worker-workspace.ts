@@ -2,6 +2,7 @@ import path from "node:path";
 import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/health";
+import { resolveEffectiveEnableState } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
 
@@ -19,20 +20,20 @@ const WORKSPACE_COMMANDS = [
   "workspace.skills",
 ];
 
-/** Compose existing File Transfer configuration; never replace an operator's grants. */
 export function prepareOpenShellAgentWorkspace(
   config: OpenClawConfig,
   workspace: AgentWorkspace,
   nodeId: string,
   runtimeConfig: OpenClawConfig,
 ) {
-  const plugins = config.plugins;
-  const entry = plugins?.entries?.["file-transfer"];
+  const entry = config.plugins?.entries?.["file-transfer"];
   if (
-    plugins?.enabled === false ||
-    entry?.enabled === false ||
-    plugins?.deny?.includes("file-transfer") ||
-    (plugins?.allow?.length && !plugins.allow.includes("file-transfer"))
+    !resolveEffectiveEnableState({
+      id: "file-transfer",
+      origin: "bundled",
+      rootConfig: config,
+      enabledByDefault: true,
+    }).enabled
   ) {
     throw new Error(
       "Agent workspace binding requires File Transfer; preserve the existing plugin restriction and enable it explicitly before retrying.",
@@ -118,8 +119,6 @@ export function prepareOpenShellAgentWorkspace(
       ...previous,
       policyVersion: 2,
       workspaces: { ...workspaces, [workspace.agentId]: binding },
-      // Display-name selectors also precede wildcard policies. An exact-ID
-      // grant could shadow one, so only seed an entirely new policy map.
       nodes: Object.keys(nodes).length > 0 ? nodes : { [nodeId]: policy },
     },
   };

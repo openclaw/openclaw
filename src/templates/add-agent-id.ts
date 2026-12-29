@@ -1,4 +1,4 @@
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 
 export function templateAgentCopyNumber(baseId: string, agentId: string): number {
   const prefix = `${normalizeAgentId(baseId)}-`;

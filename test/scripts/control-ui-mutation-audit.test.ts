@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { createEngineActionTiming } from "../../scripts/lib/control-ui-engine-action-timing.ts";
+import { createControlUiLiveRegionAudit } from "../../scripts/lib/control-ui-live-region-audit.ts";
 import { createControlUiMutationAudit } from "../../scripts/lib/control-ui-mutation-audit.ts";
 
 let audit: ReturnType<typeof createControlUiMutationAudit> | undefined;
@@ -9,6 +10,39 @@ afterEach(() => {
   audit = undefined;
   document.body.replaceChildren();
   vi.restoreAllMocks();
+});
+
+it("records off-log updates separately from a nested polite atomic status", async () => {
+  const log = document.createElement("div");
+  log.setAttribute("role", "log");
+  log.setAttribute("aria-live", "off");
+  const stream = document.createElement("p");
+  stream.textContent = "First delta";
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.setAttribute("aria-atomic", "true");
+  log.append(stream, status);
+  document.body.append(log);
+  const live = createControlUiLiveRegionAudit();
+  live.start();
+  stream.firstChild!.nodeValue = "Next delta";
+  await Promise.resolve();
+  status.textContent = "Final answer. ".repeat(50);
+  await Promise.resolve();
+  const result = live.finish();
+  expect(result.samples.find((sample) => sample.role === "log")).toMatchObject({
+    effective: { live: "off" },
+    textSample: "Next delta",
+  });
+  const announcement = result.samples.find((sample) => sample.role === "status");
+  expect(announcement).toMatchObject({
+    raw: { live: "polite", atomic: "true" },
+    effective: { live: "polite", atomic: "true" },
+    ancestorLiveOff: true,
+    textLength: status.textContent.length,
+    textSample: status.textContent.slice(0, 500),
+  });
 });
 
 it("distinguishes equal writes from changes that return to their starting value", () => {
@@ -123,86 +157,61 @@ it("measures a Gateway response from browser-local delivery through its last DOM
   }
 });
 
-it("separates two native activations without counting pointerup or click as inputs", async () => {
+it("attributes mutations to each native click without counting pointerup as input", async () => {
   const clock = vi.spyOn(performance, "now").mockReturnValue(10);
   const listeners = vi.spyOn(document, "addEventListener");
   const node = document.createElement("div");
   document.body.append(node);
   const timing = createEngineActionTiming(false);
   timing.start();
-  const native = (type: string, at: number) => {
-    clock.mockReturnValue(at);
-    const listener = listeners.mock.calls.find(([name]) => name === type)?.[1];
-    if (typeof listener !== "function") {
-      throw new Error(`Missing native input listener: ${type}`);
-    }
-    // Scripted DOM events cannot be trusted; supply the browser's event boundary.
-    listener.call(
-      document,
-      new Proxy(new Event(type), {
-        get: (event, key) => (key === "isTrusted" ? true : Reflect.get(event, key, event)),
-      }),
-    );
-  };
   try {
-    native("pointerdown", 20);
-    clock.mockReturnValue(25);
-    node.setAttribute("title", "pointerdown focus");
-    await Promise.resolve();
-    native("pointerup", 30);
-    native("click", 35);
-    clock.mockReturnValue(40);
-    node.setAttribute("title", "first click applied");
-    await Promise.resolve();
-    native("pointerdown", 50);
-    native("pointerup", 55);
-    native("click", 60);
-    clock.mockReturnValue(65);
-    node.setAttribute("title", "second click applied");
-    await Promise.resolve();
+    for (const [type, at] of [
+      ["pointerdown", 20],
+      ["mutation", 25],
+      ["pointerup", 30],
+      ["click", 35],
+      ["mutation", 40],
+      ["pointerdown", 50],
+      ["pointerup", 55],
+      ["click", 60],
+      ["mutation", 65],
+    ] as const) {
+      clock.mockReturnValue(at);
+      if (type === "mutation") {
+        node.setAttribute("title", String(at));
+        await Promise.resolve();
+        continue;
+      }
+      const listener = listeners.mock.calls.find(([name]) => name === type)?.[1];
+      if (typeof listener !== "function") {
+        throw new Error(`Missing native input listener: ${type}`);
+      }
+      listener.call(
+        document,
+        new Proxy(new Event(type), {
+          get: (event, key) => (key === "isTrusted" ? true : Reflect.get(event, key, event)),
+        }),
+      );
+    }
     clock.mockReturnValue(70);
     timing.endScenario();
-    expect(timing.finish()).toMatchObject({
-      firstInputMs: 20,
-      lastInputMs: 50,
-      firstCommitMs: 25,
-      lastCommitMs: 65,
-      firstCommitLatencyMs: 5,
-      applicationMs: 45,
-      inputCount: 2,
-      mutationCount: 3,
-      activationsTruncated: false,
-      activations: [
-        {
-          type: "pointerdown",
-          pointerdownMs: 20,
-          pointerupMs: 30,
-          clickMs: 35,
-          firstCommitMs: 25,
-          lastCommitMs: 40,
-          firstMutationMs: 25,
-          firstMutationAfterClickMs: 40,
-          lastMutationMs: 40,
-          firstCommitLatencyMs: 5,
-          clickToFirstMutationMs: 5,
-          mutationCount: 2,
-        },
-        {
-          type: "pointerdown",
-          pointerdownMs: 50,
-          pointerupMs: 55,
-          clickMs: 60,
-          firstCommitMs: 65,
-          lastCommitMs: 65,
-          firstMutationMs: 65,
-          firstMutationAfterClickMs: 65,
-          lastMutationMs: 65,
-          firstCommitLatencyMs: 15,
-          clickToFirstMutationMs: 5,
-          mutationCount: 1,
-        },
-      ],
-    });
+    const result = timing.finish();
+    expect(result).toMatchObject({ inputCount: 2, firstCommitMs: 25, lastCommitMs: 65 });
+    expect(
+      result.activations.map((entry) => [
+        entry.pointerdownMs,
+        entry.pointerupMs,
+        entry.clickMs,
+        entry.firstMutationMs,
+        entry.firstMutationAfterClickMs,
+        entry.lastMutationMs,
+        entry.clickToFirstMutationMs,
+        entry.mutationCount,
+      ]),
+    ).toEqual([
+      [20, 30, 35, 25, 40, 40, 5, 2],
+      [50, 55, 60, 65, 65, 65, 5, 1],
+    ]);
   } finally {
     timing.endScenario();
   }

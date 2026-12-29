@@ -10,7 +10,7 @@ enum HealthAuthorization {
     }
 
     static var isEnabled: Bool {
-        self.isAvailable && UserDefaults.standard.bool(forKey: self.enabledKey)
+        UserDefaults.standard.bool(forKey: self.enabledKey) && self.isAvailable
     }
 
     static var readTypes: Set<HKObjectType> {
@@ -65,7 +65,7 @@ protocol HealthSummaryServicing: Sendable {
 }
 
 actor HealthSummaryService: HealthSummaryServicing {
-    private let healthStore = HKHealthStore()
+    private lazy var healthStore = HKHealthStore()
 
     func summary(params: OpenClawHealthSummaryParams) async throws -> OpenClawHealthSummaryPayload {
         guard HealthAuthorization.isEnabled else {

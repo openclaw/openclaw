@@ -65,6 +65,15 @@ it.each([
   },
 );
 
+it("keeps an external executor available locally while refusing to substitute the portable bundled owner", () => {
+  setOrigin("global");
+  const config = { plugins: { allow: [pluginId], entries: { [pluginId]: { enabled: true } } } };
+  expect(resolvePluginCodeModeExecutor("quickjs", config).id).toBe("quickjs");
+  expect(() => resolvePluginCodeModeExecutor("quickjs", config, { portableWorker: true })).toThrow(
+    "not included in portable worker bundles",
+  );
+});
+
 it.each([
   ["missing", "missing its runtime artifact"],
   ["mismatched", "invalid runtime artifact"],

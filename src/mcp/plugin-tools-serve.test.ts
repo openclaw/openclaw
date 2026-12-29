@@ -43,6 +43,11 @@ vi.mock("../config/config.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => getRuntimeConfigMock(),
 }));
 
+// mock-isolation: process storage selection belongs to the spawned serve, not this test worker.
+vi.mock("../commands/config-preflight-snapshot.js", () => ({
+  selectStandaloneProcessDatabaseEngine: vi.fn(async () => {}),
+}));
+
 vi.mock("../logging/console.js", async (original) => ({
   ...(await original<typeof import("../logging/console.js")>()),
   routeLogsToStderr: vi.fn(),
@@ -244,6 +249,18 @@ describe("plugin tools MCP server", () => {
     ]);
     const result = await handlers.callTool({ name: "search" });
     expect(result.content).toEqual([{ type: "text", text: '{"answer":42}' }]);
+  });
+
+  it("shortens a large thrown error and keeps both ends", async () => {
+    const error = new Error(`FIRST ${"traceback line ".repeat(4_000)}LAST`);
+    const result = await createPluginToolsMcpHandlers([
+      createTool("search", vi.fn().mockRejectedValue(error)),
+    ]).callTool({ name: "search" });
+    const block = result.content[0];
+    const text = block?.type === "text" ? block.text : "";
+
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(/^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
   });
 
   it.each([false, true])(

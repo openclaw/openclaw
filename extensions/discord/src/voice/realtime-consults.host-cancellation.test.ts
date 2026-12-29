@@ -66,8 +66,6 @@ defineDiscordVoiceTests(
           hostTurn.resolve({ payloads: [] });
           await stopped;
           await Promise.all(submissions);
-          // Forced consult timers launch work without returning its promise. Drain its
-          // rejection/delivery continuations before the shared mocks are reset.
           await drainConsultWork();
           await fixture.manager.destroy();
         },
@@ -104,7 +102,7 @@ defineDiscordVoiceTests(
           }
           await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalledTimes(1));
           expect(agentCommandArgsAt(0)).toMatchObject({
-            senderIsOwner: true,
+            runContext: { senderId: "u-owner" },
             extraSystemPrompt: "owner context",
           });
           if (rejectDelivery) {
@@ -125,7 +123,6 @@ defineDiscordVoiceTests(
           );
           await drainConsultWork();
 
-          // The provider stays connected: host cancellation must not request error speech.
           expect.soft(entry.realtimeLifecycle.status).toBe("active");
           expect.soft(realtimeSessionMock.close).not.toHaveBeenCalled();
           expect.soft(realtimeSessionMock.sendUserMessage).not.toHaveBeenCalled();
@@ -157,7 +154,7 @@ defineDiscordVoiceTests(
             });
             expect(agentCommandMock).toHaveBeenCalledTimes(2);
             expect(agentCommandArgsAt(1)).toMatchObject({
-              senderIsOwner: false,
+              runContext: { senderId: "u-guest" },
               extraSystemPrompt: "guest context",
             });
             expect(guest.session.submitToolResult.mock.calls.at(-1)).toEqual([
@@ -264,7 +261,7 @@ defineDiscordVoiceTests(
           await consult("call-fresh-deduped", fresh);
           expect(agentCommandMock).toHaveBeenCalledTimes(2);
           expect(agentCommandArgsAt(1)).toMatchObject({
-            senderIsOwner: false,
+            runContext: { senderId: "u-guest" },
             extraSystemPrompt: "fresh guest",
           });
           expect(fresh.session.submitToolResult.mock.calls).toEqual([

@@ -27,6 +27,50 @@ type NamespaceMember = {
   boundary: string;
   linkTo?: string;
 };
+const nativeSourceMembers = new WeakMap<PluginNativeNamespaceFact, Map<string, string>>();
+
+export function writablePluginNativeMember(namespace: PluginNativeNamespaceFact, relative: string) {
+  if (Object.isFrozen(namespace.members) && namespace.members[relative] !== undefined) {
+    namespace.members = structuredClone(namespace.members);
+  }
+  return namespace.members[relative];
+}
+
+export function refreshPluginNativeMemberIdentity(
+  namespace: PluginNativeNamespaceFact,
+  relative: string,
+  capturedIdentity: string,
+): string {
+  const previous = namespace.members[relative]!;
+  if (previous.capturedIdentity === capturedIdentity) {
+    return previous.sourceIdentity;
+  }
+  const member = writablePluginNativeMember(namespace, relative)!;
+  if (member.sourceIdentity === member.capturedIdentity) {
+    member.sourceIdentity = capturedIdentity;
+  }
+  member.capturedIdentity = capturedIdentity;
+  return member.sourceIdentity;
+}
+
+export function nativeMemberForSource(namespace: PluginNativeNamespaceFact, source: string) {
+  const relative = path.relative(namespace.sourceDirectory, source);
+  if (namespace.members[relative]?.source === source) {
+    return relative;
+  }
+  let members = nativeSourceMembers.get(namespace);
+  if (!members) {
+    members = new Map<string, string>();
+    for (const [key, { source: memberSource }] of Object.entries(namespace.members)) {
+      if (!members.has(memberSource)) {
+        members.set(memberSource, key);
+      }
+    }
+    nativeSourceMembers.set(namespace, members);
+  }
+  return members.get(source);
+}
+
 export const pluginNativeNamespaceDirectory = (fact: PluginNativeNamespaceFact) =>
   fact.referenceRoot ? fact.sourceDirectory : path.join(fact.capturedRoot, "content");
 export const pluginNativeNamespaceBoundary = (fact: PluginNativeNamespaceFact) =>
@@ -62,7 +106,6 @@ export function capturePluginNativeDirectoryAliases(
   return directories;
 }
 
-/** The installer owns this peer link; a native directory reference must never retarget it. */
 export function assertPluginNativeNamespaceHost(
   fact: PluginNativeNamespaceFact,
   hostRoot: string,
@@ -72,8 +115,6 @@ export function assertPluginNativeNamespaceHost(
     return;
   }
   const pluginDirectory = fs.realpathSync(pluginRoot);
-  // Hoisted native dependencies need not have a host peer. The admitting plugin does,
-  // and any host visible from the native directory must agree with that selection.
   for (const directory of new Set([pluginDirectory, fs.realpathSync(fact.sourceDirectory)])) {
     const candidate = createRequire(path.join(directory, "native-host.cjs"))
       .resolve.paths("openclaw")
@@ -105,6 +146,8 @@ function inspectDirectory(
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
+  const excludedOutputRoot =
+    outputRoot && isPathInside(directory, outputRoot) ? outputRoot : undefined;
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
@@ -113,7 +156,7 @@ function inspectDirectory(
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (outputRoot && isPathInside(outputRoot, source)) {
+    if (excludedOutputRoot && isPathInside(excludedOutputRoot, source)) {
       return;
     }
     if (!isPathInside(packageBoundary, source)) {
@@ -151,9 +194,6 @@ function inspectDirectory(
           : resolvePluginModulePackageRoot(path.join(source, "native-companion.cjs"));
         const manifestFile = path.join(root, "package.json");
         if (isPathInside(packageBoundary, root) && fs.existsSync(manifestFile)) {
-          // Use the generation owner's declared dependency selection, each with its own boundary.
-          // Only the namespace package and admitted dependencies are selected scopes; other nested
-          // manifests resolve what is installed, and Node reports a truly missing import at load.
           capturePluginDependencies({
             root,
             manifestFile,
@@ -197,7 +237,6 @@ function inspectDirectory(
   return members;
 }
 
-/** Both names and file identities must match: new, removed, and edited companions invalidate reuse. */
 export function pluginNativeNamespaceIsCurrent(
   fact: PluginNativeNamespaceFact,
   boundary: string,
@@ -224,7 +263,6 @@ export function pluginNativeNamespaceIsCurrent(
   );
 }
 
-/** A retained namespace is complete before exposing any native pathname from it. */
 export function capturePluginNativeNamespace(params: {
   sourceDirectory: string;
   boundary: string;
@@ -294,8 +332,9 @@ export function capturePluginNativeNamespace(params: {
             ))) &&
         !(previous?.members[relative]?.boundaryChecked ?? boundaryFiles.has(member.source))
       ) {
-        linkPluginSourceFile(member.source, member.boundary, target);
-        linkedSources.add(member.source);
+        if (linkPluginSourceFile(member.source, member.boundary, target)) {
+          linkedSources.add(member.source);
+        }
       } else {
         copyPluginSourceFile(member.source, member.boundary, target);
       }
@@ -367,8 +406,6 @@ export function capturePluginNativeNamespace(params: {
         return true;
       }
       if (!managed && !previous && member.stat.isFile() && current.identity !== member.identity) {
-        // A mutable source can preserve size and mtime across an edit. Reconcile
-        // ctime-only drift with the copied bytes, not just the newer source stat.
         const copy = captured.get(relative);
         if (!copy) {
           return true;
@@ -399,6 +436,9 @@ export function capturePluginNativeNamespace(params: {
     throw new Error("Native plugin directory changed during admission");
   }
   const changed = new Map<string, string>();
+  const packageParent = path.dirname(sourceDirectory);
+  const scope = path.basename(packageParent);
+  const siblingModules = path.join("node_modules", scope.startsWith("@") ? scope : "");
   const fact: PluginNativeNamespaceFact = {
     sourceDirectory,
     capturedRoot,
@@ -406,21 +446,33 @@ export function capturePluginNativeNamespace(params: {
     ...(referenceRoot ? { referenceRoot } : {}),
     members: Object.fromEntries(
       [...after].map(([relative, member]) => {
-        // A successful link can share the filesystem's current ctime tick.
         if (
           linkedSources.has(member.source) &&
           member.identity === captured.get(relative)!.identity
         ) {
           changed.set(member.source, member.identity);
         }
-        const old = previous?.members[relative];
+        const old = previous && writablePluginNativeMember(previous, relative);
         if (old) {
           old.capturedIdentity = member.identity;
+        }
+        const source = old?.source ?? member.source;
+        if (
+          !referenceRoot &&
+          member.stat.isDirectory() &&
+          path.dirname(relative) === siblingModules &&
+          isPluginSourceEntry(path.basename(relative)) &&
+          source === path.join(packageParent, path.basename(relative))
+        ) {
+          const sibling = path.join(capturedRoot, path.basename(relative));
+          if (!fs.existsSync(sibling)) {
+            fs.symlinkSync(path.join(directory, relative), sibling, "junction");
+          }
         }
         return [
           relative,
           {
-            source: old?.source ?? member.source,
+            source,
             sourceIdentity: old?.sourceIdentity ?? member.identity,
             capturedIdentity: captured.get(relative)!.identity,
             boundaryChecked: old?.boundaryChecked ?? boundaryFiles.has(member.source),
@@ -430,7 +482,6 @@ export function capturePluginNativeNamespace(params: {
       }),
     ),
   };
-  // A managed inode has both installed and retained names; linking either changes both identities.
   if (previous?.managed) {
     for (const [relative, member] of Object.entries(fact.members)) {
       const current = fs.statSync(member.source, { bigint: true, throwIfNoEntry: false });
@@ -450,23 +501,21 @@ export function capturePluginNativeNamespace(params: {
   return { fact, changed };
 }
 
-/** Fill dormant companion digests after the legacy initial receipt has consumed native bytes. */
 export function finishPluginNativeNamespace(fact: PluginNativeNamespaceFact): void {
-  for (const [relative, member] of Object.entries(fact.members)) {
-    if (member.sizeBytes === undefined || member.contentHash) {
+  for (const [relative, indexed] of Object.entries(fact.members)) {
+    if (indexed.sizeBytes === undefined || indexed.contentHash) {
       continue;
     }
     const filename = pluginNativeNamespaceMemberPath(fact, relative);
     const content = hashPluginSourceFile(filename, pluginNativeNamespaceBoundary(fact));
     const identity = pluginSourceStatIdentity(fs.statSync(filename, { bigint: true }));
-    // The first read can stamp a security-software extended attribute. Retain
-    // the observed identity with the digest so later reuse sees the admitted file.
     if (
-      content.sizeBytes !== member.sizeBytes ||
-      !pluginSourceIdentityChangedOnlyByCtime(member.capturedIdentity, identity)
+      content.sizeBytes !== indexed.sizeBytes ||
+      !pluginSourceIdentityChangedOnlyByCtime(indexed.capturedIdentity, identity)
     ) {
       throw new Error("Native plugin companion changed before admission completed");
     }
+    const member = writablePluginNativeMember(fact, relative)!;
     if (member.sourceIdentity === member.capturedIdentity) {
       member.sourceIdentity = identity;
     }

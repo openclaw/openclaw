@@ -19,6 +19,7 @@ export type OperatorApprovalResolverKind = NonNullable<
   TerminalApprovalSnapshot["resolver"]
 >["kind"];
 type OperatorApprovalRequester = {
+  profileId?: string | null;
   deviceId: string | null;
   clientId: string | null;
   deviceTokenAuth: boolean;
@@ -60,7 +61,6 @@ export type OperatorApprovalRecord = {
   consumedBy: string | null;
 };
 
-/** A live waiter lends consumption to the effect's transaction and observes only its commit. */
 export type ExecApprovalPreparedConsumption = {
   input: Readonly<OperatorApprovalConsumptionInput>;
   databasePath: string;
@@ -184,14 +184,12 @@ export type OperatorApprovalReceiptPage = {
 export type OperatorApprovalExecutionLinkState = "exact" | "missing" | "malformed" | "mismatch";
 
 export type ListTerminalOperatorApprovalsInput = {
-  /** Stable session/run attribution survives Doctor routing repairs; it grants no authority. */
   source?: { sessionId: string; runId: string };
   cursor?: string;
   limit?: number;
   kind?: OperatorApprovalKind;
   nowMs?: number;
 };
-/** Legacy callback guards share the worker precommit boundary with host-owned guards. */
 export type OperatorApprovalStoreGuard = {
   family: "worker" | "native-compatibility";
   assertCurrent: () => void;

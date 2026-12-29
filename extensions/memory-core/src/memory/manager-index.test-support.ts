@@ -23,10 +23,7 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import "./test-runtime-mocks.js";
 import type { MemoryIndexManager } from "./manager.js";
@@ -38,20 +35,19 @@ type ManagerResult = Awaited<ReturnType<GetMemorySearchManager>>;
 
 type ManagerIndexFixtureConfig = {
   extraPaths?: MemoryExtraPath[];
+  excludePaths?: string[];
   sources?: Array<"memory" | "sessions">;
   sessionMemory?: boolean;
   rememberAcrossConversations?: boolean;
   provider?: string;
-  fallback?: "none" | "gemini" | "fallback-provider";
+  fallback?: "none" | "gemini" | "fallback-provider" | "local";
+  local?: { modelPath?: string };
+  documentPrefix?: string;
   providerAliases?: NonNullable<NonNullable<ManagerConfig["models"]>["providers"]>;
   batchEnabled?: boolean;
   model?: string;
   outputDimensionality?: number;
-  multimodal?: {
-    enabled?: boolean;
-    modalities?: Array<"image" | "audio" | "all">;
-    maxFileBytes?: number;
-  };
+  multimodal?: NonNullable<NonNullable<ManagerConfig["memory"]>["search"]>["multimodal"];
   vectorEnabled?: boolean;
   ftsTokenizer?: "unicode61" | "trigram";
   cacheEnabled?: boolean;
@@ -59,6 +55,7 @@ type ManagerIndexFixtureConfig = {
 };
 
 type ProviderCall = Pick<ManagerIndexFixtureConfig, "provider" | "model" | "outputDimensionality">;
+type ProviderOptions = ProviderCall & Pick<ManagerIndexFixtureConfig, "local">;
 
 type SessionTranscript = {
   messages: Array<{
@@ -73,6 +70,8 @@ type SessionTranscript = {
 
 const { providerState, resetProviderState } = vi.hoisted(() => {
   const defaults = () => ({
+    localWeightsSha256: undefined as string | undefined,
+    localWeightsChanged: undefined as AbortSignal | undefined,
     beforeEmbedBatch: null as (() => Promise<void>) | null,
     beforeEmbedQuery: null as ((options?: EmbeddingProviderCallOptions) => Promise<void>) | null,
     embedQueryCalls: 0,
@@ -135,9 +134,11 @@ vi.mock("./embeddings.js", async (importOriginal) => {
     return ["alpha", "beta", "image", "audio"].map((token) => lower.split(token).length - 1);
   };
   const resolveFallbackModel = (providerId: string, fallbackSourceModel: string) =>
-    providerId === "gemini" || providerId === "fallback-provider"
+    providerId === "gemini" || providerId === "fallback-provider" || providerId === "local"
       ? `${providerId}-embed`
       : fallbackSourceModel;
+  const selectedModel = (options: ProviderOptions) =>
+    (options.provider === "local" ? options.local?.modelPath : undefined) ?? options.model;
   const aliasIdentity = () => {
     const { provider, canonicalModel, cacheModel } = providerState.identityAlias;
     const key = (model: string) => ({ provider, model });
@@ -154,16 +155,18 @@ vi.mock("./embeddings.js", async (importOriginal) => {
       providerId === "local" ? "local" : "remote",
     resolveEmbeddingProviderIndexIdentity: (
       options: Parameters<typeof actual.resolveEmbeddingProviderIndexIdentity>[0],
-    ) =>
-      options.provider === providerState.identityAlias.provider
-        ? aliasIdentity()
-        : {
-            provider: {
-              id: options.config.models?.providers?.[options.provider]?.api ?? options.provider,
-              model: options.model.trim() || resolveFallbackModel(options.provider, ""),
-            },
-          },
-    createEmbeddingProvider: async (options: ProviderCall) => {
+    ) => {
+      if (options.provider === providerState.identityAlias.provider) {
+        return aliasIdentity();
+      }
+      const id = options.config.models?.providers?.[options.provider]?.api ?? options.provider;
+      const model = selectedModel(options)?.trim() || resolveFallbackModel(options.provider, "");
+      return {
+        provider: { id, model },
+        ...(id === "local" ? { cacheKeyData: { provider: id, model } } : {}),
+      };
+    },
+    createEmbeddingProvider: async (options: ProviderOptions) => {
       providerState.providerCalls.push({
         provider: options.provider,
         model: options.model,
@@ -188,6 +191,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         };
       }
       const providerId =
+        options.provider === "local" ||
         options.provider === "gemini" ||
         options.provider === "fallback-provider" ||
         options.provider === "batch-test" ||
@@ -196,7 +200,7 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         options.provider === "ollama"
           ? options.provider
           : "mock";
-      const requestedModel = options.model ?? "mock-embed";
+      const requestedModel = selectedModel(options) ?? "mock-embed";
       const model =
         providerId === providerState.identityAlias.provider &&
         (requestedModel === providerState.identityAlias.canonicalModel ||
@@ -261,6 +265,8 @@ vi.mock("./embeddings.js", async (importOriginal) => {
         provider: {
           id: providerId,
           model,
+          weightsSha256: providerId === "local" ? providerState.localWeightsSha256 : undefined,
+          weightsChanged: providerId === "local" ? providerState.localWeightsChanged : undefined,
           close: async () => {
             providerState.providerCloseCalls += 1;
             await providerState.providerCloseGate;
@@ -361,6 +367,10 @@ export function createManagerIndexFixture(deps: {
           ...(params.provider !== undefined ? { provider: params.provider } : {}),
           model: params.model ?? "mock-embed",
           fallback: params.fallback,
+          local: params.local,
+          ...(params.documentPrefix !== undefined
+            ? { inputFormat: { query: "", document: params.documentPrefix } }
+            : {}),
           outputDimensionality: params.outputDimensionality,
           store: {
             fts: params.ftsTokenizer ? { tokenizer: params.ftsTokenizer } : undefined,
@@ -370,6 +380,7 @@ export function createManagerIndexFixture(deps: {
           query: { minScore: params.minScore ?? 0 },
           cache: params.cacheEnabled !== undefined ? { enabled: params.cacheEnabled } : undefined,
           extraPaths: params.extraPaths,
+          excludePaths: params.excludePaths,
           multimodal: params.multimodal,
           sources: params.sources,
           rememberAcrossConversations:
@@ -475,7 +486,6 @@ export function createManagerIndexFixture(deps: {
       layout: "state-only",
       applyEnv: false,
     });
-    // A file-owned store keeps shared SQLite workers available across complete case cleanup.
     await createPluginStateKeyedStoreForTests<boolean>("memory-core", {
       namespace: "index-fixture-worker",
       maxEntries: 1,
@@ -488,7 +498,7 @@ export function createManagerIndexFixture(deps: {
     await Promise.all(Array.from(managers).map((manager) => manager.close()));
     await deps.closeAllMemorySearchManagers();
     await state.cleanup();
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     clearRegistry();
     managers.clear();
   });
@@ -507,7 +517,7 @@ export function createManagerIndexFixture(deps: {
     createConfig({});
     const memory = path.join(state.workspaceDir, "memory");
     await fs.mkdir(memory, { recursive: true });
-    await configureMemoryCoreDreamingStateForTests();
+    await configureMemoryCoreStateForTests();
     await fs.writeFile(
       path.join(memory, "2026-01-12.md"),
       "# Log\nAlpha memory line.\nZebra memory line.",
@@ -542,7 +552,6 @@ export function createManagerIndexFixture(deps: {
   };
 }
 
-/** Fixture writes use the native test owner; the manager retains only its reader. */
 export function memoryIndexFixtureWriter(manager: MemoryIndexManager): DatabaseSync {
   const databasePath = manager.status().dbPath;
   if (!databasePath) {

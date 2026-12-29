@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
+import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import {
   createQueueSettings,
   createQueueTestRun,
 } from "../../auto-reply/reply/queue.test-helpers.js";
-import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
+import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/reply/queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
   retireFollowupRunCancellation,
@@ -22,6 +23,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  updateSessionControllerSourcePolicy,
 } from "../../sessions/session-controller.mailbox.js";
 import {
   isRpcSourceQueued,
@@ -49,13 +51,17 @@ const createBrowserFollowupFixture = useBrowserFollowupFixture();
 
 type FollowupFixture = Awaited<ReturnType<typeof createBrowserFollowupFixture>>;
 
-async function startInput(storage: "durable" | "memory" = "durable") {
+async function startInput(
+  storage: "durable" | "memory" = "durable",
+  beforeSend?: (fixture: FollowupFixture) => void,
+) {
   const fixture = await createBrowserFollowupFixture({ storage });
   const cleanup = async () => {
-    clearFollowupQueue(fixture.scope.sessionKey);
+    clearFollowupQueue(fixture.scope.sessionKey, "reset");
     await fixture.cleanup();
   };
   try {
+    beforeSend?.(fixture);
     await fixture.send();
     const recorder = await fixture.dispatchedRecorder;
     const runId = fixture.params.idempotencyKey;
@@ -130,7 +136,6 @@ describe("queued chat input withdrawal", () => {
     async ({ storage, method }) => {
       await using fixture = await startInput(storage);
       const { context, scope, active, runId } = fixture;
-      // Execution is paused by this fixture; cancellation releases that external I/O.
       active.input.abortSignal.addEventListener("abort", fixture.releaseDispatch, { once: true });
       const params = {
         ...(method === "chat.abort"
@@ -159,7 +164,7 @@ describe("queued chat input withdrawal", () => {
       expect(page.items).toMatchObject([
         {
           state: "cancelled",
-          cancelledByUser: true,
+          endCause: "user-stop",
           message: { content: fixture.approvedContent },
         },
       ]);
@@ -167,7 +172,7 @@ describe("queued chat input withdrawal", () => {
     },
   );
 
-  it("keeps refused browser input revoked after its session access returns", async () => {
+  it("finishes admitted browser input but refuses the next start after session access changes", async () => {
     await using fixture = await createBrowserFollowupFixture({
       preserveContent: true,
       persistDuringDispatch: true,
@@ -177,32 +182,25 @@ describe("queued chat input withdrawal", () => {
     fixture.client.connect.scopes = ["operator.read", "operator.write"];
     const ack = await fixture.send(undefined, { expectedProfileId: profile.id });
     const recorder = await fixture.dispatchedRecorder;
-    const check = () =>
-      recorder.withPendingInputCurrent
-        ? recorder.withPendingInputCurrent(() => {})
-        : Promise.resolve().then(() => recorder.withPendingInput?.(() => {}));
     await patchSessionEntryCore(fixture.scope, () => ({ visibility: "draft" }));
-    await expect(check()).rejects.toMatchObject({
-      message: "Message injection authority is no longer current",
-      cause: {
-        message: expect.stringContaining("session is draft for this connection"),
-      },
-    });
-    await patchSessionEntryCore(fixture.scope, () => ({ visibility: "shared" }));
-    await expect(check()).rejects.toThrow("Message injection authority is no longer current");
+    const refused = await fixture.send(
+      undefined,
+      { expectedProfileId: profile.id },
+      { ...fixture.params, idempotencyKey: "browser-follow-up-after-revocation" },
+    );
+    expect(refused.mock.calls[0]).toMatchObject([
+      false,
+      undefined,
+      { message: expect.stringContaining("session is draft for this connection") },
+    ]);
     await fixture.finishDispatch();
     expect(ack).toHaveBeenCalledOnce();
     expect(ack.mock.calls[0]?.[1]).toMatchObject({ status: "started" });
-    expect(recorder.getAdmissionReceipt()).toBeUndefined();
-    expect(await listSessionPendingInputs(fixture.scope)).toMatchObject({
-      total: 1,
-      items: [{ state: "cancelled" }],
-    });
-    expect(loadTranscriptEventsSync(fixture.scope)).not.toContainEqual(
+    expect(recorder.getAdmissionReceipt()).toBeDefined();
+    expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
+    expect(loadTranscriptEventsSync(fixture.scope)).toContainEqual(
       expect.objectContaining({
-        message: expect.objectContaining({
-          idempotencyKey: `${fixture.params.idempotencyKey}:user`,
-        }),
+        message: expect.objectContaining({ content: fixture.params.message }),
       }),
     );
   });
@@ -211,7 +209,7 @@ describe("queued chat input withdrawal", () => {
     ["admitted", "timeout", "timeout", false],
     ["queued", "stop", "stop", false],
     ["queued", "restart", "restart", false],
-    ["signal", undefined, "aborted", false],
+    ["signal", undefined, "external_signal", false],
     ["consumed", "rpc", undefined, false],
     ["queued", "rpc", "rpc", true],
   ] as const)(
@@ -226,7 +224,6 @@ describe("queued chat input withdrawal", () => {
           detached.resolve();
           return undefined;
         });
-        // Release ingress only; the predecessor still owns the running turn.
         fixture.releaseDispatch();
         await detached.promise;
         expect(rpcSourceTesting.get(runId)).toBe(active);
@@ -248,13 +245,18 @@ describe("queued chat input withdrawal", () => {
             runIds: [runId],
           });
         } else {
-          const params = { runId, sessionKey: scope.sessionKey, stopReason };
+          const params = {
+            runId,
+            stopReason,
+            diagnosticReason: stopReason ?? "rpc",
+          };
           const result = abortChatRunById(createChatAbortOps(context), params);
           expect(result.aborted).toBe(true);
         }
       }
       await fixture.finishDispatch();
       const disposition = "cancelled";
+      const pendingState = stopReason === "restart" ? "queued" : disposition;
       const prefix = "chat pending input aborted:";
       const logs = vi
         .mocked(context.logGateway.info)
@@ -263,12 +265,15 @@ describe("queued chat input withdrawal", () => {
       const details = { runId, sessionKey, sessionId, agentId: "main", disposition, reason };
       expect(logs).toEqual(reason ? [[`${prefix} ${reason} (${disposition})`, details]] : []);
       expect(await listSessionPendingInputs(scope)).toMatchObject(
-        reason ? { items: [{ state: disposition }], total: 1 } : { items: [], total: 0 },
+        reason ? { items: [{ state: pendingState }], total: 1 } : { items: [], total: 0 },
       );
       if (reason) {
         const page = await readChatPendingInputs(scope, { limit: 1, maxChars: 1000 });
         expect(page.items).toHaveLength(1);
-        expect(page.items[0]?.cancelledByUser).toBeUndefined();
+        expect(page.items[0]?.endCause).not.toBe("user-stop");
+        if (pendingState === "queued") {
+          expect(page.items[0]?.endCause).toBeUndefined();
+        }
         if (discardPendingInput) {
           expect(page.items[0]?.message).toMatchObject({ display: false, content: [] });
           expect(JSON.stringify(page)).not.toContain(fixture.approvedContent);
@@ -279,7 +284,7 @@ describe("queued chat input withdrawal", () => {
           {
             runId,
             state: "pending",
-            cancelled: true,
+            ...(pendingState === "cancelled" ? { cancelled: true } : {}),
           },
         ]);
         expect(loadTranscriptEventsSync(scope)).toEqual(fixture.activeTranscript);
@@ -326,6 +331,86 @@ describe("queued chat input withdrawal", () => {
     },
   );
 
+  it.each(
+    (["binding", "policy", "queue", "steer"] as const).flatMap((step) => [
+      { step, removal: "accepted" as const },
+      { step, removal: "refused" as const },
+    ]),
+  )("keeps a message whose $step meets a removal that is $removal", async ({ step, removal }) => {
+    const settings = createQueueSettings({ mode: "followup", cap: 1, dropPolicy: "old" });
+    const started = vi.fn(async () => {});
+    const waiting = createQueueTestRun({ prompt: "Already waiting" });
+    waiting.onQueueDisposition = vi.fn();
+    await using fixture = await startInput("durable", ({ scope }) => {
+      waiting.run = { ...waiting.run, ...scope };
+      const { storePath } = scope;
+      enqueueFollowupRun(scope.sessionKey, waiting, settings, "none", started, false, {
+        storePath,
+      });
+    });
+    const { active, runId, scope } = fixture;
+    const { input } = active;
+    expect(input.mailbox.items).toEqual([waiting]);
+    const options = dispatchInboundMessageMock.mock.calls.at(-1)?.[0]?.replyOptions as
+      | InternalGetReplyOptions
+      | undefined;
+    const run = createQueueTestRun({ prompt: fixture.params.message });
+    run.abortSignal = input.abortSignal;
+    run.turnAdoptionLifecycle = options?.turnAdoptionLifecycle;
+    bindSessionControllerSource(input, run);
+    const steps = {
+      binding: () =>
+        options!.onSessionPrepared!({
+          sessionKey: scope.sessionKey,
+          sessionId: scope.sessionId,
+          storePath: scope.storePath,
+        }),
+      policy: () => updateSessionControllerSourcePolicy(input, settings),
+      queue: () =>
+        expect(enqueueFollowupRun(scope.sessionKey, run, settings, "none", started)).toBe(true),
+      steer: () => {
+        expect(reserveSteerCandidate(scope.sessionKey, run, settings, started)).toBeUndefined();
+        expect(input.injection).toBeUndefined();
+        expect(input.phase).toBe("waiting");
+      },
+    };
+    const reached = vi.fn(steps[step]);
+    const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
+    const admission = vi
+      .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
+      .mockImplementation((callback, attachment) =>
+        createAdmission((request, grant) => {
+          if (request.stage === "commit" && input.withdrawalHolds) {
+            reached();
+            if (removal === "refused") {
+              throw new Error("Synthetic withdrawal commit refusal");
+            }
+          }
+          return callback(request, grant);
+        }, attachment),
+      );
+    try {
+      const respond = vi.fn<RespondFn>();
+      const stopped = discardInput(fixture, respond);
+      if (removal === "refused") {
+        await expect(stopped).rejects.toThrow("Synthetic withdrawal commit refusal");
+      } else {
+        await stopped;
+        expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+      }
+      expect(reached).toHaveReturnedTimes(1);
+      expect(started).not.toHaveBeenCalled();
+      expect(waiting.onQueueDisposition).not.toHaveBeenCalled();
+      expect(input.abortSignal.aborted).toBe(removal === "accepted");
+      expect((await listSessionPendingInputs(scope)).items[0]?.state).toBe(
+        removal === "accepted" ? "cancelled" : "queued",
+      );
+      expect(loadTranscriptEventsSync(scope)).toEqual(fixture.activeTranscript);
+    } finally {
+      admission.mockRestore();
+    }
+  });
+
   it.each(["retry", "resume", "retired", "revoked"] as const)(
     "keeps refused removal available for $0 and fences adoption through withdrawal commit",
     async (afterRefusal) => {
@@ -368,7 +453,6 @@ describe("queued chat input withdrawal", () => {
             });
             void publication.catch(() => {});
             published.push(publication);
-            // Revoke at publication; awaiting the read would miss this synchronous race.
             if (afterRefusal === "retired" && !replacement) {
               rpcSourceTesting.delete(runId);
               const registration = registerChatAbortController({

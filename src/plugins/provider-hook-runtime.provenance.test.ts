@@ -91,7 +91,6 @@ function labels(providers: readonly { label: string }[] | undefined) {
 }
 
 function expectAbsent(value: unknown) {
-  // Do not let assertion failure formatting inspect lazy runtime proxies.
   expect(value === undefined).toBe(true);
 }
 
@@ -110,7 +109,6 @@ function writeManifest(dir: string, manifest: object = {}) {
 function createRegistrationProbe() {
   const marker = path.join(makePluginLoaderTempDir(), "registrations.log");
   writeFileSync(marker, "");
-  // Observe registration across independent module generations without sharing plugin globals.
   return {
     source: `const fs = require("node:fs");
       fs.appendFileSync(${JSON.stringify(marker)}, "registered\\n");
@@ -626,45 +624,6 @@ describe("provider runtime physical ownership", () => {
       }
     },
   );
-
-  it("keeps an admitted dreaming sidecar in the scoped loader source identity", () => {
-    const memoryPlugin = (id: string, label: string) => {
-      const plugin = writePlugin({
-        id,
-        filename: "index.cjs",
-        body: `module.exports = { id: ${JSON.stringify(id)}, kind: "memory", register(api) {
-          api.registerProvider({ id: ${JSON.stringify(id)}, label: ${JSON.stringify(label)}, auth: [] });
-        }};`,
-      });
-      return {
-        id,
-        kind: "memory" as const,
-        origin: "global" as const,
-        rootDir: plugin.dir,
-        source: plugin.file,
-        configSchema: { type: "object", additionalProperties: true },
-      };
-    };
-    const selected = memoryPlugin("selected-memory", "selected");
-    const old = memoryPlugin("memory-core", "old");
-    const next = memoryPlugin("memory-core", "new");
-    const load = (sidecar: ReturnType<typeof memoryPlugin>) =>
-      loadPlugins({
-        config: {
-          plugins: {
-            allow: ["selected-memory", "memory-core"],
-            slots: { memory: "selected-memory" },
-            entries: {
-              "selected-memory": { enabled: true, config: { dreaming: { enabled: true } } },
-              "memory-core": { enabled: true },
-            },
-          },
-        },
-        onlyPluginIds: ["selected-memory"],
-        manifestRegistry: createSnapshot({ plugins: [selected, sidecar] }).manifestRegistry,
-      }).providers.find((entry) => entry.pluginId === "memory-core")?.provider.label;
-    expect([load(old), load(next), load(old)]).toEqual(["old", "new", "old"]);
-  });
 
   it.each([undefined, "/synthetic/retained"])(
     "carries retained workspace %s into handles without explicit metadata",

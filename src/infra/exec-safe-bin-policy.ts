@@ -6,9 +6,9 @@ export type SafeBinProfile = {
   minPositional?: number;
   maxPositional?: number;
   allowedValueFlags?: ReadonlySet<string>;
+  allowedOptionalValueFlags?: ReadonlySet<string>;
   allowedBooleanFlags?: ReadonlySet<string>;
   deniedFlags?: ReadonlySet<string>;
-  // Precomputed long-option metadata for GNU abbreviation resolution.
   knownLongFlags?: readonly string[];
   knownLongFlagsSet?: ReadonlySet<string>;
   longFlagPrefixMap?: ReadonlyMap<string, string | null>;
@@ -25,6 +25,7 @@ export type SafeBinProfileFixtures = Readonly<Record<string, SafeBinProfileFixtu
 
 type BuiltinSafeBinProfileFixture = SafeBinProfileFixture & {
   allowedBooleanFlags?: readonly string[];
+  allowedOptionalValueFlags?: readonly string[];
 };
 
 const NO_FLAGS: ReadonlySet<string> = new Set();
@@ -42,9 +43,15 @@ function collectKnownLongFlags(
   allowedValueFlags: ReadonlySet<string>,
   deniedFlags: ReadonlySet<string>,
   allowedBooleanFlags: ReadonlySet<string> = NO_FLAGS,
+  allowedOptionalValueFlags: ReadonlySet<string> = NO_FLAGS,
 ): string[] {
   const known = new Set<string>();
-  for (const flags of [allowedValueFlags, allowedBooleanFlags, deniedFlags]) {
+  for (const flags of [
+    allowedValueFlags,
+    allowedBooleanFlags,
+    deniedFlags,
+    allowedOptionalValueFlags,
+  ]) {
     for (const flag of flags) {
       if (flag.startsWith("--")) {
         known.add(flag);
@@ -79,13 +86,20 @@ function buildLongFlagPrefixMap(
 
 function compileSafeBinProfile(fixture: BuiltinSafeBinProfileFixture): SafeBinProfile {
   const allowedValueFlags = toFlagSet(fixture.allowedValueFlags);
+  const allowedOptionalValueFlags = toFlagSet(fixture.allowedOptionalValueFlags);
   const allowedBooleanFlags = toFlagSet(fixture.allowedBooleanFlags);
   const deniedFlags = toFlagSet(fixture.deniedFlags);
-  const knownLongFlags = collectKnownLongFlags(allowedValueFlags, deniedFlags, allowedBooleanFlags);
+  const knownLongFlags = collectKnownLongFlags(
+    allowedValueFlags,
+    deniedFlags,
+    allowedBooleanFlags,
+    allowedOptionalValueFlags,
+  );
   return {
     minPositional: fixture.minPositional,
     maxPositional: fixture.maxPositional,
     allowedValueFlags,
+    allowedOptionalValueFlags,
     allowedBooleanFlags,
     deniedFlags,
     knownLongFlags,
@@ -122,9 +136,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
     ],
   },
   grep: {
-    // Keep grep stdin-only: pattern must come from -e/--regexp.
-    // Allowing one positional is ambiguous because -e consumes the pattern and
-    // frees the positional slot for a filename.
     maxPositional: 0,
     allowedValueFlags: [
       "--regexp",
@@ -190,8 +201,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
       "-t",
       "-S",
     ],
-    // --compress-program can invoke an external executable and breaks stdin-only guarantees.
-    // --random-source/--temporary-directory/-T are filesystem-dependent and not stdin-only.
     deniedFlags: [
       "--compress-program",
       "--files0-from",
@@ -204,15 +213,8 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
   },
   uniq: {
     maxPositional: 0,
-    allowedValueFlags: [
-      "--skip-fields",
-      "--skip-chars",
-      "--check-chars",
-      "--group",
-      "-f",
-      "-s",
-      "-w",
-    ],
+    allowedValueFlags: ["--skip-fields", "--skip-chars", "--check-chars", "-f", "-s", "-w"],
+    allowedOptionalValueFlags: ["--group"],
     allowedBooleanFlags: [
       "--count",
       "--repeated",
@@ -241,7 +243,6 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
       "-n",
       "-c",
     ],
-    // Follow/retry modes are unbounded and do not belong in auto-approved safe-bin use.
     deniedFlags: ["--follow", "--retry", "-F", "-f"],
   },
   tr: {
@@ -363,7 +364,6 @@ function isPathLikeToken(value: string): boolean {
 }
 
 function isSafeLiteralToken(value: string): boolean {
-  // Safe bins are stdin-only; execution-time expansion is hardened separately.
   return (
     !/[*?[\]]/.test(value) &&
     !/\$(?:[A-Za-z0-9_@*?!$#-]|\{|\(|\[)/.test(value) &&
@@ -379,11 +379,17 @@ export function validateSafeBinArgv(
   options?: { binName?: string },
 ): boolean {
   const allowedValueFlags = profile.allowedValueFlags ?? NO_VALIDATOR_FLAGS;
+  const allowedOptionalValueFlags = profile.allowedOptionalValueFlags ?? NO_VALIDATOR_FLAGS;
   const allowedBooleanFlags = profile.allowedBooleanFlags ?? NO_VALIDATOR_FLAGS;
   const deniedFlags = profile.deniedFlags ?? NO_VALIDATOR_FLAGS;
   const knownLongFlags =
     profile.knownLongFlags ??
-    collectKnownLongFlags(allowedValueFlags, deniedFlags, allowedBooleanFlags);
+    collectKnownLongFlags(
+      allowedValueFlags,
+      deniedFlags,
+      allowedBooleanFlags,
+      allowedOptionalValueFlags,
+    );
   const knownLongFlagsSet = profile.knownLongFlagsSet ?? new Set(knownLongFlags);
   const longFlagPrefixMap = profile.longFlagPrefixMap ?? buildLongFlagPrefixMap(knownLongFlags);
 
@@ -431,6 +437,10 @@ export function validateSafeBinArgv(
       }
       if (allowedValueFlags.has(flag)) {
         nextIndex = consumeValue(i, token.inlineValue);
+      } else if (allowedOptionalValueFlags.has(flag)) {
+        if (token.inlineValue !== undefined && !isSafeLiteralToken(token.inlineValue)) {
+          return false;
+        }
       } else if (token.inlineValue !== undefined) {
         return false;
       }

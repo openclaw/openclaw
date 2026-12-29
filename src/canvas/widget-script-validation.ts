@@ -4,7 +4,6 @@ import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { parseWidgetScript, type WidgetScript } from "./widget-script-parse.js";
 
 type ScriptError = ReturnType<typeof parseWidgetScript>;
-// Retain only digests and bounded diagnostics, never scripts or their ASTs.
 const results = new Map<string, Promise<ScriptError>>();
 let pool: WorkerTaskPool<WidgetScript, ScriptError> | undefined;
 
@@ -19,7 +18,6 @@ export function validateWidgetScript(script: WidgetScript): Promise<ScriptError>
     results.set(key, cached);
     return cached;
   }
-  // Stay below a typical 10 ms parse; large cold scripts use the shared compute budget.
   const result =
     script.body.length < 32 * 1024
       ? Promise.resolve(parseWidgetScript(script))

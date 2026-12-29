@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
@@ -12,19 +13,30 @@ type IndexedClient = {
   order: number;
 };
 
+const SESSION_SUBSCRIPTION_EVENTS = new Set([
+  "chat",
+  "chat.side_result",
+  "session.observer",
+  "session.narration",
+  "session.tool",
+  "socket.drain",
+]);
+
 export class GatewayClientRegistry extends Set<GatewayWsClient> {
   readonly #byConnectionId = new Map<string, IndexedClient>();
   readonly #unscopedSessionEventConnIds = new Set<string>();
+  readonly #unscopedStreamConnIds = new Set<string>();
   onChange?: () => void;
   readonly #changeListeners = new Set<() => void>();
   #nextOrder = 0;
   readonly #onRemove?: (client: GatewayWsClient) => void;
   readonly #activeRequests = new Map<GatewayWsClient, number>();
-  // Handshake capabilities stay fixed for an operator connection's lifetime.
-  get unscopedSessionEventConnIds(): ReadonlySet<string> {
-    return this.#unscopedSessionEventConnIds;
+  unscopedSessionRecipients(event: string, payload: unknown): ReadonlySet<string> | undefined {
+    if (event === "agent" || (event === "chat" && asOptionalRecord(payload)?.state === "delta")) {
+      return this.#unscopedStreamConnIds;
+    }
+    return SESSION_SUBSCRIPTION_EVENTS.has(event) ? this.#unscopedSessionEventConnIds : undefined;
   }
-  // Revocation covers retained requests; presence and fanout still see live transports only.
   get authorityClients(): Iterable<GatewayWsClient> {
     return {
       [Symbol.iterator]: () => new Set([...this, ...this.#activeRequests.keys()]).values(),
@@ -60,11 +72,20 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     if (!this.has(client)) {
       this.#byConnectionId.set(client.connId, { client, order: this.#nextOrder++ });
       if (
+        (client.connect.role ?? "operator") === "operator" &&
         normalizeGatewayClientName(client.connect.client?.id) !==
           GATEWAY_CLIENT_IDS.BROWSER_COPILOT &&
         !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS)
       ) {
         this.#unscopedSessionEventConnIds.add(client.connId);
+        if (
+          !hasGatewayClientCap(
+            client.connect.caps,
+            GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS,
+          )
+        ) {
+          this.#unscopedStreamConnIds.add(client.connId);
+        }
       }
       super.add(client);
       this.onChange?.();
@@ -81,6 +102,7 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     if (this.#byConnectionId.get(client.connId)?.client === client) {
       this.#byConnectionId.delete(client.connId);
       this.#unscopedSessionEventConnIds.delete(client.connId);
+      this.#unscopedStreamConnIds.delete(client.connId);
     }
     this.onChange?.();
     notifyListeners(this.#changeListeners, undefined);
@@ -97,11 +119,11 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
     super.clear();
     this.#byConnectionId.clear();
     this.#unscopedSessionEventConnIds.clear();
+    this.#unscopedStreamConnIds.clear();
     this.onChange?.();
     notifyListeners(this.#changeListeners, undefined);
   }
 
-  /** Observes committed connection additions/removals without replacing another owner. */
   subscribeChanges(listener: () => void): () => void {
     return registerListener(this.#changeListeners, listener);
   }
@@ -118,8 +140,6 @@ export class GatewayClientRegistry extends Set<GatewayWsClient> {
         indexed.push(entry);
       }
     }
-    // Targeted fanout keeps authenticated-client insertion order without
-    // walking unrelated sockets.
     if (indexed.length > 1) {
       indexed.sort((a, b) => a.order - b.order);
     }

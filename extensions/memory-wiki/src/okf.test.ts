@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { describe, expect, it } from "vitest";
 import { parseWikiMarkdown, renderWikiMarkdown } from "./markdown.js";
 import { importMemoryWikiOkfBundle } from "./okf.js";
@@ -9,13 +10,18 @@ import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
 const { createTempDir, createVault } = createMemoryWikiTestHarness();
 
-const OKF_LITERAL_LINK_EXAMPLES = [
+const OKF_UNCHANGED_LINK_EXAMPLES = [
   "`[customers](/tables/customers.md)`",
   "```markdown\n[customers](/tables/customers.md)\n```",
   "    [customers](/tables/customers.md)",
   "> ```markdown\n> [customers](/tables/customers.md)\n> ```",
   "``\n[customers](/tables/customers.md)\n``",
   "- ```markdown\n  [customers](/tables/customers.md)\n  ```",
+  "<!-- [example](/tables/customers.md) -->",
+  "\\[example](/tables/customers.md)",
+  "[reference][customers]\n\n[customers]: /tables/customers.md",
+  "[Missing](missing(draft).md)",
+  "[External](https://example.invalid/plan(draft).md)",
 ];
 
 async function writeConcept(file: string, title: string, body: string, type = "BigQuery Table") {
@@ -33,13 +39,8 @@ async function createImport(bundleName: string) {
     if (!name) {
       expect(paths).toHaveLength(1);
     }
-    return path.join(
-      config.vault.path,
-      expectDefined(
-        name ? paths.find((entry) => entry.includes(name)) : paths[0],
-        "imported OKF page",
-      ),
-    );
+    const relativePath = name ? paths.find((entry) => entry.includes(name)) : paths[0];
+    return path.join(config.vault.path, expectDefined(relativePath, "imported OKF page"));
   };
   const read = (file: string) => fs.readFile(file, "utf8");
   const write = (file: string, body: string, title = "Customers") =>
@@ -76,14 +77,18 @@ async function writeOkfBundle(bundlePath: string) {
     },
     [
       "# Schema",
-      "Joined with [Customers](/tables/customers.md) and the [weekly metric](../metrics/weekly%20active%20users.md?view=compact#columns).",
-      'Titled link to [weekly metric](../metrics/weekly%20active%20users.md "metric docs").',
-      ...OKF_LITERAL_LINK_EXAMPLES,
+      "Joined with [Customers](/tables/customers.md) and the [weekly metric](../metrics/weekly%20(active)%20users.md?view=compact#columns).",
+      'Titled link to [Angle](<../metrics/weekly (active) users.md?x=1&amp;y=2#notes> "metric docs").',
+      "[Encoded **draft** \\[v1\\]](../metrics/weekly%20(active)%20users.md)",
+      "![Image](../metrics/weekly%20\\(active\\)%20users.md)",
+      "[Multiline](\n<../metrics/weekly (active) users.md>\n'multiline title')",
+      "[![Nested](../metrics/weekly%20(active)%20users.md)](../metrics/weekly%20(active)%20users.md)",
+      ...OKF_UNCHANGED_LINK_EXAMPLES,
       "External citation stays as [BigQuery](https://cloud.google.com/bigquery).",
     ].join("\n\n"),
   );
   await write(
-    "metrics/weekly active users.md",
+    "metrics/weekly (active) users.md",
     { type: "Metric", title: "Weekly Active Users" },
     "Computed from [orders](../tables/orders.md).\n",
   );
@@ -92,7 +97,7 @@ async function writeOkfBundle(bundlePath: string) {
 
 describe("importMemoryWikiOkfBundle", () => {
   it("imports searchable OKF concept pages that can round-trip into another vault", async () => {
-    const { rootDir, bundlePath, config, run, page, read } = await createImport("sales-okf");
+    const { bundlePath, config, run, page, read } = await createImport("sales-okf");
     await writeOkfBundle(bundlePath);
     const result = await run();
 
@@ -108,35 +113,37 @@ describe("importMemoryWikiOkfBundle", () => {
       pageType: "concept",
       sourceType: "okf",
       provenanceMode: "okf-import",
+      sourceIds: [expect.stringMatching(/^source\.okf\.sales-okf$/)],
     });
-    expect(orders.frontmatter.sourceIds).toEqual([
-      expect.stringMatching(/^source\.okf\.sales-okf$/),
-    ]);
-    for (const target of ["tables-customers", "metrics-weekly-active-users"]) {
-      expect(orders.body).toMatch(new RegExp(`\\]\\(okf-sales-okf-${target}-`));
-      expect(orders.frontmatter.relationships).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            targetPath: expect.stringMatching(new RegExp(`^concepts/okf-sales-okf-${target}-`)),
-            kind: "okf-link",
-          }),
-        ]),
-      );
-    }
-    expect(orders.body).toContain('"metric docs"');
-    expect(orders.body).toMatch(
-      /\[weekly metric\]\(okf-sales-okf-metrics-weekly-active-users-[^)]+\.md\?view=compact#columns\)/,
+    const customers = parseWikiMarkdown(await read(page(result.pagePaths, "customers")));
+    expect(customers.frontmatter.okf).toHaveProperty("frontmatter.producer_field.owner", "data");
+    expect(orders.frontmatter.relationships).toMatchObject(
+      ["tables-customers", "metrics-weekly-active-users"].map((target) => ({
+        targetPath: expect.stringMatching(new RegExp(`^concepts/okf-sales-okf-${target}-`)),
+        kind: "okf-link",
+      })),
     );
-    for (const example of OKF_LITERAL_LINK_EXAMPLES) {
+    const metricTarget = path.basename(page(result.pagePaths, "metrics-weekly-active-users"));
+    const links = fromMarkdown(orders.body).children.flatMap((node) =>
+      node.type === "paragraph"
+        ? node.children.filter((child) => child.type === "link" || child.type === "image")
+        : [],
+    );
+    expect(links.slice(0, 7).map((link) => [link.url, link.title])).toEqual([
+      [path.basename(page(result.pagePaths, "customers")), null],
+      [`${metricTarget}?view=compact#columns`, null],
+      [`${metricTarget}?x=1&y=2#notes`, "metric docs"],
+      [metricTarget, null],
+      [metricTarget, null],
+      [metricTarget, "multiline title"],
+      [metricTarget, null],
+    ]);
+    expect(links[6]).toMatchObject({ children: [{ type: "image", url: metricTarget }] });
+    expect(orders.body).toContain("[Encoded **draft** \\[v1\\]](");
+    for (const example of OKF_UNCHANGED_LINK_EXAMPLES) {
       expect(orders.body).toContain(example);
     }
     expect(orders.body).toContain("https://cloud.google.com/bigquery");
-
-    const customers = parseWikiMarkdown(await read(page(result.pagePaths, "customers")));
-    expect(customers.frontmatter).toMatchObject({
-      okf: { frontmatter: { producer_field: { owner: "data" } } },
-    });
-
     const searchResults = await searchMemoryWiki({
       config,
       query: "completed order",
@@ -146,16 +153,9 @@ describe("importMemoryWikiOkfBundle", () => {
       path.relative(config.vault.path, ordersPath).split(path.sep).join("/"),
     );
 
-    const exportedBundle = path.join(rootDir, "exported-okf");
-    await fs.cp(path.join(config.vault.path, "concepts"), exportedBundle, { recursive: true });
-    const { config: destination } = await createVault({
-      rootDir: path.join(rootDir, "destination"),
-    });
-    const reimport = await importMemoryWikiOkfBundle({
-      config: destination,
-      bundlePath: exportedBundle,
-      nowMs: Date.UTC(2026, 5, 12, 11),
-    });
+    const exported = await createImport("exported-okf");
+    await fs.cp(path.join(config.vault.path, "concepts"), exported.bundlePath, { recursive: true });
+    const reimport = await exported.run(Date.UTC(2026, 5, 12, 11));
     expect(reimport).toMatchObject({ importedCount: 3, skippedCount: 0, warnings: [] });
     expect(orders.frontmatter.type).toBe("BigQuery Table");
   });
@@ -231,56 +231,84 @@ describe("importMemoryWikiOkfBundle", () => {
     });
   });
 
-  it.each([
-    ["closed fence", ""],
-    ["open fence", ""],
-    ["legacy body", "Customer body."],
-    ["legacy Notes", "## Notes\nProducer-owned note."],
-  ])("preserves human Notes and replaces producer content: %s", async (name, legacy) => {
+  it("preserves generated human Notes across unchanged and changed producer imports", async () => {
     const { run, page, read, write } = await createImport("notes-okf");
-    const marked = legacy === "";
-    const producer = (version: number) =>
-      `Customer body ${version}.\n~~~markdown\n<!-- openclaw:human:start -->\nExample ${version}.\n<!-- openclaw:human:end -->\n~~~` +
-      (name === "open fence" ? "\n```sql\nSELECT 1" : "");
-    await write("customers.md", marked ? producer(1) : legacy);
+    const start = "<!-- openclaw:human:start -->";
+    const end = "<!-- openclaw:human:end -->";
+    const emptyBlock = `${start}\n${end}`;
+    const cases = ["\n", "\r\n"].flatMap((newline) =>
+      [false, true].flatMap((openFence) =>
+        [
+          "  Keep café 🦊 and $& exactly.  ",
+          "Repeated paragraph.\n\nRepeated paragraph.",
+          `~~~markdown\n${emptyBlock}\n~~~\nAfter the fenced example.`,
+          `${start}\nCopied marker example.\n${end}\nAfter the copied markers.`,
+        ].map((note, index) => {
+          const name = `case-${newline.length}-${Number(openFence)}-${index}`;
+          return {
+            name,
+            humanBlock: [start, `Handwritten ${name}.`, ...note.split("\n"), end].join(newline),
+            producer: (version: number) =>
+              `Producer ${name} revision ${version}.\n~~~markdown\n${start}\nExample ${version}.\n${end}\n~~~` +
+              (openFence ? "\n```sql\nSELECT 1" : ""),
+          };
+        }),
+      ),
+    );
+    for (const sample of cases) {
+      await write(`${sample.name}.md`, sample.producer(1), sample.name);
+    }
     const first = await run();
-    const pagePath = page(first.pagePaths);
-    const raw = await read(pagePath);
-    const emptyBlock = "<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->";
-    const humanBlock = [
-      "<!-- openclaw:human:start -->",
-      "  Keep café 🦞 and $& exactly.  ",
-      "~~~markdown",
-      emptyBlock,
-      "~~~",
-      "Keep this trailing handwritten note.",
-      "<!-- openclaw:human:end -->",
-    ].join("\r\n");
-    if (marked) {
-      // Legacy pages may lack a slot; append the note so regressions fail on data loss.
+    expect(first.importedCount).toBe(cases.length);
+    for (const sample of cases) {
+      const pagePath = page(first.pagePaths, sample.name);
+      const raw = await read(pagePath);
+      const slot = raw.lastIndexOf(emptyBlock);
       await fs.writeFile(
         pagePath,
-        raw.includes(emptyBlock)
-          ? raw.replace(emptyBlock, () => humanBlock)
-          : `${raw}\n## Notes\n${humanBlock}\n`,
+        slot < 0
+          ? `${raw}\n## Notes\n${sample.humanBlock}\n`
+          : raw.slice(0, slot) + sample.humanBlock + raw.slice(slot + emptyBlock.length),
       );
-      await run(Date.UTC(2026, 5, 12, 11));
-      await expect(read(pagePath)).resolves.toContain(humanBlock);
-    } else {
-      const { frontmatter } = parseWikiMarkdown(raw);
-      await fs.writeFile(pagePath, renderWikiMarkdown({ frontmatter, body: legacy }));
     }
-    const updated = marked ? producer(2) : "Updated producer body.";
-    await write("customers.md", updated);
+    const unchanged = await run(Date.UTC(2026, 5, 12, 11));
+    expect(unchanged.pagePaths).toEqual(first.pagePaths);
+    for (const sample of cases) {
+      const raw = await read(page(first.pagePaths, sample.name));
+      expect(raw.split(sample.humanBlock), sample.name).toHaveLength(2);
+      await write(`${sample.name}.md`, sample.producer(2), sample.name);
+    }
     const changed = await run(Date.UTC(2026, 5, 12, 12));
     expect(changed.pagePaths).toEqual(first.pagePaths);
-    const refreshed = await read(pagePath);
-    expect(refreshed).toContain(updated);
-    expect(refreshed).toContain(marked ? humanBlock : `## Notes\n${emptyBlock}`);
-    for (const old of marked ? ["Customer body 1.", "Example 1."] : [legacy]) {
-      expect(refreshed).not.toContain(old);
+    for (const sample of cases) {
+      const raw = await read(page(first.pagePaths, sample.name));
+      expect(raw.split(sample.humanBlock), sample.name).toHaveLength(2);
+      expect(raw, sample.name).toContain(sample.producer(2));
+      expect(raw, sample.name).not.toContain(`Producer ${sample.name} revision 1.`);
+      expect(raw, sample.name).not.toContain("Example 1.");
     }
   });
+
+  it.each(["Customer body.", "## Notes\nProducer-owned note."])(
+    "adds a Notes slot when replacing a legacy producer body: %s",
+    async (legacy) => {
+      const { run, page, read, write } = await createImport("legacy-notes-okf");
+      await write("customers.md", legacy);
+      const first = await run();
+      const pagePath = page(first.pagePaths);
+      const { frontmatter } = parseWikiMarkdown(await read(pagePath));
+      await fs.writeFile(pagePath, renderWikiMarkdown({ frontmatter, body: legacy }));
+      await write("customers.md", "Updated producer body.");
+      const changed = await run(Date.UTC(2026, 5, 12, 12));
+      expect(changed.pagePaths).toEqual(first.pagePaths);
+      const refreshed = await read(pagePath);
+      expect(refreshed).toContain("Updated producer body.");
+      expect(refreshed).toContain(
+        "## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->",
+      );
+      expect(refreshed).not.toContain(legacy);
+    },
+  );
 
   it("preserves imported concepts when malformed UTF-8 is mixed with valid input", async () => {
     const { bundlePath, run, page, read } = await createImport("encoding-okf");
@@ -316,6 +344,29 @@ describe("importMemoryWikiOkfBundle", () => {
     await expect(read(page(result.pagePaths))).resolves.toContain("Café 😀 literal \uFFFD");
   });
 
+  it("keeps the bundle path when a dash-prefixed index key precedes the ID", async () => {
+    const { bundlePath, run, page, read, write } = await createImport("sales");
+    await write("orders.md", "Old rows.");
+    const first = await run();
+    const file = page(first.pagePaths);
+    const original = await read(file);
+    const { id, sourceIds } = parseWikiMarkdown(original).frontmatter;
+    const end = "<!-- openclaw:human:end -->";
+    await fs.writeFile(file, original.replace(end, "Keep this note.\n" + end));
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      "---\ntags: [x]\n---draft: true\nid: sales-okf\n---\n",
+    );
+    await write("orders.md", "New rows.");
+
+    await expect(run()).resolves.toMatchObject({ pagePaths: first.pagePaths, updatedCount: 1 });
+    const updated = parseWikiMarkdown(await read(file));
+    expect(updated.frontmatter).toMatchObject({ id, sourceIds });
+    expect(updated.body).toContain("New rows.");
+    expect(updated.body).toContain("Keep this note.");
+    await expect(run()).resolves.toMatchObject({ pagePaths: first.pagePaths, updatedCount: 0 });
+  });
+
   it("rejects an unreadable root index without changing existing concept identities", async () => {
     const { bundlePath, config, run, page, read } = await createImport("invalid-index-okf");
     const indexPath = path.join(bundlePath, "index.md");
@@ -341,5 +392,78 @@ describe("importMemoryWikiOkfBundle", () => {
     expect(recovered).toMatchObject({ importedCount: 1, updatedCount: 1, warnings: [] });
     expect(recovered.pagePaths).toEqual(first.pagePaths);
     await expect(read(pagePath)).resolves.toContain("Updated body.");
+  });
+
+  it("keeps existing OKF pages stable when a BOM index is added", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("bom-okf");
+    await write("tables/customers.md", "Rows v1.\n");
+    const first = await run();
+    const file = page(first.pagePaths);
+    const original = await read(file);
+    const { id, sourceIds, okf } = parseWikiMarkdown(original).frontmatter;
+    const end = "<!-- openclaw:human:end -->";
+    await fs.writeFile(file, original.replace(end, "Keep this note.\n" + end));
+    const before = await fs.readFile(file);
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '\uFEFF---\r\nid: sales-okf\r\nokf_version: "0.1"\r\n---\r\n# Sales\r\n',
+    );
+
+    const unchanged = {
+      pagePaths: first.pagePaths,
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      skippedCount: 0,
+      warnings: [],
+    };
+    const repeat = await run(Date.UTC(2026, 5, 12, 11));
+    expect(repeat).toMatchObject(unchanged);
+    expect(repeat.okfVersion).toBeUndefined();
+    await expect(fs.readFile(file)).resolves.toEqual(before);
+
+    await write("tables/customers.md", "Rows v2.\n");
+    const changed = await run(Date.UTC(2026, 5, 12, 12));
+    expect(changed).toMatchObject({ ...unchanged, updatedCount: 1 });
+    expect(changed.okfVersion).toBeUndefined();
+    const updated = await read(file);
+    expect(parseWikiMarkdown(updated).frontmatter).toMatchObject({ id, sourceIds, okf });
+    expect(updated).toContain("Rows v2.");
+    expect(updated).toContain("Keep this note.");
+    await expect(run(Date.UTC(2026, 5, 12, 13))).resolves.toMatchObject(unchanged);
+    await expect(read(file)).resolves.toBe(updated);
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(1);
+  });
+
+  it("keeps ordinary BOM-free producer IDs separate from earlier ID-less imports at the same path", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("reused-path-okf");
+    await write("tables/customers.md", "Earlier customers.\n");
+    await write("tables/legacy.md", "Earlier legacy.\n", "Legacy");
+    const first = await run();
+    const earlierCustomersPath = page(first.pagePaths, "customers");
+    const earlierLegacyPath = page(first.pagePaths, "legacy");
+
+    await fs.rm(path.join(bundlePath, "tables", "legacy.md"));
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+    );
+    await write("tables/customers.md", "New sales customers.\n");
+
+    const second = await run(Date.UTC(2026, 5, 12, 11));
+    expect(second).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      removedPagePaths: [],
+    });
+    expect(second.pagePaths[0]).toMatch(/^concepts\/okf-sales-okf-tables-customers-/);
+    await expect(read(earlierCustomersPath)).resolves.toContain("Earlier customers.");
+    await expect(read(earlierLegacyPath)).resolves.toContain("Earlier legacy.");
+    await expect(read(page(second.pagePaths))).resolves.toContain("New sales customers.");
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(3);
   });
 });

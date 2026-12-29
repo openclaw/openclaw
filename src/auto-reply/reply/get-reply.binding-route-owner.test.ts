@@ -16,6 +16,8 @@ import {
   type SessionBindingAdapter,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
+import * as mediaReference from "../../media/media-reference.js";
+import { cleanOldMedia } from "../../media/store.js";
 import {
   buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
@@ -33,6 +35,10 @@ import {
   type ReplyPayload,
 } from "../../plugin-sdk/reply-runtime.js";
 import { registerSessionBindingAdapter } from "../../plugin-sdk/session-binding-runtime.js";
+import {
+  abortSessionControllerInput,
+  getExistingSessionControllerMailbox,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -365,6 +371,7 @@ it("honors a public SDK native target with unavailable source facts", async () =
 });
 
 it.each([
+  { agentId: "work", sessionKey: undefined, target: undefined },
   { agentId: "work", sessionKey: "global", target: undefined },
   { agentId: "main", sessionKey: "agent:main:source", target: "agent:work:target" },
 ])("stages a work attachment from $sessionKey/$target", async ({ agentId, sessionKey, target }) => {
@@ -374,6 +381,7 @@ it.each([
   await fs.writeFile(file, bytes);
   const ctx = finalizeInboundContext({
     AgentId: agentId,
+    From: "synthetic-user",
     SessionKey: sessionKey,
     CommandTargetSessionKey: target,
     CommandSource: target ? "native" : undefined,
@@ -385,17 +393,126 @@ it.each([
     CommandAuthorized: true,
     media: [{ path: file, contentType: "application/zip" }],
   });
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  vi.mocked(runEmbeddedAgent).mockImplementationOnce(async ({ agentId: selectedAgent }) => {
+    const staged = expectDefined(ctx.media?.[0]?.path, "active attachment");
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+    return { payloads: [{ text: `${selectedAgent} prepared` }], meta: { durationMs: 1 } };
+  });
   expect(await invoke("getReply", ctx)).toEqual([
     expect.objectContaining({ text: "work prepared" }),
   ]);
   expect(runEmbeddedAgent).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ agentId: "work", sessionKey: target ?? sessionKey }),
+    expect.objectContaining({
+      agentId: "work",
+      sessionKey: target ?? sessionKey ?? "global",
+      workspaceDir: state.path("work-workspace"),
+    }),
   );
-  expect(ctx.media?.[0]).toMatchObject({
-    staged: true,
-    workspaceDir: state.path("work-workspace"),
-  });
+  const root = expectDefined(ctx.media?.[0]?.workspaceDir, "staging directory");
+  expect(path.dirname(root)).toBe(state.statePath("media"));
+  expect(ctx.media?.[0]?.staged).toBe(true);
   expect(await fs.readFile(expectDefined(ctx.media?.[0]?.path, "staged attachment"), "utf8")).toBe(
     bytes,
   );
+  await sweep();
+  await expect(
+    fs.stat(expectDefined(ctx.media?.[0]?.path, "expired attachment")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains an upload while a derived session waits behind a busy turn", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const finished = createDeferred();
+  const file = state.statePath("media", "inbound", "queued.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "queued bytes");
+  const context = (body: string) =>
+    finalizeInboundContext({
+      AgentId: "work",
+      From: "synthetic-user",
+      Body: body,
+      BodyForAgent: body,
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      CommandAuthorized: true,
+    });
+  const queued = context("read the queued file");
+  queued.media = [{ path: file, contentType: "text/plain" }];
+  const sweep = () => cleanOldMedia(3_600_000, { recursive: true, pruneEmptyDirs: true });
+  const reply = { payloads: [{ text: "done" }], meta: { durationMs: 1 } };
+  let readDuringTurn: string | undefined;
+  vi.mocked(runEmbeddedAgent)
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return reply;
+    })
+    .mockImplementationOnce(async () => {
+      await sweep();
+      readDuringTurn = await fs.readFile(
+        expectDefined(queued.media?.[0]?.path, "queued file"),
+        "utf8",
+      );
+      return reply;
+    });
+  const active = invoke("getReply", context("first"));
+  await Promise.race([active, entered.promise]);
+  let staged: string;
+  try {
+    await invoke("getReply", queued, {
+      queueModeOverride: "followup",
+      turnAdoptionLifecycle: {
+        onAdopted: () => {},
+        onSettled: () => finished.resolve(),
+      },
+    });
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    staged = expectDefined(queued.media?.[0]?.path, "staged path");
+    expect(staged).not.toBe(file);
+    await fs.utimes(staged, 1, 1);
+    await sweep();
+  } finally {
+    release.resolve();
+    await active;
+  }
+  await finished.promise;
+  expect(readDuringTurn).toBe("queued bytes");
+  await sweep();
+  await expect(fs.stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("stops staging when a derived session input is cancelled", async () => {
+  const file = state.statePath("media", "inbound", "cancelled.txt");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "cancelled");
+  const ctx = finalizeInboundContext({
+    AgentId: "work",
+    From: "synthetic-user",
+    Body: "read this file",
+    Provider: "webchat",
+    ChatType: "direct",
+    CommandAuthorized: true,
+    media: [{ path: file, contentType: "text/plain" }],
+  });
+  const before = await fs.readdir(state.statePath("media"));
+  const reason = new Error("cancelled while staging");
+  const resolve = mediaReference.resolveInboundMediaReference;
+  let cancelled = false;
+  vi.spyOn(mediaReference, "resolveInboundMediaReference").mockImplementation(async (candidate) => {
+    const input = getExistingSessionControllerMailbox("global")?.entries[0];
+    if (candidate === file && input && !cancelled) {
+      cancelled = abortSessionControllerInput(input, reason);
+    }
+    return resolve(candidate);
+  });
+  const outcome = await invoke("getReply", ctx).catch((error: unknown) => error);
+  expect(cancelled).toBe(true);
+  expect(ctx.media?.[0]?.path).toBe(file);
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  expect(outcome).toBe(reason);
+  expect(await fs.readdir(state.statePath("media"))).toEqual(before);
 });

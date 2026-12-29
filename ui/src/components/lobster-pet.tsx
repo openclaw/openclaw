@@ -12,7 +12,6 @@ const LobsterPetDismissMenu = lazy(() => import("./lobster-pet-dismiss-menu.tsx"
   export: "LobsterPetDismissMenu",
 });
 
-// A bridge remount retires the view, not the host's once-per-load visitor history.
 const pets = new WeakMap<HTMLElement, LobsterPetOwner>();
 const inputUpdates = new WeakMap<HTMLElement, () => void>();
 
@@ -26,7 +25,6 @@ export const LobsterPet = defineSolidBridge<LobsterPetProps>(
     onSettled(() => {
       let active = true;
       let pending = false;
-      // Native setters arrive separately; reconcile their complete settled snapshot.
       inputUpdates.set(host, () => {
         if (pending) {
           return;

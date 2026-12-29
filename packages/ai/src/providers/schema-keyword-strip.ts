@@ -17,7 +17,6 @@ function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<s
       if (SCHEMA_MAP_KEYS.has(key) && value && typeof value === "object" && !Array.isArray(value)) {
         const entries = Object.entries(value as Record<string, unknown>);
         for (const entry of entries) {
-          // Property dependencies contain names, not schemas; the depth owner leaves them intact.
           if (key !== "dependencies" || !Array.isArray(entry[1])) {
             entry[1] = visit(entry[1]);
           }
@@ -35,7 +34,6 @@ function stripSchemaKeywords(schema: unknown, unsupportedKeywords: ReadonlySet<s
   });
 }
 
-/** Remove schema keywords unsupported by a target provider/tool surface. */
 export function stripUnsupportedSchemaKeywords(
   schema: unknown,
   unsupportedKeywords: ReadonlySet<string>,

@@ -4,6 +4,7 @@ import { registerProxyCli } from "./proxy-cli.js";
 
 const handlers = vi.hoisted(() => ({
   runDebugProxyCoverageCommand: vi.fn(),
+  runDebugProxyPurgeCommand: vi.fn(),
   runDebugProxyQueryCommand: vi.fn(),
   runDebugProxySessionsCommand: vi.fn(),
   runDebugProxyStartCommand: vi.fn(),
@@ -13,9 +14,6 @@ const handlers = vi.hoisted(() => ({
 // mock-isolation: exercise CLI routing without opening proxy listeners or capture stores.
 vi.mock("./proxy-cli.runtime.js", () => ({
   ...handlers,
-  runDebugProxyPurgeCommand: vi.fn(),
-  runDebugProxyRunCommand: vi.fn(),
-  readDebugProxyBlobCommand: vi.fn(),
 }));
 
 function createProgram() {
@@ -53,6 +51,11 @@ it.each([
     args: ["query", "--json", "--preset", "double-sends", "--session", "capture-1"],
     invoke: handlers.runDebugProxyQueryCommand,
     expected: { json: true, preset: "double-sends", sessionId: "capture-1" },
+  },
+  {
+    args: ["purge", "--json"],
+    invoke: handlers.runDebugProxyPurgeCommand,
+    expected: undefined,
   },
 ])("passes --json through proxy reporting command $args", async ({ args, invoke, expected }) => {
   await createProgram().parseAsync(argv(...args));

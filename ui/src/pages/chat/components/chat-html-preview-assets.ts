@@ -45,7 +45,6 @@ export function inspectHtmlPreviewSource(source: string, allowScripts = true) {
   return { hasAuthoredCsp: policies.length > 0, hasRelativeAssets: refs.size > 0 };
 }
 
-/** Authored CSP uses native resource admission; ordinary documents retain asset inlining. */
 export async function prepareHtmlPreviewAssets(
   source: string,
   allowScripts: boolean,
@@ -74,9 +73,7 @@ export async function prepareHtmlPreviewAssets(
           loaded.set(asset.ref, asset);
         }
       }
-    } catch {
-      // The document remains useful even if its optional asset read fails.
-    }
+    } catch {}
     for (const ref of batch) {
       if (!loaded.has(ref)) {
         omitted.add(ref);
@@ -164,7 +161,6 @@ export async function prepareHtmlPreviewAssets(
         .replaceAll("<", "\\u003c")
         .replaceAll("\u2028", "\\u2028")
         .replaceAll("\u2029", "\\u2029");
-      // Modules share the post-parse queue; the inserted classic keeps global/sloppy semantics.
       edits.push({
         start: loc.startOffset,
         end: loc.endOffset,

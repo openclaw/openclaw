@@ -292,6 +292,7 @@ describe("msteams attachment helpers", () => {
     it("builds a chat message URL", () => {
       expect(
         buildMSTeamsGraphMessageUrl({
+          graphOrigin: "https://graph.microsoft.com",
           conversationType: "groupChat",
           conversationId: "19:chat@thread.v2",
           messageId: "456",
@@ -302,6 +303,7 @@ describe("msteams attachment helpers", () => {
     it("fails closed when a canonical channel identifier is missing", () => {
       expect(
         buildMSTeamsGraphMessageUrl({
+          graphOrigin: "https://graph.microsoft.com",
           conversationType: "channel",
           messageId: "message-id",
           channelId: channelParams.channelId,
@@ -309,6 +311,7 @@ describe("msteams attachment helpers", () => {
       ).toBeUndefined();
       expect(
         buildMSTeamsGraphMessageUrl({
+          graphOrigin: "https://graph.microsoft.com",
           ...channelParams,
         }),
       ).toBeUndefined();
@@ -317,6 +320,7 @@ describe("msteams attachment helpers", () => {
     it("treats a matching thread root and message ID as a top-level message", () => {
       expect(
         buildMSTeamsGraphMessageUrl({
+          graphOrigin: "https://graph.microsoft.com",
           ...channelParams,
           messageId: "root-id",
           threadRootMessageId: "root-id",
@@ -327,6 +331,7 @@ describe("msteams attachment helpers", () => {
     it("encodes every channel path identifier", () => {
       expect(
         buildMSTeamsGraphMessageUrl({
+          graphOrigin: "https://graph.microsoft.com",
           conversationType: "channel",
           teamAadGroupId: "team/id",
           channelId: "channel id",

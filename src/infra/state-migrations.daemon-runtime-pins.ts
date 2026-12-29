@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigrationAsync,
+  daemonRuntimePinMigrationSourcesMatch,
   type DaemonRuntimePinDatabase,
   readDaemonRuntimePinMigrationReceipt,
   withDaemonRuntimePinStore,
@@ -23,11 +25,13 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
-import { runUpdateSqliteMigrationAsync } from "./update-doctor-migration-attribution.js";
+import { formatDamagedServiceDatabase } from "./state-repair-message.js";
+import { runUpdateSqliteMigrationAsync } from "./update-doctor-migration-context.js";
 
 function writeDaemonRuntimePinMigrationReceipt(
   db: DatabaseSync,
@@ -50,18 +54,34 @@ function writeDaemonRuntimePinMigrationReceipt(
   }
 }
 
-/** Profile producers can finish the handoff without custody when no legacy pins exist. */
+type LegacyPinRow = DaemonRuntimePinDatabase["daemon_runtime_pins"];
+
+function assertNoPinConflict(target: DatabaseSync, rows: readonly LegacyPinRow[]): void {
+  const existing = executeSqliteQuerySync(
+    target,
+    getNodeSqliteKysely<DaemonRuntimePinDatabase>(target)
+      .selectFrom("daemon_runtime_pins")
+      .selectAll(),
+  ).rows;
+  for (const saved of existing) {
+    const row = rows.find((candidate) => candidate.state_key === saved.state_key);
+    if (row && (saved.value_json !== row.value_json || saved.updated_at_ms !== row.updated_at_ms)) {
+      throw new Error(
+        `Daemon runtime pin migration conflict for ${row.state_key}; both stores were retained. Back up and reconcile the stores with OpenClaw stopped, then run openclaw doctor --fix.`,
+      );
+    }
+  }
+}
+
 export function initializeFreshDaemonRuntimePinMigration(env: NodeJS.ProcessEnv): void {
   if (isStatePostgres()) {
     return;
   }
-  // Copied and foreign-source receipts still require Doctor to reconcile their history.
   if (readDaemonRuntimePinMigrationReceipt(env)) {
     return;
   }
   const legacyPin = withExistingOpenClawStateDatabaseCurrentReadOnly(
     ({ db }) => {
-      // Released pre-pin schemas have no source table to migrate.
       if (getAdmittedSqliteSchemaFacts(db)?.tables.has("config_machine_state") === false) {
         return undefined;
       }
@@ -87,22 +107,82 @@ export function initializeFreshDaemonRuntimePinMigration(env: NodeJS.ProcessEnv)
   );
 }
 
+export function copyDaemonRuntimePins(env: NodeJS.ProcessEnv): void {
+  const sourceState = resolveOpenClawStateSqlitePath(env);
+  const rows =
+    withExistingOpenClawStateDatabaseCurrentReadOnly(
+      ({ db }) =>
+        getAdmittedSqliteSchemaFacts(db)?.tables.has("config_machine_state") === false
+          ? []
+          : executeSqliteQuerySync(
+              db,
+              getNodeSqliteKysely<Pick<DB, "config_machine_state">>(db)
+                .selectFrom("config_machine_state")
+                .select(["state_key", "value_json", "updated_at_ms"])
+                .where("state_key", "like", "daemon-runtime-pin:%"),
+            ).rows,
+      { env, allowNativeRead: true },
+    ) ?? [];
+  withDaemonRuntimePinStore(env, true, (db) => {
+    assertNoPinConflict(db, rows);
+    if (rows.length > 0) {
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<DaemonRuntimePinDatabase>(db)
+          .insertInto("daemon_runtime_pins")
+          .values(rows)
+          .onConflict((conflict) => conflict.column("state_key").doNothing()),
+      );
+    }
+    writeDaemonRuntimePinMigrationReceipt(db, sourceState, rows.length > 0 ? "copied" : "complete");
+  });
+}
+
+function daemonRuntimePinMigrationComplete(stateEnv: NodeJS.ProcessEnv, sourceState: string) {
+  const previous = readDaemonRuntimePinMigrationReceipt(stateEnv);
+  return (
+    previous?.phase === "complete" &&
+    daemonRuntimePinMigrationSourcesMatch(previous.source_state, sourceState)
+  );
+}
+
+export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolean {
+  if (isStatePostgres()) {
+    throw new Error("PostgreSQL runtime pin receipts are completed by their store owner.");
+  }
+  return !daemonRuntimePinMigrationComplete(env, resolveOpenClawStateSqlitePath(env));
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
-  if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
-    return { changes: [], warnings: [] };
+  try {
+    if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
+      return { changes: [], warnings: [] };
+    }
+  } catch (error) {
+    if (!isSqliteCorruptionError(error)) {
+      throw error;
+    }
+    return {
+      changes: [],
+      warnings: [formatDamagedServiceDatabase(error, resolveDaemonRuntimePinStorePath(env))],
+    };
   }
   const sourceState = resolveOpenClawStateSqlitePath(env);
-  const migrationComplete = (stateEnv: NodeJS.ProcessEnv) => {
-    const previous = readDaemonRuntimePinMigrationReceipt(stateEnv);
-    return previous?.phase === "complete" && previous.source_state === sourceState;
-  };
-  // A completed handoff needs no offline custody, including while the Gateway runs.
+  const migrationComplete = (stateEnv: NodeJS.ProcessEnv) =>
+    daemonRuntimePinMigrationComplete(stateEnv, sourceState);
   try {
     if (migrationComplete(env)) {
       return { changes: [], warnings: [] };
     }
   } catch (error) {
-    return { changes: [], warnings: [`Failed migrating daemon runtime pins: ${String(error)}`] };
+    return {
+      changes: [],
+      warnings: [
+        isSqliteCorruptionError(error)
+          ? formatDamagedServiceDatabase(error, resolveDaemonRuntimePinStorePath(env))
+          : `Failed migrating daemon runtime pins: ${String(error)}`,
+      ],
+    };
   }
   return await withLegacyMigrationStateLock({
     env,
@@ -116,6 +196,10 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       if (migrationComplete(lockedEnv)) {
         return { changes: [], warnings: [] };
       }
+      const receipt = readDaemonRuntimePinMigrationReceipt(lockedEnv);
+      const copied =
+        receipt?.phase === "copied" &&
+        daemonRuntimePinMigrationSourcesMatch(receipt.source_state, sourceState);
       return withPreparedDaemonRuntimePinStore(lockedEnv, async (target) => {
         const sourceHandle = fs.existsSync(sourceState)
           ? openOpenClawStateDatabase({ env: lockedEnv })
@@ -146,27 +230,12 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
                     }
                     runSqliteImmediateTransactionSync(target.database, () => {
                       writeDaemonRuntimePinMigrationReceipt(target.database, sourceState, "copied");
+                      if (!copied) {
+                        assertNoPinConflict(target.database, rows);
+                      }
                       const targetDb = getNodeSqliteKysely<DaemonRuntimePinDatabase>(
                         target.database,
                       );
-                      const existing = executeSqliteQuerySync(
-                        target.database,
-                        targetDb.selectFrom("daemon_runtime_pins").selectAll(),
-                      ).rows;
-                      for (const saved of existing) {
-                        const row = rows.find(
-                          (candidate) => candidate.state_key === saved.state_key,
-                        );
-                        if (
-                          row &&
-                          (saved.value_json !== row.value_json ||
-                            saved.updated_at_ms !== row.updated_at_ms)
-                        ) {
-                          throw new Error(
-                            `Daemon runtime pin migration conflict for ${row.state_key}; both stores were retained. Back up and reconcile the stores with OpenClaw stopped, then run openclaw doctor --fix.`,
-                          );
-                        }
-                      }
                       executeSqliteQuerySync(
                         target.database,
                         targetDb
@@ -175,7 +244,6 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
                           .onConflict((conflict) => conflict.column("state_key").doNothing()),
                       );
                     });
-                    // The target commits first. A crash before source commit leaves exact duplicates.
                     for (const row of rows) {
                       deleteConfigMachineState(row.state_key, { env: lockedEnv, database });
                     }

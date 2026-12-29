@@ -717,3 +717,17 @@ console.log(JSON.stringify({ args: process.argv.slice(2), dependency: createRequ
     await expect(verifyRecovery(reference)).rejects.toThrow(/artifact identity|recorded artifact/u);
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "refuses recovery of a non-immutable root without calling it unsafe",
+  () => {
+    const link = path.join(parent, "openclaw");
+    fs.symlinkSync(root, link);
+    const roots = [link, ...(process.getuid?.() === 0 ? [] : [dirs.make("package-root-")])];
+    for (const candidate of roots) {
+      expect(() => readImmutableInstallRecordForRecovery(candidate)).toThrow(
+        `${candidate} is not an immutable installation`,
+      );
+    }
+  },
+);

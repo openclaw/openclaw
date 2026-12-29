@@ -30,7 +30,6 @@ export function gatewayHealthResponse(
   };
 }
 
-/** An idle synthetic resident, observed through the same boundary as a real Gateway. */
 export function gatewayMaintenanceResponse(getResident: () => { pid: number } | undefined) {
   return async (opts: CallGatewayOptions): Promise<unknown> => {
     const resident = getResident();
@@ -38,7 +37,6 @@ export function gatewayMaintenanceResponse(getResident: () => { pid: number } | 
       throw new Error(`No synthetic resident for Gateway request ${opts.method}`);
     }
     const hello = buildMinimalGatewayHelloOkPayload();
-    // Observe hello before revalidating dispatch authority.
     opts.onHelloOk?.({
       ...hello,
       type: "hello-ok",
@@ -48,7 +46,6 @@ export function gatewayMaintenanceResponse(getResident: () => { pid: number } | 
     });
     opts.assertDispatchCurrent?.();
     if (opts.method === "status" || opts.method === "system.info") {
-      // Missing recorded budget still resolves through a fresh idle suspension.
       return { pid: resident.pid };
     }
     if (opts.method === "gateway.suspend.prepare") {
@@ -68,7 +65,6 @@ export function gatewayMaintenanceResponse(getResident: () => { pid: number } | 
   };
 }
 
-/** Native policy reads must stay with the fixture instead of probing the host manager. */
 export async function gatewayMaintenanceSystemdShow(
   ...[_env, args, _timeoutMs, assertCurrent]: Parameters<
     typeof import("../daemon/systemd-exec.js").execSystemctlUser

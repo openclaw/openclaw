@@ -1,9 +1,7 @@
 import type { AgentEventSink, ExecutedToolCallBatch } from "./agent-stream-response.js";
 import {
   getInternalToolExecutionPreparer,
-  InternalToolLoopBlocked,
   type InternalToolExecutionPreparation,
-  type InternalToolBatchLifecycle,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
@@ -11,7 +9,6 @@ import {
   createErrorToolResult,
   immediateToolArgumentValidationError,
   immediateToolPreparationError,
-  TOOL_LOOP_BLOCKED_MESSAGE,
   createToolExecutionErrorResult,
   type FinalizedToolCallOutcome,
   type ImmediateToolCallOutcome,
@@ -21,7 +18,7 @@ import {
   runWithAgentToolExecutionContext,
 } from "./tool-execution-context.js";
 import { USER_TOOL_INTERRUPTION_MESSAGE, type ToolInterruptions } from "./tool-interruption.js";
-import type { AgentTool, AgentToolCall, AgentToolResult, ToolLoopIntervention } from "./types.js";
+import type { AgentTool, AgentToolCall, AgentToolResult } from "./types.js";
 import { validateToolArguments } from "./validation.js";
 
 export type PreparedToolCall = {
@@ -66,7 +63,6 @@ export type ExecutedToolCallOutcome = {
   isError: boolean;
   executionStarted: boolean;
   callerCancelled?: true;
-  intervention?: ToolLoopIntervention;
 };
 
 export type ReadyToolCallExecution = {
@@ -80,9 +76,12 @@ export type PreparedToolCallExecution =
   | { kind: "immediate"; outcome: ExecutedToolCallOutcome }
   | ReadyToolCallExecution;
 
-function interruptedResult(result?: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function interruptedResult(
+  result?: AgentToolResult<unknown>,
+  text = USER_TOOL_INTERRUPTION_MESSAGE,
+): AgentToolResult<unknown> {
   return {
-    content: [...(result?.content ?? []), { type: "text", text: USER_TOOL_INTERRUPTION_MESSAGE }],
+    content: [...(result?.content ?? []), { type: "text", text }],
     details: { status: "interrupted", reason: "user_steer", partialResult: result?.details },
   };
 }
@@ -106,8 +105,8 @@ export async function prepareToolCallExecution(
     ...executionContext,
     pendingInput: pendingInput
       ? {
-          hasPending: () =>
-            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending() === true,
+          hasPending: (kind) =>
+            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending(kind) === true,
           subscribe: (listener) => {
             if (!acceptingUpdates || signal?.aborted || !pendingInput) {
               return () => {};
@@ -131,6 +130,7 @@ export async function prepareToolCallExecution(
     interruption?.dispose();
     acceptingUpdates = false;
     scopedExecutionContext.pendingInput = undefined;
+    scopedExecutionContext.settleEarlierCalls = undefined;
     pendingInput = undefined;
     for (const release of inputSubscriptions) {
       release();
@@ -211,9 +211,10 @@ export async function prepareToolCallExecution(
             };
           }
           try {
-            // Hooks finish rewriting args before this prepared source can launch.
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
+              args,
+              pendingInput,
             );
             const result = await run(() => {
               try {
@@ -236,19 +237,6 @@ export async function prepareToolCallExecution(
                 }
               : { result, isError: false, executionStarted };
           } catch (error) {
-            if (implementationStartError?.error instanceof InternalToolLoopBlocked) {
-              const { intervention } = implementationStartError.error;
-              return {
-                result: createErrorToolResult(TOOL_LOOP_BLOCKED_MESSAGE, {
-                  status: "blocked",
-                  deniedReason: "tool-loop",
-                  intervention,
-                }),
-                isError: true,
-                executionStarted: false,
-                intervention,
-              };
-            }
             executionFailure = { error: implementationStartError?.error ?? error };
             if (implementationStartError) {
               throw implementationStartError.error;
@@ -376,11 +364,18 @@ export async function prepareToolCallExecution(
 
 export type ToolPlanState = {
   executionStarted: boolean;
-  /** All tool batches from one provider response share the unseen recovery allowance. */
-  repeatedToolErrorRecoveryGranted?: boolean;
-  /** Closes all unstarted actions while already-started effects drain. */
-  terminalIntervention?: ToolLoopIntervention;
+  launches: Array<{ toolCall: AgentToolCall; settled: Promise<void> }>;
 };
+
+export async function settleEarlierToolCalls(
+  toolPlan: ToolPlanState,
+  toolCall: AgentToolCall,
+): Promise<boolean> {
+  const index = toolPlan.launches.findIndex((launch) => launch.toolCall === toolCall);
+  const earlier = toolPlan.launches.slice(0, index === -1 ? undefined : index);
+  await Promise.all(earlier.map((launch) => launch.settled));
+  return earlier.length > 0;
+}
 
 export type ReadyPreparedToolCall = PreparedToolCall & { execution: ReadyToolCallExecution };
 
@@ -396,37 +391,13 @@ type ParallelToolCallLaunches = {
   started: StartedToolCall[];
   completed: Array<Omit<StartedToolCall, "outcome"> & { outcome: ExecutedToolCallOutcome }>;
   rejected?: { index: number; error: unknown };
-  blocked?: { index: number; intervention: ToolLoopIntervention };
 };
 
 export async function launchParallelToolCalls(
   entries: FinalizedToolCallEntry[],
-  batchLifecycle: InternalToolBatchLifecycle | undefined,
   toolPlan: ToolPlanState,
 ): Promise<ParallelToolCallLaunches> {
   const ready = entries.flatMap((entry, index) => ("kind" in entry ? [{ entry, index }] : []));
-  /**
-   * Rejected calls never start, so they launch as lifecycle commits when the
-   * launch cursor passes their assistant-order position. Admission then records
-   * them between the prepared calls that commit as their implementations start.
-   */
-  let next = 0;
-  const launchRejectedBefore = (end: number): ParallelToolCallLaunches["rejected"] => {
-    for (; next < end; next += 1) {
-      const entry = entries[next];
-      if (!entry || "kind" in entry || entry.errorKind !== "argument-validation") {
-        continue;
-      }
-      try {
-        batchLifecycle?.commitReadyCalls?.([
-          { toolCallId: entry.toolCall.id, args: entry.toolCall.arguments },
-        ]);
-      } catch (error) {
-        return { index: next, error };
-      }
-    }
-    return undefined;
-  };
   const result: ParallelToolCallLaunches = { started: [], completed: [] };
   const preparations: Promise<void>[] = [];
   const reject = (index: number, error: unknown) => {
@@ -442,12 +413,10 @@ export async function launchParallelToolCalls(
   });
   const launchNext = () => {
     const current = ready[cursor++];
-    result.rejected ??= launchRejectedBefore(current?.index ?? entries.length);
     if (!current || result.rejected) {
       finish();
       return;
     }
-    // Package declarations target ES2023, which lacks Promise.withResolvers.
     let resolvePreparation = () => {};
     preparations.push(
       new Promise<void>((resolve) => {
@@ -456,50 +425,33 @@ export async function launchParallelToolCalls(
     );
     const launchState: { outcome?: Promise<ExecutedToolCallOutcome> } = {};
     let started = false;
-    let rejected = false;
     const onStart = () => {
-      try {
-        if (toolPlan.terminalIntervention) {
-          throw new InternalToolLoopBlocked(toolPlan.terminalIntervention);
-        }
-        batchLifecycle?.commitReadyCalls?.([
-          { toolCallId: current.entry.toolCall.id, args: current.entry.execution.args },
-        ]);
-      } catch (error) {
-        if (error instanceof InternalToolLoopBlocked) {
-          result.blocked = { index: current.index, intervention: error.intervention };
-          throw error;
-        }
-        rejected = true;
-        reject(current.index, error);
-        finish();
-        throw error;
-      }
       started = true;
       resolvePreparation();
       toolPlan.executionStarted = true;
       if (launchState.outcome) {
         result.started.push({ ...current, outcome: launchState.outcome });
       }
-      // Advance only from the final source-start callback so guard → commit → implementation stays
-      // adjacent while started bodies overlap; pre-source completion advances below without commit.
       queueMicrotask(launchNext);
     };
     const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
+    toolPlan.launches.push({
+      toolCall: current.entry.toolCall,
+      settled: outcome.then(
+        () => {},
+        () => {},
+      ),
+    });
     if (started) {
       result.started.push({ ...current, outcome });
     }
     void outcome.then(
       (completed) => {
         resolvePreparation();
-        if (!started && !rejected) {
+        if (!started) {
           result.completed.push({ ...current, outcome: completed });
-          if (result.blocked) {
-            finish();
-          } else {
-            queueMicrotask(launchNext);
-          }
+          queueMicrotask(launchNext);
         }
       },
       (error: unknown) => {
@@ -511,7 +463,6 @@ export async function launchParallelToolCalls(
   };
   launchNext();
   await done;
-  // Already-invoked guards retain custody until they start or settle, even after a sibling fails.
   await Promise.all(preparations);
   return result;
 }

@@ -1,10 +1,15 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/config.js";
+import { readTemplateDraft } from "../templates/draft.js";
 import type { TemplateAddPlan } from "../templates/types.js";
+import { registerTemplatesCli } from "./templates-cli.js";
 
 const runtime = vi.hoisted(() => ({
+  hostConfig: vi.fn<() => OpenClawConfig>(() => ({})),
   log: vi.fn(),
   error: vi.fn(),
   writeJson: vi.fn<(value: unknown) => void>(),
@@ -23,7 +28,7 @@ vi.mock("../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../config/config.js")>("../config/config.js")),
   readConfigFileSnapshot: async () => ({
     valid: true,
-    resolved: {},
+    resolved: runtime.hostConfig(),
   }),
 }));
 
@@ -40,7 +45,28 @@ const devPlan = (index: number) => (payloads()[index] as { plan: TemplateAddPlan
 describe("Template project CLI", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("previews a Template with ordinary sessions_spawn authority", async () => {
+  it("creates isolated private proposals without starting from the Control UI", async () => {
+    const workspace = tempDirs.make("openclaw-chat-template-draft-");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const program = new Command().exitOverride();
+      program.configureOutput({ writeErr: () => undefined });
+      registerTemplatesCli(program);
+      await program.parseAsync(["templates", "draft", workspace, "--json"], { from: "user" });
+    }
+    const drafts = payloads() as Array<{ draftId: string }>;
+    expect(drafts).toHaveLength(2);
+    expect(drafts[0]!.draftId).not.toBe(drafts[1]!.draftId);
+    for (const { draftId } of drafts) {
+      const draft = await readTemplateDraft(workspace, draftId);
+      expect(JSON.parse(draft.content)).toMatchObject({
+        scope: { input: "", job: "", output: "", authority: "" },
+        files: [],
+      });
+    }
+  });
+
+  it("previews a Template with sessions_spawn inherited from the host", async () => {
+    runtime.hostConfig.mockReturnValueOnce({ tools: { allow: ["sessions_spawn"] } });
     await runTemplatesDevCommand("src/templates/fixtures/delegating-agent", {
       workspace: join(tempDirs.make("openclaw-template-delegation-preview-"), "workspace"),
     });

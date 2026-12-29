@@ -13,7 +13,7 @@ export const handleFollowupCommand: CommandHandler = defineAuthorizedTextCommand
   },
   (params, message) => {
     if (!message) {
-      return commandReply("Usage: /followup <message>");
+      return commandReply("Type your follow-up message after /followup.");
     }
     const source = resolveCommandTurnContext(params.ctx).kind === "native" ? "native" : "text";
     const commandTurn = createCommandTurnContext(source, {
@@ -21,7 +21,6 @@ export const handleFollowupCommand: CommandHandler = defineAuthorizedTextCommand
       commandName: "followup",
       body: params.command.commandBodyNormalized,
     });
-    // The authenticated command intent survives rewriting the model/transcript payload.
     params.ctx.CommandTurn = commandTurn;
     if (params.rootCtx) {
       params.rootCtx.CommandTurn = commandTurn;

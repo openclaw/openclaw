@@ -9,7 +9,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { registerOpenClawAgentDatabaseSyncResource } from "../state/openclaw-agent-db-resources.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 
-/** Retain source lifetime through the caller's last assertion and publication. */
 export async function withControlUiSessionPrSource<T>(
   source: { agentId: string; path: string },
   operation: (assertCurrent: () => void, sourceIdentity: string) => Promise<T>,
@@ -58,7 +57,6 @@ export async function withControlUiSessionPrSource<T>(
     }
     const sourceIdentity = identity.key;
     const paths = [...new Set([candidate.path, candidate.physicalPath])];
-    // Both lexical and physical close paths retire this capture before another await can publish.
     for (const pathname of paths) {
       unregister.push(
         registerOpenClawAgentDatabaseSyncResource({
@@ -73,7 +71,6 @@ export async function withControlUiSessionPrSource<T>(
         }),
       );
     }
-    // Each load captures physical identity; the owner revokes every later read synchronously.
     const assertCurrent = () => {
       if (!active) {
         throw changed();

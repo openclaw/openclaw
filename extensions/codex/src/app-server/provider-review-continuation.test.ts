@@ -43,7 +43,6 @@ function fixture() {
       throw new Error("revoked");
     }
   };
-  // The host's session tests own real issuance and durable comparison.
   const host = {
     read: vi.fn<ProviderReviewAcknowledgment["read"]>(),
     assertRuntime: vi.fn<ProviderReviewAcknowledgment["assertRuntime"]>(),

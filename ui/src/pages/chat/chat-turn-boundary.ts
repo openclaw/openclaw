@@ -1,10 +1,14 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isOpenClawAutomationResultMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
   resolveMessageRole,
 } from "../../lib/chat/message-normalizer.ts";
+import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 
 export function safeNormalizeMessage(message: unknown): NormalizedMessage | null {
   if (!asRecord(message)) {
@@ -45,7 +49,6 @@ function assistantGroupIsForwardedBoundary(group: MessageGroup): boolean {
   return group.messages.some(({ message }) => messageIsForwardedBoundary(message));
 }
 
-// Background result publication owns this identity independently of the foreground run.
 export function assistantMessageIsAutomationResult(message: unknown): boolean {
   const record = asRecord(message);
   const automation = asRecord(record?.openclawAutomation);
@@ -57,6 +60,14 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
     typeof automation.runId === "string" &&
     Boolean(automation.runId.trim())
   );
+}
+
+export function assistantMessageIsDeliveredSend(message: unknown): boolean {
+  if (!isOpenClawAutomationResultMessage(message)) {
+    return false;
+  }
+  const automation = asRecord(asRecord(message)?.openclawAutomation);
+  return !automation || automation.kind === "session";
 }
 
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {
@@ -71,6 +82,13 @@ export function isInterSessionMessage(message: unknown): boolean {
   return provenance?.kind === "inter_session";
 }
 
+export function readInterSessionSummary(message: unknown): string | undefined {
+  const provenance = asRecord(asRecord(message)?.provenance);
+  return provenance?.kind === "inter_session" && typeof provenance.sourceSummary === "string"
+    ? provenance.sourceSummary
+    : undefined;
+}
+
 export function isSessionActivityGroup(group: MessageGroup): boolean {
   return (
     group.role === "assistant" &&
@@ -82,17 +100,64 @@ export function isSessionActivityGroup(group: MessageGroup): boolean {
   );
 }
 
-// Display attribution also accepts projected source metadata; turn ownership
-// above requires the original forwarded-input provenance.
 export function hasForwardedSource(group: MessageGroup): boolean {
   return Boolean(group.senderSession) || assistantGroupIsForwardedBoundary(group);
 }
 
-function messageStartsProjectedTurnBoundary(message: unknown): boolean {
-  return asRecord(asRecord(message)?.["__openclaw"])?.turnBoundary === true;
+export type ProjectedContinuationSource = "exec" | "restart" | "subagent";
+
+export function projectedContinuationBoundary(
+  key: string,
+  timestamp: number,
+  continuationSource: ProjectedContinuationSource,
+): ChatItem {
+  return {
+    kind: "notice",
+    key: `resume:${key}`,
+    handoffBoundary: true,
+    continuationSource,
+    text: "",
+    timestamp,
+  };
 }
 
-/** Canonical user-turn boundary shared by insertion, outcome, and collapse projections. */
+export function readContinuationSource(value: unknown): ProjectedContinuationSource | undefined {
+  const source = asRecord(value)?.source;
+  return source === "exec" || source === "restart" || source === "subagent" ? source : undefined;
+}
+
+export function readProjectedContinuation(
+  message: unknown,
+): ProjectedContinuationSource | undefined {
+  return readContinuationSource(asRecord(asRecord(message)?.["__openclaw"])?.continuation);
+}
+
+export function isDirectAnswer(
+  group: Pick<
+    MessageGroup,
+    "replyToMessage" | "replyTurnSource" | "replyPreviousMessageId" | "runId" | "messages"
+  >,
+) {
+  const source = group.replyToMessage;
+  if (
+    !source ||
+    (group.replyTurnSource && source.key !== group.replyTurnSource.key) ||
+    (persistedMessageEntryId(source.message) ?? source.key) !== group.replyPreviousMessageId ||
+    readProjectedContinuation(group.messages[0]?.message)
+  ) {
+    return false;
+  }
+  const promptRun = persistedSteerTargetRunId(source.message) ?? userTurnRunId(source.message);
+  return !promptRun || !group.runId || promptRun === group.runId;
+}
+
+export function messageStartsProjectedTurnBoundary(message: unknown): boolean {
+  return (
+    asRecord(asRecord(message)?.["__openclaw"])?.turnBoundary === true &&
+    !readProjectedContinuation(message)
+  );
+}
+
 export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   if (item.kind === "notice") {
     return item.startsTurn === true;
@@ -114,12 +179,11 @@ export function chatItemStartsUserTurn(item: ChatItem | MessageGroup): boolean {
   const role = item.role.toLowerCase();
   return (
     role === "user" ||
-    messageStartsProjectedTurnBoundary(item.messages[0]?.message) ||
+    (!item.continuesTurn && messageStartsProjectedTurnBoundary(item.messages[0]?.message)) ||
     (role === "assistant" && assistantGroupIsIndependentBoundary(item))
   );
 }
 
-/** Display segments also separate projected sources, without claiming execution ownership. */
 export function chatItemStartsDisplayTurn(item: ChatItem | MessageGroup): boolean {
   if (chatItemStartsUserTurn(item)) {
     return true;

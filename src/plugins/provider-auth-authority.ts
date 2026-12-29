@@ -4,7 +4,6 @@ const PROVIDER_AUTH_AUTHORITY = Symbol.for("openclaw.providerAuthAuthority");
 
 type ProviderAuthAuthority = { [PROVIDER_AUTH_AUTHORITY]?: () => void };
 
-/** Keep physical credential ownership across auth/model spreads, without retaining secret bytes. */
 export function attachProviderAuthAuthority<T extends object>(
   value: T,
   assertCurrent: (() => void) | undefined,
@@ -30,7 +29,6 @@ type ProviderRequestAuth = {
   [PROVIDER_REQUEST_AUTH]?: ProviderCreateStreamFnContext["requestAuth"];
 };
 
-/** The auth owner binds this capability; model copies retain the same lifetime. */
 export function attachProviderRequestAuth<T extends object>(
   value: T,
   requestAuth: ProviderCreateStreamFnContext["requestAuth"],

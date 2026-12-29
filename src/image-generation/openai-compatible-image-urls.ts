@@ -11,13 +11,6 @@ import {
   type SsrFPolicy,
 } from "../infra/net/ssrf.js";
 
-/**
- * Downloads `data[].url` entries of an OpenAI-compatible image response and
- * returns the payload with each one inlined as `b64_json`, so URL and inline
- * results share one asset parser. Only the provider origin is automatically
- * trusted; other private destinations require explicit policy. Provider HTTP
- * credentials are never sent to image URLs.
- */
 export async function inlineOpenAiCompatibleImageUrls(
   payload: unknown,
   params: {
@@ -29,7 +22,6 @@ export async function inlineOpenAiCompatibleImageUrls(
     maxBytes: number;
     timeoutMs: () => number;
     signal?: AbortSignal;
-    /** Explicit operator opt-in only; never an inferred local-provider grant. */
     allowPrivateNetwork?: boolean;
     ssrfPolicy?: SsrFPolicy;
     dispatcherPolicy?: PinnedDispatcherPolicy;
@@ -40,7 +32,6 @@ export async function inlineOpenAiCompatibleImageUrls(
   }
   const providerOrigin = new URL(params.providerUrl).origin;
   const dispatcherPolicy = params.dispatcherPolicy;
-  // Target TLS identity and hostname overrides belong to the provider origin.
   const externalDispatcherPolicy =
     dispatcherPolicy?.mode === "explicit-proxy"
       ? { ...dispatcherPolicy, proxyTls: undefined, pinnedHostname: undefined }

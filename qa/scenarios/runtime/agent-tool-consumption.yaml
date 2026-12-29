@@ -15,7 +15,7 @@ scenario:
     - No terminal response is emitted until both tool results have been consumed.
     - The single terminal response quotes a nonce available only from the memory_get result.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/embedded-agent-runner/run/attempt.ts
     - extensions/memory-core/src/tools.ts

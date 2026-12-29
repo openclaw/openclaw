@@ -20,10 +20,17 @@ import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } fr
 import { readMemoryUsage } from "./diagnostic-memory-bundle.js";
 import {
   assignOptionalFields,
+  readCodeString,
+  readNumberMap,
   readObject,
+  readOptionalCodeString,
   readOptionalNumber,
   readOptionalPositiveInteger,
   readRequiredNumber,
+  readRequiredString,
+  readTimestampMs,
+  readTimestampString,
+  SAFE_REASON_CODE,
 } from "./diagnostic-stability-readers.js";
 import {
   getDiagnosticStabilitySnapshot,
@@ -37,7 +44,6 @@ const DIAGNOSTIC_STABILITY_BUNDLE_VERSION = 1;
 const DIAGNOSTIC_STABILITY_BUNDLE_RETENTION = 20;
 export const MAX_DIAGNOSTIC_STABILITY_BUNDLE_BYTES = 5 * 1024 * 1024;
 
-const SAFE_REASON_CODE = /^[A-Za-z0-9_.:-]{1,120}$/u;
 const BUNDLE_PREFIX = "openclaw-stability-";
 const BUNDLE_SUFFIX = ".json";
 const REDACTED_HOSTNAME = "<redacted-hostname>";
@@ -227,52 +233,11 @@ function isBundleFile(name: string): boolean {
   return name.startsWith(BUNDLE_PREFIX) && name.endsWith(BUNDLE_SUFFIX);
 }
 
-function readTimestampMs(value: unknown, label: string): number {
-  const timestamp = readRequiredNumber(value, label);
-  if (Number.isNaN(new Date(timestamp).getTime())) {
-    throw new Error(`Invalid stability bundle: ${label} must be a valid timestamp`);
-  }
-  return timestamp;
-}
-
-function readRequiredString(value: unknown, label: string): string {
-  if (typeof value !== "string") {
-    throw new Error(`Invalid stability bundle: ${label} must be a string`);
-  }
-  return value;
-}
-
-function readTimestampString(value: unknown, label: string): string {
-  const timestamp = readRequiredString(value, label);
-  if (Number.isNaN(new Date(timestamp).getTime())) {
-    throw new Error(`Invalid stability bundle: ${label} must be a valid timestamp`);
-  }
-  return timestamp;
-}
-
-function readCodeString(value: unknown, label: string): string {
-  const code = readRequiredString(value, label);
-  if (!SAFE_REASON_CODE.test(code)) {
-    throw new Error(`Invalid stability bundle: ${label} must be a safe diagnostic code`);
-  }
-  return code;
-}
-
-function readOptionalCodeString(value: unknown, label: string): string | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const code = readRequiredString(value, label);
-  return SAFE_REASON_CODE.test(code) ? code : undefined;
-}
-
 function readProcessBuildIdentity(source: Record<string, unknown>) {
   const identity: Pick<
     DiagnosticStabilityBundle["process"],
     "openclawVersion" | "buildId" | "commit"
   > = {};
-  // Preserve SemVer metadata and generated build IDs without importing paths,
-  // terminal controls, or unbounded strings from externally supplied bundles.
   for (const [field, pattern] of [
     ["openclawVersion", /^[A-Za-z0-9.+_-]{1,256}$/u],
     ["buildId", /^[A-Za-z0-9._-]{1,96}$/u],
@@ -477,18 +442,6 @@ function readBundleEvidence(value: unknown): DiagnosticStabilityBundleEvidence |
   return memoryPressure || shutdown
     ? { ...(memoryPressure ? { memoryPressure } : {}), ...(shutdown ? { shutdown } : {}) }
     : undefined;
-}
-
-function readNumberMap(value: unknown, label: string): Record<string, number> {
-  const source = readObject(value, label);
-  const result: Record<string, number> = {};
-  for (const [key, entry] of Object.entries(source)) {
-    if (!SAFE_REASON_CODE.test(key)) {
-      continue;
-    }
-    result[key] = readRequiredNumber(entry, `${label}.${key}`);
-  }
-  return result;
 }
 
 function readMemorySummary(
@@ -815,13 +768,9 @@ function pruneOldBundles(dir: string, retainedFile: string): void {
     for (const entry of entries.slice(DIAGNOSTIC_STABILITY_BUNDLE_RETENTION - 1)) {
       try {
         fs.unlinkSync(entry.path);
-      } catch {
-        // Retention cleanup must not block failure handling.
-      }
+      } catch {}
     }
-  } catch {
-    // Retention cleanup must not block failure handling.
-  }
+  } catch {}
 }
 
 export function writeDiagnosticStabilityBundleForFailureSync(
@@ -855,8 +804,6 @@ export function writeDiagnosticStabilityBundleForFailureSync(
         arch: process.arch,
         node: process.versions.node,
         uptimeMs: Math.round(process.uptime() * 1000),
-        // These values were captured when the runtime loaded, before an updater
-        // could replace the installation that this failing process still runs.
         ...readProcessBuildIdentity({
           openclawVersion: VERSION,
           buildId: resolveRuntimeServiceBuildId(),
@@ -877,6 +824,7 @@ export function writeDiagnosticStabilityBundleForFailureSync(
       `${BUNDLE_PREFIX}${formatDiagnosticFilenameTimestamp(now)}-${process.pid}-${normalizedReason}${BUNDLE_SUFFIX}`,
     );
     replaceFileAtomicSync({
+      allowDrvfsRenameRecovery: true,
       filePath: file,
       content: `${JSON.stringify(bundle, null, 2)}\n`,
       dirMode: 0o700,
@@ -909,5 +857,3 @@ export function uninstallDiagnosticStabilityFatalHook(): void {
   setFatalErrorHook(undefined);
   fatalHookInstalled = false;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

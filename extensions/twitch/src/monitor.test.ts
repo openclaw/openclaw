@@ -64,7 +64,6 @@ describe("Twitch monitor delivery", () => {
           expect(result).toEqual({ visibleReplySent: visible });
           expect(turn.delivery.onDelivered).toBeTypeOf("function");
           await turn.delivery.onDelivered?.(payload, { kind: "final" }, result);
-          // This fixture invokes adapter delivery only, not an agent dispatch.
           return { admission: { kind: "handled", reason: "delivery fixture" }, dispatched: false };
         });
         await dispatch({

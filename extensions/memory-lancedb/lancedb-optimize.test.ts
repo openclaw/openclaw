@@ -6,7 +6,6 @@ import { installTmpDirHarness } from "./test-helpers.js";
 const { getDbPath } = installTmpDirHarness({ prefix: "openclaw-memory-optimize-" });
 
 test("offline optimization refuses open handles and preserves every agent's memories", async () => {
-  // LanceDB 0.40 cannot create tables from file URLs on Windows.
   const writerPath = process.platform === "win32" ? getDbPath() : pathToFileURL(getDbPath()).href;
   const writer = new MemoryDB(writerPath, 2);
   const optimizer = new MemoryDB(getDbPath(), 2);

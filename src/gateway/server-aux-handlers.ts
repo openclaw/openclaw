@@ -28,6 +28,7 @@ import { createLazyPromise } from "../shared/lazy-runtime.js";
 import type { AgentRuntimeDelegatedAuthority } from "./agent-runtime-identity-token.js";
 import { resolveApprovalSessionAudienceWithFallback } from "./approval-session-audience.js";
 import { createApprovalWebPushDelivery } from "./approval-web-push.js";
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import {
   createExecApprovalIosPushDelivery,
   createPluginApprovalIosPushDelivery,
@@ -68,6 +69,7 @@ type ApprovalPayload =
 export function createGatewayAuxHandlers(
   params: GatewaySecretsReloaderParams & {
     scheduler: GatewayScheduler;
+    getSecretsStoreOwnerId?: () => string | undefined;
     log: {
       warn?: (message: string) => void;
       error?: (message: string) => void;
@@ -79,20 +81,15 @@ export function createGatewayAuxHandlers(
       approvalReason?: AgentRunApprovalClosureReason,
     ) => void;
     validateAgentRuntimeDelegatedAuthority?: (authority: AgentRuntimeDelegatedAuthority) => boolean;
-    /** Abort-wins guard: a tombstoned run must not mint standing authority. */
     hasRunAbortMarker?: (runId: string) => boolean;
-    /** Native approval handlers of this Gateway's channel accounts register here. */
     getNativeApprovalRouteCoordinator: () => ApprovalNativeRouteCoordinator | undefined;
-    /** Config-driven default expiry stamp for freshly minted standing grants. */
+    isSessionViewedByProfile?: (profileId: string, sessionKey: string) => boolean;
     resolveGrantDefaultExpiresAtMs?: (nowMs: number) => number | null;
     registerWorkerTurnClaimClosedHandler?: (
       handler: (claim: WorkerSessionTurnClaim) => void,
     ) => () => void;
   },
 ) {
-  // Approval kinds share one durable first-answer-wins registry and
-  // Gateway-lifetime epoch while retaining separate in-process waiter maps.
-  // A newly constructed Gateway cannot resume the prior lifetime's waiters.
   const approvalPersistence = { runtimeEpoch: randomUUID() };
   const placementStandingGrants = createPlacementStandingGrantRuntime({
     runtimeEpoch: approvalPersistence.runtimeEpoch,
@@ -122,8 +119,6 @@ export function createGatewayAuxHandlers(
         ? { resolveStandingGrantExpiresAtMs: params.resolveGrantDefaultExpiresAtMs }
         : {}),
       onLifecycle: params.onApprovalLifecycle,
-      // Timeout expiry is gateway-clock truth: publish the terminal like a
-      // resolve so reviewer surfaces need not infer it from their own clocks.
       onExpired: (record, liveRecord) =>
         publishAuthorityClosure({ kind: approvalKind, record, liveRecord }),
       validateAgentRuntimeDelegatedAuthority: params.validateAgentRuntimeDelegatedAuthority,
@@ -142,8 +137,6 @@ export function createGatewayAuxHandlers(
       if (!source || !operationBinding || !agentId) {
         return null;
       }
-      // Abort-wins: the abort owner tombstones the run before sweeping its
-      // approvals, so a raced allow-always must not mint standing authority.
       if (request.runId && params.hasRunAbortMarker?.(request.runId) === true) {
         return null;
       }
@@ -162,6 +155,13 @@ export function createGatewayAuxHandlers(
   const approvalWebPushDelivery = createApprovalWebPushDelivery({
     getRuntimeConfig,
     log: params.log,
+  });
+  const approvalChannelDelivery = createChannelNotificationDestination({
+    getRuntimeConfig,
+    getNativeApprovalRouteCoordinator: params.getNativeApprovalRouteCoordinator,
+    ...(params.isSessionViewedByProfile
+      ? { isViewedByProfile: params.isSessionViewedByProfile }
+      : {}),
   });
   const execApprovalIosPushDelivery = createExecApprovalIosPushDelivery({ log: params.log });
   const loadExecApprovalHandlers = createLazyPromise(
@@ -199,17 +199,20 @@ export function createGatewayAuxHandlers(
     "plugin",
     resolveCanonicalPluginApprovalRequestAllowedDecisions,
     (request) => {
-      // Abort-wins for plugin approvals matches the cron mint boundary.
       if (request.runId && params.hasRunAbortMarker?.(request.runId) === true) {
         return null;
       }
-      if (request.mcpTool && request.agentId && request.agentId !== "*") {
+      if (
+        request.mcpTool &&
+        request.agentId &&
+        request.agentId !== "*" &&
+        request.agentId !== "default"
+      ) {
         const servers = getRuntimeConfig().mcp?.servers;
         const server =
           servers && Object.hasOwn(servers, request.mcpTool.server)
             ? servers[request.mcpTool.server]
             : undefined;
-        // Explicit prompt always asks, even after an earlier operator grant.
         const mode =
           server &&
           resolveProjectedMcpCodexToolApprovalMode(request.mcpTool.server, server, server);
@@ -373,6 +376,7 @@ export function createGatewayAuxHandlers(
         loadSecretStoreWriteService(),
       ]);
       return createSecretsHandlers({
+        getSecretsStoreOwnerId: params.getSecretsStoreOwnerId,
         reloadSecrets,
         storeWriteService,
         log: params.log,
@@ -409,8 +413,6 @@ export function createGatewayAuxHandlers(
   const stopOperatorInteractions = (): Promise<void> => {
     if (!stopPromise) {
       stopPromise = (async () => {
-        // Preserve the existing authority-observer stop boundary. Retirement is
-        // local only; pending durable approvals belong to next-start epoch recovery.
         unregisterWorkerTurnClaimClosedObserver?.();
         unregisterApprovalAuthorityClosedObserver();
         beginCloseApprovalObservers();
@@ -418,7 +420,6 @@ export function createGatewayAuxHandlers(
           manager.retire();
         }
         questionManager.close();
-        // A failed startup still has observers and managers to retire.
         await Promise.allSettled([ready]);
         await questionManager.drain();
         await Promise.all(approvalManagers.map((manager) => manager.drain()));
@@ -431,8 +432,6 @@ export function createGatewayAuxHandlers(
     return stopPromise;
   };
 
-  // The handler startup boundary awaits durable recovery before accepting requests.
-  // Browser delivery remains background work retained through Gateway close.
   void trackPresentationWork(async () => {
     try {
       await ready;
@@ -468,6 +467,7 @@ export function createGatewayAuxHandlers(
     forwardSystemAgentApprovalResolved: execApprovalForwarder.handleSystemAgentApprovalResolved,
     execApprovalIosPushDelivery,
     approvalWebPushDelivery,
+    approvalChannelDelivery,
     pluginApprovalIosPushDelivery,
     pluginApprovalManager,
     placementStandingGrants,

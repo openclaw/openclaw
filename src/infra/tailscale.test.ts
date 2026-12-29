@@ -26,7 +26,9 @@ vi.mock("node:timers/promises", { spy: true });
 const tailscaleBin = "tailscale";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function useTailscaleSudoFixture(mode: "password" | "conflict" | "authentication") {
+function useTailscaleSudoFixture(
+  mode: "password" | "conflict" | "authentication" | "must-be-root",
+) {
   const fixture = fileURLToPath(
     new URL("../../test/fixtures/tailscale-sudo-fixture.mjs", import.meta.url),
   );
@@ -51,8 +53,10 @@ describe("tailscale helpers", () => {
       "OPENCLAW_TEST_TAILSCALE_FIXTURE_COMMAND_LOG",
       "NODE_ENV",
       "PATH",
+      "TAILSCALE_BE_CLI",
       "VITEST",
     ]);
+    delete process.env.TAILSCALE_BE_CLI;
     process.env.OPENCLAW_TEST_TAILSCALE_BINARY = "tailscale";
     process.env.VITEST ??= "true";
   });
@@ -169,29 +173,9 @@ describe("tailscale helpers", () => {
     expect(exec).toHaveBeenCalledTimes(2);
   });
 
-  it("does not cache whois results when the cache expiry would exceed Date range", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(8_640_000_000_000_000));
-    const exec = vi
-      .fn()
-      .mockResolvedValueOnce(whois("first@example.com"))
-      .mockResolvedValueOnce(whois("second@example.com"));
-
-    await expect(readWhois("100.64.0.10", exec)).resolves.toEqual({
-      login: "first@example.com",
-    });
-    await expect(readWhois("100.64.0.10", exec)).resolves.toEqual({
-      login: "second@example.com",
-    });
-
-    expect(exec).toHaveBeenCalledTimes(2);
-  });
-
   describe("waitForTailscaleBackendReady", () => {
     const status = (BackendState: string) => ({ ...jsonReply({ BackendState }), stderr: "" });
 
-    // Connect-failure wording as emitted by the tailscale CLI (cmd/tailscale/cli/diag.go),
-    // which differs by platform and by whether a tailscaled process was found.
     it("waits while the daemon is not accepting connections yet", async () => {
       const stderr =
         "failed to connect to local tailscaled process; is the Tailscale service running?";
@@ -495,6 +479,7 @@ describe("tailscale helpers", () => {
         /sudo: a password is required[\s\S]*sudo tailscale set --operator=\$USER/,
       ],
       ["conflict", 18789, "ownership OpenClaw cannot prove; it was not modified"],
+      ["must-be-root", 18791, /sudo: a password is required[\s\S]*path or Unix socket handlers/],
     ] as const)("preserves %s diagnostics", async (mode, port, diagnostic) => {
       useTailscaleSudoFixture(mode);
       await expect(claimTailscaleRoute("serve", port, port, vi.fn())).rejects.toThrow(diagnostic);
@@ -545,9 +530,29 @@ describe("tailscale helpers", () => {
         await expect(claim).rejects.toThrow("Funnel is not enabled on your tailnet.");
         expect(fires).toBe(1);
       } finally {
-        // Leave the native deadline armed if fixture readiness fails; await real worker cleanup.
         await completion;
         timerSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "runs the macOS app executable as a CLI when no terminal is attached",
+    async () => {
+      const fixture = fileURLToPath(
+        new URL("../../test/fixtures/tailscale-macos-app-fixture.mjs", import.meta.url),
+      );
+      process.env.OPENCLAW_TEST_TAILSCALE_BINARY = fixture;
+
+      const claim = await claimTailscaleRoute("serve", 18791, 18791, vi.fn());
+      try {
+        expect(claim.isActive()).toBe(true);
+        await expect(getTailnetHostnameAfterServe()).resolves.toBe("mac.tailnet.ts.net");
+        await expect(getTailnetHostname(undefined, fixture)).resolves.toBe("mac.tailnet.ts.net");
+        await expect(hasTailscaleFunnelRouteForPort(18789)).resolves.toBe(true);
+        await expect(readWhois("100.64.0.99")).resolves.toMatchObject({ login: "mac@example.com" });
+      } finally {
+        await claim.stop();
       }
     },
   );

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -27,6 +28,7 @@ it.runIf(process.platform !== "win32")(
   async () => {
     const root = tempDirs.make("openclaw-git-native-settlement-");
     const repo = await repository(root);
+    await fs.writeFile(path.join(repo, "dirty.txt"), "pending recovery\n");
     const held = createEnteredGate();
     const abort = new AbortController();
     let temporaryDirectory = "";
@@ -60,8 +62,6 @@ it.runIf(process.platform !== "win32")(
               if (!temporaryDirectory) {
                 return await executeGitCommandBuffered(cwd, args, options);
               }
-              // Exercise the real buffered adapter after snapshot ownership exists.
-              // The child itself causes the native uncertain result; no result is injected.
               const output = await runCommandBuffered(
                 [process.execPath, "-e", "process.kill(process.pid, 'SIGTERM')"],
                 { ...options, cwd, input: undefined },
@@ -101,7 +101,6 @@ it.runIf(process.platform !== "win32")(
       abort.abort();
       held.release();
       await pending;
-      // This fixture child exited without descendants; release only its retained directory.
       if (temporaryDirectory) {
         await fs.rm(temporaryDirectory, { recursive: true, force: true });
       }

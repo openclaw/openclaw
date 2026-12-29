@@ -125,8 +125,14 @@ export function runSessionTurnCountTests(harness: TurnTestHarness) {
             parent_id: ids[index - 1] ?? "seed",
           })),
         ]);
-        // Includes the transaction envelope and every adapter trip.
-        const sqliteBudget = count === 1 ? 13 : count === 513 ? 16 : callerIds ? 12 : 11;
+        expect(
+          database.db
+            .prepare(
+              "SELECT COUNT(*) AS count FROM session_transcript_active_event_facts WHERE session_id = ?",
+            )
+            .get(scope.sessionId),
+        ).toEqual({ count: count + 1 });
+        const sqliteBudget = count === 1 ? 14 : count === 513 ? 18 : callerIds ? 13 : 12;
         const postgresBudget = count === 1 ? 12 : count === 513 ? 9 : callerIds ? 8 : 7;
         expect(measured).toEqual(
           harness.engine === "sqlite"
@@ -351,6 +357,79 @@ export function runSessionTurnPostimageTests(harness: TurnTestHarness) {
         );
       };
       expect(run(false)).toEqual(run(true));
+    }),
+  );
+}
+
+export function runSessionTurnReplyRecipientTests(harness: TurnTestHarness) {
+  const requester = { agentId: "main", sessionKey: "agent:main:dashboard:release-review" };
+  const forged = { replyRecipient: { agentId: "main", sessionKey: "agent:main:forged" } };
+  const from = (sourceSessionKey: string) => ({
+    provenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
+  });
+  it.each<[string, object, object | undefined, object | undefined]>([
+    ["a peer request", { replyRecipient: requester }, undefined, requester],
+    [
+      "the requester steering",
+      { replyRecipient: requester },
+      from(requester.sessionKey),
+      requester,
+    ],
+    ["a person steering", { replyRecipient: requester }, {}, undefined],
+    [
+      "a subagent steering",
+      { replyRecipient: requester },
+      from("agent:main:subagent:docs"),
+      undefined,
+    ],
+    ["an ordinary request", {}, undefined, undefined],
+  ])("records who the final reply is for after %s", (_case, request, steer, expected) =>
+    harness.run(() => {
+      const sessionId = randomUUID();
+      const sessionKey = `agent:main:${sessionId}`;
+      const scope = { agentId: "main", sessionId, sessionKey, storePath: harness.storePath() };
+      replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+      const resolved = resolveSqliteTranscriptScope(scope);
+      const messages: SessionTranscriptTurnMessageAppend[] = [
+        {
+          role: "user",
+          content: "Check the release notes.",
+          idempotencyKey: "peer-run:user",
+          ...from(requester.sessionKey),
+          __openclaw: request,
+        },
+        ...(steer
+          ? [
+              {
+                role: "user",
+                content: "Include the docs\u0000 too.",
+                ...steer,
+                __openclaw: { steerTargetRunId: "peer-run" },
+              },
+            ]
+          : []),
+        {
+          role: "assistant",
+          stopReason: "stop",
+          content: "The release notes are ready.",
+          __openclaw: { runId: "peer-run", ...forged },
+        },
+      ].map((message) => ({ message }));
+      const { result } = runOpenClawAgentWriteTransaction(
+        (db) =>
+          createSessionTranscriptTurnKernel(resolved, {
+            expectedSessionId: sessionId,
+            sessionFile: sessionKey,
+            keyFormat: "agent-qualified",
+            messages: [],
+          }).commit(db, messages),
+        toDatabaseOptions(resolved),
+      );
+      const reply = result.appendedMessages.at(-1)?.message as { __openclaw: object };
+      expect(reply["__openclaw"]).toEqual({
+        runId: "peer-run",
+        ...(expected ? { replyRecipient: expected } : {}),
+      });
     }),
   );
 }

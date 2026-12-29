@@ -52,7 +52,6 @@ function fixture(maxEntries = REEF_REPLAY_MAX_ENTRIES) {
     if (opts.retention === "retained" || opts.namespace !== REEF_REPLAY_NAMESPACE) {
       return openStore<T>(opts);
     }
-    // The runtime's generic namespace selects this fixture's ReefReplayRecord store.
     return { ...store } as PluginStateKeyedStore<T, 2>;
   };
   const identity = generateIdentity();

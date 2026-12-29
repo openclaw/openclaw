@@ -1,8 +1,12 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
 } from "../commands/doctor-browser.js";
-import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
+import {
+  formatCommandOwnerExample,
+  hasConfiguredCommandOwners,
+} from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
   shellCompletionStatusToHealthFindings,
@@ -27,11 +31,12 @@ import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
 import { bootstrapSizeCheck } from "./doctor-core-bootstrap-size-check.js";
-import { cronInferenceCheck, legacyCronStoreCheck } from "./doctor-cron-checks.js";
+import { legacyCronStoreCheck } from "./doctor-cron-checks.js";
 import { detectGatewayAuthHealth } from "./doctor-gateway-auth.js";
 import { gatewayServicesExtraCheck } from "./doctor-gateway-services-check.js";
 import type { DoctorHealthCheckContext } from "./doctor-health-contribution-types.js";
 import { legacyOwnedRepair } from "./doctor-health-contribution.js";
+import { legacyOutputCapCheck } from "./doctor-legacy-output-cap-check.js";
 import { modelReferenceCheck } from "./doctor-model-reference-check.js";
 import { removedWorkspacesStateCheck } from "./doctor-removed-workspaces-state-check.js";
 import { sessionArchiveCacheCheck } from "./doctor-session-archive-cache-check.js";
@@ -62,8 +67,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint:
-          "Run `openclaw configure` and set Gateway mode (local/remote), or `openclaw config set gateway.mode local`.",
+        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
@@ -90,6 +94,7 @@ const commandOwnerCheck: CoreHealthCheck = {
     if (hasConfiguredCommandOwners(ctx.cfg)) {
       return [];
     }
+    const command = formatCommandOwnerExample();
     return [
       {
         checkId: "core/doctor/command-owner",
@@ -99,8 +104,7 @@ const commandOwnerCheck: CoreHealthCheck = {
         message:
           "No command owner is configured. Owner-only commands (/diagnostics, /export-trajectory, /config, exec approvals) have no allowed sender.",
         path: "commands.ownerAllowFrom",
-        fixHint:
-          "Set commands.ownerAllowFrom to your channel user id, e.g. `openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'`.",
+        fixHint: `Set commands.ownerAllowFrom to your channel user id, e.g. \`${command}\`.`,
       },
     ];
   },
@@ -627,7 +631,6 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     sessionArchiveCacheCheck,
     legacyWhatsAppCrontabCheck,
     legacyCronStoreCheck,
-    cronInferenceCheck,
     staleRuntimeBuildCheck,
     codexSessionRoutesCheck,
     telegramGeneralTopicConversationsCheck,
@@ -688,6 +691,7 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     bootstrapSizeCheck,
     modelReferenceCheck,
     acpAgentModelCheck,
+    legacyOutputCapCheck,
     {
       id: "core/doctor/provider-catalog-projection",
       description: "Provider catalog hooks project into unified text model catalog rows.",

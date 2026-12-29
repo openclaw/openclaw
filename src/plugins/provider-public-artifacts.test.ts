@@ -1,4 +1,3 @@
-// Verifies provider public artifacts extracted from plugin metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,8 +36,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function writeExternalPolicyFixture(): string {
   const pluginRoot = tempDirs.make("openclaw-provider-policy-external-");
-  // Shipped policy artifacts are ESM in a "type": "module" package; an ambiguous
-  // .js file would depend on the host loader's syntax detection instead.
   fs.writeFileSync(path.join(pluginRoot, "package.json"), '{ "type": "module" }\n', "utf8");
   fs.writeFileSync(
     path.join(pluginRoot, "provider-policy-api.js"),

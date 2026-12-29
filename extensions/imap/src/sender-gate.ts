@@ -42,6 +42,41 @@ function matchesImapSender(sender: string, entries: readonly string[]): boolean 
   });
 }
 
+const UNNORMALIZED_DOMAIN = /[/\\%?#@:\s]/u;
+
+function mailboxDomainKey(domain: string): string {
+  if (UNNORMALIZED_DOMAIN.test(domain)) {
+    return domain.toLowerCase();
+  }
+  try {
+    return new URL(`https://${domain}`).hostname.toLowerCase();
+  } catch {
+    return domain.toLowerCase();
+  }
+}
+
+const QUOTED_DOT_ATOM = /^"([^.\s"(),:;<@[\\\]\p{Cc}]+(?:\.[^.\s"(),:;<@[\\\]\p{Cc}]+)*)"$/u;
+
+function unquotedLocalPart(local: string): string {
+  return QUOTED_DOT_ATOM.exec(local)?.[1] ?? local;
+}
+
+function authenticatesSenderMailbox(result: AuthenticateResult, sender: string): boolean {
+  const [mailbox] = result.dkim.headerFrom;
+  if (mailbox === undefined || result.dkim.headerFrom.length !== 1) {
+    return false;
+  }
+  const mailboxAt = mailbox.lastIndexOf("@");
+  const senderAt = sender.lastIndexOf("@");
+  return (
+    mailboxAt > 0 &&
+    senderAt > 0 &&
+    unquotedLocalPart(mailbox.slice(0, mailboxAt)) ===
+      unquotedLocalPart(sender.slice(0, senderAt)) &&
+    mailboxDomainKey(mailbox.slice(mailboxAt + 1)) === mailboxDomainKey(sender.slice(senderAt + 1))
+  );
+}
+
 function recipientAddresses(mail: ParsedMail): string[] {
   const to = mail.to ? (Array.isArray(mail.to) ? mail.to : [mail.to]) : [];
   const delivered = mail.headers.get("delivered-to");
@@ -76,8 +111,50 @@ function matchingSenderToken(
 
 type AuthenticationHeader = { authservId: string; dmarc?: string; spf?: string };
 
+function normalizeImapAuthResults(value: string): string | undefined {
+  let normalized = "";
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (const char of value.replace(/\r?\n[\t ]+/gu, " ")) {
+    if (char === "\0" || char === "\r" || char === "\n") {
+      return undefined;
+    }
+    if (escaped) {
+      escaped = false;
+      if (!depth) {
+        normalized += "_";
+      }
+    } else if ((depth > 0 || quoted) && char === "\\") {
+      escaped = true;
+    } else if (depth > 0) {
+      if (char === "(") {
+        depth++;
+      } else if (char === ")") {
+        depth--;
+      }
+    } else if (char === '"') {
+      quoted = !quoted;
+      normalized += char;
+    } else if (quoted) {
+      normalized += "_";
+    } else if (char === "(") {
+      depth = 1;
+      normalized += " ";
+    } else if (char === ")" || char === "\\") {
+      return undefined;
+    } else {
+      normalized += char;
+    }
+  }
+  return depth || quoted || escaped ? undefined : normalized;
+}
+
 function parseImapAuthResults(value: string): AuthenticationHeader | undefined {
-  const unfolded = value.replace(/\r?\n[\t ]+/gu, " ");
+  const unfolded = normalizeImapAuthResults(value);
+  if (unfolded === undefined) {
+    return undefined;
+  }
   const separator = unfolded.indexOf(";");
   if (separator < 1) {
     return undefined;
@@ -89,9 +166,18 @@ function parseImapAuthResults(value: string): AuthenticationHeader | undefined {
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/u.test(authservId)) {
     return undefined;
   }
-  const methods = unfolded.slice(separator + 1);
-  const dmarc = /(?:^|;)\s*dmarc\s*=\s*([a-z]+)/iu.exec(methods)?.[1]?.toLowerCase();
-  const spf = /(?:^|;)\s*spf\s*=\s*([a-z]+)/iu.exec(methods)?.[1]?.toLowerCase();
+  const methods = unfolded
+    .slice(separator + 1)
+    .split(";")
+    .map((method) =>
+      /^[\t ]*(dmarc|spf)[\t ]*=[\t ]*([a-z]+)(?=[\t ]*$|[\t ]+(?:reason|[a-z][a-z0-9_-]*[\t ]*\.[\t ]*[a-z][a-z0-9_-]*)[\t ]*=)/iu.exec(
+        method,
+      ),
+    );
+  const dmarc = methods
+    .find((method) => method?.[1]?.toLowerCase() === "dmarc")?.[2]
+    ?.toLowerCase();
+  const spf = methods.find((method) => method?.[1]?.toLowerCase() === "spf")?.[2]?.toLowerCase();
   return { authservId, ...(dmarc ? { dmarc } : {}), ...(spf ? { spf } : {}) };
 }
 
@@ -111,7 +197,6 @@ function mapImapAuthStrength(
   account: ImapAccountConfig,
 ): ImapAuthEvidence & { transient: boolean } {
   const dmarc = result?.dmarc && result.dmarc.status.result;
-  // mailauth omits alignment when no DMARC policy exists or its DNS lookup fails.
   if (result?.dmarc && result.dmarc.alignment?.dkim.underSized) {
     return { strength: "unverified", reason: "dkim-unsigned-body", transient: false };
   }
@@ -120,12 +205,12 @@ function mapImapAuthStrength(
   }
   const trusted = headers.find(
     (header) =>
-      header.dmarc === "pass" && account.senderAuth.trustedAuthservIds.includes(header.authservId),
+      header.dmarc === "pass" &&
+      account.senderAuth.trustedAuthservIds.includes(header.authservId.toLowerCase()),
   );
   if (trusted && account.senderAuth.acceptTrustedAuthservId) {
     return { strength: "asserted", reason: "trusted-authserv-dmarc-pass", transient: false };
   }
-  // DMARC can fail when an aligned DKIM key lookup has a temporary DNS error.
   const transient =
     dmarc === "temperror" ||
     Boolean(result?.dkim.results.some((entry) => entry.status.result === "temperror"));
@@ -154,7 +239,15 @@ export async function evaluateImapSender(params: {
     return { accepted: false as const, reason: "invalid-from" as const, transient: false as const };
   }
   const sender = fromValues[0].address;
-  if (!matchesImapSender(sender, params.account.allowedSenders)) {
+  const senderKey = sender.toLowerCase();
+  const at = senderKey.lastIndexOf("@");
+  const domainEntry = senderKey.slice(at);
+  if (
+    at < 1 ||
+    !params.account.allowedSenders.some((entry) =>
+      entry.startsWith("@") ? entry === domainEntry : entry === senderKey,
+    )
+  ) {
     return {
       accepted: false as const,
       sender,
@@ -210,6 +303,15 @@ export async function evaluateImapSender(params: {
   const evidence = mapImapAuthStrength(result, authenticationHeaders(params.mail), params.account);
   if (!meetsIdentifierAuthentication(evidence.strength, params.account.senderAuth.min)) {
     return { accepted: false as const, sender, ...evidence };
+  }
+  if (!authenticatesSenderMailbox(result, sender)) {
+    return {
+      accepted: false as const,
+      sender,
+      strength: evidence.strength,
+      reason: "sender-mismatch" as const,
+      transient: false as const,
+    };
   }
   return { accepted: true as const, sender, strength: evidence.strength, reason: evidence.reason };
 }

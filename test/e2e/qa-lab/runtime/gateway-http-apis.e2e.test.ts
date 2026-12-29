@@ -1,4 +1,3 @@
-// QA Lab product proof for the Gateway's public HTTP API boundaries.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";

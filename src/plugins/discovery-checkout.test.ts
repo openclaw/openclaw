@@ -189,7 +189,6 @@ it.each(
     });
     const source = path.join(pluginRoot, "index.ts");
     const expected = { origin: "bundled", rootDir: pluginRoot, source };
-    // Synthetic trees must deduplicate aliases even when compiled output exists.
     if (!realCheckout) {
       expect(discovery.candidates.filter((candidate) => candidate.idHint === id)).toEqual([
         expect.objectContaining({

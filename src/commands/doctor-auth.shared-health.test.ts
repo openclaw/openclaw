@@ -10,6 +10,7 @@ import {
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -81,7 +82,11 @@ describe("Doctor shared auth health", () => {
   it("keeps inherited-profile recovery guidance local without duplicating shared expiry", async () => {
     await withFleet(async (state, cfg) => {
       profiles({
-        [profileId]: oauth({ provider: "diagnostic-provider", expires: Date.now() - 60_000 }),
+        [profileId]: oauth({
+          provider: "diagnostic-provider",
+          expires: Date.now() + 3_600_000,
+          refreshExpiresAt: Date.now() - 60_000,
+        }),
       });
       const agentDir = state.agentDir("alpha");
       profiles({}, agentDir);
@@ -128,6 +133,31 @@ describe("Doctor shared auth health", () => {
     });
   });
 
+  it.each([
+    [undefined, undefined, "openclaw"],
+    [undefined, "demo", "openclaw"],
+    ["work", undefined, "openclaw --profile work"],
+    ["default", undefined, "openclaw --profile default"],
+  ])("keeps account inspection scoped (%s, %s)", async (profile, hint, cli) => {
+    await withFleet(async (state, cfg) => {
+      const agentDir = state.agentDir("alpha");
+      profiles({}, agentDir);
+      writePersistedAuthProfileStateRaw(
+        { version: 1, order: { "provider's plan": ["missing"] } },
+        agentDir,
+      );
+
+      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: hint }, async () => {
+        const finding = expect.objectContaining({
+          requirement: "missing_ordered_profile",
+          fixHint: `Inspect available accounts with ${cli} models auth list --agent alpha --provider 'provider'\\''s plan'. Restore the missing credential or explicitly change the saved account order.`,
+        });
+        expect(await collectAuthProfileHealthFindings({ cfg })).toContainEqual(finding);
+        expect(await inspect(cfg)).toContainEqual(finding);
+      });
+    });
+  });
+
   it("reports a missing host profile without importing the native Codex account", async () => {
     await withFleet(async (state, cfg) => {
       const missingCredential = { type: "oauth", provider: "openai", expires: 1 };
@@ -158,6 +188,7 @@ describe("Doctor shared auth health", () => {
         provider: "diagnostic-provider",
         accountId: "shared-account",
         expires: Date.now() + (scenario.sharedExpired ? -60_000 : 7 * 86_400_000),
+        ...(scenario.sharedExpired ? { refreshExpiresAt: Date.now() - 60_000 } : {}),
       });
       const local = {
         ...shared,
@@ -165,6 +196,7 @@ describe("Doctor shared auth health", () => {
         refresh: "synthetic-old-local-refresh",
         accountId: scenario.sameAccount ? shared.accountId : "local-account",
         expires: Date.now() - 120_000,
+        refreshExpiresAt: Date.now() - 120_000,
       };
       const agentDir = state.agentDir("alpha");
       profiles({ [profileId]: shared });
@@ -188,7 +220,13 @@ describe("Doctor shared auth health", () => {
       if (scenario.owner) {
         refreshProfile.mockImplementationOnce(async () => {
           profiles(
-            { [profileId]: { ...shared, expires: Date.now() + 7 * 86_400_000 } },
+            {
+              [profileId]: {
+                ...shared,
+                expires: Date.now() + 7 * 86_400_000,
+                refreshExpiresAt: undefined,
+              },
+            },
             scenario.owner === "local" ? agentDir : undefined,
           );
         });

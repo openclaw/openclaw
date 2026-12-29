@@ -4,7 +4,10 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { asBoolean } from "../../utils/boolean.js";
 import { copyAuthProfileAuthorizationIntent } from "./authorization-lifetime.js";
-import { oauthCredentialMetadataSchema } from "./credential-schema.js";
+import {
+  inlineAuthProfileCredentialSchema,
+  oauthCredentialMetadataSchema,
+} from "./credential-schema.js";
 import { isLegacyOAuthRef } from "./legacy-oauth-ref.js";
 import type { AuthProfileCredential, SavedSetupCredential } from "./types.js";
 
@@ -88,7 +91,6 @@ export function normalizeRawCredentialEntry(
     const keyRef = parseSecretRef(entry.keyRef);
     const metadata = normalizeCredentialMetadata(entry.metadata);
     if (keyRef) {
-      // Canonical refs can alias frozen cached rows; runtime stores remain mutable.
       normalized.keyRef = structuredClone(keyRef);
     } else if (key !== undefined) {
       normalized.key = key;
@@ -120,6 +122,15 @@ export function normalizeRawCredentialEntry(
         normalized[field] = value;
       }
     }
+    const { dpop, refreshExpiresAt } = inlineAuthProfileCredentialSchema.options[2].shape;
+    const parsedDpop = dpop.safeParse(entry.dpop);
+    if (parsedDpop.success && parsedDpop.data !== undefined) {
+      normalized.dpop = parsedDpop.data;
+    }
+    const parsedRefreshExpiresAt = refreshExpiresAt.safeParse(entry.refreshExpiresAt);
+    if (parsedRefreshExpiresAt.success && parsedRefreshExpiresAt.data !== undefined) {
+      normalized.refreshExpiresAt = parsedRefreshExpiresAt.data;
+    }
   }
   if (normalized.type === "token" || normalized.type === "oauth") {
     const expires = normalizeExpiryField(entry.expires);
@@ -130,7 +141,6 @@ export function normalizeRawCredentialEntry(
   return normalized;
 }
 
-/** Secret references persist without their resolved literals; native write intent follows the projection. */
 export function serializeAuthProfileCredential(
   credential: AuthProfileCredential,
 ): AuthProfileCredential {

@@ -6,7 +6,6 @@ import {
 import { restoreSubagentRunMetadata } from "./subagent-registry-restore-metadata.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-/** Hydration preserves task history; a restarted process never reconstructs child execution. */
 export function createSubagentRegistryRestorer(config: {
   runs: Map<string, SubagentRunRecord>;
   ensureListener: () => void;

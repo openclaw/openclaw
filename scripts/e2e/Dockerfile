@@ -4,9 +4,9 @@
 # `bare` is a clean Node/Git runner for install/update lanes. `functional`
 # installs the prepared OpenClaw npm tarball into /app for built-app lanes.
 
-ARG OPENCLAW_NODE_ALPINE_IMAGE="docker.io/library/node:24.22.1-alpine@sha256:6a1c190e17215d844926b0677f4bf87273ff7d5e54db06d3b5b5863ab0b09a3d"
+ARG OPENCLAW_NODE_ALPINE_IMAGE="docker.io/library/node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
 
-FROM node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea AS e2e-runner
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS e2e-runner
 
 # openssl provisions short-lived fixture certificates for HTTPS-only provider
 # routes. python3 covers package/plugin install paths that execute helper scripts.
@@ -19,21 +19,26 @@ RUN apt-get update \
 RUN corepack enable
 RUN npm install -g tsx@4.23.15 --no-fund --no-audit
 
-# Mounted survivor helpers resolve compiler tooling independently of installed packages.
+# Mounted helpers resolve their tooling independently of installed packages.
 COPY package.json /tmp/openclaw-e2e-package.json
-RUN <<'INSTALL_TYPESCRIPT'
+ENV OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT="/opt/openclaw-e2e/clawhub-fixture"
+RUN <<'INSTALL_TEST_TOOLS'
 set -eu
 typescript_version="$(node -p 'require("/tmp/openclaw-e2e-package.json").devDependencies.typescript')"
 npm install --prefix /opt/openclaw-e2e "typescript@$typescript_version" \
   --no-save --package-lock=false --no-fund --no-audit
 ln -s /opt/openclaw-e2e/node_modules /node_modules
+# Keep fixture-only tar out of /node_modules so it cannot satisfy product imports.
+tar_version="$(node -p 'require("/tmp/openclaw-e2e-package.json").devDependencies.tar')"
+npm install --prefix "$OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT" "tar@$tar_version" \
+  --ignore-scripts --no-save --package-lock=false --no-fund --no-audit
 rm /tmp/openclaw-e2e-package.json
-INSTALL_TYPESCRIPT
+INSTALL_TEST_TOOLS
 
 COPY --chmod=0644 scripts/prepublish-plugin-registry-artifact.mjs /opt/openclaw-e2e/scripts/
 COPY --chmod=0755 scripts/e2e/lib/prepublish-plugin-registry.sh /opt/openclaw-e2e/scripts/e2e/lib/
-COPY scripts/e2e/lib/plugins/npm-registry-server.mjs /opt/openclaw-e2e/scripts/e2e/lib/plugins/
-COPY scripts/lib/bounded-response.mjs /opt/openclaw-e2e/scripts/lib/
+COPY --chmod=0644 scripts/e2e/lib/plugins/npm-registry-server.mjs /opt/openclaw-e2e/scripts/e2e/lib/plugins/
+COPY --chmod=0644 scripts/lib/bounded-response.mjs scripts/lib/release-version.mjs /opt/openclaw-e2e/scripts/lib/
 
 # COPY --chmod can also set modes on newly created parent directories.
 RUN find /opt/openclaw-e2e -type d -exec chmod 0755 {} +

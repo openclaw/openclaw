@@ -8,11 +8,17 @@ import type {
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
+  DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_PROVIDER_ID,
   buildLlamaCppProviderConfig,
   resolveLlamaCppDataDir,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { cleanupLlamaCppSetupDownloads } from "./download-cleanup.js";
+import {
+  pinImplicitLlamaCppEmbeddingModel,
+  preserveLlamaCppEmbeddingModel,
+} from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import { resolveManagedLlamaServerPaths, selectLlamaServerAsset } from "./llama-server-assets.js";
 import { ensureLlamaServerInstalled } from "./llama-server-install.js";
@@ -44,8 +50,6 @@ function modelDefinition(
     id: recipe.id,
     name: recipe.name,
     api: "openai-completions",
-    // Config persistence merges model rows by id. Explicitly replace an old
-    // per-model endpoint so a verified local candidate cannot publish remotely.
     baseUrl,
     reasoning: false,
     input: ["text", "image"],
@@ -84,8 +88,6 @@ export async function runLlamaCppMediaSetup(
     );
   }
   const previousMedia = ctx.config.tools?.media;
-  // Untagged entries infer capabilities from another plugin's runtime. Do not guess
-  // those capabilities or accidentally retain a remote image fallback.
   if (previousMedia?.models?.some((entry) => !entry.capabilities?.length)) {
     throw new Error(
       "Add explicit capabilities to your existing tools.media.models entries before local media setup, so audio/video routes can be preserved without a remote image fallback.",
@@ -97,6 +99,7 @@ export async function runLlamaCppMediaSetup(
     );
   }
   const cacheDir = resolveLlamaCppModelCacheDir(existing);
+  await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   if (hardware.platform !== "linux" || hardware.arch !== "x64") {
     await ctx.prompter.note(
@@ -246,13 +249,17 @@ export async function runLlamaCppMediaSetup(
       ...existing?.params,
       mediaModels: { ocr: recommendation.ocr.id, vision: recommendation.vision.id },
     };
+    const embeddingConfig = existing
+      ? preserveLlamaCppEmbeddingModel(ctx.config)
+      : pinImplicitLlamaCppEmbeddingModel(ctx.config, DEFAULT_LLAMA_CPP_EMBEDDING_MODEL);
     const configPatch: NonNullable<ProviderAuthResult["configPatch"]> = {
+      ...(embeddingConfig.memory !== ctx.config.memory ? { memory: embeddingConfig.memory } : {}),
       models: {
         ...ctx.config.models,
         providers: { ...ctx.config.models?.providers, [LLAMA_CPP_PROVIDER_ID]: provider },
       },
       agents: {
-        ...ctx.config.agents,
+        ...embeddingConfig.agents,
         defaults: {
           ...ctx.config.agents?.defaults,
           imageModel: {
@@ -353,8 +360,6 @@ export async function runLlamaCppMediaSetup(
     progress.stop("Local media setup failed; previous configuration retained");
     throw error;
   } finally {
-    // Shared media runtime releases its service lease after each probe (also on
-    // cancellation). Its idle policy owns process shutdown; no second supervisor.
     if (!verified && presetPath) {
       await fs.rm(presetPath, { force: true });
     }

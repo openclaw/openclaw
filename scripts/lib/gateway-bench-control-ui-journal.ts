@@ -1,4 +1,3 @@
-/** Keep capture off the request loop while coalescing writes during filesystem backpressure. */
 export function createControlUiJournalWriter(
   append: (text: string) => Promise<void>,
   failed: (error: unknown) => void,

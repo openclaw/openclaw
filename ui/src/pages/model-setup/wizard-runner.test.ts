@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardNextResult } from "../../api/types.ts";
@@ -20,6 +20,50 @@ function createRunner(options: Pick<RunnerOptions, "getClient"> & Partial<Runner
 }
 
 describe("ModelSetupWizardRunner", () => {
+  it.each(["clicked", "inactive", "secret", "restored"] as const)(
+    "hands off one HTTP(S) URL only for a clicked browser sign-in in WebKit (%s)",
+    async (source) => {
+      const activation = { isActive: source !== "inactive" };
+      const postMessage = vi.fn();
+      vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
+      vi.stubGlobal("navigator", { userActivation: activation });
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+        open.mockRestore();
+      });
+      const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+      const request = vi.spyOn(client, "request");
+      const runner = createRunner({ getClient: () => client });
+      onTestFinished(() => runner.close());
+      if (source === "restored") {
+        runner.restore({ sessionId: "saved", authChoice: "docs", authKind: "oauth" }, () => {});
+      } else {
+        runner.prepareSignIn(source === "secret" ? "secret" : "oauth", "Docs");
+        request.mockResolvedValueOnce({ done: false, status: "running" });
+      }
+      activation.isActive = false;
+      const url = "https://issuer.example.test/authorize";
+      const urls =
+        source === "clicked"
+          ? ["blob:https://gateway.example.test/id", url, url + "?later"]
+          : [url];
+      for (const externalUrl of urls) {
+        request.mockResolvedValueOnce({
+          done: false,
+          status: "running",
+          step: { id: "authorize", type: "note", externalUrl },
+        });
+      }
+      request.mockResolvedValueOnce({ done: true, status: "done" });
+      await (source === "restored" ? runner.resume() : runner.startMcpLogin("docs"));
+      expect(postMessage.mock.calls).toEqual(
+        source === "clicked" ? [[{ type: "open-link", target: "external", url }]] : [],
+      );
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
   it("binds runtime enablement to its explicit agent and cancels late admission on the original client", async () => {
     const sessionId = "00000000-0000-4000-8000-000000000002";
     const generateUUID = vi.spyOn(uuid, "generateUUID").mockReturnValue(sessionId);
@@ -116,6 +160,40 @@ describe("ModelSetupWizardRunner", () => {
       generateUUID.mockRestore();
     }
   });
+
+  it.each([
+    { id: "name", type: "text", executor: "client" },
+    { id: "warning", type: "note", executor: "client", format: "plain" },
+  ] satisfies Array<NonNullable<WizardNextResult["step"]>>)(
+    "reads the terminal receipt when cancellation skips a client $type step",
+    async (step) => {
+      const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+      const request = vi.spyOn(client, "request").mockResolvedValueOnce({ done: false });
+      request.mockResolvedValueOnce({
+        done: false,
+        step,
+      });
+      request.mockResolvedValueOnce({ status: "running" });
+      request.mockResolvedValueOnce({ done: true, status: "done" });
+      const publish = vi.fn(async () => {});
+      const runner = createRunner({ getClient: () => client, onBackgroundCompletion: publish });
+
+      await runner.start("provider-auth", "models.authLogin");
+      expect(runner.state.phase).toBe("step");
+      await runner.requestCancellation();
+
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "models.authLogin",
+        "wizard.next",
+        "wizard.cancel",
+        "wizard.next",
+      ]);
+      expect(runner.state.phase).toBe("done");
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ startMethod: "models.authLogin" }),
+      );
+    },
+  );
 
   it("shares a failed in-flight cancellation with teardown", async () => {
     const pending = createDeferred<unknown>();
@@ -378,6 +456,33 @@ describe("ModelSetupWizardRunner", () => {
     resolveDone!({ done: true, status: "done" });
     await expect(answer).resolves.toEqual({ startMethod: "openclaw.setup.auth.start" });
     expect(runner.state).toEqual({ phase: "done" });
+  });
+
+  it("displays a plain client note after naming instead of silently acknowledging it", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
+    const notice = {
+      id: "notice",
+      type: "note",
+      executor: "client",
+      format: "plain",
+      message: "Account connected, but its name was not saved.",
+    } satisfies NonNullable<WizardNextResult["step"]>;
+    const request = vi.spyOn(client, "request").mockResolvedValueOnce({ done: false });
+    request.mockResolvedValueOnce({ done: false, step: { id: "name", type: "text" } });
+    request.mockResolvedValueOnce({ done: false, step: notice });
+    request.mockResolvedValueOnce({ done: true, status: "done" });
+    const runner = createRunner({ getClient: () => client });
+    runner.prepareSignIn("oauth", "Example");
+
+    await runner.start("example-oauth", "models.authLogin");
+    await expect(runner.answer("Work")).resolves.toBeNull();
+    expect(runner.state).toMatchObject({ phase: "step", step: notice, busy: false });
+    expect(request).toHaveBeenCalledTimes(3);
+
+    await expect(runner.answer(undefined, false)).resolves.toEqual({
+      startMethod: "models.authLogin",
+    });
+    expect(runner.state).toMatchObject({ phase: "done" });
   });
 
   it("releases a late admission after close so setup can restart", async () => {

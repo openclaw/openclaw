@@ -1,4 +1,3 @@
-// Control UI E2E tests prove dynamic startup routes do not reload their Gateway data.
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";

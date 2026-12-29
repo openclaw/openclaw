@@ -1,32 +1,3 @@
-/**
- * Synthetic catalog-worker retention, with forced GC outside request timing windows.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/catalog-worker-retention-measure.ts
- *   --output /absolute/new-fixture --workspaces 5 --models 5000 --runtime-plugin [--snapshot]
- * Alternate independent baseline/candidate launches; --owner-dir substitutes pinned source files.
- * Add --idle-seconds 600 for an allocation/GC profile after catalog tasks settle, with
- * production worker diagnostics enabled and memory requests every 30 seconds. No forced GC
- * occurs inside that window. The preload's sampling/polling overhead is present in both arms.
- * Source-mode heap includes the TypeScript loader; do not equate it with packaged Gateway RSS.
- * --task-rounds 20 --measure-tasks profiles tasks after the first cold request. Add
- * --sample-allocation for a separate allocation pass; omit it for timing measurements.
- * --duration-seconds 600 --refresh-seconds 30 --active-workspaces 2 --providers 4
- * runs periodic remote revisions after warming every workspace; the other workspaces go idle.
- * Timed mode publishes revision zero before worker creation, matching the inherited startup
- * catalog retained alongside workspace revisions in a running Gateway.
- * --refresh-rounds 10 replaces the duration deadline with an exact periodic refresh count,
- * preserving startup, warmup, refresh semantics, spacing (including the final interval), and GC.
- * --process-memory adds fresh main/descendant-isolate heap observations at periodic checkpoints.
- * Reports are projected in memory; output contains no report environment, paths, or command lines.
- * Each workspace has a distinct plugin config and synthetic account per provider. Discovery
- * uses the public SDK TTL cache, with --discovery-models rows per provider/account. Run with
- * --runtime-plugin. Timing and allocation passes use the same workload; --snapshot captures
- * the settled final heap after the measured window, never during it. Diagnostic owner censuses
- * are sampled every 30 seconds; their sampleAgeMs records asynchronous collection freshness.
- * This exercises a real catalog worker, not a complete Gateway or its client workload.
- * --built-worker /path/to/build uses an already-built dist worker with the native stress
- * loader, excluding TypeScript transform caches from the worker heap. Build before running.
- * --configured-models grows authored provider definitions; --models grows remote catalog rows.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -38,10 +9,6 @@ import { parseArgs } from "node:util";
 import workerThreads from "node:worker_threads";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { prepareModelCatalogWorkerContext } from "../../src/agents/prepared-model-catalog-fingerprints.js";
-import type {
-  PreparedModelCatalogWorkerTask,
-  PreparedModelWorkerResult,
-} from "../../src/agents/prepared-model-catalog-worker.types.js";
 
 const { values } = parseArgs({
   options: {
@@ -87,6 +54,8 @@ const teamShaped = periodicRefresh || providers > 1;
 const providerIds = Array.from({ length: providers }, (_, index) =>
   index === 0 ? "fixture-provider" : `fixture-provider-${index}`,
 );
+const remoteCatalogSourceUrl = "https://catalog.invalid/catalog.json";
+const remoteProviderId = "fixture-remote";
 assert(Number.isSafeInteger(rows) && rows > 0);
 assert(Number.isSafeInteger(configuredModels) && configuredModels > 0);
 assert(Number.isSafeInteger(workspaces) && workspaces > 0);
@@ -133,7 +102,6 @@ if (values["owner-dir"]) {
 } else {
   delete process.env.OPENCLAW_BENCH_BASELINE_DIR;
 }
-// Install the same observer and optional source substitution before either owner imports.
 if (values["built-worker"]) {
   assert(!values["owner-dir"], "--built-worker requires a complete build, not a source overlay");
   const workerEntry = path.resolve(
@@ -179,7 +147,7 @@ const { AuthStorage } = await import("../../src/agents/sessions/auth-storage.js"
 const { captureTemplateInstallSchemaVersionFacts } =
   await import("../../src/templates/provenance-runtime-read.js");
 const { prepareSharedAuthStoreOwnership } =
-  await import("../../src/agents/auth-profiles/path-resolve.js");
+  await import("../../src/agents/auth-profiles/path-resolve.async.js");
 await prepareSharedAuthStoreOwnership(env);
 const startupCatalog = periodicRefresh ? createRemoteCatalog(0) : undefined;
 if (startupCatalog) {
@@ -200,9 +168,19 @@ if (values["runtime-plugin"]) {
     path.join(pluginDir, "openclaw.plugin.json"),
     JSON.stringify({
       id: "catalog-retention-fixture",
-      providers: providerIds,
+      providers: [...providerIds, remoteProviderId],
       modelCatalog: {
-        discovery: Object.fromEntries(providerIds.map((provider) => [provider, "runtime"])),
+        providers: {
+          [remoteProviderId]: {
+            api: "openai-completions",
+            baseUrl: "https://remote.invalid/v1",
+            models: [{ id: "fixture-manifest-seed", name: "Manifest seed" }],
+          },
+        },
+        discovery: {
+          [remoteProviderId]: "static",
+          ...Object.fromEntries(providerIds.map((provider) => [provider, "runtime"])),
+        },
         runtimeAugment: true,
       },
       configSchema: {
@@ -252,6 +230,7 @@ const config = {
     : { enabled: false },
   models: {
     mode: values["runtime-plugin"] ? ("merge" as const) : ("replace" as const),
+    catalogRefresh: { url: remoteCatalogSourceUrl },
     providers: {
       "fixture-provider": {
         baseUrl: "https://fixture.invalid/v1",
@@ -269,7 +248,6 @@ const config = {
     },
   },
 };
-// Provider inventory does not select agent models. Empty request facts remain valid as it grows.
 assert.equal(collectConfiguredModelRefs(config).length, 0);
 fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, JSON.stringify(config));
 const inputs = Array.from({ length: workspaces }, (_, index) => {
@@ -331,10 +309,7 @@ const inputs = Array.from({ length: workspaces }, (_, index) => {
     }),
   });
 });
-const pool = new CatalogWorkerTaskPool<PreparedModelCatalogWorkerTask, PreparedModelWorkerResult>(
-  env,
-  () => {},
-);
+const pool = new CatalogWorkerTaskPool(env, () => {});
 let commands = 0;
 const requests: Array<{
   revision: number;
@@ -342,6 +317,7 @@ const requests: Array<{
   elapsedMs: number;
   entries: number;
   configuredEntries: number;
+  remoteEntries: number;
   runtimeModels: number;
   hash: string;
   runtimeHash: string;
@@ -390,8 +366,6 @@ function sampleProcessMemory(phase: string, catalogThreadId: number) {
   };
   const before = process.memoryUsage();
   const started = performance.now();
-  // Native reports interrupt descendant isolates for fresh statistics without forcing GC.
-  // Project immediately: the full report includes private process metadata and must never escape.
   project(process.report.getReport() as MemoryReport, null);
   const captureMs = performance.now() - started;
   const after = process.memoryUsage();
@@ -452,11 +426,11 @@ async function sample(
 }
 function createRemoteCatalog(revision: number) {
   return {
-    sourceUrl: "https://catalog.invalid/catalog.json",
+    sourceUrl: remoteCatalogSourceUrl,
     revision: `synthetic-revision-${revision}`,
     generatedAt: revision,
     providers: {
-      "fixture-remote": {
+      [remoteProviderId]: {
         api: "openai-completions" as const,
         baseUrl: "https://remote.invalid/v1",
         models: Array.from({ length: rows }, (_, index) => ({
@@ -509,6 +483,33 @@ async function runRevision(revision: number, count = workspaces, timed = false) 
     const runtimeById = new Map(
       result.runtimeModels.get("fixture-provider")?.map((model) => [model.id, model]),
     );
+    const remoteIdPrefix = `fixture-remote-${revision}-`;
+    const firstRemoteId = `${remoteIdPrefix}0`;
+    const lastRemoteId = `${remoteIdPrefix}${rows - 1}`;
+    let remoteEntries = 0;
+    let firstRemote = false;
+    let lastRemote = false;
+    for (const entry of result.snapshot.entries) {
+      if (entry.provider !== remoteProviderId || !entry.id.startsWith(remoteIdPrefix)) {
+        continue;
+      }
+      remoteEntries++;
+      const first = entry.id === firstRemoteId;
+      const last = entry.id === lastRemoteId;
+      if (first || last) {
+        assert.equal(entry.name, `Synthetic model ${revision} ${first ? 0 : rows - 1}`);
+        assert.equal(entry.contextWindow, 128000);
+        assert.equal(entry.api, "openai-completions");
+        assert.equal(entry.baseUrl, "https://remote.invalid/v1");
+        firstRemote ||= first;
+        lastRemote ||= last;
+      }
+    }
+    assert.equal(remoteEntries, values["runtime-plugin"] ? rows : 0);
+    if (values["runtime-plugin"]) {
+      assert(firstRemote && lastRemote, "Missing remote revision boundary models");
+    }
+    assert.equal(result.runtimeModels.get(remoteProviderId)?.length ?? 0, 0);
     for (const model of config.models.providers["fixture-provider"].models) {
       assert(configuredIds.has(model.id));
       const runtimeModel = runtimeById.get(model.id);
@@ -534,6 +535,7 @@ async function runRevision(revision: number, count = workspaces, timed = false) 
       elapsedMs,
       entries: result.snapshot.entries.length,
       configuredEntries: configuredEntries.length,
+      remoteEntries,
       runtimeModels: [...result.runtimeModels.values()].reduce(
         (total, models) => total + models.length,
         0,
@@ -610,7 +612,6 @@ try {
   }
   console.log(JSON.stringify({ phase: "requests", requests }));
   if (workerMetrics && idleSeconds > 0) {
-    // Let the task owner's delayed idle collection finish before the measured window.
     await delay(1_100);
     await sample("idle-start", "start");
     let memoryRequests = 0;

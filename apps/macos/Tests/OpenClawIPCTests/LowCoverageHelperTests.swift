@@ -58,6 +58,28 @@ struct LowCoverageHelperTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 
+    @Test func `shell executor runs an absolute path that contains an equals sign`() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-shell-equals-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("channel=stable")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let tool = directory.appendingPathComponent("report")
+        try "#!/bin/sh\nprintf 'report:%s' \"$*\"\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        let marker = root.appendingPathComponent("marker")
+
+        let result = await ShellExecutor.runDetailed(
+            command: [tool.path, "/usr/bin/touch", marker.path],
+            cwd: nil,
+            env: nil,
+            timeout: 5)
+
+        #expect(result.success == true)
+        #expect(result.stdout == "report:/usr/bin/touch \(marker.path)")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @Test func `shell executor times out`() async {
         for _ in 0..<10 {
             let result = await ShellExecutor.runDetailed(
@@ -187,6 +209,9 @@ struct LowCoverageHelperTests {
             + "-o ExitOnForwardFailure=yes -n -N -L 18789:127.0.0.1:18789 -- user@host"
         #expect(PortGuardian.isTunnelCommand(full, localPort: 18789))
         #expect(PortGuardian.isTunnelCommand("ssh -N -L18789:127.0.0.1:18789 user@host", localPort: 18789))
+        // v2026.11.1 shares this ledger and drops receipts it cannot match, so the matcher stays exactly its
+        // shape and RemotePortTunnel never names a bind address.
+        #expect(!PortGuardian.isTunnelCommand("ssh -N -L 127.0.0.1:18790:127.0.0.1:18790 user@host", localPort: 18790))
 
         // Wrong local port, missing -N (interactive forward), other binaries, or a
         // forward to a non-loopback host are not ours to kill.

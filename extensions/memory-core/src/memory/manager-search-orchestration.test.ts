@@ -2,15 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { recordMemoryEntryOrigins } from "../memory-entry-origins.js";
 import { forgetMemoryEntries } from "../memory-forget.js";
-import type { EmbeddingProvider } from "./embeddings.js";
+import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
+  countMemoryIndexFtsMatches,
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
@@ -56,7 +59,7 @@ describe("memory index", () => {
   };
   const serving = (manager: Manager) => manager as unknown as ServingFields;
   const provider = (manager: Manager) =>
-    (manager as unknown as { provider: EmbeddingProvider }).provider;
+    (manager as unknown as { provider: MemoryEmbeddingProvider }).provider;
   function markDirty(manager: Manager) {
     Object.assign(serving(manager), { dirty: true, memoryFullRetryDirty: true });
   }
@@ -238,8 +241,6 @@ describe("memory index", () => {
     expectFixtureHit(await manager.search("alpha"));
   });
 
-  // #183425: an all-zero query embedding skips vector recall; that must be visible
-  // in the Gateway log instead of silently returning keyword-only results.
   it("warns when the query embedding is all zeros and keeps keyword results", async () => {
     const manager = await syncedManager({ provider: "openai", minScore: 0 }, true);
     const query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
@@ -284,7 +285,7 @@ describe("memory index", () => {
     const close = vi.fn(async () => {});
     const embed = vi.fn(async () => [1, 0, 0, 0]);
     const fields = manager as unknown as {
-      provider: EmbeddingProvider;
+      provider: MemoryEmbeddingProvider;
       providerKey: string;
       providerLifecycle: { mode: "active"; providerId: string };
       computeProviderKey: () => string;
@@ -440,11 +441,11 @@ describe("memory index", () => {
   });
 
   it("keeps remember-only session transcripts out of ordinary manager searches", async () => {
-    const manager = await getFreshManager(keywordConfig({ rememberAcrossConversations: true }));
-    if (!manager.status().fts?.available) {
+    const cfg = keywordConfig({ rememberAcrossConversations: true });
+    const idle = await getFreshManager(cfg);
+    if (!idle.status().fts?.available) {
       return;
     }
-
     await seedMemoryIndexSessionTranscript({
       sessionId: "remember-only",
       messages: [
@@ -456,6 +457,18 @@ describe("memory index", () => {
       ],
     });
 
+    await idle.sync({ reason: "test", force: true });
+    expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
+    const plugins = {
+      entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+    };
+    for (const deny of ["memory_search", "memory-core"]) {
+      const denied = await getFreshManager({ ...cfg, plugins, tools: { deny: [deny] } });
+      await denied.sync({ reason: "test", force: true });
+      expect(countMemoryIndexFtsMatches(denied.status().dbPath!, "NEBULA")).toBe(0);
+    }
+
+    const manager = await getFreshManager({ ...cfg, plugins });
     await manager.sync({ reason: "test", force: true });
 
     const query = "Recall-only canary NEBULA-47";
@@ -465,6 +478,53 @@ describe("memory index", () => {
       sources: ["sessions"],
     });
     expect(trustedResults[0]?.source).toBe("sessions");
+
+    const paused = await getFreshManager(cfg);
+    await paused.sync({ reason: "cli", force: true });
+    const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
+    expect(saved[0]?.source).toBe("sessions");
+
+    const chatsOnly = await getFreshManager(
+      keywordConfig({ rememberAcrossConversations: true, sources: ["sessions"] }),
+    );
+    await expect(chatsOnly.search(query, { minScore: 0 })).resolves.toEqual([]);
+    expect(chatsOnly.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+  });
+
+  it("refreshes the calling agent once and prunes only deleted chats afterward", async () => {
+    const manager = await getFreshManager({
+      ...createCfg({ provider: "local", rememberAcrossConversations: true }),
+      plugins: {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              agentId: "work",
+              inboundPolicy: "allowlist",
+              realtime: { enabled: true, fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+    });
+    const seed = (sessionId: string) =>
+      seedMemoryIndexSessionTranscript({
+        sessionId,
+        messages: [{ role: "assistant", timestamp: Date.now(), content: `Trip to ${sessionId}.` }],
+      });
+    await seed("paris");
+    await seed("rome");
+    const matches = (city: string) => countMemoryIndexFtsMatches(manager.status().dbPath!, city);
+    await manager.sync({ reason: "voice-fast-context" });
+    expect(matches("paris")).toBe(1);
+    await cleanupSessionLifecycleArtifacts({
+      agentId: "main",
+      sessionKey: "agent:main:memory:paris",
+      storePath: path.join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json"),
+    });
+    await seed("dublin");
+    await manager.sync({ reason: "reconcile" });
+    expect([matches("paris"), matches("rome"), matches("dublin")]).toEqual([0, 1, 0]);
   });
 
   it.each([false, true])(
@@ -559,7 +619,7 @@ describe("memory index", () => {
       memoryPath,
       "# Memory\n<!-- openclaw-memory-promotion:private-entry -->\n- Private violet alpha fragment.\n",
     );
-    await recordMemoryEntryOrigins({
+    await seedMemoryEntryOriginsForTest({
       agentId: "main",
       origins: [
         {
@@ -644,7 +704,7 @@ describe("memory index", () => {
     });
     const maintenance = {
       adoptReindexRetryState: vi.fn(),
-      sync: vi.fn(maintenanceWork.run),
+      syncBackground: vi.fn(maintenanceWork.run),
       close: vi.fn(async () => {}),
     };
     const getSpy = vi.spyOn(MemoryIndexManager, "get").mockResolvedValue(maintenance as never);
@@ -680,7 +740,7 @@ describe("memory index", () => {
     const getSpy = interceptMaintenance(async (acquired) => {
       const fields = acquired as unknown as {
         ensureProviderInitialized: () => Promise<void>;
-        provider: EmbeddingProvider | null;
+        provider: MemoryEmbeddingProvider | null;
       };
       await fields.ensureProviderInitialized();
       if (!fields.provider) {

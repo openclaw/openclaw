@@ -2,8 +2,12 @@ import OpenClawProtocol
 
 public enum OpenClawGatewayClientCapability {
     public static let agentKind = "agent-kind"
+    public static let approvals = "approvals"
+    public static let chatVideoUpload = "chat-video-upload"
     public static let inlineWidgets = "inline-widgets"
     public static let modelSelectionPolicy = "model-selection-policy"
+    public static let sessionEditorAttachmentWarnings = "session-editor-attachment-warnings"
+    public static let personalSessionPins = "personal-session-pins"
     public static let ultrafast = "ultrafast"
     public static let usageRefreshing = "usage-refreshing"
 }
@@ -21,15 +25,8 @@ public struct GatewayConnectOptions: Sendable, Equatable {
     public var clientMode: String
     public var clientDisplayName: String?
     public var deviceIdentityProfile: GatewayDeviceIdentityProfile
-    /// When false, the connection omits the signed device identity payload and cannot use
-    /// device-scoped auth (role/scope upgrades will require pairing). Keep this true for
-    /// role/scoped sessions such as operator UI clients.
     public var includeDeviceIdentity: Bool
-    /// Set false for an endpoint handoff whose explicit credentials (including none) must be
-    /// tried without using a previously stored device token as authentication.
     public var allowStoredDeviceAuth: Bool
-    /// Stable Gateway owner for device tokens. Nil preserves legacy unscoped storage only when
-    /// `allowStoredDeviceAuth` is true; false plus nil disables both lookup and persistence.
     public var deviceAuthGatewayID: String?
 
     public init(
@@ -97,29 +94,26 @@ public enum GatewayAuthSource: String, Sendable {
     case none
 }
 
-/// Opaque binding for the exact credentials selected by one live Gateway socket.
-/// The binding exposes no credential; HTTP adapters use the channel's separate route-checked access.
 public struct GatewayAuthBinding: Equatable, Sendable {
     public let source: GatewayAuthSource
     public let credentialFingerprint: String?
-    /// Identity signed by this socket's connect, not whichever identity is stored later.
     public let deviceId: String?
 }
 
 extension GatewayConnectOptions {
     var allowsDeviceAuthPersistence: Bool {
-        // Legacy callers must rotate credentials in the same unscoped namespace they read.
-        // Fresh pairing instead supplies an owner; explicit ownerless handoffs set false/nil.
         self.allowStoredDeviceAuth || self.deviceAuthGatewayID != nil
     }
 
-    /// Additive connect-frame fields, sent only when this node declares them.
-    func applyOptionalConnectParams(to params: inout [String: OpenClawProtocol.AnyCodable]) {
+    func applyOptionalConnectParams(
+        to params: inout [String: OpenClawProtocol.AnyCodable],
+        challenge: GatewayConnectChallenge)
+    {
         if !self.commands.isEmpty {
             params["commands"] = OpenClawProtocol.AnyCodable(self.commands)
         }
         if let computerUse = self.computerUse {
-            params["computerUse"] = computerUse
+            params["computerUse"] = challenge.computerUse(computerUse)
         }
         if let pathEnv = self.pathEnv?.trimmedNonEmpty {
             params["pathEnv"] = OpenClawProtocol.AnyCodable(pathEnv)

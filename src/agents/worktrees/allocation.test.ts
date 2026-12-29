@@ -1,17 +1,14 @@
 import fs from "node:fs";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import * as backoff from "../../infra/backoff.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import * as leaseStore from "../../state/openclaw-state-lease-store.js";
+import { createEnteredGate, createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   withWorktreeAllocationLease,
   withWorktreeMutationLease,
@@ -66,6 +63,14 @@ const allocate = <T>(body: (guard: WorktreeAllocationGuard) => Promise<T>) =>
 const reserve = (guard: WorktreeAllocationGuard, bytes = GiB, retained = false) =>
   guard.requireDiskSpace([{ path: root, bytes }], "fixture", retained);
 
+it("closes delegated worker authority with its allocation callback", async () => {
+  const retained = await allocate(async (guard) => guard);
+  expect(() => retained.commitGuard()).toThrow();
+  expect(() => retained.rollbackGuard()).toThrow();
+  expect(() => retained.workerAuthority.assertCurrent?.()).toThrow();
+  await expect(reserve(retained)).rejects.toThrow();
+});
+
 function mockDiskSpace() {
   vi.spyOn(fs, "statfsSync").mockReturnValue(
     Object.assign(fs.statfsSync(root), {
@@ -77,29 +82,24 @@ function mockDiskSpace() {
 }
 
 it("joins a dependency installation that holds allocation beyond ten minutes", async () => {
-  const entered = createDeferred();
-  const release = createDeferred();
-  const holder = allocate(async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await awaitGateBeforeSettlement(entered.promise, holder, "installer did not acquire allocation");
+  const enteredGate = createEnteredGate();
+  const holder = allocate(enteredGate.wait);
+  await enteredGate.waitForEntry(holder, "installer did not acquire allocation");
   const now = performance.now.bind(performance);
   let elapsed = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
-  // Advance only contention's clock; the real lease and heartbeat remain live.
   vi.spyOn(backoff, "sleepWithAbort")
     .mockImplementationOnce(async () => {
       elapsed = 12 * 60_000;
     })
     .mockImplementationOnce(async () => {
-      release.resolve();
+      enteredGate.release();
       await holder;
     });
   try {
     await expect(allocate(async () => "joined")).resolves.toBe("joined");
   } finally {
-    release.resolve();
+    enteredGate.release();
     await holder;
   }
 });
@@ -108,7 +108,7 @@ it("retains disk debt until native settlement after lease loss", async ({ signal
   mockDiskSpace();
   const worker = createDeferred<Worker>();
   heartbeatWorkers.onCreate = worker.resolve;
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const operation = withWorktreeMutationLease({ env, id: "held-removal" }, async (guard) => {
     await reserve(guard, 3 * GiB, true);
@@ -118,11 +118,7 @@ it("retains disk debt until native settlement after lease loss", async ({ signal
   const outcome = operation.catch((error: unknown) => error);
   const admitCreation = () => allocate(async (guard) => reserve(guard));
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, operation, "snapshot was not admitted"),
-      signal,
-    );
-    // Losing/replacing the operation lease cannot retire debt held by unfinished native work.
+    await entered.waitBefore(operation, "snapshot was not admitted", signal);
     runOpenClawStateWriteTransaction(
       ({ db }) =>
         executeSqliteQuerySync(
@@ -169,7 +165,6 @@ it("retries failed reservation cleanup before admitting later disk writes", asyn
 it("keeps allocation renewal off the parent thread and fences the body on heartbeat loss", async () => {
   const spawned = createDeferred<Worker>();
   heartbeatWorkers.onCreate = vi.fn(spawned.resolve);
-  // Advance the parent's renewal interval without changing the worker's wall clock.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   await expect(
     allocate(async (guard) => {

@@ -1,9 +1,9 @@
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { expect, it } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { forceFullGc } from "../test-utils/retention.js";
 import { initializeSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import type { SqliteWorkerCloseReceipt } from "./sqlite-worker-contract.js";
@@ -14,13 +14,11 @@ import type { FixtureOperations } from "./sqlite-worker-store.test-support.js";
 const { databasePath, open } = useSqliteWorkerStoreFixture("sqlite-open-retention-");
 const { explicitSqliteCloseReleasesNativeResources } = await initializeSqliteRuntimeCapabilities();
 
-// Like the native-stop sibling, receipt publication requires in-process native close support.
 it.skipIf(!explicitSqliteCloseReleasesNativeResources)(
   "releases opening context while retained retirement readers observe the eventual native close",
   async ({ signal }) => {
     const file = databasePath();
     const root = path.dirname(file);
-    // Creation uses the maintained fixture; this case owns only reopening callback lifetime.
     await (await open(file)).close();
     const broker = new SqliteWorkerBroker();
     const terminal = createDeferredCore<{
@@ -71,7 +69,7 @@ it.skipIf(!explicitSqliteCloseReleasesNativeResources)(
       const control = new WeakRef({});
       for (let pass = 0; pass < 4; pass++) {
         await nextTurn();
-        queryObjects(WeakRef);
+        forceFullGc();
       }
       expect(control.deref()).toBeUndefined();
       expect(reference.deref()).toBeUndefined();
@@ -79,7 +77,6 @@ it.skipIf(!explicitSqliteCloseReleasesNativeResources)(
       expect(readers.readCloseReceipt()).toBeUndefined();
       await store.close();
       await withinTest(readers.stopped, signal);
-      // Fixture terminal data proves live transport; agent suites verify authoritative identities.
       expect(readers.readCloseReceipt()).toEqual({
         identity: { key: "fixture", canonicalPath: file },
         incarnation: written.actor,

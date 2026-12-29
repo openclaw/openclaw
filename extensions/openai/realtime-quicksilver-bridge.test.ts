@@ -5,6 +5,7 @@ import {
   transcript as transcriptEvent,
   turn,
 } from "./realtime-quicksilver-events.test-support.js";
+import { OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
 
 const { captureWsEventAsyncMock } = vi.hoisted(() => ({
   captureWsEventAsyncMock: vi.fn().mockResolvedValue(undefined),
@@ -143,7 +144,7 @@ it("connects directly to /v1/live and completes the Frameless Bidi handshake", a
   expect(sentEvents(harness.socket)[0]).toEqual({
     type: "session.update",
     session: {
-      instructions: "Use delegation for real work.",
+      instructions: `Use delegation for real work.\n\n${OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS}`,
       audio: { output: { voice: "marin" } },
       delegation: { type: "client" },
     },
@@ -234,6 +235,23 @@ it("streams the public Live protocol and delegates from user context through gra
   expectClosed(harness, "completed");
   expect(speechRequest).toEqual(liveAppend("commentary", "The kitchen lights are on."));
   expect(suppressedResult).toEqual(liveAppend("thinking", "Unspoken background."));
+});
+
+it("follows the carrier clock for public phone audio without inserting silence", async () => {
+  const harness = await connectHarness({ model: "gpt-live-1", audioFormat: "g711_ulaw" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    expect(harness.bridge.pacesInputAudio).toBe(false);
+    harness.bridge.sendAudio(Buffer.alloc(160, 0x80));
+    expect(eventsOf(harness.socket, "session.input_audio.append")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(eventsOf(harness.socket, "session.input_audio.append")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    const closing = harness.bridge.close();
+    closed(harness.socket);
+    await closing;
+  }
 });
 
 it("keeps the public input clock running through silence and stops before transcript drain", async () => {
@@ -790,7 +808,6 @@ describe("GPT-Live bridge delegation admission", () => {
     delegate("third");
     expect(harness.onToolCall).toHaveBeenCalledTimes(2);
 
-    // Provider IDs belong to a connection, never a process-global replay cache.
     const fresh = createHarness({ model: "gpt-live-1-codex" });
     await fresh.bridge.connect();
     try {

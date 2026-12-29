@@ -15,7 +15,6 @@ afterEach(() => closeOpenClawStateDatabaseForTest());
 
 const GENERATION = "generations/123e4567-e89b-42d3-a456-426614174000";
 
-// Retired shape from an older release, including the review index Doctor must drop first.
 const RETIRED_TABLES = `
   CREATE TABLE skill_workshop_proposals (
     proposal_id TEXT NOT NULL PRIMARY KEY, record_json TEXT NOT NULL,
@@ -144,7 +143,6 @@ it("exports pending drafts from retired tables and legacy files, then drops the 
       '{"status":"pending","draftFile":"PROPOSAL.md","origin":{"sessionKey":"agent:main:main"}}',
     "legacy-procedure-1/PROPOSAL.md": "# Legacy\n",
   });
-  // An earlier export is never overwritten.
   write(path.join(mainExports, "quarantined-procedure-1", "SKILL.md"), "# Kept export\n");
 
   await expect(retireSkillWorkshopProposals({ config, env })).resolves.toEqual({
@@ -191,7 +189,6 @@ it("moves drafts an earlier Doctor exported under the archive into the drafts in
     warningDisposition: "recoverable",
   });
   expect(read(mainExports, "moved-procedure-1", "SKILL.md")).toBe("# Earlier\n");
-  // An existing draft is never overwritten; the earlier copy stays where it was.
   expect(read(mainExports, "both-procedure-1", "SKILL.md")).toBe("# Inbox\n");
   expect(read(earlier, "both-procedure-1", "SKILL.md")).toBe("# Earlier copy\n");
 });
@@ -279,7 +276,6 @@ it("keeps legacy bundles without a provable owner, record, or draft until every 
     "workspace-procedure-1",
   ]);
 
-  // After the operator resolves the flagged bundles, the legacy tree is retired.
   for (const id of ["draftless-procedure-1", "orphan-procedure-1", "unowned-procedure-1"]) {
     fs.rmSync(path.join(proposalsDir, id), { recursive: true });
   }
@@ -326,7 +322,6 @@ it.each([
   expect(fs.readFileSync(path.join(proposalDir, "PROPOSAL.md"), "utf8")).toBe("# Unowned\n");
   expect(retiredTableNames(env)).not.toEqual([]);
 
-  // Once the operator has copied the draft and removed its directory, nothing is left to keep.
   fs.rmSync(proposalDir, { recursive: true });
   const second = await retireSkillWorkshopProposals({ config, env });
   expect(second.changes).toContain("Retired the Skill Workshop proposal tables.");
@@ -357,7 +352,6 @@ it.each<"update" | "create">(["update", "create"])(
       });
       write(skillFile, "# Before\n");
     }
-    // The apply wrote support files, then stopped before its last write, SKILL.md.
     writeFiles(skillDir, proposed);
 
     const result = await retireSkillWorkshopProposals({ config, env });

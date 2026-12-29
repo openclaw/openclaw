@@ -1,7 +1,3 @@
-/**
- * Geolocation plugin entry. It exposes authenticated lookups and keeps
- * the database download lazy, so an install that nobody queries costs nothing.
- */
 import net from "node:net";
 import type { CityResponse } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -28,17 +24,17 @@ type GeolocationLookupResult = GeolocationResult & {
 
 type AssertCurrent = () => void | Promise<void>;
 
-// The record type marks `en` required, but Lite builds do ship entries without
-// it, so this reads defensively rather than trusting the declaration.
+const GEOLOCATION_READ_SCOPES = ["operator.read", "operator.write", "operator.admin"] as const;
+
+function hasGeolocationReadScope(scopes: readonly string[]): boolean {
+  return GEOLOCATION_READ_SCOPES.some((scope) => scopes.includes(scope));
+}
+
 function englishName(names: { readonly en?: string } | undefined): string | undefined {
   const value = names?.en?.trim();
   return value ? value : undefined;
 }
 
-/**
- * Returns undefined when the database has no usable placement for the address,
- * so callers can distinguish "not found" from an empty-but-present answer.
- */
 function projectGeolocationRecord(record: CityResponse | null): GeolocationResult | undefined {
   if (!record) {
     return undefined;
@@ -85,12 +81,9 @@ export default definePluginEntry({
           api.logger?.warn(`geolocation: lookup unavailable: ${coerceErrorMessage(error)}`);
         }
       }
-      // A first lookup may await a database download; retain the original caller's
-      // live authority before reading or publishing any result.
       await assertCurrent();
       const lookupAddress = (ip: string): GeolocationLookupResult => {
         const attribution = settings.attribution;
-        // Private/CGNAT addresses never need a database or trigger its download.
         if (isPrivateOrLoopbackHost(ip)) {
           return { ip, status: "not-found", attribution };
         }
@@ -130,9 +123,6 @@ export default definePluginEntry({
         }
         const assertCurrent = () => {
           options.signal?.throwIfAborted();
-          if (options.client?.invalidated || options.hasCurrentClientAuthority?.() === false) {
-            throw new Error("Gateway requester authority changed");
-          }
           options.sessionMutationCommitGuard?.();
           options.sessionMutationAuthorization?.assertCurrent();
         };
@@ -146,17 +136,23 @@ export default definePluginEntry({
       path: "/plugins/geolocation",
       auth: "gateway",
       match: "prefix",
+      gatewayRuntimeScopeSurface: "trusted-operator",
       handler: async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
         if (!url.pathname.endsWith("/lookup")) {
           return false;
+        }
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const callerScopes = scope?.client?.connect?.scopes ?? [];
+        if (!hasGeolocationReadScope(callerScopes)) {
+          sendJson(res, 403, { error: "operator.read scope required" });
+          return true;
         }
         const ip = url.searchParams.get("ip")?.trim() ?? "";
         if (!net.isIP(ip)) {
           sendJson(res, 400, { error: "ip must be a valid IPv4 or IPv6 address" });
           return true;
         }
-        const scope = getPluginRuntimeGatewayRequestScope();
         const result = await lookup(ip, async () => {
           await scope?.revalidate?.();
         });

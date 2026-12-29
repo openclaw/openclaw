@@ -6,7 +6,6 @@ const missingPopoverMethods = (["showPopover", "hidePopover"] as const).filter(
   (method) => typeof HTMLElement.prototype[method] !== "function",
 );
 beforeEach(() => {
-  // The unit DOM has no top layer. Browser coverage owns native dismissal behavior.
   for (const method of missingPopoverMethods) {
     Object.defineProperty(HTMLElement.prototype, method, {
       configurable: true,

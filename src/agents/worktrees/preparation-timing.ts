@@ -1,15 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-events.js";
 import { recordDiagnosticsTimelineDuration } from "../../infra/diagnostics-timeline.js";
+import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { SpawnResult } from "../../process/exec-result.js";
+import type { LocalWorkspacePausePhase } from "../sandbox/types.js";
 
 type PreparationPhase =
+  | `reuse.${LocalWorkspacePausePhase | "probeCanonical" | "probeProjection" | "capturePreparation"}`
   | "allocate"
   | "allocationWait"
   | "mutationWait"
   | "workspaceWait"
   | "capacityWait"
+  | "capacityReclamation"
   | "repository"
   | "sources"
   | "sourceRelease"
@@ -23,17 +29,14 @@ type PreparationPhase =
   | "diskAdmission"
   | "registration"
   | "registrationInspect"
-  | "registrationMetadata"
   | "commitPrepare"
   | "cloneEstimate"
-  | "indexLocate"
   | "checkoutDestination"
   | "checkoutMarker"
   | "promptReady"
-  | "warmPoolTake"
-  | "warmPoolApply"
   | "templateRelease"
   | "provision"
+  | "provisionEstimate"
   | "provisionInspect"
   | "provisionCopy"
   | "provisionCopyWait"
@@ -47,7 +50,10 @@ type PreparationPhase =
   | "templatePrepare"
   | "templateRetire"
   | "templateValidate"
+  | "templateClone"
+  | "templateValidateOutput"
   | "templateApply"
+  | "templateAdvance"
   | "snapshot"
   | "synchronizeCanonical"
   | "synchronizeProjection"
@@ -57,6 +63,7 @@ type PreparationPhase =
   | "workspaceLayout";
 type TemplateState = "warm" | "cold" | "unavailable" | "reused";
 type TemplateDetails = {
+  identity?: string;
   reason?: string;
   missReason?:
     | "no-generation"
@@ -66,14 +73,38 @@ type TemplateDetails = {
     | "invalid";
   priorSourceCommit?: string;
   requestedSourceCommit?: string;
+  refreshRejectReason?:
+    | "template-missing"
+    | "validation-failed"
+    | "attributes-changed"
+    | "checkout-policy-mismatch"
+    | "diff-probe-failed";
+  validationFailure?:
+    | "checkout-policy"
+    | "status-probe"
+    | "status-malformed"
+    | "dirty"
+    | "head-mismatch";
+  checkoutPolicyComponent?: string;
+  refreshErrorClass?:
+    | "exit-nonzero"
+    | "timeout"
+    | "no-output-timeout"
+    | "signal"
+    | "output-truncated";
   backend?: string;
   cloneBytes?: number;
+  nativeCloneCount?: number;
+  nativeCloneWriteBytes?: number;
+  nativeCloneUnmeasuredCount?: number;
   errorCode?: string;
 };
 type PreparationTimingState = {
   enabled: boolean;
   template: TemplateState;
   templateDetails: TemplateDetails;
+  probeWorkers?: Partial<Record<"canonical" | "projection", number>>;
+  copyDetails?: ProvisionCopyDetails;
   phases: Partial<Record<PreparationPhase, number>>;
   activePhases: number;
   coveredSince: number;
@@ -82,6 +113,13 @@ type PreparationTimingState = {
 };
 const log = createSubsystemLogger("agents/worktrees");
 const preparation = new AsyncLocalStorage<PreparationTimingState>();
+
+export function recordWorkspaceProbeWorker(target: "canonical" | "projection", workerId: number) {
+  const current = preparation.getStore();
+  if (current?.enabled) {
+    (current.probeWorkers ??= {})[target] = workerId;
+  }
+}
 
 export function markManagedWorktreePreparation() {
   const current = preparation.getStore();
@@ -105,13 +143,49 @@ export function setWorktreePreparationTemplate(
 
 export function recordWorktreePreparationFailure(phase: PreparationPhase, error: unknown) {
   const current = preparation.getStore();
-  // Preserve the innermost failing phase as the error crosses enclosing waits.
-  if (current && (!current.failure || current.failure.error !== error)) {
+  if (
+    current &&
+    (!current.failure || !collectNestedErrorCandidates(error).includes(current.failure.error))
+  ) {
     current.failure = { error, phase };
   }
 }
 
-/** Nested phases are inclusive; only total measures the complete preparation once. */
+export function recordWorktreeTemplateProbeFailure(
+  reason: "validation-failed" | "diff-probe-failed",
+  result: Pick<SpawnResult, "termination" | "code" | "stdoutTruncatedBytes">,
+) {
+  setWorktreePreparationTemplate(undefined, {
+    refreshRejectReason: reason,
+    validationFailure: reason === "validation-failed" ? "status-probe" : undefined,
+    refreshErrorClass:
+      result.termination !== "exit"
+        ? result.termination
+        : result.code !== 0
+          ? "exit-nonzero"
+          : "output-truncated",
+  });
+}
+
+export function setWorktreePreparationCopyDetails(details: ProvisionCopyDetails) {
+  const current = preparation.getStore();
+  if (current) {
+    current.copyDetails = details;
+  }
+}
+
+export function recordWorktreeNativeClone(writeBytes: number | undefined) {
+  const details = preparation.getStore()?.templateDetails;
+  if (details) {
+    details.nativeCloneCount = (details.nativeCloneCount ?? 0) + 1;
+    if (writeBytes === undefined) {
+      details.nativeCloneUnmeasuredCount = (details.nativeCloneUnmeasuredCount ?? 0) + 1;
+    } else {
+      details.nativeCloneWriteBytes = (details.nativeCloneWriteBytes ?? 0) + writeBytes;
+    }
+  }
+}
+
 export function startWorktreePreparationPhase(phase: PreparationPhase) {
   const current = preparation.getStore();
   const startedAt = performance.now();
@@ -147,14 +221,14 @@ export async function timeWorktreePreparationPhase<T>(
 }
 
 export async function withWorktreePreparationTiming<T>(
-  kind: "managed" | "sandbox",
+  kind: "managed" | "managed-prewarm" | "sandbox",
   run: () => Promise<T>,
 ): Promise<T> {
   const startedAt = Date.now();
   const start = performance.now();
   const emit = createQueuedDiagnosticPhaseEmitter();
   const current: PreparationTimingState = {
-    enabled: kind === "managed",
+    enabled: kind !== "sandbox",
     template: "unavailable",
     templateDetails: { reason: "not-requested" },
     phases: {},
@@ -179,7 +253,8 @@ export async function withWorktreePreparationTiming<T>(
             ? {
                 errorClass: failure instanceof Error ? failure.name : typeof failure,
                 errorPhase:
-                  current.failure && current.failure.error === failure
+                  current.failure &&
+                  collectNestedErrorCandidates(failure).includes(current.failure.error)
                     ? current.failure.phase
                     : "unattributed",
               }
@@ -192,6 +267,9 @@ export async function withWorktreePreparationTiming<T>(
         const phaseDurationsMs = Object.fromEntries(
           Object.entries(current.phases).map(([phase, duration]) => [phase, Math.round(duration)]),
         );
+        const reuseDominantPhase = Object.entries(current.phases)
+          .filter(([phase]) => phase.startsWith("reuse."))
+          .toSorted((a, b) => b[1] - a[1])[0]?.[0];
         recordDiagnosticsTimelineDuration(`worktree.${kind}`, end - start);
         for (const [phase, duration] of Object.entries(current.phases)) {
           recordDiagnosticsTimelineDuration(`worktree.${kind}.${phase}`, duration);
@@ -201,15 +279,18 @@ export async function withWorktreePreparationTiming<T>(
           Math.max(0, end - start - coveredMs),
         );
         log.info("managed worktree preparation", {
-          consoleMessage: `managed worktree preparation kind=${kind} template=${current.template} templateDetails=${JSON.stringify(current.templateDetails)} outcome=${outcome} errorDetails=${JSON.stringify(errorDetails)} durationMs=${durationMs} unattributedMs=${unattributedMs} phaseDurationsMs=${JSON.stringify(phaseDurationsMs)}`,
+          consoleMessage: `managed worktree preparation kind=${kind} template=${current.template} templateDetails=${JSON.stringify(current.templateDetails)} copyDetails=${JSON.stringify(current.copyDetails ?? {})} outcome=${outcome} errorDetails=${JSON.stringify(errorDetails)} durationMs=${durationMs} unattributedMs=${unattributedMs} reuseDominantPhase=${reuseDominantPhase ?? "none"} phaseDurationsMs=${JSON.stringify(phaseDurationsMs)}`,
           kind,
           template: current.template,
           templateDetails: current.templateDetails,
+          copyDetails: current.copyDetails,
           outcome,
           ...errorDetails,
           durationMs,
           unattributedMs,
           phaseDurationsMs,
+          ...(current.probeWorkers ? { probeWorkers: current.probeWorkers } : {}),
+          reuseDominantPhase,
         });
         emit?.({
           name: "worktree.preparation",
@@ -226,14 +307,19 @@ export async function withWorktreePreparationTiming<T>(
               ]),
             ),
             outcome,
+            ...Object.fromEntries(
+              Object.entries(current.copyDetails ?? {}).map(([key, value]) => [
+                `copy.${key}`,
+                value,
+              ]),
+            ),
             ...errorDetails,
+            ...(reuseDominantPhase ? { reuseDominantPhase } : {}),
             unattributedMs,
             ...phaseDurationsMs,
           },
         });
-      } catch {
-        // Telemetry must preserve the preparation's result or original failure.
-      }
+      } catch {}
     }
   }
 }

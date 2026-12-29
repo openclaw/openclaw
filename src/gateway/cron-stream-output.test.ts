@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ProcessSupervisor, SpawnInput } from "../process/supervisor/types.js";
 import {
@@ -46,7 +54,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep"));
 
-    // Delivery truncation must not be confused with incomplete intake.
     fake.inputs[0]?.onStdout?.(`keep ${"x".repeat(2_000)}\n`);
     await flush();
     expect(fireBatch).toHaveBeenCalledOnce();
@@ -63,7 +70,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep"));
 
-    // Individually bounded fragments still exceed the assembled-line intake cap.
     fake.inputs[0]?.onStdout?.(`keep ${"x".repeat(1_500)}`);
     await settle();
     fake.inputs[0]?.onStdout?.("x".repeat(1_500));
@@ -72,7 +78,6 @@ describe("cron stream output", () => {
     await flush();
     expect(fireBatch).not.toHaveBeenCalled();
 
-    // The oversized line consumed through its newline; the next line is clean.
     fake.inputs[0]?.onStdout?.("keep after\n");
     await flush();
     expect(fireBatch).toHaveBeenCalledOnce();
@@ -84,7 +89,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep$"));
 
-    // Exhaust intake between "kee" and "p": joining them would fabricate "keep".
     fake.inputs[0]?.onStdout?.("kee");
     fake.inputs[0]?.onStderr?.("Z".repeat(4_093));
     fake.inputs[0]?.onStdout?.("DROPPED\n");
@@ -104,8 +108,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep$"));
 
-    // The retained prefix looks like a complete match, but the dropped chunk
-    // continued that source line. EOF cannot prove where the real line ended.
     fake.inputs[0]?.onStdout?.("keep");
     fake.inputs[0]?.onStderr?.("Z".repeat(4_092));
     fake.inputs[0]?.onStdout?.("-not-the-end");

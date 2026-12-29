@@ -11,12 +11,11 @@ type Entry = {
   flows: Map<string, number>;
 };
 
-function sourceOwner(file: string, name: string, line: number): Owner {
+export function controlUiProfileSourceOwner(file: string, name: string, line: number): Owner {
   if (/(?:solid-js|@solidjs)[/+.]/u.test(file)) {
     return "Solid";
   }
   if (!file) {
-    // Evaluated scripts may have source positions but no URL; do not call them native.
     return line >= 0 && !/^\(.+\)$/u.test(name) ? "unmapped" : "browser";
   }
   if (
@@ -35,7 +34,6 @@ function sourceOwner(file: string, name: string, line: number): Owner {
   return "app";
 }
 
-/** Sum leaf samples, never inclusive stacks; every active sample contributes once. */
 export function createControlUiCpuCensus() {
   const functions = new Map<string, Entry>();
   const files = new Map<string, Entry>();
@@ -50,8 +48,6 @@ export function createControlUiCpuCensus() {
   function add(flow: string, profile: ColdLoadCpuProfile) {
     const summary = summarizeCpuProfile(profile, { includeTables: true });
     const firstFrame = profile.nodes.find((node) => node.id === profile.samples?.[0])?.callFrame;
-    // The engine harness awaits Profiler.start before running the action. V8
-    // charges its initialization delay to the first (program) sample.
     const profilerLeadInMs =
       firstFrame?.functionName === "(program)" ? profile.timeDeltas![0]! / 1_000 : 0;
     let activeMs = 0;
@@ -72,7 +68,7 @@ export function createControlUiCpuCensus() {
         file: row.url,
         line: row.lineNumber,
         column: row.columnNumber,
-        owner: sourceOwner(row.url, row.functionName, row.lineNumber),
+        owner: controlUiProfileSourceOwner(row.url, row.functionName, row.lineNumber),
         selfMs: 0,
         flows: new Map(),
       };

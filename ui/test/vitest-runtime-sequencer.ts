@@ -12,8 +12,6 @@ import { loadPatternListFromEnv } from "../../test/vitest/vitest.pattern-file.ts
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
 async function readSchedulingEnvironment(file: TestSpecification) {
-  // Vitest exposes no pre-run environment metadata. Match its first pragma
-  // (including Jest aliases); the native pool still owns setup and reuse.
   const source = await readFile(file.moduleId, "utf8").catch(() => "");
   const name =
     source.match(/@(?:vitest|jest)-environment\s+([\w-]+)\b/u)?.[1] ??
@@ -32,7 +30,6 @@ export class UiRuntimePartitionSequencer extends BaseSequencer {
   constructor(ctx: Vitest, nativeOrder?: TestSequencer) {
     super(ctx);
     this.nativeOrder = nativeOrder;
-    // Vitest recognizes files-only shuffling by exact sequencer identity.
     if (nativeOrder && ctx.getSeed() === null) {
       ctx.logger.log(`[ui-runtime] file shuffle seed: ${ctx.config.sequence.seed}`);
     }
@@ -41,20 +38,16 @@ export class UiRuntimePartitionSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
     const included = loadPatternListFromEnv("OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE");
     const selected = included && new Set(included);
-    // Native shard() must see the complete inventory before runtime membership
-    // narrows it; filtering discovery would move unrelated files between CI rows.
     const selectedFiles = selected
       ? files.filter((file) =>
           selected.has(path.relative(repoRoot, file.moduleId).replaceAll("\\", "/")),
         )
       : files;
     if (selected && files.length > 0 && selectedFiles.length === 0) {
-      // This runtime has no members in a valid shard; missing discovery still fails.
       this.ctx.config.passWithNoTests = true;
       console.log("[ui-runtime] native shard has no files for this runtime partition");
     }
     if (this.nativeOrder) {
-      // Explicit file shuffling owns ordering after runtime membership narrows.
       // eslint-disable-next-line unicorn/no-array-sort -- TestSequencer.sort is Vitest's ordering API.
       return this.nativeOrder.sort(selectedFiles);
     }
@@ -85,9 +78,6 @@ export class UiRuntimePartitionSequencer extends BaseSequencer {
           environment: (typeof environments)[number];
           files: TestSpecification[];
         }> = [];
-        // A non-isolated worker retires when the queue head needs another
-        // environment. Keep equal environments together without changing the
-        // native order within them or overriding cached failure/duration order.
         for (const [index, file] of projectFiles.entries()) {
           const environment = environments[index]!;
           const group = groups.find((candidate) =>
@@ -99,8 +89,6 @@ export class UiRuntimePartitionSequencer extends BaseSequencer {
             groups.push({ environment, files: [file] });
           }
         }
-        // Spread smaller environments across the same rounds so they can
-        // interrupt long worker runs. A lone environment cannot force a restart.
         const targetBatchSize = 96;
         const rounds = Math.ceil(
           Math.max(...groups.map((group) => group.files.length)) / targetBatchSize,

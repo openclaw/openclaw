@@ -4,11 +4,13 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { normalizeOptionalString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { formatToolTitle } from "./event-mapper.js";
 
 export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export type GatewayExecApprovalEvent = {
   approvalId: string;
+  runId?: string;
   command?: string;
   host?: string;
   title?: string;
@@ -50,7 +52,6 @@ function buildAcpPermissionOptions(value: unknown): PermissionOption[] {
   );
 }
 
-/** Parses legacy Gateway approval event data into ACP relay state. */
 export function parseGatewayExecApprovalEventData(
   data: Record<string, unknown>,
 ): GatewayExecApprovalEvent | null {
@@ -85,6 +86,7 @@ export function parseGatewayExecApprovalRequestEventPayload(
       readNonEmptyString(requestRecord.command) ?? readNonEmptyString(requestRecord.commandPreview),
     host: readNonEmptyString(requestRecord.host),
     toolCallId: readNonEmptyString(requestRecord.toolCallId),
+    runId: readNonEmptyString(requestRecord.runId),
   };
 }
 
@@ -109,13 +111,24 @@ export function buildAcpPermissionRequest(params: {
     rawInput.host = host;
   }
 
+  const displayInput = {
+    ...(command ? { command } : {}),
+    ...(host ? { host } : {}),
+  };
+  const description = [command && `Command: ${command}`, host && `Host: ${host}`]
+    .filter(Boolean)
+    .join("\n");
+
   return {
     sessionId: params.sessionId,
     toolCall: {
-      // Raw approval events can arrive before Gateway emits a tool call id; the
-      // approval id remains the stable correlation key for those early prompts.
       toolCallId: params.event.toolCallId ?? `exec:${params.event.approvalId}`,
-      title: params.event.title ?? "Command approval requested",
+      title: description
+        ? formatToolTitle("exec", displayInput)
+        : (params.event.title ?? "Command approval requested"),
+      content: description
+        ? [{ type: "content", content: { type: "text", text: description } }]
+        : undefined,
       kind: "execute",
       status: "pending",
       rawInput,

@@ -11,7 +11,13 @@ function outcome(operation: () => unknown) {
   try {
     return operation();
   } catch (error) {
-    return error instanceof Error ? error.message : error;
+    return error instanceof Error
+      ? {
+          name: error.name,
+          code: (error as Error & { code?: string }).code,
+          message: error.message,
+        }
+      : error;
   }
 }
 
@@ -24,13 +30,51 @@ function expectNativeBehavior(
   expect(hasPendingSqliteNativeExecution(db)).toBe(false);
 }
 
+it.each(["get", "all", "run", "iterate"] as const)(
+  "preserves native %s errors and closed-handle custody",
+  (method) => {
+    const execute = (
+      statement: ReturnType<ReturnType<typeof open>["prepare"]>,
+      args: unknown[],
+    ) => {
+      const result = Reflect.apply(statement[method].bind(statement), undefined, args);
+      return method === "iterate" ? [...result] : result;
+    };
+    for (const sql of ["", "; -- empty\n /* comment */", "SELECT FROM"]) {
+      expectNativeBehavior((db) => outcome(() => execute(db.prepare(sql), [])));
+    }
+    for (const argument of [undefined, {}, Symbol("invalid")]) {
+      expectNativeBehavior((db) =>
+        outcome(() => execute(db.prepare("SELECT ? AS value"), [argument])),
+      );
+    }
+    for (const warm of [false, true]) {
+      using db = open();
+      let calls = 0;
+      db.function("probe_callback", () => ++calls);
+      const statement = db.prepare("SELECT probe_callback() AS value");
+      if (warm) {
+        execute(statement, []);
+      }
+      db.close();
+      const before = calls;
+      expect(outcome(() => execute(statement, []))).toEqual({
+        name: "Error",
+        code: "ERR_INVALID_STATE",
+        message: expect.stringMatching(/database is not open|statement has been finalized/u),
+      });
+      expect(calls).toBe(before);
+      expect(hasPendingSqliteNativeExecution(db)).toBe(false);
+    }
+  },
+);
+
 it.each(["exec", "all"] as const)("retains custody across failing %s callbacks", (method) => {
   using db = open();
   const failure = new Error("synthetic native callback failure");
   const observations: boolean[] = [];
   db.function("callback", () => {
     observations.push(hasPendingSqliteNativeExecution(db));
-    // Nested native work cannot settle its enclosing operation.
     db.prepare("SELECT 1").get();
     observations.push(hasPendingSqliteNativeExecution(db));
     throw failure;
@@ -62,7 +106,6 @@ it("binds iterators immediately and holds custody until exhaustion or explicit r
 
   const next = statement.iterate(3);
   expect(next.next().value).toEqual({ value: 3 });
-  // Completed and explicitly returned cursors cannot settle their successor.
   rows.return?.();
   expect(hasPendingSqliteNativeExecution(db)).toBe(true);
   next.return?.();
@@ -123,7 +166,6 @@ it.each(["all", "close"] as const)("settles RETURNING cursors on %s", (method) =
   expect(rows.next().done).toBe(false);
   expect(hasPendingSqliteNativeExecution(db)).toBe(true);
   if (method === "close") {
-    // Statement finalization is optional on older supported Node versions.
     if (statement.close) {
       statement.close();
     } else {

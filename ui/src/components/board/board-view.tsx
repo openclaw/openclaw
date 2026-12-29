@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Errored, For, onSettled, Show } from "solid-js";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { BOARD_GRID_COLUMNS } from "../../lib/board/grid-constants.ts";
 import {
@@ -8,6 +9,7 @@ import {
   FINE_POINTER_QUERY,
   layout,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -40,7 +42,6 @@ type CellEntry = {
 function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
   const [layoutRevision, setLayoutRevision] = createSignal(0, { ownedWrite: true });
   const invalidateLayout = () => setLayoutRevision((value) => value + 1);
-  // Grid coordinates change; map insertion order keeps iframe nodes in place.
   const entries = new Map<string, CellEntry>();
   const owner = createBoardViewState(props, host, () =>
     [...entries.values()].flatMap(({ element }) => (element ? [element] : [])),
@@ -61,25 +62,27 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const tabs = owner.tabs();
     const activeTab = owner.activeTab();
     const activeTabId = activeTab?.tabId ?? props.activeTabId;
-    const activeWidgets = snapshot && activeTab ? orderedWidgets(snapshot, activeTabId) : [];
+    const layoutWidgets = owner.layoutWidgets();
+    const activeWidgets = activeTab ? orderedWidgets(layoutWidgets, activeTabId) : [];
     if (activeTab) {
       owner.visitedTabs.add(activeTabId);
     }
-    // A widget moved to an unvisited tab keeps its already mounted document.
-    const widgets = (snapshot?.widgets ?? []).filter(
+    const widgets = layoutWidgets.filter(
       (widget) => owner.visitedTabs.has(widget.tabId) || entries.has(cellKey(widget.name)),
     );
+    const fitAutoContent = owner.fitAutoContent();
     const positions = new Map<string, number>();
+    const preview = state.gesture.name ? state.previewItems : state.drop?.items;
     const rects = tabs.flatMap((tab) => {
       const tabRects = layout(
-        (tab.tabId === activeTabId && state.gesture.name ? state.previewItems : null) ??
+        (tab.tabId === activeTabId ? preview : null) ??
           boardWidgetGridItems(
             widgets.filter((widget) => widget.tabId === tab.tabId),
             owner.contentHeights,
-            props.fitAutoContent,
+            fitAutoContent,
             props.pageWidgetName,
           ),
-        props.fitAutoContent ? BOARD_DOCUMENT_AUTO_MAX_ROWS : undefined,
+        fitAutoContent ? BOARD_DOCUMENT_AUTO_MAX_ROWS : undefined,
       );
       tabRects.forEach((rect, index) => positions.set(rect.name, index));
       return tabRects;
@@ -87,13 +90,18 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     const activeNames = new Set(activeWidgets.map((widget) => widget.name));
     const activeRects = rects.filter((rect) => activeNames.has(rect.name));
     const fullWidth = activeWidgets.length === 1 && activeWidgets[0]?.sizeW === BOARD_GRID_COLUMNS;
+    const pluginPage =
+      isPluginPage(activeWidgets) &&
+      (Boolean(props.pageWidgetName) ||
+        (isNativeMobileHost() && activeWidgets[0]?.heightMode !== "fixed"));
     const page =
       fullWidth &&
-      (activeWidgets[0]?.name === props.pageWidgetName ||
+      (pluginPage ||
+        activeWidgets[0]?.name === props.pageWidgetName ||
         activeWidgets[0]?.pluginKind === "session:website" ||
         activeWidgets[0]?.pluginKind === "browser:dashboard");
     const loading = !snapshot || state.initialLoading;
-    const widgetsByName = new Map(widgets.map((widget) => [widget.name, widget]));
+    const widgetsByName = new Map(snapshot?.widgets.map((widget) => [widget.name, widget]));
     const focusName = activeRects.some((rect) => rect.name === state.focusName)
       ? state.focusName
       : (activeRects[0]?.name ?? "");
@@ -105,7 +113,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       const visible = activeNames.has(rect.name);
       const previous = entries.get(key);
       const previousRect = previous?.options.rect;
-      // Equal geometry must not invalidate every retained card on a tab switch.
       const stableRect =
         previousRect &&
         previousRect.x === rect.x &&
@@ -120,11 +127,14 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
         present: true,
         options: {
           widget: widgetsByName.get(rect.name),
+          layoutPreview: owner.commandLayout()?.get(rect.name),
           boardRevision: snapshot?.revision ?? 0,
           rect: stableRect,
-          contentHeightPx: owner.contentHeights.get(rect.name),
-          fitAutoContent: props.fitAutoContent,
+          contentHeightPx:
+            state.drop?.resized === rect.name ? undefined : owner.contentHeights.get(rect.name),
+          fitAutoContent,
           pageChrome: rect.name === props.pageWidgetName,
+          fillsPage: pluginPage && visible,
           tabs,
           session: props.session,
           sessionKey: snapshot?.sessionKey ?? "",
@@ -150,7 +160,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       if (entry.options.widget?.contentKind !== "mcp-app" || !entry.element) {
         entries.delete(key);
       } else if (!entry.retiring) {
-        // Keep the last binding connected until the app's bounded teardown completes.
         entries.set(key, {
           ...entry,
           retiring: true,
@@ -180,6 +189,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       empty: activeRects.length === 0,
       fullWidth,
       page,
+      pluginPage,
       loading,
       cells: [...entries.values()],
       state,
@@ -193,7 +203,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
     },
   );
   onSettled(() => {
-    // Hybrid devices move the chrome in/out of flow when pointer capability changes.
     const pointer =
       typeof window.matchMedia === "function" ? window.matchMedia(FINE_POINTER_QUERY) : null;
     const stop = pointer ? listen(pointer, "change", invalidateLayout) : undefined;
@@ -220,6 +229,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
           {
             "board-view--single-full-width": view().fullWidth,
             "board-view--page": view().page,
+            "board-view--plugin-page": view().pluginPage,
             "board-view--loading": view().loading,
           },
         ]}
@@ -249,7 +259,6 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
                     current.element = element;
                   }
                 };
-                // One reactive object avoids retaining a getter for every field on every card.
                 return (
                   <BoardWidgetCell
                     {...{

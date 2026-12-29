@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
@@ -7,7 +8,7 @@ extension GatewayConnection {
         await self.sourceResourceLoader()?.loadContext()
     }
 
-    func loadSourceFavicon(host: String) async -> Data? {
+    func loadSourceFavicon(host: String) async -> CGImage? {
         await self.sourceResourceLoader()?.loadFavicon(host: host)
     }
 

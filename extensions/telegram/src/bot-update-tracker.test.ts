@@ -99,7 +99,7 @@ describe("createTelegramUpdateTracker", () => {
     begin(tracker, 1);
     tracker.finishUpdate(begin(tracker, 2), { completed: false });
 
-    const lastId = 10_050; // Beyond the tracker's 10,000-id retention window.
+    const lastId = 10_050;
     for (let updateId = 3; updateId <= lastId; updateId += 1) {
       tracker.finishUpdate(begin(tracker, updateId), { completed: true });
     }

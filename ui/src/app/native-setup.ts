@@ -2,9 +2,7 @@ import { t } from "../i18n/index.ts";
 import type { ApplicationContext } from "./context.ts";
 import { nativeGatewaysCapability } from "./native-gateways.runtime.ts";
 
-/** Shell-owned setup actions. Hosts install this capability before the Control UI boots. */
 export type NativeSetupCapability = {
-  /** Display label supplied by the shell, including its local-device name. */
   readonly currentGateway?: { name: string; kind: "local" | "remote" };
   openAiSetup?: () => void;
   openGateways?: () => void;
@@ -20,7 +18,6 @@ declare global {
 export function nativeSetupCapability(
   context: Pick<ApplicationContext, "nativeDeviceSettings" | "navigate">,
 ): NativeSetupCapability | null {
-  // Tauri and other shells supply actions directly; cards never depend on a transport.
   const supplied = typeof window === "undefined" ? undefined : window["__OPENCLAW_NATIVE_SETUP__"];
   if (supplied) {
     return supplied;

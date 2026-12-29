@@ -4,7 +4,6 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
 
-/** Recovery also inventories disk collisions at the reserved incognito filename. */
 export function resolveOpenClawAgentDatabaseDiscoveryPaths(params: {
   agentDir: string;
   agentId: string;
