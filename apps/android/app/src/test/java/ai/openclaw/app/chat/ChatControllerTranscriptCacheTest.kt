@@ -1179,6 +1179,31 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
+  fun nestedPartialSessionEventsKeepOmittedProjectFields() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        val controller =
+          createScriptedChatController {
+            respond("sessions.list", """{"sessions":[{"key":"main","worktree":{"id":"w","repoRoot":"/src/atlas"},"spawnedCwd":"/src/other"}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        fun session() = controller.sessions.value.single()
+
+        fun project() = session().projectSource.identity?.path
+
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","label":"Renamed"}}""")
+        advanceUntilIdle()
+        assertEquals(event, "Renamed", session().label)
+        assertEquals(event, "/src/atlas", project())
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","worktree":null}}""")
+        advanceUntilIdle()
+        assertEquals(event, "/src/other", project())
+      }
+    }
+
+  @Test
   fun fullSessionRowsClearOmittedProjectFields() =
     runTest {
       for (event in listOf("sessions.changed", "session.message")) {
@@ -1196,9 +1221,9 @@ class ChatControllerTranscriptCacheTest {
             ?.path
 
         assertEquals("/remote/atlas", project())
-        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","deviceFolder":null}}""")
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"deviceFolder":null}}""")
         assertEquals(event, null, project())
-        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","spawnedCwd":"/src/other"}}""")
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"spawnedCwd":"/src/other"}}""")
         assertEquals(event, "/src/other", project())
       }
     }

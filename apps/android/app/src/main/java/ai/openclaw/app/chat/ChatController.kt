@@ -7434,13 +7434,14 @@ class ChatController internal constructor(
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
     val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
     val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
+    val completeRow = isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
-          replaceRunActivity = isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject),
-          replaceProjectSource = payload["session"] is JsonObject,
+          replaceRunActivity = completeRow,
+          replaceProjectSource = completeRow && payload["session"] is JsonObject,
           clearedFields = parseExplicitSessionClears(eventObject),
           authoritativeSessionSettings = authoritativeSessionSettings,
           publishRunState = !settlesSelectedRun,
