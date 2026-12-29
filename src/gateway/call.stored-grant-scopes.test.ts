@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { markHelloSentSuppliedTokenAlone } from "../../packages/gateway-client/src/hello-auth-evidence.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
 import type { GatewayClientOptions } from "./client.js";
 
@@ -10,6 +11,8 @@ const state = vi.hoisted(() => ({
   omitHelloAuth: false,
   requests: 0,
   remote: { url: "wss://gateway.example" } as { url: string; sshTarget?: string },
+  credentialLookups: 0,
+  savedTokenSent: false,
   deviceId: "guest-device",
   requestedScopes: [] as Array<string[] | undefined>,
   sharedStateModes: [] as Array<string | undefined>,
@@ -21,6 +24,19 @@ vi.mock("../config/gateway-dispatch-config.js", async (importOriginal) => {
     ...(await importOriginal<typeof import("../config/gateway-dispatch-config.js")>()),
     readGatewayDispatchConfig: config,
     readGatewayDispatchConfigWithShellEnvFallback: async () => config(),
+  };
+});
+
+vi.mock("./credentials-secret-inputs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./credentials-secret-inputs.js")>();
+  return {
+    ...actual,
+    resolveGatewayCredentialsWithSecretInputs: async (
+      ...args: Parameters<typeof actual.resolveGatewayCredentialsWithSecretInputs>
+    ) => {
+      state.credentialLookups += args[0].explicitAuth?.token ? 0 : 1;
+      return await actual.resolveGatewayCredentialsWithSecretInputs(...args);
+    },
   };
 });
 
@@ -84,6 +100,9 @@ vi.mock("./client.js", async (importOriginal) => ({
       if (state.omitHelloAuth) {
         Reflect.deleteProperty(hello, "auth");
       }
+      if (state.clientOptions?.token && !state.savedTokenSent) {
+        markHelloSentSuppliedTokenAlone(hello);
+      }
       state.clientOptions?.onHelloOk?.(hello);
     }
     stop() {}
@@ -91,7 +110,7 @@ vi.mock("./client.js", async (importOriginal) => ({
   },
 }));
 
-const { callGatewayCli } = await import("./call.js");
+const { callGatewayCli, gatewayCallBindingFor } = await import("./call.js");
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
@@ -106,6 +125,7 @@ beforeEach(() => {
   state.requests = 0;
   state.remote = { url: "wss://gateway.example" };
   state.deviceId = "guest-device";
+  state.savedTokenSent = false;
 });
 
 it.each([
@@ -154,8 +174,8 @@ async function admit(helloAuth: typeof state.helloAuth) {
   await callGatewayCli({
     method: "device.pair.list",
     scopes: ["operator.pairing"],
-    onHelloOk: (_hello, handle) => {
-      binding = handle;
+    onHelloOk: (hello) => {
+      binding = gatewayCallBindingFor(hello);
     },
   });
   return binding;
@@ -169,6 +189,25 @@ it.each([
   expect(Boolean(await admit({ method, deviceToken }))).toBe(ok);
 });
 
+it.each([
+  ["only the supplied token was sent", false, true],
+  ["a saved token was sent with it", true, false],
+])(
+  "binds a reply without the admitted token to the supplied token when %s",
+  async (_n, also, ok) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://env.example");
+    vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "supplied");
+    state.savedTokenSent = also;
+    const boundTo = await admit({ method: "device-token" });
+    expect(Boolean(boundTo)).toBe(ok);
+    if (boundTo) {
+      await callGatewayCli({ method: "device.pair.list", scopes: ["operator.admin"], boundTo });
+      expect(state.clientOptions).toMatchObject({ token: "supplied", url: "wss://env.example" });
+      expect(state.requests).toBe(2);
+    }
+  },
+);
+
 it("dispatches an ordinary call when the hello carries no auth details", async () => {
   state.omitHelloAuth = true;
 
@@ -180,6 +219,7 @@ it("sends the admitted token and device again on a bound call, whatever resolves
   const boundTo = await admit({ method: "device-token", deviceToken: "live" });
   state.deviceId = "another-device";
   vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "appeared-later");
+  const lookups = state.credentialLookups;
 
   await callGatewayCli({ method: "device.pair.list", scopes: ["operator.admin"], boundTo });
 
@@ -190,6 +230,7 @@ it("sends the admitted token and device again on a bound call, whatever resolves
     scopes: ["operator.admin"],
   });
   expect(state.clientOptions?.password).toBeUndefined();
+  expect(state.credentialLookups).toBe(lookups);
   expect(state.requests).toBe(2);
 });
 

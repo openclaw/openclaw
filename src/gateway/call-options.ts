@@ -48,10 +48,7 @@ export type CallGatewayBaseOptions = Pick<
     requiredStoredDeviceAuthScopes?: OperatorScope[];
     boundTo?: GatewayCallBinding;
     skipImplicitAuth?: boolean;
-    onHelloOk?: (
-      hello: Parameters<NonNullable<GatewayClientOptions["onHelloOk"]>>[0],
-      binding?: GatewayCallBinding,
-    ) => void;
+    onHelloOk?: GatewayClientOptions["onHelloOk"];
     instanceId?: string;
     minProtocol?: number;
     maxProtocol?: number;

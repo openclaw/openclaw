@@ -17,7 +17,9 @@ import {
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { GatewayCallBinding } from "../gateway/call-options.js";
-import { formatGatewayTransportErrorJson } from "../gateway/call.js";
+import { formatGatewayTransportErrorJson, gatewayCallBindingFor } from "../gateway/call.js";
+import { resolveGatewayUrlOverride } from "../gateway/client-bootstrap.js";
+import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import type {
   DevicePairingList,
   DeviceTokenSummary,
@@ -111,11 +113,33 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
 
 type AdminReadFailure = { reason: string; nextStep: string };
 
-function authFlagsInUse(opts: DevicesRpcOpts): string[] {
-  return [
-    ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
-    ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
-  ];
+function approveCommandFor(requestId: string, opts: DevicesRpcOpts, recovery = false) {
+  const given = resolveGatewayUrlOverride({ gatewayUrl: opts.url });
+  const fromEnv = given.source === "env";
+  const url = fromEnv && !recovery ? undefined : given.url;
+  const hideUrl = url !== undefined && projectGatewayUrlForDiagnostics(url) !== url;
+  const explicit = normalizeOptionalString(opts.token) ?? normalizeOptionalString(opts.password);
+  const envCredential =
+    !fromEnv || explicit
+      ? undefined
+      : normalizeOptionalString(process.env.OPENCLAW_GATEWAY_TOKEN)
+        ? ["OPENCLAW_GATEWAY_TOKEN", "--token"]
+        : normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PASSWORD)
+          ? ["OPENCLAW_GATEWAY_PASSWORD", "--password"]
+          : undefined;
+  return {
+    command: formatPairingApproveCommand("devices", requestId, {
+      ...opts,
+      url: hideUrl ? "<original-gateway-url>" : url,
+    }),
+    reuse: [
+      ...(fromEnv && (!recovery || hideUrl) ? ["OPENCLAW_GATEWAY_URL"] : []),
+      ...(envCredential ? [recovery ? envCredential.join(" as ") : envCredential[0]] : []),
+      ...(hideUrl && !fromEnv ? ["--url"] : []),
+      ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
+      ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
+    ],
+  };
 }
 
 async function readGatewayPairingList(
@@ -123,7 +147,12 @@ async function readGatewayPairingList(
   signal: AbortSignal | undefined,
   onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
 ): Promise<DevicePairingList> {
-  const admitted: { method?: string; roleAllowsAdmin?: boolean; binding?: GatewayCallBinding } = {};
+  const admitted: {
+    method?: string;
+    scopes?: readonly string[];
+    roleAllowsAdmin?: boolean;
+    binding?: GatewayCallBinding;
+  } = {};
   const list = parseDevicePairingList(
     await callGatewayCli(
       "device.pair.list",
@@ -132,10 +161,11 @@ async function readGatewayPairingList(
       {
         scopes: [PAIRING_SCOPE],
         signal,
-        onHelloOk: (hello, binding) => {
+        onHelloOk: (hello) => {
           admitted.method = hello.auth?.method;
+          admitted.scopes = hello.auth?.scopes;
           admitted.roleAllowsAdmin = hello.auth?.roleAllowsAdmin;
-          admitted.binding = binding;
+          admitted.binding = gatewayCallBindingFor(hello);
         },
       },
     ),
@@ -145,6 +175,7 @@ async function readGatewayPairingList(
   if (
     !onAdminReadFailed ||
     admitted.method !== "device-token" ||
+    admitted.scopes?.includes(ADMIN_SCOPE) ||
     admitted.roleAllowsAdmin === false ||
     others.length > 0 ||
     !ownToken?.scopes?.includes(ADMIN_SCOPE)
@@ -176,7 +207,7 @@ async function readGatewayPairingList(
         },
       ),
     );
-    if (adminRead.scopes?.includes(ADMIN_SCOPE)) {
+    if (adminRead.scopes?.some((scope) => scope === ADMIN_SCOPE || scope === PAIRING_SCOPE)) {
       return full;
     }
     onAdminReadFailed({
@@ -189,7 +220,7 @@ async function readGatewayPairingList(
     signal?.throwIfAborted();
     const [firstLine = ""] = normalizeErrorMessage(error).split(/\r?\n/u, 1);
     onAdminReadFailed({
-      reason: sanitizeForLog(firstLine),
+      reason: projectGatewayUrlForDiagnostics(sanitizeForLog(firstLine)),
       nextStep: "Run the command again to retry.",
     });
     return list;
@@ -827,11 +858,12 @@ export async function runDevicesApproveCommand(
       return;
     }
     if (adminRead.failure !== undefined) {
-      const authFlags = authFlagsInUse(opts);
-      const sameAuth = authFlags.length === 0 ? "" : ` reuse ${authFlags.join(" and ")}, then`;
+      const recovery = approveCommandFor("<requestId>", opts, true);
+      const sameAuth =
+        recovery.reuse.length === 0 ? "" : ` reuse ${recovery.reuse.join(" and ")}, then`;
       failDevicesCommand(
         opts.json,
-        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know,${sameAuth} run: ${formatPairingApproveCommand("devices", "<requestId>", opts)}`,
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know,${sameAuth} run: ${recovery.command}`,
         terminalText`Reason: ${adminRead.failure.reason}`,
       );
       return;
@@ -849,8 +881,7 @@ export async function runDevicesApproveCommand(
       req,
       lookupPairedDevice(indexPairedDevices(pairingList?.paired), req),
     );
-    const approveCommand = formatPairingApproveCommand("devices", req.requestId, opts);
-    const flags = authFlagsInUse(opts);
+    const { command: approveCommand, reuse: flags } = approveCommandFor(req.requestId, opts);
     const authReminder =
       flags.length === 0
         ? ""
@@ -867,6 +898,7 @@ export async function runDevicesApproveCommand(
         requiresAuthFlags: {
           token: Boolean(normalizeOptionalString(opts.token)),
           password: Boolean(normalizeOptionalString(opts.password)),
+          ...(flags.includes("--url") ? { url: true } : {}),
         },
       });
       defaultRuntime.exit(1);

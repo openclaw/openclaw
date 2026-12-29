@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { helloSentSuppliedTokenAlone } from "../../packages/gateway-client/src/hello-auth-evidence.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -475,6 +476,11 @@ type BoundGatewayCall = {
   >;
 };
 const boundGatewayCalls = new WeakMap<GatewayCallBinding, BoundGatewayCall>();
+const helloBindings = new WeakMap<object, GatewayCallBinding>();
+
+export function gatewayCallBindingFor(hello: object): GatewayCallBinding | undefined {
+  return helloBindings.get(hello);
+}
 const BOUND_CALL_CHANGED = "Gateway sign-in changed between reads. Run the command again.";
 
 async function callGatewayWithScopes<T = Record<string, unknown>>(
@@ -503,8 +509,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestedStoredDeviceAuth = input.useStoredDeviceAuth === true;
   const hasExplicitAuth = Boolean(context.explicitAuth.token || context.explicitAuth.password);
   const useStoredDeviceAuth = requestedStoredDeviceAuth && !hasExplicitAuth;
+  const bound = input.boundTo ? boundGatewayCalls.get(input.boundTo) : undefined;
+  if (input.boundTo && !bound) {
+    throw new Error(BOUND_CALL_CHANGED);
+  }
   const bootstrap = await resolveGatewayClientBootstrap({
     ...gatewayCallBootstrapOptions(input, context),
+    ...(bound ? { explicitAuth: { token: bound.credential } } : {}),
     skipImplicitAuth: useStoredDeviceAuth || input.skipImplicitAuth === true,
     ...(useStoredDeviceAuth
       ? {}
@@ -524,8 +535,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   }
   const deviceAuthScope = bootstrap.deviceAuthScope;
   const route = JSON.stringify([url, deviceAuthScope, bootstrap.tlsFingerprint]);
-  const bound = input.boundTo ? boundGatewayCalls.get(input.boundTo) : undefined;
-  if (input.boundTo && bound?.route !== route) {
+  if (bound && bound.route !== route) {
     throw new Error(BOUND_CALL_CHANGED);
   }
   const token = bound?.credential ?? (useStoredDeviceAuth ? undefined : bootstrap.auth.token);
@@ -754,14 +764,15 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
           stop(new Error(BOUND_CALL_CHANGED));
           return;
         }
-        let binding: GatewayCallBinding | undefined;
-        const credential = hello.auth?.deviceToken;
+        const credential =
+          hello.auth?.deviceToken ?? (helloSentSuppliedTokenAlone(hello) ? token : undefined);
         if (!bound && admittedByDeviceToken && credential && deviceIdentity) {
-          binding = { kind: "gateway-call-binding" };
+          const binding: GatewayCallBinding = { kind: "gateway-call-binding" };
           boundGatewayCalls.set(binding, { route, credential, deviceIdentity });
+          helloBindings.set(hello, binding);
         }
         try {
-          opts.onHelloOk?.(hello, binding);
+          opts.onHelloOk?.(hello);
         } catch {}
         if (settled) {
           return;

@@ -54,6 +54,7 @@ import {
   shouldRetryGatewayWithDeviceToken,
 } from "./connect-auth.js";
 import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
+import { markHelloSentSuppliedTokenAlone } from "./hello-auth-evidence.js";
 import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
 import {
   resolveNodeProtocolClientMetadata,
@@ -202,6 +203,7 @@ export class GatewayClient {
   private nodeProtocolTransitionPending = false;
   private omitRejectedComputerUse = false;
   private pendingDeviceTokenRetry = false;
+  private sentSuppliedTokenAlone = false;
   private deviceTokenRetryBudgetUsed = false;
   private approvalRuntimeTokenCompatibilityDisabled = false;
   private approvalRuntimeTokenRetryBudgetUsed = false;
@@ -294,6 +296,7 @@ export class GatewayClient {
           }
 
           const auth = buildGatewayConnectAuth(selectedAuth);
+          this.sentSuppliedTokenAlone = Boolean(auth?.token && !auth.deviceToken);
           const scopes = resolveGatewayConnectScopes({
             requestedScopes: this.opts.scopes,
             usingStoredDeviceToken,
@@ -524,6 +527,9 @@ export class GatewayClient {
         return stored instanceof Promise ? stored.then(complete) : complete();
       },
       onHello: (hello) => {
+        if (this.sentSuppliedTokenAlone) {
+          markHelloSentSuppliedTokenAlone(hello);
+        }
         this.opts.onHelloOk?.(hello);
       },
       onConnectFailure: (error, context) => {
