@@ -1,3 +1,4 @@
+import nodeProcess from "node:process";
 import type { Writable } from "node:stream";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -86,27 +87,39 @@ export async function closeOwnedStdioProcess(
   process: OwnedStdioProcess,
   options: { graceMs?: number; force?: boolean } = {},
 ): Promise<ProcessCleanupResult | undefined> {
+  const groupLeaderPid =
+    nodeProcess.platform !== "win32" ? (process.memoryRootPid ?? process.pid) : undefined;
   const settled = Promise.allSettled([
     process.wait(),
     process.waitForExtinction?.() ??
       Promise.reject(new Error("stdio process cleanup cannot confirm descendant extinction")),
   ]);
+  const graceMs = options.graceMs ?? 2_000;
   try {
+    let settledWithinGrace: boolean;
     if (!options.force) {
       try {
         process.stdin?.end();
       } catch {
         process.kill("SIGTERM");
       }
-      const graceMs = options.graceMs ?? 2_000;
-      if (!(await settlesWithin(settled, graceMs))) {
+      settledWithinGrace = await settlesWithin(settled, graceMs);
+      if (!settledWithinGrace) {
         process.kill("SIGTERM");
-        if (!(await settlesWithin(settled, graceMs))) {
+        settledWithinGrace = await settlesWithin(settled, graceMs);
+        if (!settledWithinGrace) {
           process.kill("SIGKILL");
+          settledWithinGrace = await settlesWithin(settled, graceMs);
         }
       }
     } else {
       process.kill("SIGKILL");
+      settledWithinGrace = await settlesWithin(settled, graceMs);
+    }
+    if (!settledWithinGrace && groupLeaderPid) {
+      try {
+        nodeProcess.kill(-groupLeaderPid, "SIGKILL");
+      } catch {}
     }
     const failure = (await settled).find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
