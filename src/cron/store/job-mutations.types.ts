@@ -65,7 +65,6 @@ export type CronJobMutation =
       createdAtMs?: number;
       input: CronJobCreate;
       matchingJobIds?: string[];
-      claimedJobIds?: string[];
       options: CronJobMutationOptions;
     }
   | { kind: "update"; id: string; patch: CronJobPatch; options: CronJobMutationOptions }

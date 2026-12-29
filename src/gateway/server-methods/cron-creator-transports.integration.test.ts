@@ -543,28 +543,26 @@ it("edits the requester’s personal automations from any conversation without b
     alice,
     byAlice,
     async (tools) => {
-      expect(
-        savedResult(
-          await addJob(tools, "Auto-fix CI from chat", {
-            declarationKey: ciAutoFixKey,
-            payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
-          }),
-        ),
-      ).toMatchObject({ created: false, updated: true, job: { id: autoFix[0]!.id } });
+      const saved = savedResult(
+        await addJob(tools, "Auto-fix CI from chat", {
+          declarationKey: ciAutoFixKey,
+          payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
+        }),
+      );
+      expect(saved).toMatchObject({
+        created: false,
+        updated: false,
+        message: expect.stringContaining("you run it"),
+      });
+      expect(saved).not.toHaveProperty("job");
     },
     "embedded",
     false,
     { scopes: admin },
   );
-  const savedOver = (await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey);
-  expect(savedOver).toMatchObject([
-    {
-      id: autoFix[0]!.id,
-      ownerProfileId: alice,
-      payload: { message: "Fix CI from chat" },
-      scheduledToolPolicy: { mode: "account" },
-    },
-  ]);
+  expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
+    autoFix,
+  );
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },

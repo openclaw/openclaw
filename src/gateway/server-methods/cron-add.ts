@@ -341,8 +341,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
-          claimsDeclaration: (existing) =>
-            isOwnCronJob(existing, creatorProfileId) && canTakeCronJobOwnership(existing),
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
@@ -424,7 +422,9 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         created: false,
         updated: false,
         existing: { runBy },
-        message: `This automation is already set up in this conversation. ${runBy} runs it, so nothing was changed.`,
+        message: isOwnCronJob(result.job, creatorProfileId)
+          ? "This automation is already set up in this conversation, and you run it, so nothing was changed."
+          : `This automation is already set up in this conversation. ${runBy} runs it, so nothing was changed.`,
       },
       undefined,
     );

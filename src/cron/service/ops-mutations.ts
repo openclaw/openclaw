@@ -216,9 +216,6 @@ export async function add(
       matchingJobIds: opts?.matchesExisting
         ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
         : undefined,
-      claimedJobIds: opts?.claimsDeclaration
-        ? (state.store?.jobs.filter(opts.claimsDeclaration).map((job) => job.id) ?? [])
-        : undefined,
       options: {
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
