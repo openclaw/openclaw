@@ -216,21 +216,15 @@ export abstract class NewSessionModelSelection {
       policy: "configured" | "last-used" | null | undefined;
       initialModel: string | undefined;
       initialModelPending: boolean;
-      heldPreference: NewSessionPreference | null | undefined;
     },
   ): NewSessionPreference | null | undefined {
     const fastMode =
       this.fastModeSelected || preference === undefined ? this.fastMode : preference?.fastMode;
     if (this.selectionOrigin !== "none") {
-      const applied = options.heldPreference ?? {
+      return {
         model: this.selected,
         agentRuntime: this.agentRuntime,
         thinkingLevel: this.thinkingLevel,
-      };
-      return {
-        model: applied.model,
-        agentRuntime: applied.agentRuntime,
-        thinkingLevel: applied.thinkingLevel,
         cyberAccessProgram: this.cyberAccessProgram ?? preference?.cyberAccessProgram,
         fastMode,
       };

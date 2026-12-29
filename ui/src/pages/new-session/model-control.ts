@@ -389,7 +389,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       policy: this.modelDefaultsPolicy,
       initialModel: this.initialModel,
       initialModelPending: this.initialModelPending,
-      heldPreference: this.holdsSavedModel() ? this.pendingPreference : undefined,
     });
     this.pendingAgent = options.agent;
     this.pendingSelectionGeneration = selectionGeneration;
