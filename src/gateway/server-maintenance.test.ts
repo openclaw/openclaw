@@ -1,6 +1,7 @@
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { getPreparedModelRuntimeHostThawEpoch } from "../agents/prepared-model-runtime.lifecycle.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
@@ -572,6 +573,7 @@ describe("startGatewayMaintenanceTimers", () => {
     "resumes thaw recovery when admission closes %s recovery",
     async (when) => {
       const harness = await createThawScenario();
+      const initialEpoch = getPreparedModelRuntimeHostThawEpoch();
       const midRecovery = when === "during";
       if (midRecovery) {
         harness.deps.resetEventLoopHealth.mockImplementationOnce(() =>
@@ -583,6 +585,9 @@ describe("startGatewayMaintenanceTimers", () => {
       try {
         await harness.advance(TICK_INTERVAL_MS + 45_000);
         harness.expectRecoveryCount(0, 0, midRecovery ? 1 : 0);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(
+          midRecovery ? initialEpoch + 1 : initialEpoch,
+        );
         harness.setAdmissionClosed(false);
         await harness.advance(TICK_INTERVAL_MS);
         if (midRecovery) {
@@ -593,11 +598,39 @@ describe("startGatewayMaintenanceTimers", () => {
           await harness.advance(TICK_INTERVAL_MS);
         }
         harness.expectRecoveryCount(1, 1, midRecovery ? 2 : 1);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 1);
+
+        await harness.advance(TICK_INTERVAL_MS + 45_000);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 2);
       } finally {
         await harness.stop();
       }
     },
   );
+
+  it("notifies prepared model runtime before async thaw steps only on non-CPU-busy open-admission thaws", async () => {
+    const harness = await createThawScenario();
+    const initialEpoch = getPreparedModelRuntimeHostThawEpoch();
+    let epochAtEventLoopReset: number | undefined;
+    harness.deps.resetEventLoopHealth.mockImplementation(() => {
+      epochAtEventLoopReset = getPreparedModelRuntimeHostThawEpoch();
+    });
+    try {
+      await harness.advance(TICK_INTERVAL_MS + 45_000, 0.75);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch);
+
+      harness.setAdmissionClosed(true);
+      await harness.advance(TICK_INTERVAL_MS + 45_000, 0);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch);
+
+      harness.setAdmissionClosed(false);
+      await harness.advance(TICK_INTERVAL_MS, 0);
+      expect(epochAtEventLoopReset).toBe(initialEpoch + 1);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 1);
+    } finally {
+      await harness.stop();
+    }
+  });
 
   it("leaves admission untouched on busy thaw ticks and retries a failed idle pass", async () => {
     vi.useFakeTimers();
