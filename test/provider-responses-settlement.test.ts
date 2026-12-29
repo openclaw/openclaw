@@ -4050,22 +4050,44 @@ it.each(
   }
 });
 
-it.each([false, true].flatMap((tracked) => [false, true].map((suffix) => ({ tracked, suffix }))))(
-  "forwarded rewrite keeps delivery independent of timing: tracked=$tracked suffix=$suffix",
-  async ({ tracked, suffix }) => {
+it.each(
+  [false, true].flatMap((tracked) =>
+    [false, true].flatMap((suffix) =>
+      ["none", "pending", "removed"].map((header) => ({ tracked, suffix, header })),
+    ),
+  ),
+)(
+  "forwarded rewrite keeps delivery independent of timing: tracked=$tracked suffix=$suffix header=$header",
+  async ({ tracked, suffix, header }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
-    const downstream = await wrapStreamFnWithDiagnosticModelCallEvents(() => queue, {
-      runId: "forward",
-      provider: model.provider,
-      model: model.id,
-      api: model.api,
-      trace: createDiagnosticTraceContext(),
-      nextCallId: () => "forward",
-    })(model, { messages: [] });
+    const downstream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      header === "removed"
+        ? wrapStreamFnTextTransforms({
+            streamFn: () => queue,
+            output: [{ from: "header", to: "" }],
+          })
+        : () => queue,
+      {
+        runId: "forward",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "forward",
+      },
+    )(model, { messages: [] });
+    if (header !== "none") {
+      clock.mockReturnValue(start + 10);
+      const prefix = { type: "text_delta" as const, contentIndex: 0, delta: "header" };
+      if (header === "pending") {
+        recordAssistantEventSnapshot(prefix, undefined, true, "text", 0);
+      }
+      queue.push(prefix);
+    }
     const unobserved = await wrapStreamFnTextTransforms({
       streamFn: () => source,
       output: [suffix ? { from: /fix$/u, to: "view" } : { from: /^pre(?!fix)/u, to: "" }],
@@ -4092,21 +4114,93 @@ it.each([false, true].flatMap((tracked) => [false, true].map((suffix) => ({ trac
     queue.push(event.value);
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: expected }];
+    message.content = [{ type: "text", text: (header === "none" ? "" : "header") + expected }];
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
     const received = [];
     for await (const chunk of downstream) {
       if (chunk.type === "text_delta") {
         received.push(chunk.delta);
+        if (header === "removed" && (!tracked || suffix)) {
+          expect(chunk).not.toHaveProperty("buffered");
+        }
       }
     }
-    expect(received).toEqual([expected]);
-    expect((await downstream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    const visible = header === "pending" ? "header" + expected : expected;
+    expect(received).toEqual([visible]);
+    expect((await downstream.result()).content).toMatchObject([{ type: "text", text: visible }]);
     expect(await exportedTiming()).toEqual(
       tracked && suffix
         ? { first: 20, bound: undefined, generation: 80 }
         : { first: undefined, bound: 40, generation: undefined },
     );
+  },
+);
+
+it.each(
+  [true, false].flatMap((buffered) =>
+    [true, false].flatMap((traced) => [1, 3].map((count) => ({ buffered, traced, count }))),
+  ),
+)(
+  "mixed delivery after prefix removal: buffered=$buffered traced=$traced count=$count",
+  async ({ buffered, traced, count }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const transform = wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: /^pre/u, to: "" }],
+    });
+    const invoke = traced
+      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, {
+          runId: "delivery",
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "delivery",
+        })
+      : transform;
+    const stream = await invoke(model, { messages: [] });
+    clock.mockReturnValue(start + 20);
+    source.push({
+      type: "text_delta",
+      contentIndex: 0,
+      delta: "pre",
+      ...(!buffered ? { buffered: true } : {}),
+    });
+    for (let i = 0; i < count; i++) {
+      clock.mockReturnValue(start + 40 + i * 10);
+      source.push({
+        type: "text_delta",
+        contentIndex: 0,
+        delta: "answer",
+        ...(buffered ? { buffered: true } : {}),
+      });
+    }
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: "pre" + "answer".repeat(count) }];
+    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+    const received = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        received.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(received).toEqual([["answer".repeat(count), buffered]]);
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: "answer".repeat(count) },
+    ]);
+    if (traced) {
+      expect(await exportedTiming()).toEqual(
+        buffered
+          ? { first: undefined, bound: 40, generation: undefined }
+          : { first: 40, bound: undefined, generation: 60 },
+      );
+    } else {
+      await exportedTiming(true);
+    }
   },
 );
 

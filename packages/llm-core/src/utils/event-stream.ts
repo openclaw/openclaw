@@ -101,7 +101,8 @@ type AssistantEventTiming = {
   lastOrder?: number;
   firstTextLength?: number;
   unverifiedText?: true;
-  singleLiveTail?: boolean;
+  unverifiedTail?: true;
+  bufferedTail?: boolean;
   trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
   snapshotAt?: number;
@@ -113,7 +114,12 @@ type AssistantEventTiming = {
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
 
-function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
+function textArrivals(
+  times: AssistantEventTiming,
+  length: number,
+  buffered?: boolean,
+  untrackedBatch?: AssistantEventTiming,
+): LiveAppend {
   const end = times.firstTextLength ?? length;
   const first = {
     first: times.first,
@@ -125,10 +131,13 @@ function textArrivals(times: AssistantEventTiming, length: number, buffered?: bo
   };
   return end < length
     ? {
-        first: times.last,
-        order: times.lastOrder ?? times.order,
+        first: untrackedBatch?.last ?? times.last,
+        order: untrackedBatch
+          ? (untrackedBatch.lastOrder ?? untrackedBatch.order)
+          : (times.lastOrder ?? times.order),
         end: length,
-        buffered: !times.singleLiveTail,
+        buffered: times.bufferedTail,
+        unverifiedText: untrackedBatch ? true : times.unverifiedTail,
         previous: first,
       }
     : first;
@@ -634,7 +643,8 @@ export class AssistantMessageEventStream
         if (start && end) {
           const tracking =
             start.trackTextAppends || end.trackTextAppends || start.liveAppend || end.liveAppend;
-          const firstTracked = tracking && !start.pendingOutput;
+          const mixed = Boolean(previous.buffered) !== Boolean(event.buffered);
+          const firstTracked = (tracking || mixed) && !start.pendingOutput;
           let liveAppend = start.liveAppend;
           if (
             (start.pendingOutput === "text" || firstTracked) &&
@@ -643,7 +653,12 @@ export class AssistantMessageEventStream
             previous.delta
           ) {
             liveAppend ??= firstTracked
-              ? textArrivals(start, previous.delta.length, previous.buffered)
+              ? textArrivals(
+                  start,
+                  previous.delta.length,
+                  previous.buffered,
+                  tracking ? undefined : end,
+                )
               : undefined;
             if (end.liveAppend || end.firstTextLength) {
               const additions: LiveAppend[] = [];
@@ -701,12 +716,14 @@ export class AssistantMessageEventStream
             order: start.order,
             lastOrder: end.lastOrder ?? end.order,
             last: end.last,
-            singleLiveTail:
+            bufferedTail: event.buffered,
+            unverifiedTail:
               !liveAppend &&
-              start.firstTextLength === undefined &&
-              end.firstTextLength === undefined &&
-              !end.unverifiedText &&
-              !event.buffered,
+              (end.unverifiedText ||
+                start.firstTextLength !== undefined ||
+                end.firstTextLength !== undefined)
+                ? true
+                : undefined,
             unverifiedText: start.unverifiedText,
             firstTextLength:
               liveAppend && !start.liveAppend
