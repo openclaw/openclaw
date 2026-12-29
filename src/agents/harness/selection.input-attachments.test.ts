@@ -119,6 +119,26 @@ it("runs a native harness in full mode under remembered owner consent", async ()
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 
+it("releases the original profiles before a retry reaches the native harness", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+  const { createScopedAuthProfileStore } =
+    await import("../embedded-agent-runner/run/auth-store.js");
+  const { sameRecordingApiKey } = await import("../auth-profiles/published-credential.js");
+  const key = { type: "api_key" as const, provider: "openai", key: "fixture" };
+  const store = createScopedAuthProfileStore(
+    { version: 1, profiles: { work: key, alias: { ...key } } },
+    ["alias"],
+  );
+  const canCompare = () => sameRecordingApiKey("work", "alias", store.profiles, undefined);
+  expect(canCompare()).toBe(true);
+  nativeStart.mockImplementationOnce(async () => {
+    expect(canCompare()).toBe(false);
+    return makeEmbeddedRunnerAttempt({ agentHarnessId: "codex" });
+  });
+  await runAgentHarnessAttempt({ ...attempt, authProfileStore: store });
+  expect(nativeStart).toHaveBeenCalledOnce();
+});
+
 it("delivers a promoted file once to a plugin while keeping the recorded turn intact", async () => {
   const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
   const url = "media://inbound/clip.wav";

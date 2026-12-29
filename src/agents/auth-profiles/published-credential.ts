@@ -91,6 +91,10 @@ export function bindRecordingProfileScope(scoped: RecordingProfiles, source: Rec
   recordingProfileSources.set(scoped, recordingProfileSources.get(source) ?? source);
 }
 
+export function releaseRecordingProfileScope(scoped: RecordingProfiles) {
+  recordingProfileSources.delete(scoped);
+}
+
 export function sameRecordingApiKey(
   firstId: string,
   secondId: string,

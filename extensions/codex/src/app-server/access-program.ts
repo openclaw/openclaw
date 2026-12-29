@@ -43,6 +43,7 @@ export function resolveCodexCyberAccessProgram(
 
 export type CodexAccessProgramCatalog = CodexModelListing & {
   account: string;
+  unverifiedAudio?: boolean;
   audioInputs?: CodexAudioInputs;
   models: readonly CodexAppServerModel[];
   isCurrent: () => boolean;

@@ -98,21 +98,39 @@ function threadAudioInput(client: CodexAppServerClient, model: string) {
   return input && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS ? input : undefined;
 }
 
+type AudioCatalog = CodexModelListing & {
+  models: readonly CodexAppServerModel[];
+  audioInputs?: CodexAudioInputs;
+};
+
+function latestAudioInput(
+  model: string,
+  initial: AudioListing | undefined,
+  catalogs: readonly (AudioCatalog | undefined)[],
+) {
+  let input = initial;
+  for (const catalog of catalogs) {
+    if (!catalog) {
+      continue;
+    }
+    const next = (catalog.audioInputs ?? mergeCodexAudioInputs(catalog, catalog.models)).get(model);
+    if (next && (!input || newerCodexModelListing(next, input))) {
+      input = next;
+    }
+  }
+  return input;
+}
+
 export async function resolveCodexRecordingModel(params: {
   client: CodexAppServerClient;
   model: string;
   account: string;
   request: CodexAppServerScopedRequest;
-  published?: CodexAudioInputs;
+  catalogs?: readonly (AudioCatalog | undefined)[];
 }) {
   const { client, model, account } = params;
-  const input = threadAudioInput(client, model);
-  const published = params.published?.get(model);
-  if (
-    input &&
-    input.account !== account &&
-    (!published || newerCodexModelListing(input, published))
-  ) {
+  const latest = latestAudioInput(model, threadAudioInput(client, model), params.catalogs ?? []);
+  if (latest && latest.account !== account) {
     await listCodexThreadModels(client, params.request, account);
   }
   const current = threadAudioInput(client, model);
@@ -126,29 +144,21 @@ export async function resolveCodexRecordingModel(params: {
 export function codexModelExcludesAudio(
   client: CodexAppServerClient,
   selection: string | Awaited<ReturnType<typeof resolveCodexRecordingModel>>,
-  ...catalogs: (
-    | (CodexModelListing & {
-        models: readonly CodexAppServerModel[];
-        audioInputs?: CodexAudioInputs;
-      })
-    | undefined
-  )[]
+  ...catalogs: (AudioCatalog | undefined)[]
 ): boolean | undefined {
   const model = typeof selection === "string" ? selection : selection.id;
   const current = threadAudioInput(client, model);
   const unverified =
     typeof selection !== "string" && current?.account !== selection.account ? current : undefined;
-  let input = typeof selection !== "string" && unverified ? selection.observed : current;
-  for (const catalog of catalogs) {
-    if (!catalog) {
-      continue;
-    }
-    const next = (catalog.audioInputs ?? mergeCodexAudioInputs(catalog, catalog.models)).get(model);
-    if (next && (!input || newerCodexModelListing(next, input))) {
-      input = next;
-    }
-  }
-  if (unverified && (!input || newerCodexModelListing(unverified, input))) {
+  const input = latestAudioInput(
+    model,
+    typeof selection !== "string" && unverified ? selection.observed : current,
+    catalogs,
+  );
+  if (
+    (unverified && (!input || newerCodexModelListing(unverified, input))) ||
+    (typeof selection !== "string" && input && input.account !== selection.account)
+  ) {
     return undefined;
   }
   return Boolean(
@@ -182,7 +192,7 @@ export async function listCodexThreadModels(
 }
 
 export function mergeCodexAudioInputs(
-  listing: CodexModelListing & { account?: string },
+  listing: CodexModelListing & { account?: string; unverifiedAudio?: boolean },
   models: readonly CodexAppServerModel[],
   inputs: CodexAudioInputs = new Map(),
 ): CodexAudioInputs {
@@ -204,7 +214,7 @@ export function mergeCodexAudioInputs(
         inputs.set(key, {
           listedAt: listing.listedAt,
           order: listing.order,
-          account: listing.account,
+          account: listing.unverifiedAudio ? undefined : listing.account,
           excludesAudio: !row.inputModalities.includes("audio"),
         });
       }

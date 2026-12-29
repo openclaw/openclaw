@@ -597,6 +597,7 @@ it.each([
   "read-catalog-other",
   "read-catalog-approved",
   "read-selected-other",
+  "read-selected-recovered",
   "read-owned-catalog-other",
   "read-owned-catalog-approved",
   "read-owned-selected-catalog-approved",
@@ -689,7 +690,8 @@ it.each([
   }
   const catalog = scenario.startsWith("catalog-");
   const ownedSwitch = scenario === "read-owned-selected-catalog-approved";
-  const selectedRead = scenario === "read-selected-other" || ownedSwitch;
+  const recovered = scenario === "read-selected-recovered";
+  const selectedRead = scenario === "read-selected-other" || recovered || ownedSwitch;
   if (catalog || selectedRead) {
     params.cyberAccessProgram = "daybreak_blue";
   }
@@ -768,7 +770,8 @@ it.each([
             : {}),
           availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
         });
-        const supportsAudio = scenario.endsWith("-audio") || ownedSwitch;
+        const supportsAudio =
+          scenario.endsWith("-audio") || ownedSwitch || (recovered && reads > 1);
         const switched =
           reads === 0 && (scenario === "ultrafast-text" || scenario === "ultrafast-audio");
         return {
@@ -817,7 +820,7 @@ it.each([
               : "approved-user",
         workspaceRouting: observed
           ? {
-              chatgptAccountId: selectedRead && reads === 1 ? "other" : observed,
+              chatgptAccountId: selectedRead && !recovered && reads === 1 ? "other" : observed,
             }
           : null,
       };
@@ -915,6 +918,7 @@ it.each([
       Object.assign(harness.client, { maxFrameBytes: 175 });
     }
     const deliversAudio =
+      recovered ||
       scenario === "read-native-approved" ||
       scenario === "read-approved" ||
       scenario.endsWith("-other");

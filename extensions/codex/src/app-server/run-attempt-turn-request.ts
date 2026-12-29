@@ -376,7 +376,13 @@ export async function prepareCodexAttemptTurnRequest(
         if (verifyRecording) {
           await confirmRecordingAccount(account);
         }
-        catalog = { account: accountKey, models: listed.models, ...listing, isCurrent };
+        catalog = {
+          account: accountKey,
+          unverifiedAudio: !verifyRecording && !ownsCodexAppServerProcess(turnAppServer.start),
+          models: listed.models,
+          ...listing,
+          isCurrent,
+        };
         turnCatalog = catalog;
         rememberCodexAccessProgramCatalog(turnClient, catalog);
       }
@@ -408,6 +414,10 @@ export async function prepareCodexAttemptTurnRequest(
         }
       }
     }
+    const recordingCatalogs = (key: string) => [
+      turnCatalog?.account === key ? turnCatalog : undefined,
+      key ? currentCatalog(key) : readCodexAccessProgramCatalog(turnClient),
+    ];
     const resolveRecordingModel = (
       previous: CodexGetAccountResponse | undefined,
       signal = runAbortController.signal,
@@ -417,7 +427,7 @@ export async function prepareCodexAttemptTurnRequest(
         client: turnClient,
         model: selectedModel,
         account: key,
-        published: currentCatalog(key)?.audioInputs,
+        catalogs: recordingCatalogs(key),
         request: async <T>({
           method,
           requestParams,
@@ -600,12 +610,7 @@ export async function prepareCodexAttemptTurnRequest(
         if (params.recordingAccount) {
           assertCodexRecordingLogin(turnClient, params.recordingAccount);
         }
-        const excluded = codexModelExcludesAudio(
-          turnClient,
-          selection,
-          turnCatalog?.account === key ? turnCatalog : undefined,
-          key ? currentCatalog(key) : readCodexAccessProgramCatalog(turnClient),
-        );
+        const excluded = codexModelExcludesAudio(turnClient, selection, ...recordingCatalogs(key));
         if (excluded === undefined) {
           throw codexRecordingRefusal(
             "Could not verify audio support because the Codex model list changed. Try sending the recording again.",

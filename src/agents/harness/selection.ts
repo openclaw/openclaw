@@ -39,6 +39,7 @@ import {
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
 import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
+import { releaseRecordingProfileScope } from "../auth-profiles/published-credential.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { resolveProviderRefusal } from "../embedded-agent-runner/run/provider-refusal.js";
 import type {
@@ -371,6 +372,9 @@ export async function runAgentHarnessAttempt(
         inputAudio = false;
       }
     }
+  }
+  if (params.authProfileStore) {
+    releaseRecordingProfileScope(params.authProfileStore.profiles);
   }
   const audio = inputAudio ? undefined : requestedAudio;
   if (audio === "recording") {
