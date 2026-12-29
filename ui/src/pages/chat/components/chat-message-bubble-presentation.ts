@@ -4,6 +4,7 @@ import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gatew
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { parseMarkdownJson } from "../../../components/markdown-json.ts";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
+import { MARKDOWN_CHAR_LIMIT } from "../../../components/markdown.ts";
 import {
   type ChatMessageRenderPreparation,
   prepareChatMessageRender,
@@ -117,7 +118,9 @@ function preparedImageSlots(
   if (
     asyncQuestions ||
     !markdown.includes("![") ||
-    (!inOrder && !isStreaming && parseMarkdownJson(markdown))
+    (!inOrder &&
+      !isStreaming &&
+      parseMarkdownJson(markdown, undefined, rendered.options.parseLimit))
   ) {
     const inlineImages: ImageBlock[] = [];
     return { slots, inlineImages };
@@ -292,6 +295,8 @@ export function messageMarkdownRenderOptions(
       role === "user" ? opts.skillCommands : undefined,
     ),
     interactiveImages: opts.onOpenImage !== undefined,
+    parseLimit: MARKDOWN_CHAR_LIMIT,
+    remoteImages: false,
     sessionLinks: true,
     tableInteractions: "enabled",
     linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),
@@ -371,7 +376,10 @@ export function prepareGroupedMessage(
     (displayMarkdown || null);
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
-  const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
+  const jsonResult =
+    markdown && !opts.isStreaming
+      ? parseMarkdownJson(markdown, undefined, markdownRenderOptions.parseLimit)
+      : null;
 
   const inlineComments =
     normalizedRole === "user" &&

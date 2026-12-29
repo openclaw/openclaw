@@ -14,8 +14,12 @@ type JsonNode = { offset: number; source: string; key?: string; children?: JsonN
 
 export type MarkdownJson = { text: string; root?: JsonNode };
 
-export function parseMarkdownJson(text: string, language = ""): MarkdownJson | null {
-  if (text.length > MARKDOWN_PARSE_LIMIT || (language && language.toLowerCase() !== "json")) {
+export function parseMarkdownJson(
+  text: string,
+  language = "",
+  limit = MARKDOWN_PARSE_LIMIT,
+): MarkdownJson | null {
+  if (text.length > limit || (language && language.toLowerCase() !== "json")) {
     return null;
   }
   const trimmed = text.trim();

@@ -1,6 +1,6 @@
 import type { toStreamingMarkdownDomParts } from "../../../components/markdown-live.ts";
 import {
-  MARKDOWN_PARSE_LIMIT,
+  normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "../../../components/markdown-render-options.ts";
 import { partitionMarkdownHtml, toSanitizedMarkdownContent } from "../../../components/markdown.ts";
@@ -35,9 +35,7 @@ export function resolveMessageMarkdownRender(
     isAssistant || (opts.role === "user" && Boolean(disclosure?.onRetryFullMessage));
   const recovered = recoverFullMessage && disclosure?.expanded;
   const source = recovered ? (disclosure.markdown ?? markdown) : markdown;
-  const options: MarkdownRenderOptions = recovered
-    ? { ...markdownRenderOptions, mode: "document" }
-    : markdownRenderOptions;
+  const options = markdownRenderOptions;
   return { source, options, recoverFullMessage, recovered };
 }
 
@@ -70,7 +68,8 @@ export function prepareMessageMarkdown(
     }
     return parts;
   };
-  const deferFormatting = streaming && !recovered && source.length <= MARKDOWN_PARSE_LIMIT;
+  const deferFormatting =
+    streaming && !recovered && source.length <= normalizeMarkdownRenderOptions(options).parseLimit;
   const eagerParts = deferFormatting ? undefined : prepare();
   return {
     messageKey,

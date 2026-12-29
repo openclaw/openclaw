@@ -24,7 +24,7 @@ import {
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/u;
-const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[/u;
+const LINK_REFERENCE_CANDIDATE_RE = /^[ \t]*\[(?!(?:\\.|[^\\\]])*\]\()/u;
 const DISCLOSURE_LINE_CANDIDATE_RE = /^[ \t]*<\/?(?:details|summary)(?=[\s>])/iu;
 const STREAMING_CONTAINER_TYPES = new Set([
   "bullet_list_open",

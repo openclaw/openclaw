@@ -288,6 +288,19 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(render(markdown, without).querySelector(selector)).toBeNull();
     expect(render(markdown, withButton).querySelector(selector)).toBeInstanceOf(HTMLButtonElement);
   });
+  it("parses message markdown up to an explicit parse limit while default messages fall back", () => {
+    const input = `# Heading\n\n${"x".repeat(40_000)}\n\n**Done**`;
+    expect(input.length).toBeGreaterThan(40_000);
+    expect(input.length).toBeLessThan(50_000);
+
+    const fallback = toSanitizedMarkdownHtml(input);
+    expect(fallback).toContain("markdown-plain-text-fallback");
+    const parsed = htmlFragment(toSanitizedMarkdownHtml(input, { parseLimit: 140_000 }));
+    expect(parsed.querySelector("h1")?.textContent).toBe("Heading");
+    expect(parsed.querySelector("strong")?.textContent).toBe("Done");
+    expect(parsed.querySelector(".markdown-plain-text-fallback")).toBeNull();
+  });
+
   it("bypasses cache keys and preserves oversized text", () => {
     const locale = vi.spyOn(i18n, "getLocale");
 

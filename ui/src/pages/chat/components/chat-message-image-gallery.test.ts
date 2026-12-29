@@ -465,14 +465,51 @@ function renderMessage(
 
 describe("message attachment image gallery projection", () => {
   it.each([0, 40_001])(
-    "opens recovered Markdown images with %i characters of padding",
+    "keeps recovered remote Markdown images click-to-open with %i characters of padding",
     async (length) => {
       const src = "https://example.com/preview.png";
-      const markdown = "x".repeat(length) + "\n\n![Preview](" + src + ")";
+      const markdown = `**Report**\n\n${"x".repeat(length)}\n\n![Preview](${src})`;
       const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
       renderMessage(
         createAssistantMessage("Loading preview", {
           __openclaw: { id: "recovered-image", seq: 1, truncated: true },
+        }),
+        "assistant",
+        {
+          onOpenImage,
+          sessionKey: "agent:main:main",
+          loadFullAssistantMessage: async () => null,
+          getAssistantMessageExpansion: () => ({
+            status: "loaded",
+            markdown,
+            message: length ? createAssistantMessage(markdown) : undefined,
+            revision: 1,
+          }),
+          onToggleAssistantMessageExpanded: vi.fn(),
+        },
+      );
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(
+          container.querySelector(".chat-text .markdown-external-image a")?.getAttribute("href"),
+        ).toBe(src),
+      );
+      expect(container.querySelector(".chat-text img")).toBeNull();
+      expect(container.querySelector(".markdown-plain-text-fallback")).toBeNull();
+      expect(container.querySelector(".chat-text strong")?.textContent).toBe("Report");
+      expect(onOpenImage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, 40_001])(
+    "opens recovered inline data images with %i characters of padding",
+    async (length) => {
+      const src = "data:image/png;base64,cG5n";
+      const markdown = `${"x".repeat(length)}\n\n![Preview](${src})`;
+      const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+      renderMessage(
+        createAssistantMessage("Loading preview", {
+          __openclaw: { id: "recovered-data-image", seq: 1, truncated: true },
         }),
         "assistant",
         {

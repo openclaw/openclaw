@@ -43,6 +43,11 @@ it.each([
     "<details>\n<summary><strong>Proof</strong></summary>\n\nsteps\n</details>",
   ],
   ["shortened file link", "open foo.ts now", "Open `/tmp/src/foo.ts` now"],
+  [
+    "formatted text above the previous parse budget",
+    "hello world",
+    `**hello** world ${"x".repeat(40_000)}`,
+  ],
 ])("matches transcript search across %s", (_case, query, source) => {
   const texts = messageGroups({
     messages: [
@@ -58,7 +63,6 @@ it.each([
 
 it.each([
   ["raw HTML", "hello <b>world</b>"],
-  ["a message above the parse budget", `**hello** world ${"x".repeat(40_000)}`],
   ["a JSON message", '{"value":"**hello** world"}'],
   ["text around an image", "Hello ![chart](https://example.com/chart.png) world"],
 ])("does not match across content the transcript renders differently: %s", (_case, source) => {
@@ -201,7 +205,7 @@ it("keeps selected mention labels literal while searching surrounding formatting
   expect(searchMessage(message, "@**Ada** now")).toHaveLength(1);
 });
 
-it("searches recovered Markdown with the document rendering budget", () => {
+it("searches recovered Markdown with the chat rendering budget", () => {
   const message = assistant("Preview", 1_000, { __openclaw: { id: "full", truncated: true } });
   const markdown = "**Use** #fff now " + "x".repeat(40_000);
   expect(

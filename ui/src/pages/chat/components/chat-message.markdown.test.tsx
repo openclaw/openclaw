@@ -114,6 +114,57 @@ describe("grouped chat rendering", () => {
     },
   );
 
+  it("keeps long replies formatted across streaming, completion, and recovery", async () => {
+    const markdown = `## Summary\n\n| Metric | Value |\n| --- | --- |\n| Rows | 42 |\n\n${"x".repeat(40_000)}\n\n**Done** with [docs](https://example.com/docs) and ![Diagram](https://example.com/diagram.png)\n`;
+    expect(markdown.length).toBeGreaterThan(40_000);
+    const assertFormatted = () => {
+      expectAbsent(".markdown-plain-text-fallback", ".chat-text img");
+      expect(element(".chat-text h2")?.textContent).toBe("Summary");
+      expectCount(".chat-text table", 1);
+      expect(element(".chat-text strong")?.textContent).toBe("Done");
+      expect(element('.chat-text a[href="https://example.com/docs"]')?.textContent).toBe("docs");
+      expect(element(".chat-text .markdown-external-image a")?.getAttribute("href")).toBe(
+        "https://example.com/diagram.png",
+      );
+    };
+    const draw = (isStreaming: boolean) => {
+      const message = createAssistantMessage(markdown, { timestamp: 1000 });
+      const group = createMessageGroup(message, "assistant", { key: "long-markdown", isStreaming });
+      render(renderTestMessageGroup(group));
+    };
+    await markdownRenderMock.withImplementation(renderMarkdownHtml, async () => {
+      await streamingMarkdownRenderMock.withImplementation(renderStreamingMarkdown, async () => {
+        draw(true);
+        await vi.dynamicImportSettled();
+        await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Summary"));
+        assertFormatted();
+        draw(false);
+        await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Summary"));
+        assertFormatted();
+        renderAssistantEntry(
+          "long-recovered",
+          createAssistantMessage("Loading preview", {
+            timestamp: 1000,
+            __openclaw: { id: "long-recovered", seq: 1, truncated: true },
+          }),
+          {
+            sessionKey: "agent:main:main",
+            loadFullAssistantMessage: async () => null,
+            getAssistantMessageExpansion: () => ({
+              status: "loaded",
+              markdown,
+              message: createAssistantMessage(markdown),
+              revision: 1,
+            }),
+            onToggleAssistantMessageExpanded: vi.fn(),
+          },
+        );
+        await waitForSolid(() => expect(element(".chat-text h2")?.textContent).toBe("Summary"));
+        assertFormatted();
+      });
+    });
+  });
+
   it("keeps list structure across an assistant image", async () => {
     markdownRenderMock.withImplementation(renderMarkdownHtml, () => {
       renderAssistantEntry(

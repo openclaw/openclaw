@@ -14,6 +14,7 @@ export type MarkdownRenderOptions = {
   skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
+  parseLimit?: number;
   progressBars?: boolean;
   relativeLinks?: boolean;
   mode?: "document" | "message";
@@ -32,6 +33,7 @@ export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
 export function normalizeMarkdownRenderOptions(
   options: MarkdownRenderOptions = {},
 ): MarkdownRenderEnv {
+  const mode = options.mode ?? "message";
   return {
     assistantTranscriptRoleHeaders: options.assistantTranscriptRoleHeaders ?? false,
     codeBlockChrome: options.codeBlockChrome ?? "copy",
@@ -42,10 +44,12 @@ export function normalizeMarkdownRenderOptions(
     skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,
+    parseLimit:
+      options.parseLimit ?? (mode === "document" ? Number.POSITIVE_INFINITY : MARKDOWN_PARSE_LIMIT),
     progressBars: options.progressBars ?? false,
     relativeLinks: options.relativeLinks ?? true,
-    mode: options.mode ?? "message",
-    remoteImages: options.remoteImages ?? options.mode === "document",
+    mode,
+    remoteImages: options.remoteImages ?? mode === "document",
     sessionLinks: options.sessionLinks ?? false,
     tableInteractions: options.tableInteractions ?? "none",
   };

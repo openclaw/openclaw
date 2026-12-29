@@ -3,7 +3,6 @@ import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
 import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
 import {
-  MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
@@ -92,7 +91,7 @@ export function toStreamingMarkdownDomParts(
         !hasHtml &&
         !isMarkdownBlockArtText(stableMarkdown) &&
         !previous.html.includes('class="markdown-block-art"') &&
-        (renderOptions.mode === "document" || boundary <= MARKDOWN_PARSE_LIMIT)));
+        boundary <= renderOptions.parseLimit));
   let stableHtml = incremental ? previous.html : "";
   const mathBudget = { rendered: incremental ? previous.mathExpressions : 0 };
   const stableAppend = stableMarkdown.slice(incremental ? previous.markdown.length : 0);

@@ -95,6 +95,45 @@ describe("toStreamingMarkdownParts", () => {
     });
   });
 
+  it("keeps container prefix reuse for lines that start with inline links", () => {
+    const source = "- [Docs](https://example.com/docs)\n\n- second item\n\nParagraph\n\n";
+    const split = splitStableStreamingMarkdown(source, "inline-link-prefix");
+    expect(split).toEqual(splitStableStreamingMarkdown(source));
+    expect(split.boundary).toBeGreaterThan(0);
+  });
+
+  it("resolves reference links when a later definition arrives", () => {
+    const key = "late-link-reference";
+    toStreamingMarkdownParts("[Docs][guide]\n\nDetails\n\n", {}, key);
+    const fragment = streamFragment(
+      "[Docs][guide]\n\nDetails\n\n[guide]: https://example.com/guide\n\n",
+      {},
+      key,
+    );
+    expect(fragment.querySelector("a")?.getAttribute("href")).toBe("https://example.com/guide");
+  });
+
+  it("keeps long streamed markdown formatted with linear sanitizer input", () => {
+    const source = Array.from(
+      { length: 420 },
+      (_, index) =>
+        `- [Doc ${index}](https://example.com/${index}) ${"measured streaming paragraph ".repeat(2)}\n\nParagraph ${index} with **bold** text.\n`,
+    ).join("\n");
+    expect(source.length).toBeGreaterThan(40_000);
+    const options = { parseLimit: 140_000 };
+    const key = "long-formatted-stream";
+    withSanitizerBudget(() => {
+      for (let end = 512; end < source.length; end += 512) {
+        streamFragment(source.slice(0, end), options, key);
+      }
+      const fragment = streamFragment(source, options, key);
+      expect(fragment.querySelector(".markdown-plain-text-fallback")).toBeNull();
+      expect(fragment.querySelectorAll("a")).toHaveLength(420);
+      expect(fragment.querySelector("a")?.getAttribute("href")).toBe("https://example.com/0");
+    });
+    expect(sanitizedChars()).toBeLessThan(source.length * 20);
+  });
+
   it("retires rendered prefixes when display options, locale, or source change", async () => {
     const key = "rendered-prefix-ownership";
     const source = "![Diagram](https://example.com/image.png)\n\n";

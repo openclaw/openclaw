@@ -16,7 +16,7 @@ import { normalizeMarkdownLineBreaks } from "./markdown-text.ts";
 
 let parser: MarkdownIt | undefined;
 const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
-type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
+type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
@@ -41,6 +41,7 @@ const visibleTexts = new WeakMap<
   {
     markdown: string;
     document: boolean;
+    parseLimit: number;
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     visible: VisibleTexts;
@@ -58,12 +59,20 @@ function collectVisibleText(
   trees: [number, string][] | undefined,
   sessionLinks: SessionLinkReference[],
   mathLabels: string[],
+  parseLimit: number,
 ): void {
   let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees, sessionLinks, mathLabels);
+        collectVisibleText(
+          token.children ?? [],
+          parts,
+          trees,
+          sessionLinks,
+          mathLabels,
+          parseLimit,
+        );
         break;
       case "link_open": {
         const key = String(token.attrGet("data-session-key") ?? "");
@@ -107,7 +116,11 @@ function collectVisibleText(
       case "code_block":
       case "fence": {
         if (trees) {
-          const json = parseMarkdownJson(token.content, token.info.trim().split(/\s+/, 1)[0]);
+          const json = parseMarkdownJson(
+            token.content,
+            token.info.trim().split(/\s+/, 1)[0],
+            parseLimit,
+          );
           if (json?.root) {
             trees.push([parts.length, renderMarkdownJsonTree(json, "text") + "\n"]);
           }
@@ -149,12 +162,15 @@ export function markdownVisibleTexts(
   const cacheOwner =
     sourceOwner !== null && typeof sourceOwner === "object" ? sourceOwner : undefined;
   const document = options.mode === "document";
+  const parseLimit =
+    options.parseLimit ?? (document ? Number.POSITIVE_INFINITY : MARKDOWN_PARSE_LIMIT);
   const assistant = options.assistant === true;
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
     cached.markdown === markdown &&
     cached.document === document &&
+    cached.parseLimit === parseLimit &&
     cached.assistant === assistant &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
@@ -165,9 +181,8 @@ export function markdownVisibleTexts(
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
-  const formatted =
-    (document || markdown.length <= MARKDOWN_PARSE_LIMIT) && !PLAIN_PROSE.test(markdown);
-  const json = formatted ? parseMarkdownJson(markdown) : null;
+  const formatted = markdown.length <= parseLimit && !PLAIN_PROSE.test(markdown);
+  const json = formatted ? parseMarkdownJson(markdown, undefined, parseLimit) : null;
   if (json?.root && assistant) {
     tree = renderMarkdownJsonTree(json, "text");
   } else if (formatted && !json) {
@@ -187,13 +202,21 @@ export function markdownVisibleTexts(
         fileLinks: true,
         sessionLinks: true,
         mode: options.mode,
+        parseLimit: options.parseLimit,
         humanMentions,
         assistantTranscriptRoleHeaders: assistant,
         skillReferences: transcriptSkillReferences(markdown, options.userSkillCommands),
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks, texts);
+      collectVisibleText(
+        parser.parse(source, environment),
+        parts,
+        trees,
+        sessionLinks,
+        texts,
+        parseLimit,
+      );
       raw = parts.join("");
       const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
@@ -273,6 +296,7 @@ export function markdownVisibleTexts(
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
+      parseLimit,
       assistant,
       userSkillCommands: options.userSkillCommands,
       visible,
