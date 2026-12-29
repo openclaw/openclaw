@@ -280,6 +280,23 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
   });
 
+  it.each([
+    ["user", {}, { messageRole: "user" }],
+    ["assistant", { runId: "command" }, { messageHasRun: true }],
+  ] as const)(
+    "preserves %s activity when a reply requires a history read",
+    async (role, meta, activity) => {
+      const { broadcastToConnIds, handler } = createHandler(false);
+      const update = directUpdate("reply", "Reply", role);
+      await handler({
+        ...update,
+        message: { ...update.message, __openclaw: { replyToId: "parent", ...meta } },
+      });
+      expectBroadcast(broadcastToConnIds, { phase: "message", ...activity }, "sessions.changed");
+      expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "message messageId runId");
+    },
+  );
+
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
     const { broadcastToConnIds, handler } = routedHandler(
       { "agent:main:main": ["conn-targeted", "conn-shared"] },
@@ -307,7 +324,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     const payload = broadcastToConnIds.mock.calls[0]?.[1];
     expectAbsentFields(
       payload,
-      "message messageId messageSeq lifecycleRevision storePath target.storePath",
+      "message messageId messageSeq messageRole messageHasRun lifecycleRevision storePath target.storePath",
     );
     expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
   });

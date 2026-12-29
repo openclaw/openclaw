@@ -128,7 +128,7 @@ function isTranscriptOnlyUpdate(
   if (!transcriptUpdate || scope.runId || scope.clientRunId) {
     return false;
   }
-  if (event === "session.message" && payload.message === undefined) {
+  if (payload.message === undefined) {
     return payload.messageRole !== "user" && payload.messageHasRun !== true;
   }
   const message = asNullableRecord(payload.message);

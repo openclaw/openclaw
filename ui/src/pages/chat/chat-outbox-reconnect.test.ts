@@ -2188,6 +2188,7 @@ describe("Matrix threads sharing an outbox", () => {
   const note = { role: "assistant", model: "gateway-injected" };
   const idle = { hasActiveRun: false, lastRunId: "previous" };
   const update = { sessionKey: held, ...idle };
+  const refresh = { ...update, phase: "message" };
   const entry = { ...update, messageId: "entry" };
   const deduplicated = { ...note, idempotencyKey: "assistant-message:note" };
   const reply = { ...note, idempotencyKey: "command", __openclaw: { runId: "command" } };
@@ -2201,7 +2202,9 @@ describe("Matrix threads sharing an outbox", () => {
     ["injected note", 0, "session.message", { ...entry, message: note }],
     ["deduplicated note", 0, "session.message", { ...entry, message: deduplicated }],
     ["omitted body", 0, "session.message", entry],
-    ["collapsed update", 0, "sessions.changed", { ...update, phase: "message" }],
+    ["collapsed update", 0, "sessions.changed", refresh],
+    ["user history refresh", 1, "sessions.changed", { ...refresh, messageRole: "user" }],
+    ["run history refresh", 1, "sessions.changed", { ...refresh, messageHasRun: true }],
     ["idle session", 1, "sessions.changed", { sessionKey: ready, hasActiveRun: false }],
     ["user message", 1, "session.message", { ...entry, message: { role: "user" } }],
     ["omitted user body", 1, "session.message", { ...entry, messageRole: "user" }],

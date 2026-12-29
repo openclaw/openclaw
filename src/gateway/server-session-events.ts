@@ -39,7 +39,10 @@ import {
   sessionEventPublicationRows,
   withPreparedEventRow,
 } from "./session-event-prepared-row.js";
-import { prepareSessionEventProjection } from "./session-event-projection.js";
+import {
+  prepareSessionEventProjection,
+  sessionMessageActivity,
+} from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
   resolveSessionEventAgentScope,
@@ -686,6 +689,7 @@ async function handleTranscriptUpdateBroadcast(
           ...(eventAgentId ? { agentId: eventAgentId } : {}),
           phase: "message",
           ts: Date.now(),
+          ...(historyReset ? sessionMessageActivity(message, update.runId) : undefined),
           ...(!historyReset && typeof update.messageId === "string"
             ? { messageId: update.messageId }
             : {}),

@@ -596,7 +596,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
       expect(decoded.payload).toHaveProperty("message");
       if (index < fullBodiesFrom) {
         delete expectedPayload.message;
-        if (body?.role === "user") {
+        if (!expectedPayload.runId && body?.role === "user") {
           expectedPayload.messageRole = "user";
         } else if (!expectedPayload.runId && asOptionalRecord(body?.["__openclaw"])?.runId) {
           expectedPayload.messageHasRun = true;

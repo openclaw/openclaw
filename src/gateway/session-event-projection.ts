@@ -206,6 +206,16 @@ function prepareEnvelopeSerialization(
   };
 }
 
+export function sessionMessageActivity(message: unknown, runId?: string) {
+  if (!isRecord(message)) {
+    return undefined;
+  }
+  if (message.role === "user") {
+    return { messageRole: "user" };
+  }
+  return runId || readSessionTranscriptRunId(message) ? { messageHasRun: true } : undefined;
+}
+
 export function prepareSessionEventProjection(
   projection: SessionRowProjection,
   read?: SessionRowReadView,
@@ -545,12 +555,8 @@ export function prepareSessionEventProjection(
             }
             envelopeFields.length = count;
             wirePayload = Object.fromEntries(envelopeFields);
-            if (omitMessage && isRecord(base.message)) {
-              if (base.message.role === "user") {
-                wirePayload.messageRole = "user";
-              } else if (!base.runId && readSessionTranscriptRunId(base.message)) {
-                wirePayload.messageHasRun = true;
-              }
+            if (omitMessage && !base.runId) {
+              Object.assign(wirePayload, sessionMessageActivity(base.message));
             }
             if (refs) {
               wirePayload.sessionFieldRefs = refs.indices;
