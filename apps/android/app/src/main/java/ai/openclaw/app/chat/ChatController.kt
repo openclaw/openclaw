@@ -1499,6 +1499,7 @@ class ChatController internal constructor(
           ).forEach { (key, value) ->
             if (value != null) put(key, value)
           }
+          if (sidebarRoot != null) put("sidebarRoot", JsonPrimitive(sidebarRoot))
           if (pinned != null) put("pinned", JsonPrimitive(pinned))
           if (archived != null) put("archived", JsonPrimitive(archived))
           if (unread != null) put("unread", JsonPrimitive(unread))
@@ -7509,7 +7510,10 @@ class ChatController internal constructor(
   private fun isFullSessionSnapshot(value: JsonObject): Boolean = "permissionMode" in value && "permissionModePending" in value
 
   private fun eventSessionObject(payload: JsonObject): JsonObject? =
-    payload["session"].asObjectOrNull()
+    payload["session"].asObjectOrNull()?.let { session ->
+      // The nested row omits a cleared placement; only the event itself carries the null.
+      JsonObject(session + payload.filterKeys { it == "category" || it == "sidebarParentKey" })
+    }
       ?: payload.takeIf {
         it["key"].asStringOrNull() != null ||
           // Full flattened snapshots carry both fields; identity-only invalidations
@@ -7520,7 +7524,7 @@ class ChatController internal constructor(
   // The gateway sends explicit JSON null for cleared display metadata on session
   // events; the merge must apply those clears instead of preserving stale values.
   private fun parseExplicitSessionClears(obj: JsonObject): Set<String> =
-    listOf("label", "autoLabel", "displayName", "subject", "category")
+    listOf("label", "autoLabel", "displayName", "subject", "category", "sidebarParentKey")
       .filterTo(mutableSetOf()) { obj[it] is JsonNull }
 
   private fun isLocallyOwnedRun(runId: String): Boolean = synchronized(pendingRuns) { runId in pendingRuns } || unresolvedRepliesByRunId.containsKey(runId)
@@ -8991,7 +8995,9 @@ class ChatController internal constructor(
       hasActiveRunMetadata = "hasActiveRun" in obj || "activeRunIds" in obj,
       hasActiveRunIdsMetadata = "activeRunIds" in obj,
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
-      sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
+      // A parent this account cannot see leaves the row at the top level.
+      sidebarRoot = if (obj["sidebarParentHidden"].asBooleanOrNull() == true) true else obj["sidebarRoot"].asBooleanOrNull(),
+      sidebarParentKey = obj.nonBlankString("sidebarParentKey"),
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),
       hasWorktreeMetadata = "worktree" in obj,
       spawnDepth = obj["spawnDepth"].asLongOrNull()?.toInt(),
@@ -9268,6 +9274,7 @@ class ChatController internal constructor(
           displayName = if ("displayName" in clearedFields) null else applied.displayName,
           subject = if ("subject" in clearedFields) null else applied.subject,
           category = if ("category" in clearedFields) null else applied.category,
+          sidebarParentKey = if ("sidebarParentKey" in clearedFields) null else applied.sidebarParentKey,
         )
     }
     publishSessions(
@@ -10450,6 +10457,7 @@ internal fun mergeChatSessionEntry(
       },
     parentSessionKey = next.parentSessionKey ?: existing.parentSessionKey,
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
+    sidebarParentKey = next.sidebarParentKey ?: existing.sidebarParentKey,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,

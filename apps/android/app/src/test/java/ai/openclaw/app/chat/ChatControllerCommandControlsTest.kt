@@ -427,6 +427,7 @@ class ChatControllerCommandControlsTest {
           expectedSessionId = "session-main",
           clearLabel = true,
           clearCategory = true,
+          sidebarRoot = true,
           archived = false,
           unread = true,
         ),
@@ -439,6 +440,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"expectedSessionId\":\"session-main\""))
       assertTrue(patch.contains("\"label\":null"))
       assertTrue(patch.contains("\"category\":null"))
+      assertTrue(patch.contains("\"sidebarRoot\":true"))
       assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))
@@ -792,6 +794,47 @@ class ChatControllerCommandControlsTest {
       assertEquals(null, merged.displayName)
       assertEquals(null, merged.category)
       assertEquals(null, merged.color)
+    }
+
+  @Test
+  fun sessionEventsMoveAndClearSidebarPlacement() =
+    runTest {
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list", """{"sessions":[{"key":"main","category":"Work","sidebarRoot":false}]}""")
+        }
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+
+      fun placement() =
+        controller.sessions.value
+          .single()
+          .let { listOf(it.category, it.sidebarParentKey, it.sidebarRoot) }
+
+      fun event(
+        placement: String,
+        row: String,
+      ) {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"sessionKey":"main",$placement"session":{"key":"main","agentId":"main"$row}}""",
+        )
+        advanceUntilIdle()
+      }
+
+      assertEquals(listOf("Work", null, false), placement())
+      event("", "")
+      assertEquals(listOf("Work", null, false), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
+      assertEquals(listOf(null, null, false), placement())
+      event(""""category":null,"sidebarParentKey":"agent:main:project",""", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:project"""")
+      assertEquals(listOf(null, "agent:main:project", false), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":true""")
+      assertEquals(listOf(null, null, true), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false,"sidebarParentHidden":true""")
+      assertEquals(listOf(null, null, true), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
+      assertEquals(listOf(null, null, false), placement())
     }
 
   @Test

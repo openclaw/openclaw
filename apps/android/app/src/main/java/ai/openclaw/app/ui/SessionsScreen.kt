@@ -486,7 +486,14 @@ internal fun SessionsScreen(
         // Remember the name so the group survives locally even if the patch later empties it.
         viewModel.addChatSessionGroup(value)
         coroutineScope.launch {
-          viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = value.trim()))
+          viewModel.patchChatSession(
+            ChatSessionPatch(
+              key = session.key,
+              ownerAgentId = session.ownerAgentId,
+              category = value.trim(),
+              sidebarRoot = true.takeIf { session.hasSidebarParent },
+            ),
+          )
         }
       },
     )
@@ -861,7 +868,14 @@ private fun SessionRow(
             SessionMenuItem(category) {
               dismissMenu()
               coroutineScope.launch {
-                viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = category))
+                viewModel.patchChatSession(
+                  ChatSessionPatch(
+                    key = session.key,
+                    ownerAgentId = session.ownerAgentId,
+                    category = category,
+                    sidebarRoot = true.takeIf { session.sidebarParentKey != null },
+                  ),
+                )
               }
             }
           }
@@ -1384,10 +1398,12 @@ internal fun sessionParentLinks(entries: List<ChatSessionEntry>): Map<String, St
         if (entry.pinned == true || !entry.category.isNullOrBlank()) return@forEach
         if (entry.sidebarRoot == true && entry.classification != "subagent" && ":subagent:" !in entry.key) return@forEach
         val parentKey =
-          entry.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
+          entry.sidebarParentKey
+            ?: entry.parentSessionKey?.trim()?.takeIf(String::isNotEmpty)
             ?: entry.spawnedBy?.trim()?.takeIf(String::isNotEmpty)
         // Ordinary New chats can retain a settings-inheritance parent without being child sessions.
         if (
+          entry.sidebarParentKey == null &&
           entry.createdVia == "operator" && entry.spawnDepth == 0 &&
           entry.spawnedBy.isNullOrBlank() && entry.worktreeId == null &&
           entry.forkedFromParent != true && entry.classification != "subagent"
@@ -1485,6 +1501,7 @@ internal data class SessionActionTarget(
   val ownerAgentId: String?,
   val label: String?,
   val displayName: String?,
+  val hasSidebarParent: Boolean = false,
 ) {
   val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
 
@@ -1504,7 +1521,7 @@ private val SessionGroupActionTargetSaver =
     },
   )
 
-private const val SESSION_ACTION_TARGET_STATE_FIELDS = 9
+private const val SESSION_ACTION_TARGET_STATE_FIELDS = 10
 
 private val SessionActionTargetSaver =
   Saver<SessionActionTarget?, ArrayList<String>>(
@@ -1523,6 +1540,7 @@ internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
     label.orEmpty(),
     if (displayName == null) "0" else "1",
     displayName.orEmpty(),
+    if (hasSidebarParent) "1" else "0",
   )
 
 internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
@@ -1533,6 +1551,7 @@ internal fun sessionActionTargetFromSavedState(values: List<String>): SessionAct
     ownerAgentId = values[4].takeIf { values[3] == "1" },
     label = values[6].takeIf { values[5] == "1" },
     displayName = values[8].takeIf { values[7] == "1" },
+    hasSidebarParent = values[9] == "1",
   )
 }
 
@@ -1543,6 +1562,7 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
     ownerAgentId = ownerAgentId,
     label = label,
     displayName = displayName,
+    hasSidebarParent = sidebarParentKey != null,
   )
 
 internal fun groupSessionEntries(

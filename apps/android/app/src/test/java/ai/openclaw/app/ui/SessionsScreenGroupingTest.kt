@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatSessionAgentStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SessionsScreenGroupingTest {
@@ -269,7 +270,7 @@ class SessionsScreenGroupingTest {
 
   @Test
   fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display")
+    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", hasSidebarParent = true)
     val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
 
     assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
@@ -391,6 +392,28 @@ class SessionsScreenGroupingTest {
       assertEquals(0, sections[1].entries.single().depth)
       assertEquals(chat, sections[1].entries.single().session)
     }
+  }
+
+  @Test
+  fun placedChatsNestWhereTheyWereFiledRegardlessOfTheirOrigin() {
+    val origin = session("agent:ops:dashboard:origin")
+    val project = session("agent:ops:dashboard:project")
+    val chat =
+      session("agent:ops:dashboard:chat", parentSessionKey = origin.key).copy(
+        createdVia = "operator",
+        spawnDepth = 0,
+        sidebarRoot = false,
+      )
+
+    fun parentOf(child: ChatSessionEntry) = sessionParentLinks(listOf(origin, project, child))[child.key]
+
+    assertNull(parentOf(chat))
+    assertEquals(origin.key, parentOf(chat.copy(sidebarParentKey = origin.key)))
+    val placed = chat.copy(sidebarParentKey = project.key)
+    assertEquals(project.key, parentOf(placed))
+    assertNull(parentOf(placed.copy(sidebarRoot = true)))
+    // A placement outside the loaded rows does not fall back to the creation link.
+    assertNull(parentOf(placed.copy(createdVia = null, sidebarParentKey = "agent:ops:dashboard:unloaded")))
   }
 
   @Test
