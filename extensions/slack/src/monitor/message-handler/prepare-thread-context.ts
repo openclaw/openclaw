@@ -497,11 +497,11 @@ export async function resolveSlackThreadContextData(params: {
                 signal,
                 AbortSignal.timeout(SLACK_QUEUED_THREAD_HISTORY_TIMEOUT_MS),
               ]);
-              const fetch = params.ctx.app.webClientOptions?.fetch;
+              const slackFetch = params.ctx.app.webClientOptions?.fetch;
               const client = createSlackLookupClient(token, {
-                fetch: fetch
+                fetch: slackFetch
                   ? (input, init) =>
-                      fetch(input, {
+                      slackFetch(input, {
                         ...init,
                         signal: init?.signal
                           ? AbortSignal.any([readSignal, init.signal])
@@ -532,7 +532,14 @@ export async function resolveSlackThreadContextData(params: {
               () => undefined,
             );
             signal.throwIfAborted();
+            const refreshed = visibleThreadHistory.some(
+              (entry) => readBody(entry) !== historyBody(entry),
+            )
+              ? await filterAnsweredHistory(visibleThreadHistory, readBody).catch(() => undefined)
+              : remaining;
+            signal.throwIfAborted();
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
+            const refreshedIds = refreshed && new Set(refreshed.map((entry) => entry.messageId));
             return (
               historyParts
                 .flatMap((part) => {
@@ -545,7 +552,9 @@ export async function resolveSlackThreadContextData(params: {
                     (excludedBotRootTs !== undefined && part.entry.ts === excludedBotRootTs) ||
                     (isStarter && text === null) ||
                     (!part.retained && !edited) ||
-                    (!part.hasMedia && !edited && remainingIds?.has(part.entry.ts) === false)
+                    (!part.hasMedia &&
+                      ((!edited && remainingIds?.has(part.entry.ts) === false) ||
+                        refreshedIds?.has(part.entry.ts) === false))
                   ) {
                     return [];
                   }

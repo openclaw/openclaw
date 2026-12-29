@@ -1845,6 +1845,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["when the queued opener lookup fails", false, false, 718, "queued"],
     ["when an answered reply is edited", true, false, 719, undefined, true],
     ["when a batch completes before a reply edit", false, true, 722, undefined, true],
+    ["when an opener is restored to answered text", true, false, 723, undefined, false, true],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1854,6 +1855,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       threadNumber,
       lookupFailure,
       editReply?: boolean,
+      restoreOpener?: boolean,
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
@@ -1872,7 +1874,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
 
       const root = {
-        text: editReply ? "Let us discuss the deployment" : "the service uses port 3000",
+        text: editReply
+          ? "Let us discuss the deployment"
+          : restoreOpener
+            ? "the service uses port 4000"
+            : "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
@@ -1886,7 +1892,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         ...target,
         message: {
           role: "user",
-          content: batched ? `${root.text}\n${sibling.text}` : root.text,
+          content: restoreOpener
+            ? "the service uses port 3000"
+            : batched
+              ? `${root.text}\n${sibling.text}`
+              : root.text,
           timestamp: now,
           __openclaw: {
             transport: {
@@ -1980,7 +1990,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           });
         } else {
           expect(captured).toContain(sibling.text);
-          expect(captured).not.toContain(root.text);
+          if (restoreOpener) {
+            expect(captured).toContain(root.text);
+          } else {
+            expect(captured).not.toContain(root.text);
+          }
         }
         expect((await refreshedBody()) ?? "").toBe(captured ?? "");
       } else {
@@ -2009,7 +2023,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         return;
       }
       const editedMessage = editReply ? sibling : root;
-      const editedText = editReply ? "Use port 4000" : "the service uses port 4000";
+      const editedText = editReply
+        ? "Use port 4000"
+        : restoreOpener
+          ? "the service uses port 3000"
+          : "the service uses port 4000";
       const editedEntry = { ...editedMessage, text: editedText };
       await invalidate(editedMessage.ts);
       replies.mockImplementation(async (params: { limit?: number }) =>
@@ -2021,6 +2039,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       const filter =
         !editReply &&
+        !restoreOpener &&
         ((answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure))
           ? vi.spyOn(
               await import("openclaw/plugin-sdk/session-transcript-runtime"),
@@ -2028,11 +2047,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             )
           : undefined;
       try {
-        if (answeredBeforeQueue && !batched && !editReply) {
+        if (answeredBeforeQueue && !batched && !editReply && !restoreOpener) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
         }
         const edited = await refreshedBody();
-        if (answeredBeforeQueue && !batched && !editReply) {
+        if (restoreOpener) {
+          expect(edited).toContain(sibling.text);
+          expect(edited).not.toContain("port 3000");
+          expect(edited).not.toContain("port 4000");
+        } else if (answeredBeforeQueue && !batched && !editReply) {
           expect(edited).toBe(
             prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
           );
@@ -2126,12 +2149,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await started.promise;
-        if (failure === "abort") {
-          controller.abort(cancellation);
-        }
         const observation = Promise.race([
-          refresh,
+          started.promise.then(() => {
+            if (failure === "abort") {
+              controller.abort(cancellation);
+            }
+            return refresh;
+          }),
           new Promise<{ status: string }>((resolve) => {
             timer = setTimeout(() => resolve({ status: "stalled" }), 2_000);
           }),
@@ -2146,6 +2170,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
       } finally {
         clearTimeout(timer);
+        controller.abort(cancellation);
         pending.resolve(response());
         await refresh;
         timeout.mockRestore();
