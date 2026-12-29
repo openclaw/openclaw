@@ -660,13 +660,16 @@ export function createDispatchReplyOperationCoordinator(
     }
     const timeoutPolicy = params.dispatcher.resolveFollowupAdmissionBarrierTimeoutPolicy?.();
     const complete = () => {
-      if (params.replyOptions?.internalEventExecution) {
+      const execution = params.replyOptions?.internalEventExecution;
+      if (execution) {
         const settle = () =>
           operation.completeWithAfterClearBarrier(
             waitForReplyDispatcherSettlement(params.dispatcher),
             timeoutPolicy,
           );
-        void waitForDispatchDelivery().then(settle, settle);
+        void waitForDispatchDelivery()
+          .then(() => execution.onDelivered?.())
+          .then(settle, settle);
       } else {
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }
