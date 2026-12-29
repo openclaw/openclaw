@@ -183,6 +183,24 @@ describe("Git backup command agent selection", () => {
     ).resolves.toMatchObject({ commit: "backup-commit" });
   });
 
+  it.each([
+    { scope: { global: true }, noted: true },
+    { scope: { agent: "main" }, noted: false },
+  ])("says when a verified backup needs a full archive: $scope", async ({ scope, noted }) => {
+    const result = { commit: "backup-commit", tables: [] };
+    mocks.verifyGitBackupRef.mockResolvedValue(result);
+    const runtime = createRuntimeEnv();
+    await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope });
+    expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
+      "Git backup verified: backup-commit",
+      ...(noted ? [expect.stringContaining("you also need a full archive")] : []),
+    ]);
+    vi.mocked(runtime.log).mockClear();
+    await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope, json: true });
+    expect(runtime.log).not.toHaveBeenCalled();
+    expect(runtime.writeJson).toHaveBeenCalledWith(result, 2);
+  });
+
   it.each(["workboard", "logbook", "team-reports", "matrix__account_state"])(
     "selects the recorded plugin store %s for Git verification and restore",
     async (store) => {

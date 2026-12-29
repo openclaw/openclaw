@@ -15,6 +15,7 @@ import { createLocalSqliteSnapshotProvider } from "../snapshot/local-repository.
 import type { SnapshotDatabaseManifest } from "../snapshot/snapshot-provider.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomePath } from "../utils.js";
+import { formatFullArchiveNote } from "./backup-full-archive-note.js";
 import {
   recordBackupOutcomeBestEffort,
   resolveBackupAgentRoot,
@@ -140,6 +141,9 @@ export async function backupSqliteVerifyCommand(
     runtime.log(
       terminalText`SQLite snapshot verified: ${shortenHomePath(report.snapshotPath)} (${formatDatabaseIdentity(report.manifest.database)})`,
     );
+    if (report.manifest.database.role === "global") {
+      runtime.log(formatFullArchiveNote("This check covers only the database."));
+    }
   }
   return report;
 }

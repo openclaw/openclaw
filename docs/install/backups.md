@@ -42,7 +42,11 @@ corrupt.
 | Continuous replication                            | [Litestream](#continuous-replication-with-litestream)                  | Database rows only                |
 | Incremental pull over SSH                         | [`sqlite3_rsync`](#pull-replication-with-sqlite3_rsync)                | Database rows only                |
 
-Only full archives include config, credential files, and workspaces.
+Only full archives include config, credential files, and workspaces. A shared SQLite
+database restored on another machine needs the credential files of the installation it came
+from, or the Gateway does not start. If you use Git backups or SQLite snapshots, keep a full
+archive too. `openclaw backup git verify` and `openclaw backup sqlite verify` check only the
+database, not that a Gateway can start from it.
 
 If you store data in PostgreSQL, use `openclaw backup create` or the Git backup. Both work
 while the Gateway runs. Restoring needs the Gateway stopped. See
@@ -86,8 +90,8 @@ This command refuses databases stored in PostgreSQL. Use `openclaw backup create
 
 [Trajectories](/tools/trajectory#capture-storage) and cold transcripts can live in files
 beside the database. Full archives, SQLite snapshots, and Git backups include the ones the
-database refers to, so the backup restores on another machine without extra files. If a
-referenced cold transcript is missing or corrupt, the backup fails.
+database refers to, so you do not copy those files separately. If a referenced cold
+transcript is missing or corrupt, the backup fails.
 
 Only full archives keep cold transcripts that no database refers to. Litestream and
 `sqlite3_rsync` copy neither trajectories nor cold transcripts. With those tools, also copy each agent's
@@ -139,7 +143,7 @@ You can also use cron, launchd, or a systemd timer:
 
 - `openclaw status` shows the newest backup attempt and offsite result.
 - **Settings → Agent Defaults → Session → Backups** in the Control UI shows each target's last success, latest failure, and next run.
-- `openclaw doctor` warns when no backup succeeded in 14 days, or when an offsite schedule failed or is more than three intervals late. Test the destination with `openclaw storage test <name>`.
+- `openclaw doctor` warns when no backup succeeded in 14 days, when you have Git backups or SQLite snapshots but no full archive or recorded external backup, or when an offsite schedule failed or is more than three intervals late. Test the destination with `openclaw storage test <name>`.
 
 To show jobs that run outside OpenClaw here, use
 [`openclaw backup record`](/cli/backup#record-external-backup-jobs).
@@ -323,6 +327,9 @@ and stop the Gateway. Take the config, shared database, and agent databases from
 never combine them with other `-wal`, `-shm`, or `-journal` files.
 
 ### Restore a database
+
+On another machine, [restore a full archive](#restore-a-full-archive) from the same
+installation before you restore the shared SQLite database.
 
 1. Restore to a new path from a snapshot or from Git:
 

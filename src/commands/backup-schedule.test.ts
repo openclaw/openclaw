@@ -74,9 +74,10 @@ describe("scheduled backups", () => {
     const runtime = createTestRuntime();
     const repository = "/tmp/café\u001b[31m\nforged\tend\rrow\u0007";
     await backupEnableCommand(runtime, { repository, every: "6h" });
-    expect(runtime.log).toHaveBeenCalledWith(
+    expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
       "Scheduled Git backups enabled: every 6h to /tmp/café\\nforged\\tend\\rrow",
-    );
+      expect.stringContaining("you also need a full archive"),
+    ]);
     expect(gatewayRpc.call).toHaveBeenCalledWith(
       "cron.add",
       expect.anything(),
@@ -172,6 +173,7 @@ describe("scheduled backups", () => {
     const spec = gatewayRpc.call.mock.calls[0]?.[2] as { payload: { argv: string[] } };
     expect(spec.payload.argv).toContain("ops-team");
     expect(spec.payload.argv).not.toContain("--all");
+    expect(runtime.log).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(

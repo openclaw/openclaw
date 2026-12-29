@@ -291,7 +291,7 @@ Running `enable` again replaces the schedule and any changes you made with `cron
 
 `openclaw status` shows the newest offsite backup. **Settings → Agent Defaults → Session → Backups** in the Control UI and the `backup.status` RPC show the history.
 
-`openclaw doctor` warns when no backup succeeded in the last 14 days, or when an offsite schedule failed or missed three intervals.
+`openclaw doctor` warns when no backup succeeded in the last 14 days, when you have Git backups or SQLite snapshots but no full archive or recorded external backup, or when an offsite schedule failed or missed three intervals.
 
 ### Record external backup jobs
 
@@ -308,7 +308,7 @@ openclaw backup record --status failed --target host-restic --error "Backup dest
 | `--bytes <n>`       | Backup size in bytes.                             |
 | `--error <text>`    | Failure details.                                  |
 
-Run it with the Gateway's state directory. It does not run or check the backup job.
+Run it with the Gateway's state directory. It does not run the backup job or check what it contains. One successful record also ends doctor's warning that no full archive is recorded, whatever the job copies.
 
 ## Invalid config behavior
 

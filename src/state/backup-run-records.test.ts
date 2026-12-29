@@ -381,6 +381,24 @@ describe("backup run records", () => {
     expect(await readBackupRunFreshness(env)).toEqual({});
   });
 
+  it.each(["archive", "external"] as const)(
+    "asks for a full archive beside Git backups until an %s backup succeeds",
+    async (kind) => {
+      const { env, record } = await fixture();
+      const now = Date.now();
+      await record({ kind: "git", archivePath: "/backups/git", createdAt: now });
+      const other = { kind, target: "other", archivePath: "/backups/other", createdAt: now - 1 };
+      await record({ ...other, status: "failed" });
+      await checkHint(
+        env,
+        /No full archive is recorded.*openclaw backup create.*openclaw backup record/su,
+      );
+      await checkHint(env, undefined, undefined, { database: { engine: "postgres" } });
+      await record(other);
+      await checkHint(env);
+    },
+  );
+
   it("keeps absent status reads read-only and formats none, failed, fresh, and stale states", async () => {
     const { env, record } = await fixture(false, false);
     const realpath = vi.spyOn(fsSync.realpathSync, "native").mockImplementation(() => {
@@ -411,10 +429,15 @@ describe("backup run records", () => {
 
     runOpenClawStateWriteTransaction(() => undefined, { env });
     vi.spyOn(Date, "now").mockReturnValue(1_000);
+    await record({ archivePath: "/backup.tar.gz", createdAt: 0 });
     await record({ archivePath: "/backup", kind: "git", createdAt: 1 });
     await checkHint(env);
 
-    await checkHint(env, "more than 14 days old", 1 + 15 * 24 * 3_600_000);
+    await checkHint(
+      env,
+      /more than 14 days old.*you also need a full archive/su,
+      1 + 15 * 24 * 3_600_000,
+    );
 
     await record({
       archivePath: "/backups/git",
