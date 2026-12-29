@@ -42,12 +42,15 @@ const cfg = { agents: { entries: { main: {} } } };
 const query = { agentId: "main", key: "agent:main:dashboard:incognito-prepared" };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function describeFixture(config: OpenClawConfig = cfg) {
+function describeFixture(
+  config: OpenClawConfig = cfg,
+  clientScopes: string[] = ["operator.admin"],
+) {
   const projection = createSessionRowProjectionFixture({ cfg: config, store: {} });
   projection.withPreparedExactRows = async (queries, consume) =>
     readPreparedSessionRows(projection, () => true, queries, consume);
   const context = bindSessionRowProjection(requestContext(config), () => projection);
-  const client = sharingPolicyClient({ scopes: ["operator.admin"] });
+  const client = sharingPolicyClient({ scopes: clientScopes });
   const request = {
     method: "sessions.describe",
     requestParams: { key: query.key },
@@ -87,7 +90,7 @@ async function withPendingStartupInspection(
       admission: Parameters<Parameters<typeof withAgentDatabaseStartupAdmission>[0]>[0];
     },
   ) => Promise<void>,
-  options: { agentId?: string; config?: OpenClawConfig } = {},
+  options: { agentId?: string; config?: OpenClawConfig; clientScopes?: string[] } = {},
 ) {
   const agentId = options.agentId ?? "main";
   vi.useFakeTimers();
@@ -98,7 +101,7 @@ async function withPendingStartupInspection(
   vi.spyOn(deletionJournal, "readAgentDeletionJournalStatusInWorker").mockResolvedValue("absent");
   const inspection = createDeferredCore<{ incompatible: []; indeterminate: [] }>();
   const complete = () => inspection.resolve({ incompatible: [], indeterminate: [] });
-  const fixture = describeFixture(options.config);
+  const fixture = describeFixture(options.config, options.clientScopes);
   await withAgentDatabaseStartupAdmission(async (admission) => {
     recordAgentDatabaseAdmissions(
       admission.defer({
@@ -273,6 +276,7 @@ it("dispatches broad lists while an agent remains in startup preparation", async
 it.each([
   ["sessions.list", { agentId: "Ops中文" }],
   ["sessions.resolve", { label: "Ops中文", agentId: "Ops中文" }],
+  ["sessions.resolve", { key: "agent:main:startup", agentId: "Ops中文" }],
 ] as const)(
   "rejects an unrepresentable %s selector before waiting on the selected agent's database",
   async (method, params) => {
@@ -302,6 +306,34 @@ it.each([
     );
   },
 );
+
+it("waits for a configured alias keyed resolve on its own database", async () => {
+  await withPendingStartupInspection(
+    async ({ authorize, complete, admission }) => {
+      let settled = false;
+      const reading = authorize("sessions.resolve", {
+        key: "agent:_ops:startup",
+        agentId: "_ops-",
+      }).then((result) => {
+        settled = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(readAgentDatabaseAdmissionRefusal("_ops")?.code).toBe(
+        "agent-database-inspection-pending",
+      );
+      complete();
+      await admission.pendingPreparation;
+      await expect(reading).resolves.toMatchObject({ error: null });
+    },
+    {
+      agentId: "_ops",
+      config: { agents: { entries: { main: {}, "_ops-": {} } } },
+      clientScopes: ["operator.read"],
+    },
+  );
+});
 
 it.each(["ready", "revoked", "changed config", "timeout", "cancelled"] as const)(
   "settles an admitted startup discovery across %s before dispatch",

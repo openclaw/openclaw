@@ -119,6 +119,11 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
         key: "agent:_ops:target",
         agentId: "_ops",
       });
+      await expect(resolve(cfg, { key: "agent:_ops:target", agentId: "_ops-" })).resolves.toEqual({
+        ok: true,
+        key: "agent:_ops:target",
+        agentId: "_ops",
+      });
     });
   });
 

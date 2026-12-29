@@ -11,6 +11,7 @@ import {
 } from "../../state/agent-database-admission.js";
 import {
   resolveRequestedSessionAgentId,
+  resolveRequestedSessionReadAgentSelector,
   resolveSessionCreateAgentId,
 } from "../session-request-agent.js";
 import {
@@ -85,10 +86,17 @@ export function startupReadAgents(method: string, requestParams: unknown, cfg: O
   const targets = resolveDirectSessionTargets(method, requestParams);
   if (targets.length > 0) {
     return targets.flatMap((target) => {
+      const selector =
+        method === "sessions.resolve"
+          ? resolveRequestedSessionReadAgentSelector(cfg, target.agentId)
+          : undefined;
+      if (selector && !selector.ok) {
+        return [];
+      }
       const resolved = resolveRequestedSessionAgentId(
         cfg,
         target.sessionKey,
-        target.agentId,
+        selector?.value ?? target.agentId,
         "read",
       );
       return resolved.ok
@@ -108,9 +116,6 @@ export function startupReadAgents(method: string, requestParams: unknown, cfg: O
     return resolved ? [resolved.agentId] : [];
   }
   if (agentId && (method === "sessions.list" || method === "sessions.resolve")) {
-    // These reads resolve selectors through resolveConfiguredAgentIdSelector. Reject an
-    // unrepresentable selector before preparing store targets so it cannot wait on or
-    // inspect another agent's database.
     const resolved = resolveConfiguredAgentIdSelector(cfg, agentId);
     return resolved === undefined ? [] : [resolved];
   }
