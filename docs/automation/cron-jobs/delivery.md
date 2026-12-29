@@ -219,7 +219,7 @@ In the Control UI, leave threshold or cooldown blank, or choose **Default** mode
 
 #### Owner-conversation repair
 
-When a job created from a conversation fails, the first failure goes to that conversation as a repair request instead of a chat alert. The agent sees the job and its error. It can stay silent about a temporary outage, fix the job, or tell you what it needs. For a one-shot that failed for good, it can also finish the work or schedule a corrected job.
+The first failure sends a repair request to the job's creating conversation. The agent sees the job, its error, and any prior failure notification outcome. It can stay silent during a temporary outage, repair the job, or ask for help. For a failed one-shot, it can finish the work or schedule a corrected job.
 
 - You get the normal alert if the next run fails too, or if the repair cannot start or fails without a reply. A successful run resets this.
 - `failureAlert: false` disables both the repair and the alert.
