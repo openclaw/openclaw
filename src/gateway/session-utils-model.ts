@@ -76,6 +76,7 @@ import {
   resolveGatewaySessionRuntimeSelectionLocked,
 } from "./session-utils-projection.js";
 import type { GatewaySessionsDefaults, SessionsPatchResult } from "./session-utils.types.js";
+import { selectSessionThinkingCatalogEntry } from "./sessions-patch-thinking.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
 
 type ThinkingProviderPolicySource = NonNullable<
@@ -292,11 +293,14 @@ export function resolveGatewaySessionThinkingProjectionInternal(
           }));
   const catalogEntry =
     logicalEntry && params.modelCatalogRouteVariants
-      ? (params.rowContext?.selectModelCatalogRuntimeEntry ?? selectModelCatalogRuntimeEntry)({
-          entry: logicalEntry,
-          routeVariants: params.modelCatalogRouteVariants,
-          runtimeId: thinkingRuntime,
-        }).entry
+      ? selectSessionThinkingCatalogEntry(
+          {
+            entry: logicalEntry,
+            routeVariants: params.modelCatalogRouteVariants,
+            runtimeId: thinkingRuntime,
+          },
+          params.rowContext?.selectModelCatalogRuntimeEntry,
+        )
       : logicalEntry;
   const runtimeCatalog =
     catalogEntry && params.modelCatalogRouteVariants ? [catalogEntry] : params.modelCatalog;

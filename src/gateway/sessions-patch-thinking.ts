@@ -1,8 +1,29 @@
 import { findModelCatalogEntry } from "../agents/model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
-import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
+
+export function selectSessionThinkingCatalogEntry(
+  params: Parameters<typeof selectModelCatalogRuntimeEntry>[0],
+  select = selectModelCatalogRuntimeEntry,
+): ModelCatalogEntry {
+  const { entry, variants } = select(params);
+  const logical = params.entry;
+  if (params.runtimeId !== "openclaw" || logical.nativeRuntime || entry.nativeRuntime) {
+    return entry;
+  }
+  const endpoint = normalizeCatalogRouteBaseUrl(logical.baseUrl);
+  if (!endpoint) {
+    return entry;
+  }
+  return (
+    variants.find(
+      (route) =>
+        route.api === logical.api && normalizeCatalogRouteBaseUrl(route.baseUrl) === endpoint,
+    ) ?? logical
+  );
+}
 
 export function resolveSessionPatchThinkingProfile(params: {
   provider: string;
@@ -15,26 +36,14 @@ export function resolveSessionPatchThinkingProfile(params: {
   const logical = catalog
     ? findModelCatalogEntry(catalog, { provider, modelId: model })
     : undefined;
-  const runtime =
+  const selected =
     logical && params.catalog
-      ? selectModelCatalogRuntimeEntry({
+      ? selectSessionThinkingCatalogEntry({
           entry: logical,
           routeVariants: params.catalog.routeVariants,
           runtimeId: agentRuntime,
         })
       : undefined;
-  const endpoint = normalizeCatalogRouteBaseUrl(logical?.baseUrl);
-  const selected =
-    agentRuntime === "openclaw" &&
-    endpoint &&
-    logical &&
-    !logical.nativeRuntime &&
-    !runtime?.entry.nativeRuntime
-      ? (runtime?.variants.find(
-          (route) =>
-            route.api === logical.api && normalizeCatalogRouteBaseUrl(route.baseUrl) === endpoint,
-        ) ?? logical)
-      : runtime?.entry;
   return resolveThinkingProfile({
     provider,
     model,

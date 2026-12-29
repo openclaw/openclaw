@@ -3,6 +3,7 @@ import { buildPreparedModelCatalogSnapshot } from "../agents/model-catalog.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { projectSessionPatchResult } from "./session-utils-model.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 import {
   MAIN_SESSION_KEY,
@@ -71,7 +72,22 @@ test.each([
       });
     const low = await patch("low");
     const max = await patch("max");
-    expect(expectPatchOk(low).thinkingLevel).toBe("low");
+    const entry = expectPatchOk(low);
+    expect(entry.thinkingLevel).toBe("low");
+    const response = projectSessionPatchResult({
+      cfg,
+      canonicalKey: MAIN_SESSION_KEY,
+      entry: { ...entry, agentRuntimeOverride: "openclaw" },
+      preparedAcpMeta: null,
+      modelCatalog: snapshot.entries,
+      modelCatalogRouteVariants: snapshot.routeVariants,
+      storePath: "/unused/sessions.json",
+      targetAgentId: "main",
+    });
+    expect(response.resolved?.thinkingLevel).toBe("low");
+    const levels = response.resolved?.thinkingLevels?.map((level) => level.id);
+    expect(levels).toContain("low");
+    expect(levels).not.toContain("max");
     expectPatchError(max, 'thinkingLevel "max" is not supported');
   },
 );
