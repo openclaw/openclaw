@@ -309,7 +309,12 @@ function projectSlices(
   side: 0 | 1,
 ) {
   const slices: AssistantTextSlice[] = [];
-  const append = (source: AssistantTextSlice, end: number, completion?: AssistantTextSlice) => {
+  const append = (
+    source: AssistantTextSlice,
+    end: number,
+    completion?: AssistantTextSlice,
+    offset?: number,
+  ) => {
     const { owner } = source;
     let available = source.available;
     if (completion && (completion.owner > owner || completion.available)) {
@@ -323,10 +328,15 @@ function projectSlices(
         .toSorted((a, b) => a - b);
     }
     const previous = slices.at(-1);
-    if (previous?.owner === owner && previous.available === available) {
+    if (
+      previous?.owner === owner &&
+      previous.available === available &&
+      previous.offset === undefined &&
+      offset === undefined
+    ) {
       previous.end = end;
     } else {
-      slices.push({ owner, end, available });
+      slices.push({ owner, end, available, offset });
     }
   };
   const sliceAt = (position: number) => {
@@ -361,7 +371,10 @@ function projectSlices(
     const completion = matchEnd !== undefined ? input[sliceAt(matchEnd - 1)] : undefined;
     for (let index = low; index < input.length; index++) {
       const slice = input[index]!;
-      append(slice, output + Math.min(end, slice.end) - start, completion);
+      const left = input[index - 1]?.end ?? 0;
+      const offset =
+        slice.offset === undefined ? undefined : slice.offset + Math.max(0, start - left);
+      append(slice, output + Math.min(end, slice.end) - start, completion, offset);
       if (slice.end >= end) {
         break;
       }
@@ -403,12 +416,9 @@ function mapSourceRange(
   side: 0 | 1,
 ) {
   const start = range.sourceStart ?? 0;
-  if (!start && !range.slices) {
-    return;
-  }
   const input = range.slices ?? [
-    { end: start, owner: 0 },
-    { end: text.length, owner: 1 },
+    { end: start, owner: 0, offset: 0 },
+    { end: text.length, owner: 1, offset: start },
   ];
   range.slices = projectSlices(input, text, from, to, side);
   range.sourceStart = range.slices[0]?.owner === 0 ? range.slices[0].end : 0;
@@ -425,7 +435,7 @@ export function applyPluginTextReplacements(
   }
   let next = text;
   const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
-  if (independent && queuedPrefix?.sourceStart) {
+  if (independent && queuedPrefix?.sourceStart !== undefined) {
     queuedPrefix.standaloneRange ??= { sourceStart: queuedPrefix.sourceStart };
   }
   let index = 0;
@@ -547,6 +557,39 @@ function copyReplacementState(replacements: PluginTextReplacement[]) {
   });
 }
 
+function sharedSourceEnd(prefix: QueuedPrefix, start: number) {
+  const full = prefix.slices;
+  const early = prefix.standaloneRange?.slices;
+  if (!full || !early) {
+    return prefix.length;
+  }
+  let a = 0;
+  let b = 0;
+  let position = start;
+  while (position < prefix.length) {
+    while (full[a] && full[a]!.end <= position) {
+      a++;
+    }
+    while (early[b] && early[b]!.end <= position) {
+      b++;
+    }
+    const left = full[a];
+    const right = early[b];
+    if (!left || !right) {
+      break;
+    }
+    if (
+      left.offset !== undefined &&
+      right.offset !== undefined &&
+      left.offset - (full[a - 1]?.end ?? 0) !== right.offset - (early[b - 1]?.end ?? 0)
+    ) {
+      return position;
+    }
+    position = Math.min(left.end, right.end);
+  }
+  return prefix.length;
+}
+
 function applyLayers(text: string, layers: PluginTextReplacement[][], prefix?: QueuedPrefix) {
   let result = text;
   for (const replacements of layers) {
@@ -585,7 +628,9 @@ function transformAssistantEventText(
     }
     const source = next.delta;
     const initial =
-      (observeTiming || timing?.trackTextAppends) && length !== undefined && length < source.length
+      (observeTiming || timing?.trackTextAppends === true) &&
+      length !== undefined &&
+      length < source.length
         ? layers.map(copyReplacementState)
         : undefined;
     const rewritten = applyLayers(source, layers, prefix);
@@ -642,7 +687,7 @@ function transformAssistantEventText(
               const limit = Math.min(
                 early.length,
                 rewritten.length,
-                arrivals ? proven.length : prefix.length,
+                arrivals ? sharedSourceEnd(proven, outputStart) : prefix.length,
               );
               let end = outputStart;
               while (end < limit && early.codePointAt(end) === rewritten.codePointAt(end)) {

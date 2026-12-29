@@ -75,7 +75,12 @@ function captureToolPreview(
   }
 }
 type TextProjection = { text: string; end: number; arrival?: TextArrival };
-export type AssistantTextSlice = { end: number; owner: number; available?: number[] };
+export type AssistantTextSlice = {
+  end: number;
+  owner: number;
+  available?: number[];
+  offset?: number;
+};
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
   replayGroup?: object;
@@ -110,20 +115,137 @@ type AssistantEventTiming = TextArrival & {
   lastOrder?: number;
   firstTextLength?: number;
   tail?: TextArrival;
-  trackTextAppends?: boolean;
+  trackTextAppends?: boolean | "deferred";
   textAppends?: TextAppend;
-  deferredText?: () => AssistantEventTiming | undefined;
+  deferredText?:
+    | (() => AssistantEventTiming)
+    | { left: AssistantEventTiming; join: (left: AssistantEventTiming) => AssistantEventTiming };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
 
+function materializeTiming(input: AssistantEventTiming): AssistantEventTiming {
+  if (!input.deferredText) {
+    return input;
+  }
+  const joins: ((left: AssistantEventTiming) => AssistantEventTiming)[] = [];
+  let current = input;
+  while (current.deferredText && typeof current.deferredText !== "function") {
+    joins.push(current.deferredText.join);
+    current = current.deferredText.left;
+  }
+  let resolved = current.deferredText?.() ?? current;
+  for (const join of joins.toReversed()) {
+    resolved = join(resolved);
+  }
+  return resolved;
+}
+
 function resolveAssistantTiming(event: object) {
   const timing = assistantEventTimes.get(event);
-  const resolved = timing?.deferredText?.();
-  if (resolved) {
-    assistantEventTimes.set(event, resolved);
+  if (!timing?.deferredText) {
+    return timing;
   }
-  return resolved ?? timing;
+  const resolved = materializeTiming(timing);
+  assistantEventTimes.set(event, resolved);
+  return resolved;
+}
+
+function combineTextTiming(
+  start: AssistantEventTiming,
+  end: AssistantEventTiming,
+  prefix: string,
+  suffixLength: number,
+  prefixBuffered?: boolean,
+  suffixBuffered?: boolean,
+): AssistantEventTiming {
+  const tracking =
+    start.trackTextAppends ||
+    end.trackTextAppends ||
+    start.textAppends ||
+    end.textAppends ||
+    start.pendingOutput ||
+    end.pendingOutput ||
+    start.snapshotAt !== undefined ||
+    end.snapshotAt !== undefined ||
+    Boolean(prefixBuffered) !== Boolean(suffixBuffered);
+  let textAppends = start.textAppends;
+  if (tracking && prefix && suffixLength) {
+    textAppends ??= textArrivals(
+      start,
+      prefix.length,
+      prefixBuffered,
+      end.trackTextAppends === true ? undefined : true,
+    );
+    if (end.textAppends || end.firstTextLength) {
+      const additions: TextAppend[] = [];
+      const incoming = end.textAppends ?? textArrivals(end, suffixLength, suffixBuffered);
+      for (let part: TextAppend | undefined = incoming; part; part = part.previous) {
+        additions.push(part);
+      }
+
+      for (const part of additions.toReversed()) {
+        const project = part.project;
+        textAppends = {
+          ...part,
+          end: prefix.length + part.end,
+          releaseEnd: part.releaseEnd === undefined ? undefined : prefix.length + part.releaseEnd,
+          project: project
+            ? () => {
+                const projection = project();
+                return {
+                  ...projection,
+                  text: prefix + projection.text,
+                  end: prefix.length + projection.end,
+                };
+              }
+            : undefined,
+          previous: textAppends,
+        };
+      }
+    } else {
+      textAppends = {
+        ...textArrival(end, suffixBuffered),
+        end: prefix.length + suffixLength,
+        previous: textAppends,
+      };
+    }
+  }
+  const latest = start.last > end.last ? start : end;
+
+  const firstBuffered = prefix ? prefixBuffered : suffixBuffered;
+  const combined: AssistantEventTiming = {
+    ...textArrival(start, firstBuffered),
+    lastOrder: latest.lastOrder ?? latest.order,
+    last: latest.last,
+    trackTextAppends:
+      start.trackTextAppends === true ||
+      end.trackTextAppends === true ||
+      start.trackTextAppends ||
+      end.trackTextAppends,
+    tail: textAppends
+      ? undefined
+      : start.firstTextLength !== undefined || end.firstTextLength !== undefined
+        ? unverifiedArrival(latest, suffixBuffered)
+        : textArrival(end, suffixBuffered),
+    firstTextLength: textAppends ? 0 : (start.firstTextLength ?? (prefix.length || suffixLength)),
+    textAppends,
+  };
+  if (start.deferredText || end.deferredText) {
+    combined.deferredText = {
+      left: start,
+      join: (left) =>
+        combineTextTiming(
+          left,
+          materializeTiming(end),
+          prefix,
+          suffixLength,
+          prefixBuffered,
+          suffixBuffered,
+        ),
+    };
+  }
+  return combined;
 }
 
 function textArrival(times: TextArrival, buffered = times.buffered): TextArrival {
@@ -184,9 +306,8 @@ function hasConfirmedSnapshot(part: TextArrival) {
 
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   if (times.deferredText) {
-    const deferred = times.deferredText;
     const raw = { ...times, deferredText: undefined };
-    return { ...replayTiming(raw), deferredText: () => replayTiming(deferred() ?? raw) };
+    return { ...replayTiming(raw), deferredText: () => replayTiming(materializeTiming(times)) };
   }
   const replayGroup = {};
   const first = times.last;
@@ -197,7 +318,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   }
   let textAppends: TextAppend | undefined;
   let trackTextAppends =
-    times.trackTextAppends || (!times.textAppends && hasConfirmedSnapshot(times));
+    times.trackTextAppends === true || (!times.textAppends && hasConfirmedSnapshot(times));
   for (const part of arrivals.toReversed()) {
     const project = part.project;
     textAppends = {
@@ -294,11 +415,17 @@ export function prepareAssistantTextProjection(
   observeTiming = true,
   defer?: (source: object) => () => object,
 ) {
-  const times = resolveAssistantTiming(event);
-  if (!times || times.firstTextLength === undefined || typeof event.delta !== "string") {
+  const raw = assistantEventTimes.get(event);
+  const times =
+    observeTiming || raw?.trackTextAppends === true ? resolveAssistantTiming(event) : raw;
+  if (
+    !times ||
+    (times.firstTextLength === undefined && !times.deferredText) ||
+    typeof event.delta !== "string"
+  ) {
     return undefined;
   }
-  if (!observeTiming && !times.trackTextAppends) {
+  if (!observeTiming && times.trackTextAppends !== true) {
     let mixed = false;
     for (let part = times.textAppends; part; part = part.previous) {
       mixed ||=
@@ -309,12 +436,13 @@ export function prepareAssistantTextProjection(
       }
     }
     let deferredText: AssistantEventTiming["deferredText"];
-    if (defer && times.firstTextLength < event.delta.length) {
+    if (defer && (times.deferredText || (times.firstTextLength ?? 0) < event.delta.length)) {
       const original = { type: "text_delta", delta: event.delta };
       copyAssistantEventTimes(event, original);
       const project = defer(original);
       let resolved: AssistantEventTiming | undefined;
-      deferredText = () => (resolved ??= assistantEventTimes.get(project()));
+      deferredText = () =>
+        (resolved ??= assistantEventTimes.get(project()) ?? { ...times, deferredText: undefined });
     }
     if (mixed) {
       if (deferredText) {
@@ -323,7 +451,9 @@ export function prepareAssistantTextProjection(
       return times;
     }
     const arrival =
-      times.firstTextLength < event.delta.length ? unverifiedArrival(times) : textArrival(times);
+      (times.firstTextLength ?? 0) < event.delta.length
+        ? unverifiedArrival(times)
+        : textArrival(times);
     assistantEventTimes.set(event, {
       ...arrival,
       last: times.last,
@@ -356,7 +486,7 @@ export function recordAssistantEventSnapshot(
   provisional = false,
   pendingOutput?: AssistantEventTiming["pendingOutput"],
   snapshotsSeen?: number,
-  trackTextAppends: boolean | TextRelease = false,
+  trackTextAppends: boolean | TextRelease | "deferred" = false,
 ): void {
   const now = Date.now();
   const order = ++arrivalOrder;
@@ -372,7 +502,8 @@ export function recordAssistantEventSnapshot(
     ...arrival,
     last: now,
     pendingOutput,
-    trackTextAppends: release ? !release.deliveryOnly : trackTextAppends === true,
+    trackTextAppends:
+      typeof trackTextAppends === "object" ? !trackTextAppends.deliveryOnly : trackTextAppends,
     ...(release
       ? {
           firstTextLength: 0,
@@ -456,7 +587,7 @@ export function updateAssistantTextPrefix(
             continue;
           }
           let latest = origin.first;
-          for (let j = owner + 1; j < index; j++) {
+          for (let j = 0; j < index; j++) {
             const intervening = originals[originals.length - 1 - j];
             if (intervening) {
               latest = Math.max(latest, intervening.first);
@@ -868,81 +999,24 @@ export class AssistantMessageEventStream
         previous.contentIndex === event.contentIndex
       ) {
         const first = previous.delta ? previous : event;
-        const start = resolveAssistantTiming(first);
-        const end = resolveAssistantTiming(event);
+        const start = assistantEventTimes.get(first);
+        const end = assistantEventTimes.get(event);
         const combined = { ...event, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
         }
         if (start && end) {
-          const tracking =
-            start.trackTextAppends ||
-            end.trackTextAppends ||
-            start.textAppends ||
-            end.textAppends ||
-            start.pendingOutput ||
-            end.pendingOutput ||
-            start.snapshotAt !== undefined ||
-            end.snapshotAt !== undefined ||
-            Boolean(previous.buffered) !== Boolean(event.buffered);
-          let textAppends = start.textAppends;
-          if (tracking && previous.delta && event.delta) {
-            textAppends ??= textArrivals(
+          assistantEventTimes.set(
+            combined,
+            combineTextTiming(
               start,
-              previous.delta.length,
+              end,
+              previous.delta,
+              event.delta.length,
               previous.buffered,
-              end.trackTextAppends ? undefined : true,
-            );
-            if (end.textAppends || end.firstTextLength) {
-              const additions: TextAppend[] = [];
-              const incoming =
-                end.textAppends ?? textArrivals(end, event.delta.length, event.buffered);
-              for (let part: TextAppend | undefined = incoming; part; part = part.previous) {
-                additions.push(part);
-              }
-              const prefix = previous.delta;
-              for (const part of additions.toReversed()) {
-                const project = part.project;
-                textAppends = {
-                  ...part,
-                  end: prefix.length + part.end,
-                  releaseEnd:
-                    part.releaseEnd === undefined ? undefined : prefix.length + part.releaseEnd,
-                  project: project
-                    ? () => {
-                        const projection = project();
-                        return {
-                          ...projection,
-                          text: prefix + projection.text,
-                          end: prefix.length + projection.end,
-                        };
-                      }
-                    : undefined,
-                  previous: textAppends,
-                };
-              }
-            } else {
-              textAppends = {
-                ...textArrival(end, event.buffered),
-                end: combined.delta.length,
-                previous: textAppends,
-              };
-            }
-          }
-          const latest = start.last > end.last ? start : end;
-          assistantEventTimes.set(combined, {
-            ...textArrival(start, first.buffered),
-            lastOrder: latest.lastOrder ?? latest.order,
-            last: latest.last,
-            trackTextAppends: start.trackTextAppends || end.trackTextAppends,
-            tail: textAppends
-              ? undefined
-              : start.firstTextLength !== undefined || end.firstTextLength !== undefined
-                ? unverifiedArrival(latest, event.buffered)
-                : textArrival(end, event.buffered),
-            firstTextLength: textAppends ? 0 : (start.firstTextLength ?? first.delta.length),
-            textAppends,
-          });
+              event.buffered,
+            ),
+          );
         }
         this.queue[this.queue.length - 1] = combined;
         return;

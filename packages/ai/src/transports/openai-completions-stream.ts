@@ -259,14 +259,18 @@ export async function processCompletionsStream(
     } else if (outgoing.type === "text_delta") {
       const mixed = !bufferedOutput && held > 0 && held < outgoing.delta.length;
       const trackTiming = options?.trackTextAppends ?? hasStreamTimingInterest(stream);
-      if (mixed || ((!directMode || held > 0) && trackTiming)) {
+      if (mixed || ((!directMode || held > 0) && options?.trackTextAppends !== false)) {
         recordAssistantEventSnapshot(
           outgoing,
           undefined,
           false,
           undefined,
           undefined,
-          mixed ? { held, length: outgoing.delta.length, deliveryOnly: !trackTiming } : true,
+          mixed
+            ? { held, length: outgoing.delta.length, deliveryOnly: !trackTiming }
+            : trackTiming
+              ? true
+              : "deferred",
         );
       }
     }
