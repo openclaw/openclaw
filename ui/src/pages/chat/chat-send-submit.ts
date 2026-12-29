@@ -176,8 +176,7 @@ async function submitChat(
       : snapshotChatAttachments(draftAttachments ?? []);
   const forwardsInlineHelp =
     rawParsedCommand?.command.key === "help" &&
-    rawParsedCommand.args !== "" &&
-    !rawMessage.includes("\n");
+    (parseSlashCommand(rawMessage.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
   const keepsDraftInput =
     !widgetPrompt &&
     rawParsedCommand != null &&

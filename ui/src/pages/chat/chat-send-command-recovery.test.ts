@@ -26,18 +26,23 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
-it.each(["/help x", " /HELP x ", "/help: x", "/help\u00a0x"])(
-  "sends the task after inline help to the Gateway: %s",
-  async (input) => {
-    const host = makeChatHost({
-      chatMessage: input,
-      requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
-    });
-    await handleSendChat(host);
-    expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
-  },
-);
+it.each([
+  "/help x",
+  " /HELP x ",
+  "/help: x",
+  "/help\u00a0x",
+  "/help x\n",
+  "\n/help x",
+  "/help x\ny",
+])("sends the task after inline help to the Gateway: %s", async (input) => {
+  const host = makeChatHost({
+    chatMessage: input,
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+});
 
 it("sends attached files with an inline-help task and clears them from the composer", async () => {
   const attachment = createStagedAttachment("help-screenshot");
@@ -52,6 +57,29 @@ it("sends attached files with an inline-help task and clears them from the compo
     attachments: [{ fileName: "brief.pdf" }],
   });
   expect(host).toMatchObject({ chatMessage: "", chatAttachments: [] });
+});
+
+it("resends a recalled inline-help question with its pasted text to the Gateway", async () => {
+  const forwarded = "/help What do these notes mean?\n\nBudget notes";
+  const host = makeChatHost({
+    chatMessage: "/help What do these notes mean?",
+    chatAttachments: [
+      { id: "notes", origin: "paste", mimeType: "text/plain", dataUrl: "data:,Budget notes" },
+    ],
+    requestHandlers: {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "ok",
+      }),
+    },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
+  await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+  expect(host.chatMessage).toBe(forwarded);
+  host.request.mockClear();
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
 });
 
 it.each(["/help", " /HELP ", "/help: ", "/help\nx"])(
@@ -693,18 +721,6 @@ describe("sending a recalled prompt over a reply draft", () => {
       expect.objectContaining({ responseUsage: "tokens" }),
     );
     expect(host).toMatchObject(draft);
-  });
-
-  it("sends the paste with a recalled /help question forwarded to the Gateway", async () => {
-    const host = await recallAndSend("/help What do these notes mean?", {
-      "chat.send": (params: unknown) => ({
-        runId: (params as { idempotencyKey: string }).idempotencyKey,
-        status: "started",
-      }),
-    });
-    expect(findChatSendPayload(host).message).toContain(
-      "/help What do these notes mean?\n\nBudget notes",
-    );
   });
 
   it("sends the paste with a recalled /model prompt forwarded to the Gateway", async () => {
