@@ -626,6 +626,18 @@ if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]; then
     if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
       # A mounted candidate must use its sealed npm companion, not a published ClawHub fallback.
       codex_install_args=("npm:@openclaw/codex@${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION:?missing candidate version}" --pin)
+    elif [[ "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
+      # A later channel release can require a newer plugin API. Exact npm checks
+      # use the published companion, retaining prereleases and stripping core-only corrections.
+      codex_version="$(node --input-type=module -e '
+        import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
+        const release = parseReleaseVersion(process.env.OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION);
+        if (!release || process.env.OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC !== `openclaw@${release.version}`) {
+          throw new Error("Installed OpenClaw version differs from the requested npm release");
+        }
+        process.stdout.write(release.correctionNumber === undefined ? release.version : release.baseVersion);
+      ')"
+      codex_install_args=("npm:@openclaw/codex@$codex_version" --pin)
     fi
     openclaw_e2e_fixture_plugin_command "$sut_command" -- plugins install "${codex_install_args[@]}" \
       >/tmp/openclaw-npm-telegram-codex-install.log 2>&1 </dev/null

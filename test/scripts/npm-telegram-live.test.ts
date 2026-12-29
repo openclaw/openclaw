@@ -70,12 +70,27 @@ function writeFixture(
   return file;
 }
 
-function runHotpathCandidate(consentSupported: boolean, candidateVersion?: string) {
+function runHotpathCandidate({
+  consentSupported = true,
+  packageSpec = "openclaw@beta",
+  installedVersion = "2026.11.10-beta.2",
+  sourceKind = "npm-package",
+  candidateVersion,
+}: {
+  consentSupported?: boolean;
+  packageSpec?: string;
+  installedVersion?: string;
+  sourceKind?: string;
+  candidateVersion?: string;
+}) {
   const root = mkTempRoot();
-  const hotpath = script.slice(
-    script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
-    script.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
-  );
+  const hotpath = script
+    .slice(
+      script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
+      script.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
+    )
+    .replaceAll('"/tmp/openclaw-npm-telegram-', '"$FIXTURE_ROOT/openclaw-npm-telegram-')
+    .replaceAll(">/tmp/openclaw-npm-telegram-", '>"$FIXTURE_ROOT"/openclaw-npm-telegram-');
   writeFileSync(
     path.join(root, "openclaw"),
     `#!/usr/bin/env bash
@@ -83,7 +98,7 @@ printf '%s\\n' "$*" >> "$ARGV_LOG"; if [[ "$*" == "plugins install --help" && "$
 `,
     { mode: 0o755 },
   );
-  execFileSync(
+  const result = spawnSync(
     "bash",
     [
       "-c",
@@ -97,17 +112,28 @@ ${hotpath}`,
     ],
     {
       cwd: path.resolve(TEST_DIR, "../.."),
+      encoding: "utf8",
       env: {
         ...process.env,
         ARGV_LOG: path.join(root, "argv.log"),
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
         FIXTURE_ROOT: root,
+        OPENAI_API_KEY: "",
+        OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: "0",
+        OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
+        OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installedVersion,
+        OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
     },
   );
-  return readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
+  if (result.status !== 0) {
+    throw result.error ?? new Error(result.stderr);
+  }
+  const calls = readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
+  expect(calls.some((call) => call.startsWith("onboard "))).toBe(true);
+  return calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help"));
 }
 
 it("keeps bounded installation and redacted runtime logging", () => {
@@ -203,21 +229,55 @@ it("requires Convex leases instead of static credentials", () => {
   expect(runs).toEqual([]);
 });
 
-it.each([false, true])(
-  "runs the onboarding hotpath with candidate consent support=%s",
-  (supported) => {
-    const calls = runHotpathCandidate(supported);
-    expect(calls.filter((call) => call.startsWith("plugins install @openclaw/codex"))).toEqual(
-      supported ? ["plugins install @openclaw/codex --accept-capabilities"] : [],
-    );
-    expect(calls.some((call) => call.startsWith("onboard "))).toBe(true);
+it("leaves automatic Codex setup to older packages without consent support", () => {
+  expect(
+    runHotpathCandidate({ consentSupported: false, packageSpec: "openclaw@2026.11.10-beta.2" }),
+  ).toEqual([]);
+});
+
+it.each(["openclaw@beta", "openclaw@latest"])("keeps catalog selection for %s", (packageSpec) => {
+  expect(runHotpathCandidate({ packageSpec })).toEqual([
+    "plugins install @openclaw/codex --accept-capabilities",
+  ]);
+});
+
+it.each([
+  ["2026.11.10-beta.2", "2026.11.10-beta.2"],
+  ["2026.11.10", "2026.11.10"],
+  ["2026.11.10-1", "2026.11.10"],
+])("pins the published Codex companion for exact npm release %s", (installedVersion, companion) => {
+  const installs = runHotpathCandidate({
+    packageSpec: `openclaw@${installedVersion}`,
+    installedVersion,
+  });
+  expect(installs).toEqual([
+    `plugins install npm:@openclaw/codex@${companion} --pin --accept-capabilities`,
+  ]);
+});
+
+it("rejects an installed package that differs from the requested npm release", () => {
+  expect(() => runHotpathCandidate({ packageSpec: "openclaw@2026.11.10-beta.3" })).toThrow(
+    "Installed OpenClaw version differs from the requested npm release",
+  );
+});
+
+it.each(["packed-tarball", "prepared-package-set"])(
+  "ignores the unused npm spec for a %s",
+  (sourceKind) => {
+    expect(runHotpathCandidate({ sourceKind, packageSpec: "openclaw@2026.11.9" })).toEqual([
+      "plugins install @openclaw/codex --accept-capabilities",
+    ]);
   },
 );
 
 it("installs the exact sealed Codex companion for mounted candidates", () => {
-  const calls = runHotpathCandidate(true, "2026.11.10");
   expect(
-    calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help")),
+    runHotpathCandidate({
+      candidateVersion: "2026.11.10",
+      sourceKind: "packed-tarball",
+      packageSpec: "openclaw@2026.11.9",
+      installedVersion: "2026.11.10",
+    }),
   ).toEqual(["plugins install npm:@openclaw/codex@2026.11.10 --pin --accept-capabilities"]);
 });
 
