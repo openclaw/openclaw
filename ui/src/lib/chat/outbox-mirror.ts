@@ -43,10 +43,9 @@ export function mirrorOutboxes(
   const saved = outboxPayloadTab()
     .then((tabId) => {
       const key = `${MIRROR_KEY_PREFIX}${tabId}:${targetKey}`;
+      storage.removeItem(key);
       if (payload) {
         storage.setItem(key, payload);
-      } else {
-        storage.removeItem(key);
       }
       return true;
     })

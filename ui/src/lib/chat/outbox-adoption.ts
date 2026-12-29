@@ -78,6 +78,10 @@ async function adoptMirror(
     return;
   }
   await transferOutboxPayloads([...payloads.keys()], mirror.tabId, tabId);
+  if (local.getItem(mirror.key) !== raw) {
+    await transferOutboxPayloads([...payloads.keys()], tabId, mirror.tabId);
+    return;
+  }
   const { store, unused } = merge();
   try {
     writeStoredOutboxStore(session, target, store);
@@ -86,10 +90,10 @@ async function adoptMirror(
     throw error;
   }
   notifyStoredChatOutboxChanges();
-  if (await outboxMirrorSaved(target.key)) {
-    local.removeItem(mirror.key);
-  } else {
-    local.setItem(mirror.key, raw.replaceAll(mirror.tabId, tabId));
+  const saved = await outboxMirrorSaved(target.key);
+  local.removeItem(mirror.key);
+  if (!saved) {
+    writeStoredOutboxStore(session, target, readStoredOutboxStore(session, target));
   }
   await removeOutboxPayloads([...unused.values()]);
 }
