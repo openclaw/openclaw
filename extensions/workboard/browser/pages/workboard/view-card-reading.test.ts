@@ -1,9 +1,9 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { expect, it } from "vitest";
 import type { WorkboardUiState } from "../../lib/workboard/types.ts";
-import { cardReadingPosition, settleWorkboardDismissal } from "./view-card-reading.ts";
+import { cardReadingPosition, settleWorkboardBookmark } from "./view-card-reading.ts";
 
-it("resumes saving the reading position after an offline change and clears it after a reconnect", () => {
+it("saves a tab changed while offline when the connection returns, then clears it on close", () => {
   let connectionGeneration = 1;
   const saved = new Map<string, string>();
   const handle = (): NonNullable<ControlUiHost["recoveryStorage"]> => {
@@ -33,7 +33,8 @@ it("resumes saving the reading position after an offline change and clears it af
   let connected = true;
   const getStorage = () => (connected ? handle() : null);
   const state = { detailTab: "overview" } as WorkboardUiState;
-  const reading = cardReadingPosition(getStorage, "card-1", state, {});
+  const workboard = {};
+  const reading = cardReadingPosition(getStorage, "card-1", state, workboard);
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
@@ -48,7 +49,7 @@ it("resumes saving the reading position after an offline change and clears it af
   expect(savedTab()).toBe("overview");
 
   connected = true;
-  reading.update(body, undefined, "activity", "todo");
+  settleWorkboardBookmark(workboard, getStorage());
   expect(savedTab()).toBe("activity");
 
   connectionGeneration += 1;
@@ -196,7 +197,7 @@ it("settles an offline dismissal on reconnect and lets a newer position win over
   connected = false;
   first.clear();
   connected = true;
-  settleWorkboardDismissal(workboard, getStorage());
+  settleWorkboardBookmark(workboard, getStorage());
   expect(saved.has("card-reading-position")).toBe(false);
 
   first.update(body, undefined, "activity", "todo");

@@ -4,18 +4,23 @@ import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 
 type ReadingTab = WorkboardUiState["detailTab"];
 const slot = "card-reading-position";
-const pendingClears = new WeakSet<object>();
+const pendingBookmarks = new WeakMap<object, string | null>();
 
-export function settleWorkboardDismissal(
+export function settleWorkboardBookmark(
   owner: object,
   storage: ControlUiHost["recoveryStorage"],
 ): void {
-  if (!storage || !pendingClears.has(owner)) {
+  const pending = pendingBookmarks.get(owner);
+  if (!storage || pending === undefined) {
     return;
   }
   try {
-    storage.removeItem(slot);
-    pendingClears.delete(owner);
+    if (pending === null) {
+      storage.removeItem(slot);
+    } else {
+      storage.setItem(slot, pending);
+    }
+    pendingBookmarks.delete(owner);
   } catch {}
 }
 export function cardReadingPosition(
@@ -29,7 +34,7 @@ export function cardReadingPosition(
   let previous: string | null = null;
   try {
     storage = getStorage?.();
-    settleWorkboardDismissal(owner, storage);
+    settleWorkboardBookmark(owner, storage);
     previous = storage?.getItem(slot) ?? null;
     const value: unknown = previous && JSON.parse(previous);
     if (isRecord(value) && value.scope === scope) {
@@ -91,24 +96,32 @@ export function cardReadingPosition(
         column: column?.scrollTop,
         left: board?.scrollLeft,
       });
-      const target = !writeFailed && next !== previous ? currentStorage() : undefined;
-      if (target) {
-        try {
-          target.setItem(slot, next);
-          previous = next;
-          pendingClears.delete(owner);
-        } catch {
-          writeFailed = true;
-        }
+      if (writeFailed || next === previous) {
+        return;
+      }
+      const target = currentStorage();
+      if (!target) {
+        pendingBookmarks.set(owner, next);
+        return;
+      }
+      try {
+        target.setItem(slot, next);
+        previous = next;
+        pendingBookmarks.delete(owner);
+      } catch {
+        writeFailed = true;
       }
     },
     clear() {
       const target = currentStorage();
       if (!target) {
-        pendingClears.add(owner);
+        pendingBookmarks.set(owner, null);
       }
       try {
-        target?.removeItem(slot);
+        if (target) {
+          target.removeItem(slot);
+          pendingBookmarks.delete(owner);
+        }
       } catch {}
       storage = undefined;
     },
