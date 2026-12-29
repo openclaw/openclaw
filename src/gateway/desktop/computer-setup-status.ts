@@ -53,6 +53,8 @@ export async function readDesktopSetupStatus(
   const managed = hasManagedComputerOverride(config);
   const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
   const enabled = config.plugins?.entries?.["cua-computer"]?.enabled === true;
+  const pendingApplication =
+    selection === "on" && !managed && !manual && (!aligned || (enabled && !runtimeEnabled));
   const target =
     route === "off"
       ? "none"
@@ -141,6 +143,7 @@ export async function readDesktopSetupStatus(
     platform: process.platform,
     target,
     selection,
+    ...(pendingApplication ? { pendingApplication: true } : {}),
     approval,
     availability,
     permissions: ids.map((id) => ({

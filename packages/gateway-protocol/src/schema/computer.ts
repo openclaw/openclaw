@@ -15,6 +15,7 @@ export type GatewayDesktopStatus = {
   platform: string;
   target: "interactive" | "managed" | "manual" | "none";
   selection: "unset" | "on" | "off";
+  pendingApplication?: boolean;
   approval: "valid" | "missing" | "unknown";
   availability: "available" | "unavailable" | "unknown";
   permissions: {

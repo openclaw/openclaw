@@ -507,6 +507,79 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  it("distinguishes a replacement approval from an applied idle desktop", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    const platform = mockProcessPlatform("linux");
+    const path = resolveConfigPath();
+    const saved = { ...f.config, desktop: { computer: "replacement-selection" } };
+    const source: { path: string; hash: string; config: OpenClawConfig } = {
+      path,
+      hash: "private-hash",
+      config: saved,
+    };
+    const service = createGatewayComputerService({
+      getConfig: () => f.config,
+      getAcceptedSource: () => source,
+      getPluginRegistry: () => f.registry,
+    });
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    const status = async () =>
+      (await service.status({ probe: false, includeDesktop: true })).desktop;
+    try {
+      service.desktopTests.record(saved, path, { outcome: "passed", atMs: 42 });
+      const interactive = {
+        target: "interactive",
+        approval: "valid",
+        availability: "unknown",
+        lastTest: { outcome: "passed" },
+      };
+      const pending = await status();
+      expect(pending).toMatchObject({
+        ...interactive,
+        pendingApplication: true,
+        actions: ["test", "off"],
+      });
+      expect(capture).toHaveBeenCalledExactlyOnceWith(saved.desktop.computer, path);
+      for (const value of [logicalId, saved.desktop.computer, source.hash]) {
+        expect(JSON.stringify(pending)).not.toContain(value);
+      }
+      await withEnvAsync({ OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" }, async () => {
+        const manual = await status();
+        expect(manual).toMatchObject({ target: "manual", actions: ["off"] });
+        expect(manual).not.toHaveProperty("pendingApplication");
+      });
+      f.config.desktop = { computer: "off" };
+      expect(await status()).toMatchObject({ target: "none", pendingApplication: true });
+      f.config.desktop = saved.desktop;
+      f.config.plugins = undefined;
+      expect(await status()).toMatchObject({
+        pendingApplication: true,
+        availability: "unavailable",
+      });
+      f.config.plugins = saved.plugins;
+      const idle = await status();
+      expect(idle).toMatchObject(interactive);
+      expect(idle).not.toHaveProperty("pendingApplication");
+      capture.mockResolvedValueOnce(async () => false);
+      expect(await status()).toMatchObject({
+        approval: "missing",
+        availability: "unavailable",
+        actions: ["setup", "off"],
+      });
+      const managed = { host: { enabled: true, managed: true } };
+      f.config.desktop = managed;
+      source.config = { ...saved, desktop: { ...managed, computer: saved.desktop.computer } };
+      const overridden = await status();
+      expect(overridden).toMatchObject({ target: "managed", actions: ["off"] });
+      expect(overridden).not.toHaveProperty("pendingApplication");
+      expect(startHost).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+      await service.close();
+    }
+  });
+
   it("projects desktop evidence only for the tested profile and target without launching", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();

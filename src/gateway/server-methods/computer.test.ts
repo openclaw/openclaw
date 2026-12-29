@@ -152,6 +152,7 @@ describe("Gateway computer RPC", () => {
         target: "interactive",
         selection: "on",
         approval: "valid",
+        pendingApplication: true,
         availability: "unknown",
         permissions: [],
         lastTest: null,
@@ -165,7 +166,9 @@ describe("Gateway computer RPC", () => {
       (
         await invoke("computer.status", { probe: false, includeDesktop: true }, service, { client })
       )?.[1];
-    expect(await status(createClient())).toMatchObject({ desktop: { actions: ["off"] } });
+    expect(await status(createClient())).toMatchObject({
+      desktop: { pendingApplication: true, actions: ["off"] },
+    });
     expect(await status({ ...createClient(), internal: { isLocalClient: true } })).toMatchObject({
       desktop: { actions: ["test", "repair", "off"] },
     });
