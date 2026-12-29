@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { selectUnseenImageEntries } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   observeSessionTranscriptDatabase,
   readObservedSessionTranscriptDatabase,
@@ -767,49 +768,26 @@ export class SessionManagerCore extends SessionManagerNavigation {
     if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
       return false;
     }
-    // Measures what a size compaction would keep: from the calls behind the images to the end.
-    let keptBytes = 0;
-    let hasImages = false;
-    let atAssistant = false;
-    let firstKeptId: string | undefined;
-    const unseenCalls = new Set<string>();
-    for (const entry of this[sessionManagerReadTranscriptBranch]().toReversed()) {
-      if (entry.type === "reset") {
-        break;
-      }
-      if (entry.type === "compaction") {
-        if (firstKeptId || entry.firstKeptEntryId === entry.id) {
-          break;
-        }
-        // The kept messages come before their checkpoint.
-        firstKeptId = entry.firstKeptEntryId;
-        continue;
-      }
-      keptBytes += Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
-      const message = entry.type === "message" ? entry.message : undefined;
-      if (message?.role === "assistant") {
-        atAssistant = true;
-        for (const block of message.content) {
-          if (block.type === "toolCall") {
-            unseenCalls.delete(block.id);
-          }
-        }
-        if (unseenCalls.size === 0) {
-          break;
-        }
-      } else if (
-        !atAssistant &&
-        message?.role === "toolResult" &&
-        message.content.some((block) => block.type === "image")
-      ) {
-        hasImages = true;
-        unseenCalls.add(message.toolCallId);
-      }
-      if (entry.id === firstKeptId) {
-        break;
-      }
-    }
-    return hasImages && stored.bytes - keptBytes < maxBytes * 0.4;
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const boundaryIndex = branch.findLastIndex(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    const boundary = branch[boundaryIndex];
+    const firstKeptIndex =
+      boundary?.type === "compaction" || boundary?.type === "reset"
+        ? branch.findIndex((entry) => entry.id === boundary.firstKeptEntryId)
+        : -1;
+    const live = [
+      ...(firstKeptIndex >= 0 ? branch.slice(firstKeptIndex, boundaryIndex) : []),
+      ...branch.slice(boundaryIndex + 1),
+    ].filter((entry) => entry.type !== "compaction" && entry.type !== "reset");
+    const kept = selectUnseenImageEntries(live);
+    const keptBytes = kept.reduce(
+      (bytes, entry) =>
+        bytes + Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1,
+      0,
+    );
+    return kept.length > 0 && stored.bytes - keptBytes < maxBytes * 0.4;
   }
 
   getHeader(): SessionHeader | null {

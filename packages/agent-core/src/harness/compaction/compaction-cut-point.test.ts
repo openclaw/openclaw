@@ -5,6 +5,7 @@ import {
   collectCompactionCutEntryFact,
   findCutPointFromFacts,
   getMessageFromEntryForCompaction,
+  selectUnseenImageEntries,
 } from "./compaction-cut-point.js";
 import { estimateTokens, findCutPoint } from "./compaction.js";
 import { createMessageEntry as messageEntry } from "./compaction.test-support.js";
@@ -319,11 +320,12 @@ describe("findCutPoint", () => {
 
   const image = [{ type: "image" as const, data: "AAAA", mimeType: "image/jpeg" }];
   it.each([
-    { name: "keeps unseen images", content: image, maxTokens: undefined, kept: 1 },
+    { name: "keeps unseen images", content: image, kept: 1 },
+    { name: "keeps unseen images at the stored size limit", content: image, stored: 150, kept: 1 },
     { name: "drops images over the token limit", content: image, maxTokens: 100, kept: 3 },
-    { name: "drops a text result", content: "page text", maxTokens: undefined, kept: 3 },
-  ])("$name before a later user message at the stored size limit", (testCase) => {
-    const { content, maxTokens, kept } = testCase;
+    { name: "drops a text result", content: "page text", kept: 3 },
+  ])("$name before a later user message", (testCase) => {
+    const { content, maxTokens, stored, kept } = testCase;
     const entries = [
       userText("Read the page", 1),
       assistant([toolCall("read", {}, "call-1")], { stopReason: "toolUse" }),
@@ -331,15 +333,33 @@ describe("findCutPoint", () => {
       userText("Focus on the table", 4),
     ].map(messageEntry);
     const cut = findCutPoint(entries, 0, entries.length, 1, {
-      storedHistory: {
-        maxBytes: 150,
-        maxEvents: 10,
-        entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
-        emptyTailEntryId: "checkpoint",
-      },
+      ...(stored
+        ? {
+            storedHistory: {
+              maxBytes: stored,
+              maxEvents: 10,
+              entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+              emptyTailEntryId: "checkpoint",
+            },
+          }
+        : {}),
       ...(maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : {}),
     });
     expect(cut.firstKeptEntryIndex).toBe(kept);
+  });
+
+  it("keeps an older call whose result arrived beside unseen images", () => {
+    const call = (id: string) => assistant([toolCall("read", {}, id)], { stopReason: "toolUse" });
+    const entries = [
+      userText("Read both pages", 1),
+      call("slow"),
+      call("page"),
+      toolResult(image, { toolCallId: "page" }),
+      toolResult("late text", { toolCallId: "slow" }),
+      userText("Focus on the table", 4),
+    ].map(messageEntry);
+    expect(findCutPoint(entries, 0, entries.length, 1).firstKeptEntryIndex).toBe(1);
+    expect(selectUnseenImageEntries(entries)).toEqual(entries.slice(1));
   });
 
   it("trims the prefix instead of keeping the whole transcript", () => {
