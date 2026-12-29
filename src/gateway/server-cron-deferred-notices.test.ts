@@ -98,6 +98,9 @@ async function occurrenceNotices(
         const notices = sessionPreparation!.notices;
         texts.push(...notices.events.map((event) => event.text));
         if (starts) {
+          await scheduledNoticeBatches
+            .get(notices.assertCurrent)
+            ?.markExposure(notices.assertCurrent);
           notices.start();
         }
         return { status: "ok" };
@@ -887,6 +890,26 @@ it.each(["read error", "second restart"])(
     }
   },
 );
+
+it("keeps only unread notices after a successful recurring turn fails to clean up", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({
+    ...receiver,
+    id: "recurring-cleanup",
+    schedule: { kind: "every", everyMs: 60_000 },
+  });
+  await adapter.deferSessionEvent("Read", job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent("Later", job, undefined, () => {}, 200);
+  const operations = await import("../plugin-state/plugin-state-operation.js");
+  {
+    using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+    expect(await occurrenceNotices(job, 100, true, adapter)).toEqual(["Read"]);
+    expect(await noticeStore(job.id).count()).toBe(2);
+  }
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(job, 200)).toEqual(["Later"]);
+  expect(await noticeStore(job.id).count()).toBe(0);
+});
 
 it("recovers only the overflow when adoption cleanup was interrupted", async () => {
   const adapter = gateway();

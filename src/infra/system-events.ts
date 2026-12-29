@@ -682,12 +682,9 @@ export async function prepareAutomationSystemEvents(
           throw new Error("Scheduled notices belong to different inboxes");
         }
         const keys = pending.map((notice) => notice.key);
-        await first.handoff.prepare(
-          keys,
-          assertOccurrenceCurrent,
-          source === "transport" ? runAtMs : undefined,
-        );
-        if (source === "transport") {
+        const reserve = source === "transport" || !automationEndsAfterSuccess(job);
+        await first.handoff.prepare(keys, assertOccurrenceCurrent, reserve ? runAtMs : undefined);
+        if (reserve) {
           awaitingSubmission = keys;
           return;
         }
