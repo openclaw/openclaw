@@ -24,6 +24,7 @@ const RESUMPTION_OFF =
   "Realtime provider connection dropped, and session resumption is off. Start a new Talk session. To reconnect after future drops, enable sessionResumption, which lets the provider retain the conversation.";
 
 const authFailure = { type: "error", error: { message: "Provider authentication failed" } };
+const quotaFailure = { code: "insufficient_quota", message: "Quota exceeded" };
 const opaqueRoute = {
   [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
     isBrowserSessionConfigured: () => true,
@@ -70,7 +71,9 @@ async function errorsBeforeClose({ events, closed }: ReturnType<typeof createRel
   await closed;
   const payloads = events.map(({ payload }) => asOptionalRecord(payload));
   expect(payloads.at(-1)).toMatchObject({ type: "close", reason: "error" });
-  return payloads.filter((payload) => payload?.type === "error").map((payload) => payload?.message);
+  const errors = payloads.filter((payload) => payload?.type === "error");
+  expect(errors.at(-1)).toMatchObject({ code: "realtime_unavailable", phase: "stream" });
+  return errors.map((payload) => payload?.message);
 }
 
 describe("Talk relay call that loses its provider connection", () => {
@@ -91,19 +94,31 @@ describe("Talk relay call that loses its provider connection", () => {
       errors: [AUTH_ERROR],
     },
     {
-      name: "a response had just failed",
+      name: "the provider had just reported an unknown error",
+      frames: [{ type: "error", error: { message: "Unexpected state" } }],
+      errors: [GENERIC_ERROR, RESUMPTION_OFF],
+    },
+    {
+      name: "a reply had just failed",
       frames: [
         { type: "response.created", response: { id: "A" } },
         {
           type: "response.done",
-          response: {
-            id: "A",
-            status: "failed",
-            status_details: { error: { code: "insufficient_quota", message: "Quota exceeded" } },
-          },
+          response: { id: "A", status: "failed", status_details: { error: quotaFailure } },
         },
       ],
-      errors: [QUOTA_ERROR],
+      errors: [QUOTA_ERROR, RESUMPTION_OFF],
+    },
+    {
+      name: "a transcript had just failed",
+      frames: [
+        {
+          type: "conversation.item.input_audio_transcription.failed",
+          item_id: "A",
+          error: quotaFailure,
+        },
+      ],
+      errors: [QUOTA_ERROR, RESUMPTION_OFF],
     },
   ])(
     "explains an xAI drop once when $name",
@@ -162,10 +177,10 @@ describe("Talk relay call that loses its provider connection", () => {
   it("explains the drop after an error during startup", async () => {
     const { isConnected, request, drop } = await startCall();
     isConnected.mockReturnValue(false);
-    request.onError?.(new Error("input queue overflow"));
+    request.onError?.(new Error("Provider authentication failed"));
     isConnected.mockReturnValue(true);
     request.onReady?.();
-    expect(await drop()).toEqual([GENERIC_ERROR, NOT_RESUMED]);
+    expect(await drop()).toEqual([AUTH_ERROR, NOT_RESUMED]);
   });
 
   it("explains the drop once while the provider is starting over", async () => {
@@ -175,11 +190,14 @@ describe("Talk relay call that loses its provider connection", () => {
     expect(await drop()).toEqual([NOT_RESUMED]);
   });
 
-  it("keeps the error of a failed reconnect as the only reason", async () => {
+  it.each([
+    { reason: "connection refused", errors: [GENERIC_ERROR, NOT_RESUMED] },
+    { reason: "Provider authentication failed", errors: [AUTH_ERROR] },
+  ])("explains the drop once after a failed reconnect: $reason", async ({ reason, errors }) => {
     const { isConnected, request, drop } = await startCall();
     request.onReady?.();
     isConnected.mockReturnValue(false);
-    request.onError?.(new Error("connection refused"));
-    expect(await drop()).toEqual([GENERIC_ERROR]);
+    request.onError?.(new Error(reason));
+    expect(await drop()).toEqual(errors);
   });
 });

@@ -31,7 +31,7 @@ import {
   scheduleForcedAgentConsult,
   submitRealtimeAgentConsultWorkingResponse,
 } from "./forced-consults.js";
-import { resolveTalkRealtimeRelayPresentation } from "./issues.js";
+import { resolveTalkRealtimeRelayPresentation, UNCLASSIFIED_PROVIDER_ERROR } from "./issues.js";
 import { RelayLateResults } from "./late-results.js";
 import {
   adoptTalkRealtimeRelaySession,
@@ -375,7 +375,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       lastProviderEvent = event.type;
-      dropExplained &&= event.type === "response.done";
+      dropExplained = false;
       if (event.type === "response.created") {
         const turnId = outputOwnership.resolve(false);
         if (turnId) {
@@ -437,7 +437,6 @@ export function createTalkRealtimeRelaySession(
           : {}),
       });
       currentOutputItemId = undefined;
-      dropExplained = outcome.status === "failed";
       if (outcome.status === "failed" || outcome.status === "incomplete") {
         const issue = realtimeRelayIssue(publicError(outcome.error ?? outcome).message, "response");
         const errorTalkEvent = harness.talk.recentEvents.findLast(
@@ -608,7 +607,9 @@ export function createTalkRealtimeRelaySession(
       }
       const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
       failureEmitted = true;
-      dropExplained = lastProviderEvent === "error" || !outputOwnership.connected;
+      dropExplained =
+        issue.message !== UNCLASSIFIED_PROVIDER_ERROR &&
+        (lastProviderEvent === "error" || !outputOwnership.connected);
       emitError(issue);
     },
     onClose: (reason) => {

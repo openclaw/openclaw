@@ -3,6 +3,8 @@ import { resolveFailoverReasonFromError } from "../../../agents/failover-error.j
 import { projectInternalRealtimeVoicePublicConfig } from "../../../talk/provider-internal.js";
 import type { CreateTalkRealtimeRelaySessionParams } from "./state.js";
 
+export const UNCLASSIFIED_PROVIDER_ERROR = "Realtime provider error.";
+
 export function resolveTalkRealtimeRelayPresentation(
   params: Pick<
     CreateTalkRealtimeRelaySessionParams,
@@ -53,7 +55,7 @@ function projectTalkRealtimeRelayProviderError(
   error: unknown,
 ): string {
   if (opaqueRoute) {
-    return "Realtime provider error.";
+    return UNCLASSIFIED_PROVIDER_ERROR;
   }
   switch (resolveFailoverReasonFromError(error, provider)) {
     case "auth":
@@ -70,6 +72,6 @@ function projectTalkRealtimeRelayProviderError(
     case "server_error":
       return "Realtime provider is unavailable. Try again later.";
     default:
-      return "Realtime provider error.";
+      return UNCLASSIFIED_PROVIDER_ERROR;
   }
 }
