@@ -453,10 +453,16 @@ RUN --mount=type=cache,id=openclaw-trixie-apt-cache,target=/var/cache/apt,sharin
       # Require exactly one primary key (`pub` in --with-colons; subkeys use `sub`) so we
       # never pin the first fingerprint while apt trusts extra keys from the same file.
       # Update OPENCLAW_DOCKER_GPG_FINGERPRINT when Docker rotates release keys.
-      for seconds in "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS"; do \
-        case "$seconds" in ""|*[!0-9]*) exit 1 ;; esac; \
-        [ "$seconds" -gt 0 ] && [ "$seconds" -le 2147000 ] || exit 1; \
-      done && \
+      validate_timeout() { \
+        case "$2" in \
+          ""|*[!0-9]*) ;; \
+          *) if [ "$2" -gt 0 ] 2>/dev/null && [ "$2" -le 2147000 ]; then return 0; fi ;; \
+        esac; \
+        echo "ERROR: $1 must be a whole number of seconds from 1 to 2147000." >&2; \
+        exit 1; \
+      } && \
+      validate_timeout DOCKER_GPG_CONNECT_TIMEOUT_SECONDS "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" && \
+      validate_timeout DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS" && \
       curl -fsSL --connect-timeout "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" --max-time "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS" \
         https://download.docker.com/linux/debian/gpg -o /tmp/docker.gpg.asc && \
       expected_fingerprint="$(printf '%s' "$OPENCLAW_DOCKER_GPG_FINGERPRINT" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')" && \

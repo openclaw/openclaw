@@ -486,7 +486,7 @@ Startup, update and legacy copies don’t count. [Review legacy copies](/cli/bac
 | `statement_timeout`                      | `infra.postgres-statement`             |   90000 |
 | Migrations, rebuilds, ports and restores | `infra.postgres-maintenance-statement` | 3600000 |
 
-Supported `tcp_keepalives_idle`/`_interval`/`_count` stay at 60s/30s/4. Check load, locks, network and storage before retrying.
+Workers allow active statements up to five extra minutes. Supported `tcp_keepalives_idle`/`_interval`/`_count`: 60s/30s/4. Before retrying, check load, locks, network and storage.
 
 Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `remote_apply`, otherwise uses `on`. If confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
@@ -564,7 +564,7 @@ These are exact error strings or stable prefixes:
 
 ### Outcome unknown after a connection loss
 
-The write may or may not have been saved, and OpenClaw does not repeat it. Check the result in the feature you used before you try again. Repeating it blindly can send a message or make a charge twice. If a store stays unavailable, restart the Gateway.
+The write may or may not have been saved, and OpenClaw does not repeat it. Check the result before retrying; repeating it blindly can send a message or make a charge twice. If a store stays unavailable, restart the Gateway.
 
 ### Slow queries
 

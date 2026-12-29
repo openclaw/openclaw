@@ -40,7 +40,7 @@ openclaw logs --url wss://gateway-host:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 | `--port <port>`         | config  | Local Gateway on this port. Overrides the remote URL and `OPENCLAW_GATEWAY_URL`. Cannot be combined with `--url`. |
 | `--token <token>`       | config  | Gateway token.                                                                                                    |
 | `--password <password>` | config  | Gateway password.                                                                                                 |
-| `--timeout <ms>`        | `30000` | Request timeout.                                                                                                  |
+| `--timeout <ms>`        | `30000` | Overrides `timeouts["cli.logs-cli-gateway.parse-logs-timeout"]` for each request, including each `--follow` poll. |
 | `--expect-final`        | off     | Wait for a final response from an agent-backed call.                                                              |
 
 ## When the Gateway is not available

@@ -90,12 +90,14 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionActor?: SessionActorStorageBinding;
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
+  staleFiles?: number;
   coalesce?: boolean;
   publish?: boolean;
 };
 
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
 const usageCostMemoryFailures = new LruCache<number>(256);
+const usageCostUnreadableSources = new Map<string, Map<string, number>>();
 
 function memoryFailureKey(
   databasePath: string,
@@ -103,6 +105,51 @@ function memoryFailureKey(
   file?: string,
 ): string {
   return JSON.stringify([databasePath, normalizeAgentId(agentId), storePath, file]);
+}
+
+function resolveUsageCostRefreshDatabasePath(
+  params: Pick<UsageCostRefreshRequest, "agentId" | "databasePath" | "env" | "sessionActor">,
+): string {
+  return (
+    params.sessionActor?.path ??
+    resolveOpenClawAgentSqlitePath({
+      agentId: normalizeAgentId(params.agentId),
+      path: params.databasePath,
+      env: params.env,
+    })
+  );
+}
+
+function rememberUnreadableUsageSources(
+  params: Pick<
+    UsageCostRefreshRequest,
+    "agentId" | "storePath" | "databasePath" | "env" | "sessionActor"
+  >,
+  files: string[],
+): void {
+  const scopeKey = memoryFailureKey(resolveUsageCostRefreshDatabasePath(params), params);
+  const sources = usageCostUnreadableSources.get(scopeKey) ?? new Map<string, number>();
+  const retryAt = monotonicNow() + USAGE_COST_MEMORY_RETRY_MS;
+  for (const file of files) {
+    sources.set(file, retryAt);
+  }
+  usageCostUnreadableSources.set(scopeKey, sources);
+}
+
+function readUnreadableUsageSources(scopeKey: string, now: number): ReadonlySet<string> {
+  const sources = usageCostUnreadableSources.get(scopeKey);
+  if (!sources) {
+    return new Set();
+  }
+  for (const [file, retryAt] of sources) {
+    if (retryAt <= now) {
+      sources.delete(file);
+    }
+  }
+  if (sources.size === 0) {
+    usageCostUnreadableSources.delete(scopeKey);
+  }
+  return new Set(sources.keys());
 }
 
 function isUsageCostRefreshQueued(databasePath: string): boolean {
@@ -307,6 +354,10 @@ async function loadAggregateCostUsageSummary(
         ...target,
         agentDir: prepared.agentDir,
         onMissingTranscripts: losses.record,
+        onUnreadableTranscripts: (files) => {
+          rememberUnreadableUsageSources(target, files);
+          losses.record(files);
+        },
         onBusyContinuation: (sessionFiles) =>
           requestCostUsageCacheRefresh({ ...target, sessionFiles }),
       }).catch(losses.handleMissing);
@@ -366,6 +417,7 @@ export async function runUsageReportAfterRefresh<
       storePath: prepared.location.storePath,
       sessionFiles: wholeActor ? undefined : result.staleSessionFiles,
       rebuildRows: result.invalidRows,
+      ...(wholeActor ? { staleFiles: result.summary.cacheStatus?.staleFiles } : {}),
       databasePath: prepared.location.databasePath,
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
@@ -389,9 +441,14 @@ export async function runUsageReportAfterRefresh<
   if (first.staleSessionFiles.length) {
     await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
-    const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
-    if (failure) {
-      handleMissing(failure.error);
+    refresh.lossReaders.add(record);
+    try {
+      const failure = await waitForUsageCostPublication(refresh.completion, remaining(), signal);
+      if (failure) {
+        handleMissing(failure.error);
+      }
+    } finally {
+      refresh.lossReaders.delete(record);
     }
   } else {
     return first;
@@ -656,13 +713,7 @@ function enqueueUsageCostCacheRefresh(
   if (scopeSignal?.aborted) {
     return undefined;
   }
-  const databasePath =
-    params.sessionActor?.path ??
-    resolveOpenClawAgentSqlitePath({
-      agentId: normalizeAgentId(params.agentId),
-      path: params.databasePath,
-      env: params.env,
-    });
+  const databasePath = resolveUsageCostRefreshDatabasePath(params);
   const now = monotonicNow();
   const scopeKey = memoryFailureKey(databasePath, params);
   if (
@@ -671,11 +722,17 @@ function enqueueUsageCostCacheRefresh(
   ) {
     return undefined;
   }
-  const ready = (file?: string) =>
+  const unreadable = readUnreadableUsageSources(scopeKey, now);
+  const ready = (file: string) =>
+    !unreadable.has(file) &&
     (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
   const sessionFiles = params.sessionFiles?.filter(ready);
   const rebuildRows = params.rebuildRows?.filter(({ key }) => ready(key));
-  if (sessionFiles?.length === 0 && !rebuildRows?.length) {
+  if (
+    (sessionFiles?.length === 0 ||
+      (!sessionFiles && params.staleFiles !== undefined && params.staleFiles <= unreadable.size)) &&
+    !rebuildRows?.length
+  ) {
     return undefined;
   }
   const request = { ...params, sessionFiles, rebuildRows };
@@ -914,6 +971,10 @@ async function runQueuedUsageCostRefresh(
             onMissingTranscripts: (files) => {
               missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
               state.fullRefreshRequested = true;
+            },
+            onUnreadableTranscripts: (files) => {
+              rememberUnreadableUsageSources(state, files);
+              missing.push(...files);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {

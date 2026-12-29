@@ -50,7 +50,7 @@ import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-comm
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 
-type PreparedUpdate = NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>;
+type PreparedUpdate = Parameters<typeof tryRunReleaseUpdateCommand>[1];
 
 export async function updateCommand(
   inputOpts: UpdateCommandOptions,
@@ -127,7 +127,7 @@ async function updateCommandWithRuntime(
               await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
             }
           };
-          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
+          if (configReadable && (await tryRunReleaseUpdateCommand(inputOpts, prepared, env))) {
             return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
@@ -308,6 +308,7 @@ async function updateCommandInternal(
     const schemaPreflight = await preflightUpdateCommandSchemas({
       ...target,
       callerLegacyConfigPlan: initialization?.callerLegacyConfigPlan,
+      preparesRelease: prepared.preparesRelease,
       shouldRestart,
       updateStepTimeoutMs,
       invocationCwd,

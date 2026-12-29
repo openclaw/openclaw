@@ -229,6 +229,10 @@ export function createDeviceEnrollment(inputs: {
         throw error;
       } finally {
         entry.completing = false;
+        // Hidden while this approval ran, so whoever may decide it has to hear that it waits again.
+        if (pending(member?.accountId, operationId)) {
+          notifyListeners(listeners, undefined);
+        }
       }
     },
     async serve(signal: AbortSignal) {

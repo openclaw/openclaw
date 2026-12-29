@@ -1,6 +1,6 @@
 import type { Stream as AnthropicStream } from "@anthropic-ai/sdk/core/streaming.js";
 import type { RawMessageStreamEvent } from "@anthropic-ai/sdk/resources/messages.js";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";

@@ -607,6 +607,7 @@ async function runConfiguredTui(
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
   const authAbort = new AbortController();
+  const toolInstallAbort = new AbortController();
   let authCompletion: Promise<void> | undefined;
 
   let currentAgentId = initialAgentId;
@@ -960,7 +961,7 @@ async function runConfiguredTui(
       })
       .catch(() => undefined);
     autocompleteReady = import("../agents/utils/tools-manager.js")
-      .then(({ ensureTool }) => ensureTool("fd"))
+      .then(({ ensureTool }) => ensureTool("fd", toolInstallAbort.signal))
       .then((fdPath) => {
         if (fdPath && !exitRequested) {
           autocompleteFdPath = fdPath;
@@ -2024,6 +2025,7 @@ async function runConfiguredTui(
     startupSubmitQueue.cancel();
     btw.clearRunIds();
     authAbort.abort();
+    toolInstallAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
     submitBurst.dispose();
@@ -2125,6 +2127,11 @@ async function runConfiguredTui(
       await abortActive(params);
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
+    returnTextToEditor: (text, notice) =>
+      restoreQueuedEntryToEditor(
+        { text, agentId: state.currentAgentId, sessionKey: state.currentSessionKey },
+        notice,
+      ),
     clearMessageQueue: () => busyQueue.clear(),
     pauseMessageQueue: (scope) => busyQueue.pause(scope),
     setActivityStatus,
@@ -2539,15 +2546,15 @@ async function runConfiguredTui(
       busyQueue.schedule();
       scheduleDynamicSlashCommandsRefresh();
       if (!sessionRestore.pending) {
-        await sendInitialMessage({ missingAfterRetry: sessionRestore.missingAfterRetry });
+        await sendInitialMessage({ withheldReason: sessionRestore.withheldReason });
         if (!isCurrent()) {
           return;
         }
       }
       if (startupSubmitQueue.hasPending()) {
-        if (!historyResult.loaded || sessionRestore.pending || sessionRestore.missingAfterRetry) {
+        if (!historyResult.loaded || sessionRestore.pending) {
           restoreQueuedStartupSubmit(
-            sessionRestore.pending || sessionRestore.missingAfterRetry
+            sessionRestore.pending
               ? "session changed during startup — queued message restored to editor"
               : "session history not ready — queued message restored to editor",
           );

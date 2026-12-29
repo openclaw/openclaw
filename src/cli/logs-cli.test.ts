@@ -325,7 +325,7 @@ it("falls back to the configured local log on scope-upgrade errors", async () =>
   expect(stderr).toContain("Local Gateway RPC unavailable");
 });
 
-it("reads local logs and warns when broken config prevents Gateway target resolution", async () => {
+it("only falls back to local logs with broken config when --url is omitted", async () => {
   readGatewayDispatchConfig.mockImplementationOnce(() => {
     throw new SyntaxError("Invalid JSON5");
   });
@@ -336,6 +336,11 @@ it("reads local logs and warns when broken config prevents Gateway target resolu
     return { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" };
   });
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["Gateway startup failed"], 5));
+  for (const url of ["", "   "]) {
+    await expect(run(["--url", url, "--json"])).rejects.toThrow("--url must not be blank");
+  }
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   const { stdout, stderr } = await run(["--json"]);
   expect(stdout).toContain("Gateway startup failed");
   expectText(stderr, ["Configuration could not be read", "openclaw doctor --fix"]);
@@ -532,7 +537,11 @@ it("reuses one Gateway connection for --follow polls and keeps the --timeout dea
   expectText(stderr, ["stop after reconnect"]);
 });
 
-it("stops --follow when the reused connection closes for auth", async () => {
+it("applies the configured deadline to each follow poll and stops on an auth close", async () => {
+  readGatewayDispatchConfig.mockReturnValueOnce({
+    timeouts: { "cli.logs-cli-gateway.parse-logs-timeout": 75_000 },
+  });
+  const deadlines = vi.spyOn(AbortSignal, "timeout");
   const message = "gateway closed (4001): client invalidated";
   const request = vi.fn().mockRejectedValueOnce(new Error(message));
   callGatewayFromCli.mockImplementationOnce(async (_method, _opts, _params, extra) => {
@@ -543,6 +552,7 @@ it("stops --follow when the reused connection closes for auth", async () => {
   const { stderr } = await runFailure(follow);
 
   expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+  expect(deadlines.mock.calls).toEqual([[75_000], [75_000]]);
   expectText(stderr, [message], ["gateway disconnected"]);
 });
 

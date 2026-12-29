@@ -269,6 +269,14 @@ describe("gateway-cli coverage", () => {
       args: ["usage-cost", "--agent", "alpha", "--all-agents"],
       message: "Use --agent or --all-agents, not both",
     },
+    {
+      args: ["usage-cost", "--agent", "  "],
+      message: expect.stringContaining("--agent must not be blank"),
+    },
+    {
+      args: ["usage-cost", "--agent=", "--all-agents"],
+      message: expect.stringContaining("--agent must not be blank"),
+    },
     { args: ["usage-cost", "--days", "7d"], message: expect.stringContaining("Invalid --days") },
     { args: ["health", "--timeout", "abc"], message: expect.stringContaining("Invalid --timeout") },
     {
@@ -464,6 +472,7 @@ describe("gateway-cli coverage", () => {
     ["diagnostics export --timeout 3000", 8_000, 3_000, true],
     ["--port 19097 stability --bundle latest --export", undefined, 10_000, true],
     ["diagnostics export", undefined, 3_000, false],
+    ["--port 19097 stability --bundle latest --export", undefined, 10_000, false],
   ] as const)(
     "writes %s export with service-owned snapshots (setting=%s, timeout=%i, JSON=%s)",
     async (command, configured, timeoutMs, json) => {
@@ -474,7 +483,10 @@ describe("gateway-cli coverage", () => {
         .mockResolvedValue(createStatusWithSecretListener());
       onTestFinished(() => gatherSpy.mockRestore());
       const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
-      const outputPath = path.join(tempDir, "diagnostics.zip");
+      const windows = process.platform === "win32";
+      const directory = windows ? "Café\u202e-safe" : "Café\u202e\nline\rreturn\ttab";
+      const outputPath = path.join(tempDir, directory, "diagnostics.zip");
+      fs.mkdirSync(path.dirname(outputPath));
       const configPath = path.join(tempDir, "openclaw.json");
       writeFixtureJsonSync(configPath, { timeouts: { "cli.gateway.diagnostics": configured } });
       await withEnvAsync(
@@ -529,12 +541,19 @@ describe("gateway-cli coverage", () => {
       const output = runtimeLogs.join("\n");
       expect(output).toContain("diagnostics.zip");
       if (json) {
-        expect(output).toContain('"path"');
-        expect(output).toContain('"payloadFree": true');
+        expect(JSON.parse(output)).toMatchObject({
+          path: outputPath,
+          manifest: { privacy: { payloadFree: true } },
+        });
       } else {
+        const displayedPath = path.join(
+          tempDir,
+          windows ? "Café-safe" : "Café\\nline\\rreturn\\ttab",
+          "diagnostics.zip",
+        );
         expect(runtimeLogs).toEqual([
           "Diagnostics export",
-          `Path: ${outputPath}`,
+          `Path: ${displayedPath}`,
           expect.stringMatching(/^Size: /),
           expect.stringMatching(/^Files: \d+$/),
           "Privacy: payload-free stability, sanitized logs/status/health/config",

@@ -118,6 +118,7 @@ export function createReplyTurnLedger(
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
+        !metadata?.continuationStatus &&
         delivery === "delivered"
       ) {
         options?.onTerminalDelivered?.();

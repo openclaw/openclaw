@@ -676,10 +676,17 @@ export async function verifyDockerReleaseProducer(
       client: evidenceClient,
     });
   }
+  const publishingOwnRun =
+    producer.runId === publisherRunId &&
+    currentAttempt === publisherRunAttempt &&
+    currentRun.head_sha === publisherSha;
+  const activeProducer =
+    currentRun.conclusion === null &&
+    (currentRun.status === "in_progress" || (publishingOwnRun && currentRun.status === "pending"));
   requireValue(
     (currentRun.status === "completed" &&
       (currentRun.conclusion === "success" || authenticated?.fastTrack)) ||
-      (currentRun.status === "in_progress" && currentRun.conclusion === null),
+      activeProducer,
     "Docker producer is neither active nor successfully completed.",
   );
   let preparedRun = currentRun;
@@ -689,10 +696,8 @@ export async function verifyDockerReleaseProducer(
     );
     verifyDockerProducerRun(preparedRun, manifest, producer.runAttempt);
     const resumingOwnPublication =
-      producer.runId === publisherRunId &&
-      currentAttempt === publisherRunAttempt &&
-      currentRun.head_sha === publisherSha &&
-      currentRun.status === "in_progress" &&
+      publishingOwnRun &&
+      activeProducer &&
       preparedRun.status === "completed" &&
       ["failure", "cancelled", "timed_out"].includes(preparedRun.conclusion);
     requireValue(

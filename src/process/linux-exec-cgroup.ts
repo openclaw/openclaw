@@ -384,16 +384,16 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
       return;
     }
     const state = service;
-    if (state.budget?.bytes !== budget.memoryBytes) {
+    if (state.budget?.bytes !== budget.throttleBytes) {
       const applied = fs.promises
-        .writeFile(path.join(policy.directory, "memory.high"), String(budget.memoryBytes), {
+        .writeFile(path.join(policy.directory, "memory.high"), String(budget.throttleBytes), {
           flag: fs.constants.O_WRONLY | fs.constants.O_NONBLOCK,
         })
         .catch((error: unknown) => {
           state.budget = undefined;
           throw error;
         });
-      state.budget = { bytes: budget.memoryBytes, applied };
+      state.budget = { bytes: budget.throttleBytes, applied };
     }
     await state.budget.applied;
   } catch (error) {

@@ -1,4 +1,4 @@
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import { isRefusalMessageItem } from "../providers/openai-responses-message-text.js";
 import type { AssistantMessage, TextContent } from "../types.js";

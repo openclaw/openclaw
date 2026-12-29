@@ -824,6 +824,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   const signalBridge = createProcessSignalBridge();
   try {
     if (dispatchOpts.local === true) {
+      parseTimeoutSeconds(dispatchOpts.timeout);
       const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
       const result = await runWithLocalStateOwner({
         method: "agent --local",

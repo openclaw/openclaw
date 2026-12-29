@@ -465,6 +465,9 @@ const GatewayConfigObjectSchema = z
               host: z.union([z.hostname(), z.ipv4(), z.ipv6()]),
               user: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/),
               port: z.number().int().min(1).max(65535),
+              identityData: SecretInputSchema.optional().register(sensitive),
+              identityPassphrase: SecretInputSchema.optional().register(sensitive),
+              password: SecretInputSchema.optional().register(sensitive),
             }),
           )
           .optional(),

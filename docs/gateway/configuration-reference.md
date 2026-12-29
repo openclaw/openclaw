@@ -119,9 +119,21 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 }
 ```
 
-| Key        | Type                                         | Default | What it changes                                                                    |
-| ---------- | -------------------------------------------- | ------- | ---------------------------------------------------------------------------------- |
-| `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Other operations keep their own defaults. |
+| Key        | Type                                         | Default | What it changes                                                             |
+| ---------- | -------------------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Related operations can inherit it. |
+
+These waits have their own settings in `timeouts`. Raising `session-title` does not extend them.
+
+| Operation key                    | Default  | What it controls                                                                                                  |
+| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
+| `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
+| `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
+
+For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
+
+Keep the automation and discussion waits well below 60 seconds when using the Dashboard. A visible browser reconnects if the request receives no first reply within 60 seconds; raising either budget does not extend that limit.
 
 Find the key and its default in the [operation timeout catalog (JSON)](https://github.com/openclaw/openclaw/blob/main/docs/reference/operation-timeouts.json). Search by key or by the affected component. Each entry identifies the setting, its unit, and where the default comes from. Some defaults depend on the caller rather than a fixed duration.
 

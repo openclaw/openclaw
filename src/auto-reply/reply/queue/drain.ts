@@ -211,7 +211,7 @@ async function executeClaim(
       },
     };
   }
-  let adoptionRefused = false;
+  let adoptionFailure: unknown;
   let waitForFreshKick = false;
   let pluginUnavailable = false;
   let executionFailed = false;
@@ -243,13 +243,14 @@ async function executeClaim(
       }
     }
     updateFollowupRetryHeartbeats(error, sources);
-    adoptionRefused = sources.some((item) => {
+    const adoptionRefused = sources.some((item) => {
       const custody = item.controllerInput?.custody;
       return (
         custody && !custody.adopted && custody.failure !== undefined && custody.failure === error
       );
     });
     if (adoptionRefused) {
+      adoptionFailure = error;
       deferSessionControllerClaimBeforeExecution(claim);
     }
     waitForFreshKick =
@@ -271,7 +272,7 @@ async function executeClaim(
             (item) =>
               !isFollowupRunAborted(item) &&
               !item.controllerInput?.retirementRequested &&
-              (!adoptionRefused || !item.controllerInput?.custody.adopted) &&
+              (adoptionFailure === undefined || !item.controllerInput?.custody.adopted) &&
               !item.controllerInput?.custody.completed,
           )
         : [];
@@ -282,7 +283,11 @@ async function executeClaim(
     detachSessionControllerSources(consumed);
     detachSessionControllerSummarySources(queue, (item) => consumed.includes(item));
     for (const item of retrySources) {
-      item.controllerInput!.payload = claim.summary ? "summary" : "ready";
+      const input = item.controllerInput!;
+      if (adoptionFailure !== undefined && input.custody.failure === adoptionFailure) {
+        input.custody.retryFailure = adoptionFailure;
+      }
+      input.payload = claim.summary ? "summary" : "ready";
     }
     if (retrySources.length) {
       queue.lastEnqueuedAt = performance.now();

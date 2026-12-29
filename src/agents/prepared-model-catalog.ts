@@ -377,6 +377,7 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
   configPolicy: PreparedModelCatalogConfigPolicy,
   read: (snapshot: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   preparePublishedOwner = preparePublishedCatalogOwner,
+  resources?: AsyncDisposableStack,
 ): Promise<T> {
   if (!getPreparedSharedAuthStoreOwnership(params.env ?? process.env)) {
     await prepareSharedAuthStoreOwnership(params.env);
@@ -432,7 +433,11 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
     };
     return await (run ? run(project) : project());
   } finally {
-    await release?.();
+    if (release && resources) {
+      resources.defer(release);
+    } else {
+      await release?.();
+    }
   }
 }
 
@@ -667,6 +672,7 @@ export async function loadPreparedModelCatalogOwnerSnapshot(
 
 export async function loadPublishedPreparedModelCatalogOwnerSnapshot(
   params: LoadPreparedModelCatalogParams = {},
+  resources?: AsyncDisposableStack,
 ): Promise<PreparedModelRuntimeSnapshot> {
   return await withPreparedModelCatalogOwnerPolicy(
     params,
@@ -677,6 +683,7 @@ export async function loadPublishedPreparedModelCatalogOwnerSnapshot(
         readPublished: params.readOnly !== false && !params.refreshFullCatalog,
       }),
     }),
+    resources,
   );
 }
 

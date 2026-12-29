@@ -303,8 +303,9 @@ async function scanWindowsStartupEntries(
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
-  requireComplete = false,
+  mode: "extra" | "managed" | "verified-managed" = "extra",
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
+  const requireComplete = mode !== "extra";
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
   const inventory = { services: results, errors };
@@ -485,8 +486,17 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
-    const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
-      await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
+    const [
+      { readScheduledTaskCommand, resolveTaskName },
+      { listScheduledTasks },
+      { observeScheduledTaskInventory },
+      { openScheduledTaskDefinitionSession },
+    ] = await Promise.all([
+      import("./schtasks-layout.js"),
+      import("./schtasks-state-probe.js"),
+      import("./schtasks-inventory.js"),
+      import("./schtasks-definition-session.js"),
+    ]);
     const deadline =
       performance.now() +
       resolveTimeoutMs(
@@ -504,16 +514,30 @@ async function scanGatewayServices(
       }
     };
     let tasks: ReturnType<typeof listScheduledTasks>;
+    let opened: Awaited<ReturnType<typeof openScheduledTaskDefinitionSession>> | undefined;
     try {
-      tasks = listScheduledTasks(deadline - performance.now());
-    } catch {
+      // A best-effort build consumes partial results. Preserve its time for independent
+      // Startup owners; only strict consumers can refuse when closing verification expires.
+      opened =
+        mode === "verified-managed"
+          ? await openScheduledTaskDefinitionSession(deadline)
+          : undefined;
+      tasks = opened?.tasks ?? listScheduledTasks(deadline - performance.now(), { deadline });
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
       tasks = [];
     }
+    await using session = opened;
     if (expired()) {
       recordDeadline();
       return inventory;
     }
+    const registrations = session
+      ? observeScheduledTaskInventory(tasks, session.readClosing, deadline)
+      : undefined;
     for (const task of tasks) {
       if (expired()) {
         recordDeadline();
@@ -577,18 +601,19 @@ async function scanGatewayServices(
       let recognizableLauncher = launcherReference;
       if (launcherReference || hasLauncherAction) {
         try {
-          const command = await readScheduledTaskCommand(
-            { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined },
-            {
-              requireEffective: true,
-              requireLoaded: true,
-              profileScope: "registered",
-              deadline,
-              onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
-              },
-            },
-          );
+          const taskEnv = { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined };
+          const onLauncherContent = (content: string) => {
+            recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
+          };
+          const command = registrations
+            ? await registrations.readCommand(taskEnv, onLauncherContent)
+            : await readScheduledTaskCommand(taskEnv, {
+                requireEffective: true,
+                requireLoaded: true,
+                profileScope: "registered",
+                deadline,
+                onLauncherContent,
+              });
           if (!command && (knownTask || recognizableLauncher)) {
             throw new Error("Registered launcher disappeared during inspection.");
           }
@@ -675,6 +700,25 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
+    try {
+      await registrations?.verify();
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      if (expired()) {
+        recordDeadline();
+      } else {
+        errors.push({
+          source: "schtasks",
+          message: "Scheduled Task inventory could not be revalidated.",
+        });
+      }
+    }
+    if (expired()) {
+      recordDeadline();
+      return inventory;
+    }
     for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
       push(service);
     }
@@ -697,8 +741,13 @@ export async function findExtraGatewayServices(
 
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
+  { verifyRegistrations = true }: { verifyRegistrations?: boolean } = {},
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(
+    env,
+    { deep: true },
+    verifyRegistrations ? "verified-managed" : "managed",
+  );
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

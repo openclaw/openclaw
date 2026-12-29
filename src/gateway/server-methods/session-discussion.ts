@@ -7,8 +7,13 @@ import {
   validateSessionDiscussionOpenResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionDiscussionProvider } from "../../plugins/session-discussion-registry.js";
-import { maybeGenerateSessionTitle, sessionTitleWaitMs } from "../dashboard-session-title.js";
+import {
+  maybeGenerateSessionTitle,
+  sessionTitleModelDeadline,
+} from "../dashboard-session-title.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { hasExplicitSessionName } from "../session-title-state.js";
@@ -25,23 +30,19 @@ import type {
 } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
-const DISCUSSION_TITLE_TIMEOUT_MS = 10_000;
-
-async function maybeGenerateTitleBeforeDiscussionOpen(params: {
+async function maybeGenerateDiscussionTitle(params: {
+  cfg: OpenClawConfig;
   context: GatewayRequestContext;
   sessionKey: string;
   agentId?: string;
 }): Promise<void> {
-  const warn = (error: unknown) =>
-    params.context.logGateway.warn(
-      `dashboard session title generation failed: ${formatForLog(error)}`,
-    );
   try {
-    const cfg = params.context.getRuntimeConfig();
+    const { cfg } = params;
+    const deadline = sessionTitleModelDeadline(cfg);
     const resolved = await withGatewaySessionStoreTarget(
       { cfg, key: params.sessionKey, agentId: params.agentId },
       (target) => ({
-        target,
+        agentId: target.agentId,
         entry: resolveCanonicalSessionEntryFromStoreKeys(target.store, target.storeKeys),
         canonicalKey: target.canonicalKey,
         storePath: target.storePath,
@@ -53,9 +54,10 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
       return;
     }
 
-    const observedTitleRequest = maybeGenerateSessionTitle({
+    await maybeGenerateSessionTitle({
       cfg,
-      agentId: resolved.target.agentId,
+      deadline,
+      agentId: resolved.agentId,
       entry,
       sessionId,
       sessionKey: resolved.canonicalKey,
@@ -65,22 +67,13 @@ async function maybeGenerateTitleBeforeDiscussionOpen(params: {
         emitSessionTitleChanged(params.context, {
           sessionKey: resolved.canonicalKey,
           sessionId,
-          agentId: resolved.target.agentId,
+          agentId: resolved.agentId,
         }),
-    }).catch((error: unknown) => {
-      warn(error);
-      return false;
     });
-    await raceWithTimeout(
-      observedTitleRequest,
-      sessionTitleWaitMs(cfg, DISCUSSION_TITLE_TIMEOUT_MS),
-      () => false,
-      {
-        ref: false,
-      },
-    );
   } catch (error) {
-    warn(error);
+    params.context.logGateway.warn(
+      `dashboard session title generation failed: ${formatForLog(error)}`,
+    );
   }
 }
 
@@ -98,11 +91,8 @@ function sessionDiscussionHandler(operation: "info" | "open"): GatewayRequestHan
     method,
     validateParams,
     async ({ params, respond, context }) => {
-      const requestedAgent = resolveRequestedSessionAgentId(
-        context.getRuntimeConfig(),
-        params.sessionKey,
-        params.agentId,
-      );
+      const cfg = context.getRuntimeConfig();
+      const requestedAgent = resolveRequestedSessionAgentId(cfg, params.sessionKey, params.agentId);
       if (!requestedAgent.ok) {
         respond(false, undefined, requestedAgent.error);
         return;
@@ -114,11 +104,18 @@ function sessionDiscussionHandler(operation: "info" | "open"): GatewayRequestHan
       }
       try {
         if (operation === "open") {
-          await maybeGenerateTitleBeforeDiscussionOpen({
-            context,
-            sessionKey: params.sessionKey,
-            agentId: requestedAgent.agentId,
-          });
+          await raceWithTimeout(
+            () =>
+              maybeGenerateDiscussionTitle({
+                cfg,
+                context,
+                sessionKey: params.sessionKey,
+                agentId: requestedAgent.agentId,
+              }),
+            resolveTimeoutMs("gateway.discussion-title-wait", 10_000, cfg),
+            () => undefined,
+            { ref: false },
+          );
         }
         const sessionKey = resolveStoredSessionKeyForAgentStore({
           cfg: context.getRuntimeConfig(),

@@ -61,6 +61,8 @@ The reply appears first; files finish saving in the background, and the next tur
 
 <a id="quiescence-and-platform-compatibility" />
 
+If saving fails on a paired device, also after a Gateway restart, the session stays on the device. A notice in the chat gives the reason. Fix the cause, such as an unreadable file or a full disk, then send a message: it saves what is missing before it runs. Until the cause is fixed, messages to that session fail with the same reason.
+
 If saving fails with a timeout, check the worker's load, then retry. The [`gateway.workspace.transfer` timeout](/gateway/configuration-reference#operation-timeouts) controls how long the Gateway waits for workspace I/O. It does not change the ten-minute lifetime of workspace upload or download credentials. If it reports `workspace quiescence refuses root-owned worker sessions`, update the node host as well as the Gateway.
 
 ### Publish worker changes
@@ -112,6 +114,8 @@ Stop a running turn first with **Stop** or `/stop`. Then choose **Stop cloud dev
 | Placement `draining` or `reconciling`  | Wait for `reclaimed` before you reset or delete the session.          |
 | Environment `draining` or `destroying` | The machine may still exist. Errors stay visible; you can retry Stop. |
 | Placement `reclaimed`                  | Your next message starts a replacement, if the profile still exists.  |
+
+If a paired device can't save its files when you confirm Stop, which warns that unsaved files are discarded, the session still stops and those files are discarded. Your next message continues from the last saved workspace. A Stop without that confirmation, such as an automatic cleanup, keeps the session running on the device instead. If the device is offline, reconnect it before you retry Stop.
 
 If a cloud machine disconnects during Stop, OpenClaw waits up to 45 seconds, then releases it. Your next message continues from the last saved workspace.
 

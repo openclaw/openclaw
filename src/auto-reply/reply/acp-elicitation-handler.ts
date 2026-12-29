@@ -148,6 +148,7 @@ export type AcpElicitationHandlerParams = {
   runId: string;
   delivery: Parameters<typeof runStructuredInput>[0]["delivery"];
   isActive: () => boolean;
+  declineSecretInput?: boolean;
 };
 
 function questionId(params: {
@@ -186,6 +187,17 @@ export function createAcpElicitationHandler(
       return cancellation("ACP input request is no longer active.");
     }
     const parsed = parseAcpElicitationRequest(request);
+    if (
+      params.declineSecretInput &&
+      parsed.input.kind === "ready" &&
+      parsed.input.plan.kind === "form" &&
+      parsed.input.plan.fields.some((field) => field.question.isSecret)
+    ) {
+      return {
+        action: "decline",
+        _meta: { message: "Secret input can't be answered from this conversation." },
+      };
+    }
     const result = await runStructuredInput({
       input: parsed.input,
       sessionKey: params.targetSessionKey,

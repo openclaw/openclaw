@@ -64,8 +64,9 @@ import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
-import { CronOperatorSourceError } from "./operator-source-error.js";
+import { cronCreatorChannelRefusal, CronOperatorSourceError } from "./operator-source-error.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
+import { resolveCronOwnerSender } from "./scheduled-owner-sender.js";
 import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
@@ -94,6 +95,7 @@ import {
   reuseCronTriggerRuntime,
 } from "./trigger-script-runtime-lifetime.js";
 import type {
+  CronScriptFailure,
   CronToolsAllowExecTarget,
   CronTriggerEvaluationResult,
   CronTriggerFailureCode,
@@ -145,6 +147,7 @@ type PrepareTriggerRuntime = (params: {
   agentId?: string;
   toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
+  ownerSender?: ScheduledToolPolicyContext["ownerSender"];
   callerOrigin?: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
   signal?: AbortSignal;
@@ -263,6 +266,9 @@ async function prepareTriggerRuntime(
       ) => {
         let profile = capabilityProfiles.get(admitted);
         if (!profile) {
+          const sender = readScheduledScriptSenderBit(admitted);
+          const ownerSender =
+            sender && sender.senderIsOwner !== false ? undefined : params.ownerSender;
           profile = prepareConversationCapabilityProfile({
             ...authority,
             operatorAuthority: authority?.pluginExecutionAuthority,
@@ -276,7 +282,11 @@ async function prepareTriggerRuntime(
             sandboxToolPolicy: sandbox?.enabled ? sandbox.tools : undefined,
             runtimeToolAllowlist,
             inheritRuntimeToolAllowlist: Boolean(runtimeToolAllowlist),
-            scheduledToolPolicy,
+            scheduledToolPolicy:
+              ownerSender && scheduledToolPolicy
+                ? { ...scheduledToolPolicy, ownerSender }
+                : scheduledToolPolicy,
+            scheduledOwnerSender: ownerSender,
           });
           capabilityProfiles.set(admitted, profile);
         }
@@ -388,6 +398,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     const toolsAllowKey = JSON.stringify([
       request.toolsAllow ?? null,
       request.scheduledToolPolicy ?? null,
+      request.ownerSender ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,
     ]);
@@ -481,7 +492,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
         sessionKey: string;
       }
-    | { kind: "error"; code: CronTriggerFailureCode; error: string }
+    | CronScriptFailure
   > {
     const evaluationScope = createHeadlessDeadlineScope(
       params.abortSignal,
@@ -525,6 +536,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
               scheduledToolPolicy: job.scheduledToolPolicy,
               owner: job.owner,
             }),
+        ownerSender: resolveCronOwnerSender(
+          deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
+          job,
+        ),
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
       };
@@ -663,6 +678,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     } catch (error) {
       if (isOperatorAuthorityUnavailable(error) || error instanceof CronOperatorSourceError) {
         throw error;
+      }
+      const refusal = cronCreatorChannelRefusal(error, params.job);
+      if (refusal) {
+        return { kind: "error", code: "internal_error", ...refusal };
       }
       return scriptFailure(
         formatErrorMessageWithCode(error),

@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
@@ -62,6 +63,11 @@ export function registerUsersCli(program: Command) {
             { scopes: ["operator.read"] },
           );
           if (!signal?.aborted) {
+            if (!Array.isArray(result?.profiles)) {
+              throwExpectedCliError(
+                "Gateway users.list reply did not include a profiles array. Try again, or contact the Gateway administrator if the problem persists.",
+              );
+            }
             writeUsersList(result, opts.json === true);
           }
         } catch (error) {

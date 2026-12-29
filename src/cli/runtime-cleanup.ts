@@ -1,8 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
+
+const failureReporter = new AsyncLocalStorage<(name: string, error: unknown) => void>();
+export function withCliDisposerFailures<T>(
+  record: (name: string, error: unknown) => void,
+  run: () => T,
+): T {
+  return failureReporter.run(record, run);
+}
 
 const DISPOSER_TIMEOUT_MS = 5_000;
 const pendingDisposers = new Map<
@@ -10,7 +19,7 @@ const pendingDisposers = new Map<
   { name: string; operation: Promise<void>; deferred: boolean }
 >();
 
-export function pauseNonTtyStdinForCliExit(): void {
+function pauseNonTtyStdinForCliExit(): void {
   const stdin = process.stdin;
   if (stdin.isTTY) {
     return;
@@ -70,6 +79,7 @@ export async function runCliDisposer(
   const operation = Promise.resolve()
     .then(() => (runCleanup ? runCleanup(dispose) : dispose()))
     .catch(async (error: unknown) => {
+      failureReporter.getStore()?.(name, error);
       const { formatErrorMessage } = await import("../infra/errors.js");
       console.error(`CLI cleanup failed: ${name}: ${formatErrorMessage(error)}`);
     })
@@ -98,4 +108,47 @@ export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<vo
   }
   const finalize = await prepareCliResourceCleanup();
   await finalize(cleanup);
+}
+
+export async function closeCliInvocationResources(
+  cleanup: CliHarnessCleanup | undefined,
+  closeRuntime: boolean,
+): Promise<void> {
+  const close = async () => {
+    try {
+      if (closeRuntime) {
+        await closeCliResources(cleanup);
+      }
+    } finally {
+      const resources = cleanup?.pluginResources;
+      if (resources) {
+        await runCliDisposer("plugin-registration-resources", () => resources.release());
+      }
+      pauseNonTtyStdinForCliExit();
+    }
+  };
+  if (cleanup?.finishCommand) {
+    // The command deadline must cover this owner join, including scheduled or registered work.
+    cleanup.closeInvocation = async () => {
+      try {
+        await cleanup.pluginResources?.waitForRegistrations();
+      } finally {
+        await close();
+      }
+    };
+  } else {
+    await close();
+  }
+}
+
+export async function parseCliCommandWithRegistrations(
+  cleanup: CliHarnessCleanup | undefined,
+  parse: () => Promise<unknown>,
+): Promise<void> {
+  const resources = cleanup?.pluginResources;
+  await (resources ? resources.run(parse) : parse());
+  // A deferred command joins these registrations under its cleanup deadline.
+  if (!cleanup?.finishCommand) {
+    await resources?.waitForRegistrations();
+  }
 }

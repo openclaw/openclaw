@@ -74,6 +74,14 @@ export async function exportTrajectoriesCommand(
           : {}),
         params: cursor === undefined ? { agentId } : { agentId, cursor },
       });
+      if (
+        opts.status &&
+        (typeof result?.backfillComplete !== "boolean" || typeof result.more !== "boolean")
+      ) {
+        throw new Error(
+          `Gateway ${STATUS_METHOD} reply did not include boolean values for both backfillComplete and more. Try again, or contact the Gateway admin if the problem persists.`,
+        );
+      }
       if (opts.json || opts.status) {
         writeRuntimeJson(runtime, result);
       } else {

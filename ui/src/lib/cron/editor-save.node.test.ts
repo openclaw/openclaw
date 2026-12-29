@@ -468,3 +468,67 @@ it.each(["create", "edit"] as const)(
     expect(state.cronForm.staggerUnit).toBe("minutes");
   },
 );
+
+describe("saved one-shot cleanup", () => {
+  for (const cleanup of [undefined, true, false]) {
+    it.each(["name", "prompt", "time", "toggle", "toggle back", "recurring", "recurring and back"])(
+      `preserves cleanup ${cleanup} for %s and a second save`,
+      async (change) => {
+        const stored = storedJob({
+          schedule: { kind: "at", at: "2030-01-02T03:04:00.000Z" },
+          ...(cleanup === undefined ? {} : { deleteAfterRun: cleanup }),
+        });
+        const readJob = () => readPublicJob(stored);
+        const state = createSaveState(stored);
+        startCronEdit(state, readJob());
+        expect(state.cronForm.deleteAfterRun).toBe(cleanup === true);
+        if (change === "name") {
+          state.cronForm.name = "Renamed";
+        }
+        if (change === "prompt") {
+          state.cronForm.payloadText = "Changed prompt";
+        }
+        if (change === "time") {
+          state.cronForm.scheduleAt = "2030-01-03T03:04";
+        }
+        if (change === "toggle") {
+          state.cronForm.deleteAfterRun = cleanup !== true;
+        }
+        if (change === "toggle back") {
+          state.cronForm.deleteAfterRun = cleanup !== true;
+          state.cronForm.deleteAfterRun = cleanup === true;
+        }
+        if (change.startsWith("recurring")) {
+          state.cronForm.scheduleKind = "every";
+          state.cronForm.everyAmount = "5";
+          state.cronForm.everyUnit = "minutes";
+          state.cronForm.deleteAfterRun = false;
+          await saveAndReopen(state, readJob);
+          expect(stored).not.toHaveProperty("deleteAfterRun");
+          if (change === "recurring and back") {
+            state.cronForm.scheduleKind = "at";
+            state.cronForm.scheduleAt = "2030-01-03T03:04";
+            state.cronForm.deleteAfterRun = true;
+          }
+        }
+        const before = structuredClone(stored);
+        await saveAndReopen(state, readJob);
+        const expected =
+          change === "toggle"
+            ? cleanup !== true
+            : change === "recurring and back"
+              ? true
+              : before.deleteAfterRun;
+        expect(stored.deleteAfterRun).toBe(expected);
+        if (expected === undefined) {
+          expect(stored).not.toHaveProperty("deleteAfterRun");
+        }
+        await saveAndReopen(state, readJob);
+        expect(stored.deleteAfterRun).toBe(expected);
+        if (expected === undefined) {
+          expect(stored).not.toHaveProperty("deleteAfterRun");
+        }
+      },
+    );
+  }
+});

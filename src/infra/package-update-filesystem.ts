@@ -173,19 +173,22 @@ export async function backupNpmPackageRoot(
   );
 }
 
+export type RenameWait = { deadlineAtMs?: number; signal?: AbortSignal };
+
 export async function renameStagedNpmPackageRoot(
   source: string,
   destination: string,
   platform: NodeJS.Platform = process.platform,
-  deadlineAtMs?: number,
+  wait: RenameWait = {},
 ): Promise<void> {
   if (platform !== "win32") {
     await fs.rename(source, destination);
     return;
   }
-  await renamePackageRootWithWindowsRetries(source, destination, () => {}, {
+  const assertCurrent = () => wait.signal?.throwIfAborted();
+  await renamePackageRootWithWindowsRetries(source, destination, assertCurrent, {
     operation: "staging",
-    deadlineAtMs,
+    deadlineAtMs: wait.deadlineAtMs,
   });
 }
 

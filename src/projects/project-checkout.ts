@@ -7,6 +7,7 @@ import {
   withOpenClawStateLeaseAsync,
 } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import type { ProjectCheckoutAcquisition } from "./project-registry.types.js";
 
 const PROJECT_CHECKOUT_LEASE_MS = 30_000;
 const PROJECT_CHECKOUT_WAIT_MS = 30_000;
@@ -23,14 +24,16 @@ export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
 
 export async function withProjectCheckoutLifecycle<T>(
   repoRoot: string,
-  options: {
+  options: ProjectCheckoutAcquisition & {
     context: OpenClawStateWorkerContext;
     signal?: AbortSignal;
-    waitMs?: number;
     operation?: string;
   },
   run: (lease: OpenClawStateAsyncLeaseContext) => Promise<T>,
 ): Promise<T> {
+  const requestedWaitMs =
+    options.waitMs ?? resolveTimeoutMs("projects.project-checkout-wait", PROJECT_CHECKOUT_WAIT_MS);
+  const waitMs = Math.min(requestedWaitMs, options.maxWaitMs ?? requestedWaitMs);
   let entered = false;
   try {
     return await withOpenClawStateLeaseAsync(
@@ -39,9 +42,7 @@ export async function withProjectCheckoutLifecycle<T>(
         key: repoRoot,
         signal: options.signal,
         leaseMs: PROJECT_CHECKOUT_LEASE_MS,
-        waitMs:
-          options.waitMs ??
-          resolveTimeoutMs("projects.project-checkout-wait", PROJECT_CHECKOUT_WAIT_MS),
+        waitMs,
         leaseLabel: "project checkout lease",
         operationLabel: options.operation ?? "projects.checkout.lifecycle",
       },
@@ -54,7 +55,7 @@ export async function withProjectCheckoutLifecycle<T>(
   } catch (error) {
     if (
       !entered &&
-      options.waitMs === 0 &&
+      waitMs === 0 &&
       error instanceof OpenClawStateLeaseError &&
       error.code === "OPENCLAW_STATE_LEASE_HELD"
     ) {

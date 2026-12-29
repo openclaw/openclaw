@@ -24,7 +24,7 @@ import {
   appendSupervisorCapturedOutput,
   DEFAULT_MAX_CAPTURED_OUTPUT_CHARS,
 } from "./supervisor-captured-output.js";
-import { waitForExecRootCompletion } from "./supervisor-completion.js";
+import { createExecRootCompletion } from "./supervisor-completion.js";
 import {
   recordScopeCleanupFailure,
   releaseRuns,
@@ -272,6 +272,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const durationMs = resolveOptionalIntegerOption(asPositiveFiniteNumber(value), { min: 1 });
       let deadlineMs: number | null = null;
       let timer: ReturnType<typeof setProcessTimeout> | undefined;
+      let cleared = false;
       const schedule = (remainingMs: number, deadline: number) => {
         const cappedIntervalMs = resolveTimerTimeoutMs(remainingMs, 1);
         timer = setProcessTimeout(() => {
@@ -291,27 +292,39 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           return deadlineMs;
         },
         reset: () => {
-          if (!durationMs || resultSettled) {
+          if (!durationMs || cleared) {
             return;
           }
           timer?.clear();
           deadlineMs = performance.now() + durationMs;
           schedule(durationMs, deadlineMs);
         },
-        clear: () => timer?.clear(),
+        clear: () => {
+          cleared = true;
+          timer?.clear();
+        },
       };
     };
     const overallDeadline = createDeadline("overall-timeout", input.timeoutMs);
     const outputDeadline = createDeadline("no-output-timeout", input.noOutputTimeoutMs);
+    const clearDeadlines = () => {
+      overallDeadline.clear();
+      outputDeadline.clear();
+    };
+    const rootCompletion = createExecRootCompletion(
+      input,
+      () => forcedReason !== null,
+      clearDeadlines,
+    );
     const touchOutput = () => {
+      rootCompletion.onOutput();
       lastOutputAtMs = Date.now();
       outputDeadline.reset();
     };
     const settleResult = (adapter?: SpawnProcessAdapter) => {
       resultSettled = true;
       outputCompletion.resolve();
-      overallDeadline.clear();
-      outputDeadline.clear();
+      clearDeadlines();
       detachOutput();
       if (cleanupSettled) {
         adapter?.dispose();
@@ -582,7 +595,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       const waitPromise = (async (): Promise<RunExit> => {
-        const result = await waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
+        const result = await rootCompletion.wait(adapter);
         const terminalReason = forcedReason;
         settleResult(adapter);
 
@@ -628,6 +641,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           },
           get lastOutputAtMs() {
             return lastOutputAtMs;
+          },
+          escalateCancellation() {
+            if (external || !forceKillTimer || cleanupSettled) {
+              return false;
+            }
+            adapter.kill("SIGKILL");
+            clearTimeout(forceKillTimer);
+            forceKillTimer = null;
+            return true;
           },
         }),
         runId,

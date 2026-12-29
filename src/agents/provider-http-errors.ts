@@ -17,7 +17,10 @@ import {
   createExactSecretValueMatcher,
   createExactSecretValueRedactor,
 } from "../infra/request-header-secrets.js";
-import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
+import {
+  parseRetryAfterHeaderSeconds,
+  resolveHttpResponseRetryFloorSeconds,
+} from "../infra/retry-after.js";
 import { redactSensitiveText, redactToolPayloadText } from "../logging/redact.js";
 import type { ModelProviderRequestTransportOverrides } from "./provider-request-config.types.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
@@ -126,6 +129,7 @@ function readProviderResponseBytes(
 }
 
 type ProviderHttpErrorOptions = {
+  includeRetryFloor?: boolean;
   statusPrefix?: string;
   signal?: AbortSignal;
   maxBodyBytes?: number;
@@ -289,11 +293,17 @@ async function extractProviderErrorInfo(
       ? redactProviderResponseErrorText(rawRequestId, options.requestHeaders)
       : rawRequestId;
   const rawBody = trimToUndefined(prefix?.text);
-  const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
-  const headerRetryAfterMs =
+  const retryAfterSeconds = options?.includeRetryFloor
+    ? resolveHttpResponseRetryFloorSeconds({
+        headers: response.headers,
+        status: response.status,
+        bodyText: rawBody,
+      })
+    : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
+  const retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
-    return { requestId, retryAfterMs: headerRetryAfterMs };
+    return { requestId, retryAfterMs };
   }
   const safeBody = options?.requestHeaders
     ? redactProviderResponseErrorText(rawBody, options.requestHeaders, {
@@ -307,7 +317,7 @@ async function extractProviderErrorInfo(
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
       code: metadata.code,
       type: metadata.type,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
       body,
       requestId,
     };
@@ -316,7 +326,7 @@ async function extractProviderErrorInfo(
       detail: body,
       body,
       requestId,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
     };
   }
 }

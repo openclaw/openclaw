@@ -86,8 +86,11 @@ final class IOSChatViewModelOwner {
 
     private var wasConnected = false
     @ObservationIgnored private var needsInitialLoad = false
+    @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
-    @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
+    // The same chat can acquire its first connection inputs without replacing the
+    // model. A pending desktop must see isCurrent change when that sync finishes.
+    private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
 
     private var hasPendingSend: Bool {
@@ -106,6 +109,9 @@ final class IOSChatViewModelOwner {
         let authorityChanged = self.controlUIInputs != nil && controlUIInputs != nil &&
             self.controlUIInputs != controlUIInputs
         let reconnected = connected && !self.wasConnected
+        if !connected, self.wasConnected {
+            self.recoveriesBeforeReconnect = self.viewModel?.transportRecoveryCount ?? 0
+        }
         self.wasConnected = connected
         if authorityChanged { self.viewModel?.retireQuestionAuthority() }
         if let viewModel, !viewModel.isQuestionAuthorityRetired, !authorityChanged,
@@ -119,8 +125,7 @@ final class IOSChatViewModelOwner {
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
             } else {
-                // Same owner and agent (guarded above): only the resolved name can have changed.
-                self.refreshPresentationName(appModel: appModel)
+                self.refreshPresentationLook(appModel: appModel)
             }
             if let controlUIInputs { self.controlUIInputs = controlUIInputs }
             if self.needsInitialLoad {
@@ -128,7 +133,12 @@ final class IOSChatViewModelOwner {
                 self.needsInitialLoad = false
                 viewModel.load()
             } else if reconnected {
-                viewModel.refresh()
+                let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
+                if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
+                    if !recovering || !viewModel.hasAppliedLiveHistory { viewModel.refresh() }
+                } else if !recovering {
+                    viewModel.recoverAfterReconnect()
+                }
             }
             return
         }
@@ -170,7 +180,7 @@ final class IOSChatViewModelOwner {
             sessionRoutingContract: appModel.chatSessionRoutingContract,
             displayProfileID: { [weak appModel] in
                 guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
-                return appModel.sidebarProfileID
+                return appModel.sidebarProfileID ?? appModel.sidebarOwner?.profileID
             },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
@@ -193,6 +203,7 @@ final class IOSChatViewModelOwner {
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
+        self.recoveriesBeforeReconnect = 0
         self.needsInitialLoad = transcript != nil
         if let transcript {
             viewModel.showRestoredTranscript(transcript)
@@ -252,19 +263,17 @@ final class IOSChatViewModelOwner {
     private func capturePresentationIdentity(appModel: NodeAppModel) {
         let agentID = appModel.chatAgentId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.presentationAgentID = agentID.isEmpty ? "main" : agentID
-        self.refreshPresentationName(appModel: appModel)
-        self.presentationAgentAvatar = appModel.agentAvatarImage(for: self.presentationAgentID)
+        self.refreshPresentationLook(appModel: appModel)
         self.hasVerifiedOfflineRoutingIdentity = appModel.hasVerifiedChatOfflineRoutingIdentity
     }
 
-    /// A pinned presentation keeps its agent and route, but its name follows that agent's identity
-    /// as it resolves, so the header, composer and Live Activity never keep a stale name.
-    private func refreshPresentationName(appModel: NodeAppModel) {
+    private func refreshPresentationLook(appModel: NodeAppModel) {
         let agent = appModel.displayAgents.first { $0.id == self.presentationAgentID }
         self.presentationAgentName = appModel.chatAgentDisplayName(for: self.presentationAgentID)
         self.presentationAgentBadge = AgentIdentityPresentation.badge(
             avatarText: agent?.identity?["emoji"]?.value as? String,
             displayName: self.presentationAgentName)
+        self.presentationAgentAvatar = appModel.agentAvatarImage(for: self.presentationAgentID)
     }
 
     nonisolated static func transportAgentID(_ value: String?) -> String {

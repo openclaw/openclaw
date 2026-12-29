@@ -295,12 +295,23 @@ async function gatherDaemonStatusImpl(
     dashboardTarget?.port === daemonPort &&
     selectedUrl.protocol === (summary.gateway.tlsEnabled ? "wss:" : "ws:") &&
     (selectedUrl.hostname === "127.0.0.1" || selectedUrl.hostname === summary.gateway.bindHost);
+  const tlsEnabled = daemonCfg.gateway?.tls?.enabled === true;
+  const localCertificate =
+    opts.probe &&
+    !summary.probeUrlOverride &&
+    tlsEnabled &&
+    (!dashboardTarget || dashboardMatchesNative)
+      ? await import("../../infra/tls/gateway.js").then(({ inspectGatewayTlsCertificate }) =>
+          inspectGatewayTlsCertificate(daemonCfg.gateway?.tls),
+        )
+      : undefined;
+  const dashboardUsesNative =
+    dashboardMatchesNative &&
+    (dashboardTarget?.probeUrl === summary.probeUrl || localCertificate?.ok === true);
   const probeUrlOverride =
     summary.probeUrlOverride ??
-    (dashboardTarget && !(dashboardMatchesNative && dashboardTarget.probeUrl === summary.probeUrl)
-      ? dashboardTarget.probeUrl
-      : null);
-  const probeUrl = probeUrlOverride ?? summary.probeUrl;
+    (dashboardTarget && !dashboardUsesNative ? dashboardTarget.probeUrl : null);
+  const probeUrl = probeUrlOverride ?? dashboardTarget?.probeUrl ?? summary.probeUrl;
   const gateway = dashboardTarget
     ? { ...summary.gateway, probeUrl: projectGatewayUrlForDiagnostics(probeUrl) }
     : summary.gateway;
@@ -376,13 +387,6 @@ async function gatherDaemonStatusImpl(
         )
       : {};
 
-  const tlsEnabled = daemonCfg.gateway?.tls?.enabled === true;
-  const localCertificate =
-    opts.probe && !probeUrlOverride && tlsEnabled
-      ? await import("../../infra/tls/gateway.js").then(({ inspectGatewayTlsCertificate }) =>
-          inspectGatewayTlsCertificate(daemonCfg.gateway?.tls),
-        )
-      : undefined;
   let daemonProbeAuth: { token?: string; password?: string } | undefined;
   let rpcAuthWarning: string | undefined;
   let redactedProbeCredential = false;
@@ -477,14 +481,29 @@ async function gatherDaemonStatusImpl(
   const health =
     opts.probe && serviceTargetsProbe && loaded && rpc?.ok !== true
       ? await import("./restart-health.js")
-          .then(({ inspectGatewayRestart }) =>
-            inspectGatewayRestart({
+          .then(async ({ inspectGatewayRestart }) => {
+            const params = {
               service,
               port: daemonPort,
               env: serviceEnv,
               probeHosts: resolveGatewayRequiredListenHosts(gateway.bindHost),
-            }),
-          )
+            };
+            if (opts.rpc.timeout === undefined) {
+              return inspectGatewayRestart(params);
+            }
+            const { createGatewayRestartDeadline } = await import("./restart-health-deadline.js");
+            const { GATEWAY_RESTART_PROBE_TIMEOUT_MS } = await import("./restart-health-probe.js");
+            const deadline = createGatewayRestartDeadline({ timeoutMs, signal: opts.signal });
+            try {
+              return await inspectGatewayRestart({
+                ...params,
+                deadline,
+                probeTimeoutMs: GATEWAY_RESTART_PROBE_TIMEOUT_MS,
+              });
+            } finally {
+              deadline.dispose();
+            }
+          })
           .catch(() => undefined)
       : undefined;
   if (

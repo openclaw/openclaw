@@ -488,10 +488,12 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   }
   const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
     input.timeoutMs,
-    preferences.gateway?.callTimeoutMs,
+    input.timeoutMs === null && input.startupTimeoutMs !== undefined
+      ? input.startupTimeoutMs
+      : preferences.gateway?.callTimeoutMs,
     input.method === "openclaw.setup.detect"
       ? resolveTimeoutMs("cli.gateway.setup-detect", 40_000, preferences)
-      : undefined,
+      : input.defaultRequestTimeoutMs,
   );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,

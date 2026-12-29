@@ -79,6 +79,10 @@ GitHub token is not refreshed while it runs. Everywhere else, including sandboxe
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
 
+<ParamField path="replyOnExit" type="boolean" default="false">
+After a private worker handoff, deliver the final answer about this command to the original messaging channel. Other commands and WebChat-only sessions stay private. A changed or removed route leaves the answer unsent. Ordinary chats, commands awaiting approval and node commands ignore this setting.
+</ParamField>
+
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
 Time limit in seconds. `0` turns it off for this call.
 
@@ -149,8 +153,6 @@ Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-
 On a macOS or Linux Gateway and in its Docker and Podman sandboxes, OpenClaw adds a Git wrapper to the agent's `PATH`. It avoids slow downloads in
 partial clones and makes heavy commands in a shared clone take turns. It is not a security boundary. For a second checkout, use `git worktree add`.
 
-What you may notice:
-
 - **A commit seems to be missing.** `git cat-file -e/-t`, `git rev-parse --verify`, and `git merge-base --is-ancestor` check only local
   objects. Run `git fetch origin <sha> --negotiation-tip=origin/main`, then check with `git rev-parse --verify <sha>^{commit}`.
 - **A history command stops because files are missing.** Put `--` before paths and use a narrower path. You can also set `--since`, or a
@@ -173,30 +175,26 @@ What you may notice:
 
 ### Commands exec rejects
 
-In every mode, including `full`, `exec` rejects commands that it cannot check:
+These checks run before approval in every mode, including `full`.
 
-- **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
-  accepts CRLF.
-- **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
-- **All commands**, if the command parser cannot load. Restart OpenClaw. If that does not help, reinstall or update it.
+- **Ambiguous command boundaries.** Quote literal arguments or split commands. Redirect after a POSIX test, as in `[ -f report ] > log`.
+- **Unquoted carriage returns, vertical tabs, or form feeds.** Use `printf '\r'` or convert CRLF to LF (Windows accepts CRLF).
+- **Over 131,072 characters or more than two nested shell wrappers.** Use a script.
+- **Parser unavailable.** Restart OpenClaw, then reinstall or update if needed.
 
 ### Long-running work and output
 
-- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
-  characters of output. If there is more, the message includes `Full output: <path>`.
-- Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
-  [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
-- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
-  successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
-- Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
-  report the end of a command.
+- Start long-running work once. A background command’s exit wakes the agent with the exit code, duration, last 2,000 output characters and `Full output: <path>` for longer output. Busy Claude CLI sessions can delay this turn up to 10 minutes.
+- Gateway temporary output files (64 MiB maximum) expire with the conversation or after [30 inactive days](/tools#large-tool-results). Running commands keep their files. Sandboxes and nodes have none.
+- Set `tools.exec.notifyOnExit=false` to collect results with `process poll` instead. Set `tools.exec.notifyOnExitEmptySuccess=false` to skip only empty successes.
+- Hidden sub-agents and isolated cron runs wait with `sessions_yield`. Cron delivery `none` keeps completions private.
 - For reminders and recurring work, use [automations](/automation/cron-jobs), not sleep or polling loops.
 
 ## Config
 
 | Key                                   | Type                                               | Default                  | Description                                                                                                                  |
 | ------------------------------------- | -------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it. See [Parameters](#parameters).                                      |
+| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it.                                                                     |
 | `tools.exec.host`                     | string                                             | `auto`                   | `auto`, `sandbox`, `gateway`, or `node`. `auto` resolves to `sandbox` when a sandbox runtime is active, otherwise `gateway`. |
 | `tools.exec.mode`                     | string                                             | host-derived             | Saved execution mode. See [Modes](#modes).                                                                                   |
 | `tools.exec.reviewer.model`           | string                                             | configured agent primary | Provider/model for `mode=auto` review.                                                                                       |
@@ -249,17 +247,17 @@ These modes do not apply to ACP harnesses started with `sessions_spawn`. To bloc
 To require approval for one run, send `/exec ask=always` with your message. For a whole session, use
 [session permission modes](/gateway/permission-modes).
 
-In `auto` mode, a reviewer model decides on each command that the allowlist does not cover:
+In `auto` mode, a reviewer model decides on commands the allowlist misses:
 
 - `allow` runs a low- or medium-risk command once.
 - `deny` gives the agent a reason. It must choose something safer or ask you.
-- `ask` asks a human. This also happens when the reviewer fails or times out.
+- `ask` asks a human, as does a reviewer failure or timeout. Collector subagents and plugin forks can't ask, so the command is denied.
 
 The reviewer sees the command and the names of environment variables, but not their values and not the conversation. Some commands always go to
 a human, such as `bash -lc ...`, `env` with assignments, and Codex app-server commands. See
 [Interpreter/runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
 
-Revoking the host policy blocks a command that has not started. It does not stop a running one.
+Revoking the host policy blocks commands that haven't started, not running ones.
 
 ### Inline eval (`strictInlineEval`)
 

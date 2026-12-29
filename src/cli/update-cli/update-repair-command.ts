@@ -361,16 +361,18 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   const context = await resolveGatewayRestartProbeContext(env);
   const port = resolveGatewayPort(context.config, env);
   const root = await resolveUpdateRoot();
+  const probeTimeoutMs = Math.min(
+    timeoutMs ?? Infinity,
+    resolveTimeoutMs("cli.update-repair-command", 3_000),
+  );
   const [gateway, http, expectedVersion, expectedBuildId] = await Promise.all([
-    confirmGatewayReachable({ port, ...context, env }),
+    confirmGatewayReachable({ port, ...context, env, timeoutMs: probeTimeoutMs }),
     waitForGatewayHttpReadiness({
       requireChannelHealth: false,
       config: context.config,
       port,
       attempts: 1,
-      deadlineAt:
-        performance.now() +
-        Math.min(timeoutMs ?? Infinity, resolveTimeoutMs("cli.update-repair-command", 3_000)),
+      deadlineAt: performance.now() + probeTimeoutMs,
       delayMs: 0,
     }),
     readPackageVersion(root),

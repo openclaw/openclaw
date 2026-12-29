@@ -16,6 +16,7 @@ import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-po
 import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import { isPluginSourceAcquisitionError } from "../plugins/plugin-instance-error.js";
 import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import type {
   PreparedModelCatalogWorkerTask,
@@ -100,7 +101,7 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
     const result = await super.run(async () => {
       await (this.preparingRoot ??= runOutsideRemoteModelCatalogSnapshot(async () => {
         try {
-          this.captures = await createPluginCaptureOwner(
+          this.captures ??= await createPluginCaptureOwner(
             captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
             {
               native() {
@@ -114,6 +115,10 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
             "openclaw-model-catalog-",
           );
         } catch (error) {
+          if (isPluginSourceAcquisitionError(error)) {
+            this.preparingRoot = undefined;
+            throw error;
+          }
           const failure = toErrorObject(error, "Catalog capture preparation failed");
           void this.close(failure).catch(() => undefined);
           throw failure;

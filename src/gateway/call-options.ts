@@ -25,6 +25,8 @@ export type CallGatewayBaseOptions = Pick<
     params?: unknown;
     expectFinal?: boolean;
     timeoutMs?: number | null;
+    defaultRequestTimeoutMs?: number;
+    startupTimeoutMs?: number;
     signal?: AbortSignal;
     assertConnectionCurrent?: () => void;
     prepareDispatchCurrent?: () => Promise<void>;

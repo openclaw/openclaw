@@ -1,7 +1,7 @@
 import type { CacheRetention, Context, Model, ModelRequestHeaders } from "@openclaw/llm-core";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { getAiTransportHost } from "../host.js";
 import type { CodeModeToolSurfaceObservation } from "../provider-options.js";
 import {

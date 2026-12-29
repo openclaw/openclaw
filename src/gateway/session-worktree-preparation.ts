@@ -472,6 +472,7 @@ export async function prepareSessionWorktree(params: {
   name?: string;
   baseRef?: string;
   checkoutCommit?: string;
+  checkoutFromRef?: boolean;
   label?: string;
   runSetupScript:
     | false
@@ -685,6 +686,7 @@ export async function prepareSessionWorktree(params: {
           repoRoot: workspace,
           baseRef: params.baseRef,
           checkoutCommit: params.checkoutCommit,
+          checkoutFromRef: params.checkoutFromRef,
           prepareCheckout: params.prepareCheckout,
           runSetupScript: setup && setup.allows(),
           canStartSetup: setup
@@ -1101,6 +1103,7 @@ export async function prepareSessionWorktreeCreation(params: {
     name,
     baseRef,
     checkoutCommit: baseCommit,
+    checkoutFromRef: resolvedBase !== undefined,
     label: params.label ?? title ?? resolveExplicitSessionName(lifecycleTarget.entry),
     runSetupScript:
       setup && repository && !params.projectGitUrl

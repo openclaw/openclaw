@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -15,9 +15,20 @@ import {
 const getRuntimeConfig = vi.hoisted(() =>
   vi.fn<() => OpenClawConfig>(() => ({}) as OpenClawConfig),
 );
-const generateAutomationName = vi.hoisted(() =>
-  vi.fn<typeof import("../dashboard-session-title.js").generateAutomationName>(),
+const complete = vi.hoisted(() =>
+  vi.fn<typeof import("../../agents/utility-completion.js").runUtilityCompletion>(),
 );
+const modelConfig: OpenClawConfig = {
+  agents: { defaults: { model: "openai/gpt-main", utilityModel: "openai/gpt-mini" } },
+};
+function modelReply(text: string) {
+  return {
+    text,
+    provider: "openai",
+    model: "gpt-mini",
+    owner: { kind: "harness", id: "fixture" },
+  } as const;
+}
 
 vi.mock("../../config/config.js", async () => ({
   ...(await vi.importActual<typeof import("../../config/config.js")>("../../config/config.js")),
@@ -30,9 +41,9 @@ vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   resolveCronDeliveryPreview: async () => ({ label: "not requested", detail: "not requested" }),
   resolveCronDeliveryPreviews: async () => ({}),
 }));
-vi.mock("../dashboard-session-title.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../dashboard-session-title.js")>()),
-  generateAutomationName,
+vi.mock(import("../../agents/utility-completion.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  runUtilityCompletion: complete,
 }));
 
 import { cronHandlers } from "./cron.js";
@@ -67,7 +78,8 @@ function unnamedParams(message: string) {
 
 describe("cron.add naming", () => {
   beforeEach(() => {
-    generateAutomationName.mockReset();
+    complete.mockReset();
+    getRuntimeConfig.mockReturnValue(modelConfig);
   });
 
   afterEach(() => {
@@ -75,36 +87,21 @@ describe("cron.add naming", () => {
   });
 
   it("names an unnamed automation from its prompt", async () => {
-    generateAutomationName.mockResolvedValue("Morning inbox summary");
+    complete.mockResolvedValue(modelReply("Morning inbox summary"));
     const job = await addJob(unnamedParams("Summarize my inbox every morning"));
 
     expect(job.name).toBe("Morning inbox summary");
-    expect(generateAutomationName).toHaveBeenCalledWith(
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         agentId: "main",
-        message: "Summarize my inbox every morning",
+        prompt: JSON.stringify({ conversationLabelSource: "Summarize my inbox every morning" }),
         operatorAuthority: uiClient.internal?.operatorRunAuthority,
       }),
     );
   });
 
-  it("passes the cron-specific cutoff to naming instead of the shorter shared title budget", async () => {
-    vi.useFakeTimers();
-    getRuntimeConfig.mockReturnValue({
-      timeouts: { "gateway.cron-add-naming": 45_000, "session-title": 1_000 },
-    });
-    try {
-      generateAutomationName.mockResolvedValue("Morning inbox summary");
-      const deadline = performance.now() + 45_000;
-      await addJob(unnamedParams("Summarize my inbox every morning"));
-      expect(generateAutomationName).toHaveBeenCalledWith(expect.objectContaining({ deadline }));
-    } finally {
-      getRuntimeConfig.mockReturnValue({});
-    }
-  });
-
   it("keeps the prompt-derived name when no model answers", async () => {
-    generateAutomationName.mockResolvedValue(null);
+    complete.mockResolvedValue(modelReply(""));
     const job = await addJob(
       agentTurnCronParams({
         name: "   ",
@@ -121,33 +118,57 @@ describe("cron.add naming", () => {
   ])("does not generate a name for %s", async (_scenario, overrides) => {
     const job = await addJob(agentTurnCronParams(overrides));
 
-    expect(generateAutomationName).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
     expect(job.name).toBe(overrides.name ?? "hello");
   });
 
-  it("creates with the prompt-derived name when naming outlasts its budget", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const started = createDeferred<AbortSignal | undefined>();
-    const late = createDeferred<string>();
-    generateAutomationName.mockImplementation(({ abortSignal }) => {
-      started.resolve(abortSignal);
-      return late.promise;
+  it.each([
+    ["defaults", {}, 5_000],
+    ["90s session title", { "session-title": 90_000 }, 5_000],
+    ["short cron override", { "session-title": 90_000, "gateway.cron-add-naming": 500 }, 500],
+    ["long cron override", { "session-title": 1_000, "gateway.cron-add-naming": 65_000 }, 65_000],
+  ] as const)("saves and replies at the naming cutoff: %s", async (_case, timeouts, waitMs) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    getRuntimeConfig.mockReturnValue({ ...modelConfig, timeouts });
+    const started = createDeferred();
+    complete.mockImplementation(async () => {
+      started.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 75_000);
+      });
+      return modelReply("Too late");
     });
-    const pending = addJob(unnamedParams("Water the garden"));
-    const signal = await started.promise;
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    const job = await pending;
-    expect(signal?.aborted).toBe(true);
-    late.resolve("Too late");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(job.name).toBe("Water the garden");
+    const context = createCronTestContext(undefined, getRuntimeConfig);
+    const respond = vi.fn();
+    const request = invokeCron("cron.add", unnamedParams("Water the garden"), {
+      context,
+      client: uiClient,
+      respond,
+    });
+    await awaitGateBeforeSettlement(started.promise, request, "expected naming model to start");
+    await vi.advanceTimersByTimeAsync(waitMs - 1);
+    expect(context.cron.add).not.toHaveBeenCalled();
+    expect(respond).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      true,
+      expect.objectContaining({ id: "cron-1", name: "Water the garden" }),
+      undefined,
+    );
+    await request;
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: waitMs }));
+    expect(complete.mock.calls[0]?.[0].abortSignal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(75_000 - waitMs);
+    expect(complete).toHaveBeenCalledOnce();
+    expect(context.committedAdds.map((job) => job.name)).toEqual(["Water the garden"]);
+    expect(context.committedUpdates).toEqual([]);
+    expect(respond).toHaveBeenCalledOnce();
   });
 
   it("leaves agent callers to name their own jobs", async () => {
     const job = await addJob(unnamedParams("Water the garden"), createCronCallerClient("main"));
 
-    expect(generateAutomationName).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
     expect(job.name).toBe("Water the garden");
   });
 
@@ -156,7 +177,7 @@ describe("cron.add naming", () => {
       connect: gatewayConnect(["operator.cron"], { id: "cli", mode: "cli" }),
       internal: { operatorRunAuthority: uiClient.internal?.operatorRunAuthority },
     });
-    expect(generateAutomationName).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
     expect(job.name).toBe("Water the garden");
   });
 
@@ -165,7 +186,7 @@ describe("cron.add naming", () => {
       connect: uiClient.connect,
       internal: { authenticatedControlUi: true },
     });
-    expect(generateAutomationName).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
     expect(job.name).toBe("Water the garden");
   });
 });

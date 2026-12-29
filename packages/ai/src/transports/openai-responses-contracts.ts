@@ -1,6 +1,6 @@
 import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE, type Api } from "@openclaw/llm-core/types";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import type {
   FunctionTool,
   Response as OpenAIResponse,

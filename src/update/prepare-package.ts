@@ -189,7 +189,7 @@ export async function preparePackage(params: {
         path.join(prefix, "node_modules", "openclaw"),
         releaseRoot,
         process.platform,
-        deadline,
+        { deadlineAtMs: deadline },
       );
       await fs.rm(prefix, { recursive: true });
     }

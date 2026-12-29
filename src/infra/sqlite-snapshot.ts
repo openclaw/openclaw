@@ -682,6 +682,7 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
+              configureSqliteSnapshotReadCache(published);
               published.exec(
                 `PRAGMA busy_timeout = ${resolveTimeoutMs("infra.sqlite-source-read-busy", SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS)}; PRAGMA trusted_schema = OFF;`,
               );

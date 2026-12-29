@@ -41,6 +41,8 @@ const toolInstallLockOptions = (): FileLockOptions => ({
   staleRecovery: "remove-if-unchanged",
 });
 
+type Tool = "fd" | "rg";
+
 interface ToolConfig {
   name: string;
   repo: string;
@@ -78,7 +80,7 @@ function commandExists(cmd: string): boolean {
   }
 }
 
-function getToolPath(tool: "fd" | "rg", toolsDir: string | undefined): string | null {
+function getToolPath(tool: Tool, toolsDir: string | undefined): string | null {
   const config = TOOLS[tool];
 
   if (toolsDir) {
@@ -98,10 +100,12 @@ function getToolPath(tool: "fd" | "rg", toolsDir: string | undefined): string | 
   return null;
 }
 
-async function getLatestVersion(repo: string): Promise<string> {
+async function getLatestVersion(repo: string, signal?: AbortSignal): Promise<string> {
   const guarded = await fetchWithSsrFGuard({
     url: `https://api.github.com/repos/${repo}/releases/latest`,
     timeoutMs: resolveTimeoutMs("agents.tools-manager.network", NETWORK_TIMEOUT_MS),
+    signal,
+    dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-release-check",
     init: {
       headers: { "User-Agent": `${APP_NAME}-coding-agent` },
@@ -124,10 +128,17 @@ async function getLatestVersion(repo: string): Promise<string> {
   }
 }
 
-async function downloadFile(url: string, destination: Root, assetName: string): Promise<void> {
+async function downloadFile(
+  url: string,
+  destination: Root,
+  assetName: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const guarded = await fetchWithSsrFGuard({
     url,
     timeoutMs: resolveTimeoutMs("agents.tools-manager.download", DOWNLOAD_TIMEOUT_MS),
+    signal,
+    dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-download",
   });
   const { response } = guarded;
@@ -170,13 +181,13 @@ async function downloadFile(url: string, destination: Root, assetName: string): 
   }
 }
 
-async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string> {
+async function downloadTool(tool: Tool, toolsDir: string, signal?: AbortSignal): Promise<string> {
   const config = TOOLS[tool];
 
   const plat = platform();
   const architecture = arch();
 
-  let version = await getLatestVersion(config.repo);
+  let version = await getLatestVersion(config.repo, signal);
   if (tool === "fd" && plat === "darwin" && architecture === "x64") {
     version = "10.3.0";
   }
@@ -206,7 +217,7 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
 
   try {
     const stagingRoot = await fsRoot(stagingDir);
-    await downloadFile(downloadUrl, stagingRoot, assetName);
+    await downloadFile(downloadUrl, stagingRoot, assetName, signal);
 
     await extractArchive({
       archivePath,
@@ -257,7 +268,7 @@ async function downloadTool(tool: "fd" | "rg", toolsDir: string): Promise<string
   return binaryPath;
 }
 
-function installTool(tool: "fd" | "rg", toolsDir: string): Promise<string> {
+function installTool(tool: Tool, toolsDir: string, signal?: AbortSignal): Promise<string> {
   const config = TOOLS[tool];
   const binaryPath = join(toolsDir, config.binaryName + (platform() === "win32" ? ".exe" : ""));
   return getOrCreatePromise(
@@ -265,16 +276,20 @@ function installTool(tool: "fd" | "rg", toolsDir: string): Promise<string> {
     binaryPath,
     () => {
       mkdirSync(toolsDir, { recursive: true });
-      return withFileLock(binaryPath, toolInstallLockOptions(), async () => {
-        const existingPath = getToolPath(tool, toolsDir);
-        return existingPath ?? downloadTool(tool, toolsDir);
-      });
+      return withFileLock(
+        binaryPath,
+        { ...toolInstallLockOptions(), assertAcquireAllowed: () => signal?.throwIfAborted() },
+        async () => {
+          const existingPath = getToolPath(tool, toolsDir);
+          return existingPath ?? downloadTool(tool, toolsDir, signal);
+        },
+      );
     },
     { evictOnSettled: true },
   );
 }
 
-export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined> {
+export async function ensureTool(tool: Tool, signal?: AbortSignal): Promise<string | undefined> {
   const toolsDir = getBinDir();
   const existingPath = getToolPath(tool, toolsDir);
   if (existingPath) {
@@ -286,7 +301,7 @@ export async function ensureTool(tool: "fd" | "rg"): Promise<string | undefined>
   }
 
   try {
-    return await installTool(tool, toolsDir);
+    return await installTool(tool, toolsDir, signal);
   } catch {
     return undefined;
   }

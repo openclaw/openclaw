@@ -3,16 +3,14 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
-import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { createChildAdapter, type ChildAdapter } from "./supervisor/adapters/child.js";
 import type {
   AwaitedStdoutConsumer,
   ProcessCleanupResult,
-  SpawnProcessAdapter,
   SpawnSecretInput,
 } from "./supervisor/types.js";
 
-export type OwnedStdioProcess = SpawnProcessAdapter<NodeJS.Signals | null> &
-  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
+export type OwnedStdioProcess = ChildAdapter;
 
 export class OwnedStdioCleanupError extends Error {}
 

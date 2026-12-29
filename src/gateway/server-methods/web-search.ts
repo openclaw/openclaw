@@ -111,7 +111,10 @@ export function planInstalledWebSearch(
     };
   }
   if (route.kind === "disabled") {
-    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+    return {
+      guidance:
+        "The agent's policy disallows web search. Explain that restriction and leave the provider unchanged.",
+    };
   }
   const ready = entries.filter(
     (entry) => entry.configured && (!shared || shared.includes(entry.id)),
@@ -119,7 +122,8 @@ export function planInstalledWebSearch(
   const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
   if (!next) {
     return {
-      guidance: "The plugin's web search requires setup. Do not claim that it is ready.",
+      guidance:
+        "The plugin's web search requires setup. Ask the user to finish setup and choose the plugin in Settings → Search.",
       notice:
         "Web search was not changed because this plugin's search needs setup. Finish the plugin's setup, then choose it in Settings → Search.",
     };

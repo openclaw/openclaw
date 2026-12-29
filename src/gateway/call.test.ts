@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { DeviceIdentity } from "../infra/device-identity.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
+import { runRegisteredCli } from "../test-utils/command-runner.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { GATEWAY_CLIENT_MODES } from "../utils/message-channel.js";
 import { registerGatewayCallDeadlineTests } from "./call-deadline.test-support.js";
@@ -1335,6 +1336,35 @@ describe("callGateway error details", () => {
     },
   );
 
+  it.each([
+    ["health", undefined, undefined, undefined, 30_000, 10_000],
+    ["openclaw.setup.detect", undefined, undefined, undefined, 40_000, 40_000],
+    ["openclaw.setup.detect", 12_000, undefined, undefined, 30_000, 12_000],
+    ["openclaw.setup.detect", 12_000, 18_000, undefined, 30_000, 18_000],
+    ["openclaw.setup.detect", 12_000, 18_000, "500", 500, 500],
+  ] as const)(
+    "resolves gateway call %s with operation %s, gateway %s, and flag %s",
+    async (method, operation, configured, flag, startup, request) => {
+      const { registerGatewayCli } = await import("../cli/gateway-cli/register.js");
+      const env = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
+      try {
+        process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS = "30000";
+        getRuntimeConfig.mockReturnValue({
+          gateway: { mode: "local", auth: { mode: "none" }, callTimeoutMs: configured },
+          timeouts: operation === undefined ? {} : { "cli.gateway.setup-detect": operation },
+        } satisfies OpenClawConfig);
+        await runRegisteredCli({
+          register: registerGatewayCli,
+          argv: ["gateway", "call", method, "--json", ...(flag ? ["--timeout", flag] : [])],
+        });
+        expect(eventLoopReadyState.calls[0]?.maxWaitMs).toBe(startup);
+        expect(lastRequestOptions?.opts?.timeoutMs).toBe(request);
+      } finally {
+        env.restore();
+      }
+    },
+  );
+
   it("retains a safe startup deadline with handshake environment", async () => {
     const handshakeEnv = captureEnv(["OPENCLAW_HANDSHAKE_TIMEOUT_MS"]);
     try {
@@ -1423,7 +1453,12 @@ describe("callGateway error details", () => {
       .mockResolvedValueOnce(next);
     gatewayClientRequest = request;
     const follow: LogsFollowConnection = {};
-    const opts = { config: { gateway: { callTimeoutMs: 250 } }, token: "fixture", json: true };
+    const opts = {
+      config: { gateway: { callTimeoutMs: 250 } },
+      token: "fixture",
+      json: true,
+      timeoutMs: 30_000,
+    };
     const extra = { deviceIdentity: null };
     try {
       await expect(requestLogsTail(opts, {}, extra, follow)).resolves.toEqual(first);

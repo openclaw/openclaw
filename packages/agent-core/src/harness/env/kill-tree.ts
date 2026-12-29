@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { opendirSync, readFileSync } from "node:fs";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 
 const MAX_GRACE_MS = 60_000;
 const MAX_UNIX_PROCESS_TREE_PIDS = 4096;

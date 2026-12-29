@@ -287,16 +287,6 @@ it("retains exact invitation access through turns, patches, and creator-reviewed
         await expect(terminal).resolves.toMatchObject({ status: "ok" });
         expect(toolOutputs).toEqual([expect.stringMatching(/(?:^|\n)participant-exec-proof$/u)]);
         expect.soft(providerToolNames(providerRequests.at(-1)!)).toEqual(creatorTools);
-        console.info(
-          "native-direct-approval-proof",
-          JSON.stringify({
-            sessionKey: key,
-            runId: "participation-exec",
-            approval,
-            toolOutputs,
-            providerCalls: providerRequests.length,
-          }),
-        );
         providerReplies.reply = undefined;
         expect(await creatorTurn("creator-after-participation", creator)).toEqual(originalTools);
       } finally {

@@ -696,6 +696,19 @@ describe("capability cli", () => {
     );
   });
 
+  it.each(["客服", "main!"])(
+    "rejects an invalid explicit provider agent %j before inspecting main",
+    async (agent) => {
+      mocks.loadConfig.mockReturnValue({
+        agents: { ownership: "explicit", entries: { main: {}, beta: {} } },
+      });
+      await expect(runCapability("model", "providers", "--agent", agent, "--json")).rejects.toThrow(
+        "Invalid --agent id",
+      );
+      expect(mocks.loadModelCatalog).not.toHaveBeenCalled();
+    },
+  );
+
   it("requires an explicit owner for agent-backed provider state in explicit fleets", async () => {
     mocks.loadConfig.mockReturnValue({
       agents: {

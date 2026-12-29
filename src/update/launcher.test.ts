@@ -496,6 +496,43 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "passes a dev reset only to the first Gateway start, including after a launcher reload",
+    async () => {
+      const { prefix, launcher } = await fixture(`
+        import fs from 'node:fs';
+        const count = new URL('../count', import.meta.url);
+        console.log('ARGV ' + JSON.stringify(process.argv.slice(2)));
+        if (fs.existsSync(count)) console.log('SECOND');
+        else {
+          fs.writeFileSync(count, 'once');
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('LAUNCHER ' + JSON.stringify(process.argv.slice(3)));\\n"));
+          process.exit(0);
+        }
+      `);
+      await switchLink("releases/new/openclaw", prefix);
+      const argv = ["--dev", "gateway", "--reset", "--raw-stream-path", "--reset", "--reset"];
+      const run = start(launcher, argv);
+      await output(run.child, "SECOND", run.stdout);
+      expect(run.stdout().match(/^(?:ARGV|LAUNCHER) .*$/gm)).toEqual([
+        `ARGV ${JSON.stringify(argv)}`,
+        'LAUNCHER ["--dev","gateway","--raw-stream-path","--reset"]',
+        'ARGV ["--dev","gateway","--raw-stream-path","--reset"]',
+      ]);
+    },
+  );
+
+  it("drops a dev reset that an older launcher passes to its reloaded replacement", async () => {
+    const { launcher } = await fixture(
+      "",
+      "console.log('ARGV ' + JSON.stringify(process.argv.slice(2)));",
+    );
+    const run = start(launcher, ["--launcher-exited-ago=1", "--dev", "gateway", "--reset"]);
+    await output(run.child, "ARGV", run.stdout);
+    expect(run.stdout()).toContain('ARGV ["--dev","gateway"]\n');
+  });
+
   it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
     const { launcher } = await fixture("");
     const run = start(launcher);

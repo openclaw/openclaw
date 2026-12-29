@@ -8,6 +8,7 @@ import {
   createOAuthRefreshResponseError,
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
+import { trackMcpHttpRequest } from "./mcp-http-request-progress.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
 
 export function createMcpOAuthRefreshBoundary(
@@ -92,8 +93,17 @@ export function createMcpOAuthRefreshBoundary(
             ...(init?.signal ? [init.signal] : []),
           ]);
           signal.throwIfAborted();
+          const request = trackMcpHttpRequest({ ...init, signal });
+          let response: Response;
+          try {
+            response = await fetchFn(url, request.init);
+          } catch (error) {
+            dispatched =
+              request.progress.receivedResponse === true ||
+              (request.progress.started !== false && !isProvenDeliveryNotSentError(error));
+            throw error;
+          }
           dispatched = true;
-          const response = await fetchFn(url, { ...init, signal });
           const bytes = await readResponseWithLimit(response, 262_144, { signal });
           const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
           const payload: unknown = JSON.parse(text);
@@ -111,9 +121,6 @@ export function createMcpOAuthRefreshBoundary(
             headers: response.headers,
           });
         } catch (error) {
-          if (dispatched && isProvenDeliveryNotSentError(error)) {
-            dispatched = false;
-          }
           failure = dispatched
             ? (responseFailure ?? unknown(error))
             : createOAuthRefreshError(

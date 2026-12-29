@@ -504,7 +504,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {

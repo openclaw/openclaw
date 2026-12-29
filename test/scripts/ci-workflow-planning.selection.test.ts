@@ -1,11 +1,12 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import type { createChangedCiLintPlan } from "../../scripts/check-changed.mts";
-import { detectChangedScope } from "../../scripts/ci-changed-scope.mjs";
+import { detectChangedScope, isCiDocumentationPath } from "../../scripts/ci-changed-scope.mjs";
+import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { decodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import { CI_MANIFEST_FIXTURE_TARGETS } from "./ci-workflow-manifest.test-support.js";
@@ -16,6 +17,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -23,6 +25,7 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { commitFixture } from "./frozen-target-fixture.test-support.js";
 
 const {
   tempDirs,
@@ -138,6 +141,59 @@ it("keeps oversized PR test lists in the log without losing selected CI rows", (
   expect(result.summary).toContain("CI release qualification");
   expect(result.manifestStdout).toContain(`CI selection detail: "${targets.at(-1)}\\t"`);
 });
+
+it.each([
+  { eventName: "pull_request", hasTests: false },
+  { eventName: "schedule", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: true },
+  { eventName: "pull_request", hasTests: true },
+] as const)(
+  "plans the target's Python skill suite for $eventName (tests=$hasTests)",
+  ({ eventName, hasTests }) => {
+    const root = tempDirs.make("ci-skill-suite-");
+    const skills = path.join(root, "skills", "remaining");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "helper.py"), "");
+    if (hasTests) {
+      writeFileSync(path.join(skills, "test_helper.py"), "");
+    }
+    const { git, sha } = commitFixture(root);
+    git("sparse-checkout", "set", "--cone", "visible");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "test_untracked.py"), "");
+
+    const preflight = readCiWorkflow().jobs.preflight.steps;
+    const output = path.join(root, "checkout.out");
+    const checkout = runWorkflowShellScript(
+      requiredWorkflowStep(preflight, "Resolve checkout SHA").run,
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    const fact = readWorkflowOutputs(output);
+    expect(fact).toEqual({ sha, has_skills_python_tests: String(hasTests) });
+    const capability = requiredWorkflowStep(preflight, "Build CI manifest").env
+      .OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS;
+    const result = runBundledManifest({
+      changedPaths: ["skills/ported/SKILL.md"],
+      eventName,
+      scopeEnv: {
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: String(
+          evaluateWorkflow(capability, {
+            steps: { checkout_ref: { outputs: fact } },
+          }),
+        ),
+      },
+    });
+    expect(result.outputs.run_skills_python_job).toBe(String(hasTests));
+    expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(
+      hasTests ? ["skills"] : [],
+    );
+  },
+);
 
 describe("PostgreSQL conformance selection", () => {
   it.each([
@@ -896,8 +952,154 @@ describe("release fast lane", () => {
   });
 });
 
+function runHostedRatchets(
+  outputs: Record<string, string>,
+  options: { wrongBase?: boolean; failCommand?: boolean } = {},
+) {
+  const job = readCiWorkflow().jobs["checks-baseline-ratchets"];
+  const headSha = "b".repeat(40);
+  const context = { ...planningContext("pull_request", outputs), headSha };
+  if (!evaluateWorkflowCondition(job.if, context)) {
+    return [];
+  }
+  const step = requiredWorkflowStep(job.steps, "Run baseline ratchets");
+  const root = tempDirs.make("ci-hosted-ratchets-");
+  installCollectChecks(root);
+  copyFileSync("package.json", path.join(root, "package.json"));
+  symlinkSync(path.resolve("scripts"), path.join(root, "scripts"), "junction");
+  const base = "a".repeat(40);
+  const result = runWorkflowShellScript(
+    `git() {
+      case "$*" in
+        "cat-file -e refs/remotes/origin/ci-ratchet-base^{commit}") return 0 ;;
+        "cat-file -p HEAD") printf 'parent %s\\nparent %s\\n' "$MERGE_BASE" "$MERGE_HEAD" ;;
+        "rev-parse refs/remotes/origin/ci-ratchet-base") echo "$PREPARED_BASE" ;;
+        *) return 1 ;;
+      esac
+    }
+    pnpm() { printf 'CHECK %s\\n' "$*"; return "$CHECK_EXIT"; }
+    ${step.run}`,
+    {
+      cwd: root,
+      linuxWorkflow: true,
+      env: {
+        ...process.env,
+        ...Object.fromEntries(
+          Object.entries(step.env).map(([key, expr]) => [
+            key,
+            String(evaluateWorkflowExpression(expr, context) ?? ""),
+          ]),
+        ),
+        RATCHET_BASE_REF: "",
+        MERGE_HEAD: headSha,
+        MERGE_BASE: base,
+        PREPARED_BASE: options.wrongBase ? "d".repeat(40) : base,
+        CHECK_EXIT: options.failCommand ? "1" : "0",
+      },
+    },
+  );
+  expect(result.status, result.stderr).toBe(options.wrongBase || options.failCommand ? 1 : 0);
+  if (options.wrongBase) {
+    expect(result.stderr).toContain("merge base does not match the prepared preflight base");
+  }
+  return [...result.stdout.matchAll(/^CHECK (.*)$/gmu)].map((match) => match[1]);
+}
+
+const preparedRatchetArgs = "--base refs/remotes/origin/ci-ratchet-base --no-merge-base";
+
 describe("ci workflow guards", () => {
   describe("conditional check families", () => {
+    it.each([
+      { file: "apps/ios/Sources/SessionKey.swift", ratchets: true },
+      { file: "apps/android/app/src/main/java/ai/openclaw/app/SessionKey.kt", ratchets: true },
+      {
+        file: "apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotMode.kt",
+        ratchets: true,
+      },
+      { file: "apps/android/scripts/diagnose-session-snooze.sh", ratchets: false, node: true },
+      { file: "apps/android/scripts/capture-session-snooze.mjs", ratchets: true, node: true },
+      { file: "apps/ios/Tests/ActiveChatSessionPresentationTests.swift", ratchets: false },
+      { file: "apps/android/app/src/test/java/ai/openclaw/app/SessionKeyTest.kt", ratchets: false },
+      { file: "apps/macos/README.md", ratchets: false },
+      {
+        file: "apps/android/app/src/main/java/ai/openclaw/app/i18n/NativeStringResources.kt",
+        ratchets: false,
+        bot: true,
+      },
+    ])(
+      "routes hosted native baseline ratchets without changing Node selection: $file",
+      ({ file, ratchets, bot, node = false }) => {
+        const scope = runCiChangedScopeFixture([file], "pull_request");
+        const changedPlanner = new URL(
+          "../../scripts/lib/ci-changed-node-test-plan.mts",
+          import.meta.url,
+        );
+        const scriptOwnerTests = [
+          "test/scripts/ci-check-family-scope.test.ts",
+          "test/scripts/ci-workflow-planning.selection.test.ts",
+          "test/scripts/generate-operation-timeout-catalog.test.ts",
+        ];
+        const { outputs } = runBundledManifest({
+          eventName: "pull_request",
+          changedPaths: [file],
+          checkFamilyScope: true,
+          toolingOwnerSelection: true,
+          targetSelector: false,
+          changedPlannerSource: `export * from ${JSON.stringify(changedPlanner.href)};`,
+          changedPlannerDependencies: [
+            "scripts/lib/ci-native-generated-scope.mjs",
+            "src/config/io.load-async.test.ts",
+            "src/plugins/loader.runtime-registry.test.ts",
+            ...scriptOwnerTests,
+          ],
+          scopeEnv: {
+            ...Object.fromEntries(
+              Object.entries(scope).map(([key, value]) => [
+                `OPENCLAW_CI_${key.toUpperCase()}`,
+                value,
+              ]),
+            ),
+            OPENCLAW_CI_PR_AUTHOR_TYPE: bot ? "Bot" : "User",
+            OPENCLAW_CI_DOCS_ONLY: String(isCiDocumentationPath(file)),
+          },
+        });
+        const nodeRows: { targets?: string[]; groups_gzip_base64?: string }[] = readJsonOutput(
+          outputs,
+          "checks_node_core_nondist_matrix",
+        ).include;
+        const selectedTests = nodeRows.flatMap((row) =>
+          resolveShardPlans({
+            OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify(row.targets),
+            OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: row.groups_gzip_base64,
+          }).flatMap((entry) =>
+            entry.kind === "target" ? [entry.target] : (entry.plan.includePatterns ?? []),
+          ),
+        );
+        expect(selectedTests).toEqual(node ? expect.arrayContaining(scriptOwnerTests) : []);
+        expect(outputs).toMatchObject({
+          run_baseline_ratchets: String(ratchets),
+          run_node: String(node),
+          run_checks_fast_core: "false",
+          run_check: String(node),
+          run_checks_node_core_dist: "false",
+          run_checks_node_core_nondist: String(node),
+        });
+        const check = node ? "check:baseline-ratchets" : "check:configurable-timeouts";
+        expect(runHostedRatchets(outputs)).toEqual(
+          ratchets ? [`${check} ${preparedRatchetArgs}`] : [],
+        );
+        if (file === "apps/ios/Sources/SessionKey.swift") {
+          expect(runHostedRatchets(outputs, { wrongBase: true })).toEqual([]);
+          expect(runHostedRatchets(outputs, { failCommand: true })).toEqual([
+            `check:configurable-timeouts ${preparedRatchetArgs}`,
+          ]);
+          expect(runHostedRatchets({ ...outputs, run_node: "" })).toEqual([
+            `check:baseline-ratchets ${preparedRatchetArgs}`,
+          ]);
+        }
+      },
+    );
+
     it.each([false, true])(
       "keeps narrow global guards required after dependency setup (failure=%s)",
       (failure) => {
@@ -1146,6 +1348,12 @@ describe("ci workflow guards", () => {
           ),
         ).toEqual([]);
         expect(manifest.outputs.run_baseline_ratchets).toBe(String(baselineRatchets));
+        if (baselineRatchets) {
+          expect(manifest.outputs.run_node).toBe("true");
+          expect(runHostedRatchets(manifest.outputs)).toEqual([
+            `check:baseline-ratchets ${preparedRatchetArgs}`,
+          ]);
+        }
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("false");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("false");
         expect(
@@ -1886,7 +2094,7 @@ describe("ci workflow guards", () => {
                 ciShape: "main",
                 includeAndroid: true,
                 steps: {
-                  checkout_ref: { outputs: { sha } },
+                  checkout_ref: { outputs: { sha, has_skills_python_tests: "false" } },
                   diff_base: { outputs: { sha } },
                   release_correction_base: { outputs: {} },
                   historical_target: { outputs: {} },
@@ -1952,6 +2160,7 @@ describe("ci workflow guards", () => {
       expect(readJsonOutput(qualified.outputs, "checks_node_core_nondist_matrix").include).toEqual([
         expect.objectContaining({ test_runtime_policy: "bun-all" }),
       ]);
+      expect(qualified.outputs.run_skills_python_job).toBe("false");
       expect(qualified.outputs.docs_only).toBe("false");
       expect(qualified.outputs.docs_changed).toBe("true");
     }

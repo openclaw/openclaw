@@ -95,64 +95,78 @@ it.each([
   },
 );
 
-it("allows a slow idle validation, reconnect and read-only setup before starting the statement watchdog", async () => {
-  const transport = 2_147_000_000;
-  const connect = 180_000;
-  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.bridge.transport": transport }));
+const result = {
+  rows: [],
+  fields: [],
+  rowCount: 0,
+  command: "SELECT",
+  oid: 0,
+} satisfies pg.QueryResult;
+
+const after = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+async function workerFixture(transportTimeoutMs: number, connectTimeoutMs = 60_000) {
   await import("./bridge.worker.js");
   vi.useFakeTimers();
   const port = new EventEmitter();
   const send = vi.fn();
   Object.assign(port, { postMessage: send });
-  const after = (ms: number) =>
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, ms);
-    });
-  let recovering = false;
-  const result = {
-    rows: [],
-    fields: [],
-    rowCount: 0,
-    command: "SELECT",
-    oid: 0,
-  } satisfies pg.QueryResult;
   const end = vi.spyOn(pg.Client.prototype, "end").mockResolvedValue(undefined);
   const asyncClient: {
     connect(): Promise<unknown>;
     query(query: string | pg.QueryConfig): Promise<pg.QueryResult>;
   } = pg.Client.prototype;
-  vi.spyOn(asyncClient, "connect").mockImplementation(async () => {
-    if (recovering) {
-      await after(connect - 1);
-    }
-  });
+  const connect = vi.spyOn(asyncClient, "connect").mockResolvedValue(undefined);
+  const query = vi.spyOn(asyncClient, "query").mockResolvedValue(result);
   vi.spyOn(pg.Client.prototype, "getTransactionStatus").mockReturnValue("I");
-  vi.spyOn(asyncClient, "query").mockImplementation(async (query: unknown) => {
-    if (recovering && query && typeof query === "object" && "query_timeout" in query) {
-      expect(query.query_timeout).toBe(transport);
-      await after(transport - 1);
-      if ("text" in query && query.text === "SELECT 1") {
-        throw new Error("idle connection lost");
-      }
-    }
-    if (query && typeof query === "object" && "text" in query && query.text === "SELECT 7") {
-      await after(11_001);
-    }
-    return result;
-  });
   const control = new Int32Array(new SharedArrayBuffer(8));
   worker.host!.emit("message", {
     connection: {
       port,
       signal: control.buffer,
-      url: "postgres:///unused",
+      url: "postgresql://example.test/test",
       schema: "test",
-      connectTimeoutMs: connect,
-      transportTimeoutMs: transport,
+      connectTimeoutMs,
+      transportTimeoutMs,
       lockTimeoutMs: 60_000,
       statementTimeoutMs: 1000,
       readOnly: true,
     },
+  });
+  return { port, send, end, connect, query, control };
+}
+
+it("allows a slow idle validation, reconnect and read-only setup before starting the statement watchdog", async () => {
+  const transport = 2_147_000_000;
+  const connect = 180_000;
+  const {
+    port,
+    send,
+    end,
+    connect: connectClient,
+    query,
+  } = await workerFixture(transport, connect);
+  let recovering = false;
+  connectClient.mockImplementation(async () => {
+    if (recovering) {
+      await after(connect - 1);
+    }
+  });
+  query.mockImplementation(async (input) => {
+    if (recovering && typeof input === "object" && "query_timeout" in input) {
+      expect(input.query_timeout).toBe(transport);
+      await after(transport - 1);
+      if (input.text === "SELECT 1") {
+        throw new Error("idle connection lost");
+      }
+    }
+    if (typeof input === "object" && input.text === "SELECT 7") {
+      await after(11_001);
+    }
+    return result;
   });
   port.emit("message", { operation: "connect", schema: "test", id: 1, deadlineMs: 120_000 });
   await vi.advanceTimersByTimeAsync(0);
@@ -198,3 +212,127 @@ it("allows a slow idle validation, reconnect and read-only setup before starting
   expect(send.mock.lastCall?.[0]).toMatchObject({ id: 3, result: { command: "SELECT" } });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+async function busyWorker(transport: number, probe: () => Promise<boolean>, validationMs = 0) {
+  const { port, send, end, connect, query, control } = await workerFixture(transport);
+  let statement = Promise.withResolvers<void>();
+  query.mockImplementation(async (input) => {
+    if (typeof input === "string" && input.includes("FROM pg_stat_activity")) {
+      return { ...result, rows: [{ working: await probe() }] };
+    }
+    if (typeof input === "object") {
+      if (input.text.includes("pg_backend_pid()")) {
+        return { ...result, rows: [{ backend_pid: 73 }] };
+      }
+      if (input.text === "SELECT 1" && validationMs) {
+        await after(validationMs);
+      }
+      if (input.text === "SELECT 7") {
+        await statement.promise;
+      }
+    }
+    return result;
+  });
+  port.emit("message", { operation: "connect", schema: "test", id: 1, deadlineMs: 120_000 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send.mock.lastCall?.[0]).toHaveProperty("result");
+  function start(id: number, cutoffMs: number) {
+    statement = Promise.withResolvers<void>();
+    port.emit("message", {
+      operation: "query",
+      schema: "test",
+      parameters: [],
+      sql: "SELECT 7",
+      id,
+      deadlineMs: 31_000,
+      workerCutoffAtMs: performance.now() + cutoffMs,
+      busyServerGraceMs: 35_000,
+      ...(validationMs ? { reconnectIfIdle: true, validateIfIdle: true } : {}),
+    } satisfies BridgeRequest);
+    return statement.resolve;
+  }
+  return { start, send, end, primary: connect.mock.contexts[0], control };
+}
+
+it("grants only confirmed busy time from the capped cutoff, without exceeding the request's grace", async () => {
+  const probe = vi.fn().mockResolvedValue(true);
+  const { start, end, primary, control } = await busyWorker(120_000, probe, 500);
+  const finish = start(2, 1000);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(probe).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(Atomics.load(control, 1)).toBe(30_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(Atomics.load(control, 1)).toBe(35_000);
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(end.mock.contexts).not.toContain(primary);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(end.mock.contexts).toContain(primary);
+  expect(probe).toHaveBeenCalledTimes(2);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not extend idle setup or start a statement after its absolute cutoff", async () => {
+  const probe = vi.fn().mockResolvedValue(true);
+  const { start, send, end, primary, control } = await busyWorker(120_000, probe, 1001);
+  start(2, 1000);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(end.mock.contexts).toContain(primary);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send.mock.lastCall?.[0]).toMatchObject({
+    id: 2,
+    error: { message: "PostgreSQL connection setup timed out" },
+  });
+  expect(probe).not.toHaveBeenCalled();
+  expect(Atomics.load(control, 1)).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([false, true])(
+  "ignores a late busy=%s probe after the caller starts its next request",
+  async (working) => {
+    const pending = Promise.withResolvers<boolean>();
+    const probe = vi.fn(() => pending.promise);
+    const { start, send, end, primary, control } = await busyWorker(10_000, probe);
+    const finish = start(2, 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(probe).toHaveBeenCalledOnce();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.lastCall?.[0]).toHaveProperty("id", 2);
+    const finishNext = start(3, 5000);
+    pending.resolve(working);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(end.mock.contexts).not.toContain(primary);
+    expect(Atomics.load(control, 1)).toBe(0);
+    finishNext();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.lastCall?.[0]).toHaveProperty("id", 3);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it.each([
+  { transport: 250, bound: 250 },
+  { transport: 120_000, bound: 10_000 },
+])(
+  "bounds an unanswered busy probe to $bound ms with transport $transport",
+  async ({ transport, bound }) => {
+    const pending = Promise.withResolvers<boolean>();
+    const probe = vi.fn(() => pending.promise);
+    const { start, end, primary, control } = await busyWorker(transport, probe);
+    const finish = start(2, 1000);
+    await vi.advanceTimersByTimeAsync(1000 + bound - 1);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(end.mock.contexts).not.toContain(primary);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(end.mock.contexts).toContain(primary);
+    expect(Atomics.load(control, 1)).toBe(0);
+    pending.resolve(true);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);

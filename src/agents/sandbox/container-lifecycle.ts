@@ -285,6 +285,8 @@ export function releaseSandboxContainerSource(
   }
 }
 
+const REMOVE_TIMEOUT_MS = 2 * 60_000;
+
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
@@ -311,9 +313,14 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
+    const timeout = generation?.signal ? undefined : AbortSignal.timeout(REMOVE_TIMEOUT_MS);
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
-      signal: generation?.signal,
+      signal: generation?.signal ?? timeout,
+    }).catch((error: unknown) => {
+      throw timeout?.aborted
+        ? new Error(`${engine.displayName} did not answer in time while removing ${name}`)
+        : error;
     });
     if (result.code !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;

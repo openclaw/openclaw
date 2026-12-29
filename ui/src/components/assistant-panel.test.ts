@@ -41,7 +41,13 @@ type TestHome = HTMLElement & HomeProps;
 vi.mock("./home-session-solid.tsx", () => ({
   HomeSession(props: HomeProps) {
     const host = document.createElement("openclaw-home-session");
-    for (const key of ["sessionKey", "agentId", "workContext", "workContextAttachment"] as const) {
+    for (const key of [
+      "active",
+      "sessionKey",
+      "agentId",
+      "workContext",
+      "workContextAttachment",
+    ] as const) {
       Object.defineProperty(host, key, { get: () => props[key] });
     }
     return host;
@@ -108,6 +114,11 @@ async function click(panel: TestAssistantPanel, selector: string) {
 }
 function home(panel: ParentNode) {
   return panel.querySelector<TestHome>("openclaw-home-session");
+}
+function expectHomeHidden(panel: ParentNode) {
+  expect(home(panel)).not.toBeNull();
+  expect(home(panel)?.active).toBe(false);
+  expect(panel.querySelector<HTMLElement>(".assistant-panel")?.hidden).toBe(true);
 }
 async function toggle(panel: TestAssistantPanel, event: string, detail?: object) {
   window.dispatchEvent(new CustomEvent(event, { detail }));
@@ -351,18 +362,18 @@ describe("assistant panel", () => {
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
     await show(work, main);
-    expect(home(panel)).toBeNull();
+    expectHomeHidden(panel);
     expect(reserveRight()).toBe("0px");
     expect(chatInputOwnerForContext(context).current).toBe("page");
     for (const pane of [main, work]) {
       await update(panel, { pageSessionKey: pane.sessionKey });
-      expect(home(panel)).toBeNull();
+      expectHomeHidden(panel);
     }
 
     await update(panel, { pageRouteId: "appearance" });
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
     await update(panel, { pageRouteId: "chat" });
-    expect(home(panel)).toBeNull();
+    expectHomeHidden(panel);
 
     await update(panel, { pageSessionKey: main.sessionKey });
     await show(work);
@@ -376,7 +387,7 @@ describe("assistant panel", () => {
     }
     main.conversationHidden = false;
     await show(work, main);
-    expect(home(panel)).toBeNull();
+    expectHomeHidden(panel);
     await show(work, splitPane("agent:care:home", "care"));
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
 
@@ -405,6 +416,42 @@ describe("assistant panel", () => {
     expect(panel.assistantPanelOpen).toBe(true);
   });
 
+  it("retires hidden conversations when their target or connection changes", async () => {
+    const { panel, context, setGatewaySnapshot } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: "agent:main:task",
+      pageAgentId: "main",
+    });
+    await openHome(panel);
+    const firstHome = home(panel);
+    await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: false });
+    expectHomeHidden(panel);
+    context.agentSelection.state.selectedId = "research";
+    await update(panel, { pageSessionKey: "agent:research:task" });
+    expect(home(panel)).toBeNull();
+
+    const activation = {};
+    context.assistantDock.openSession(
+      { sessionKey: "agent:research:review", agentId: "research", label: "Review" },
+      activation,
+    );
+    await panel.updateComplete;
+    expect(home(panel)).toMatchObject({ active: true, sessionKey: "agent:research:review" });
+    context.assistantDock.close(activation);
+    await panel.updateComplete;
+    expect(home(panel)).toBeNull();
+    expect(panel.assistantPanelOpen).toBe(false);
+
+    await openHome(panel);
+    expect(home(panel)).not.toBe(firstHome);
+    await toggle(panel, HOME_PANEL_TOGGLE_EVENT, { open: false });
+    expectHomeHidden(panel);
+    setGatewaySnapshot({ phase: "offline", client: null, hello: null });
+    await panel.updateComplete;
+    expect(home(panel)).toBeNull();
+  });
+
   it("restores Home when only a pane without a session remains", async () => {
     const mounted = await mountPanel({
       homeAvailable: true,
@@ -416,7 +463,7 @@ describe("assistant panel", () => {
     await openHome(panel);
     await update(panel, { pageSessionKey: "agent:main:home" });
     await showPanes(mounted, splitPane("agent:main:home"));
-    expect(home(panel)).toBeNull();
+    expectHomeHidden(panel);
     const chooser = document.createElement("div");
     document.body.append(chooser);
     onTestFinished(registerUnboundPane(chooser));
@@ -440,11 +487,31 @@ describe("assistant panel", () => {
     const main = splitPane("agent:main:home", "main", true);
     await update(panel, { pageSessionKey: main.sessionKey });
     await showPanes({ context, panel }, main);
-    expect(home(panel)).toBeNull();
+    expectHomeHidden(panel);
     narrow.matches = false;
     narrow.dispatchEvent(new Event("change"));
     await panel.updateComplete;
     expect(home(panel)?.sessionKey).toBe(main.sessionKey);
+  });
+
+  it("opens the focused mobile Dashboard's own chat and keeps its identity for a worker", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+    const { context, panel } = await mountPanel({
+      pageRouteId: "dashboard",
+      pageSessionKey: "agent:research:review",
+      pageAgentId: "research",
+    });
+    openReview(context.assistantDock);
+    await vi.dynamicImportSettled();
+    await panel.updateComplete;
+    expect(home(panel)?.sessionKey).toBe("agent:research:review");
+    openReview(context.assistantDock, "main");
+    await panel.updateComplete;
+    expect(home(panel)?.workContext).toMatchObject({
+      page: "dashboard",
+      agentId: "research",
+      sessionKey: "agent:research:review",
+    });
   });
 
   it("replaces the custodian with an activation-owned session and follows navigation without restoring closed docks", async () => {
@@ -490,7 +557,7 @@ describe("assistant panel", () => {
     panel.pageAgentId = "research";
     for (const route of ["chat", "dashboard"] as const) {
       await update(panel, { pageRouteId: route });
-      expect(home(panel), route).toBeNull();
+      expectHomeHidden(panel);
       expect(context.assistantDock.openSessionKey).toBeNull();
       await update(panel, { pageRouteId: "plugin" });
       expect(home(panel)?.sessionKey).toBe("agent:research:review");

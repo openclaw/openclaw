@@ -24,7 +24,6 @@ import { resolveConfigDir } from "../infra/config-dir.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { readDotEnvFileAsync } from "../infra/dotenv-global.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
-import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
@@ -916,6 +915,7 @@ async function gatewaysShareDatabase(
   if (runtime.status !== "running") {
     throw unverifiedGatewayState();
   }
+  const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
   const timeoutMs = remaining();
   const owner = await readActiveGatewayLockIdentity({
     env: systemEnv,

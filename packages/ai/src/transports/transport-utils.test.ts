@@ -69,3 +69,21 @@ describe("Anthropic Messages error snippet cancellation", () => {
     },
   );
 });
+
+describe("readProviderErrorSnippet UTF-8 truncation", () => {
+  it.each([
+    ["drops incomplete 3-byte UTF-8 at 8 KiB", `${"a".repeat(8191)}€tail`, `${"a".repeat(8191)}…`],
+    ["drops incomplete 4-byte UTF-8 at 8 KiB", `${"a".repeat(8190)}😀tail`, `${"a".repeat(8190)}…`],
+    ["keeps complete UTF-8 ending at 8 KiB", `${"a".repeat(8189)}€tail`, `${"a".repeat(8189)}€…`],
+    [
+      "returns undefined when only split UTF-8 follows spaces",
+      `${" ".repeat(8191)}€tail`,
+      undefined,
+    ],
+    ["preserves U+FFFD for non-truncated invalid UTF-8", new Uint8Array([0x61, 0xe2]), "a\uFFFD"],
+  ])("%s", async (_name, body, expected) => {
+    await expect(readProviderErrorSnippet(new Response(body), "Anthropic Messages")).resolves.toBe(
+      expected,
+    );
+  });
+});

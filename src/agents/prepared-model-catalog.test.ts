@@ -134,6 +134,19 @@ describe("prepared model catalog access", () => {
     }
   });
 
+  it("keeps a cold read-only catalog alive until account selection finishes", async () => {
+    unpublished();
+    mocks.loadSnapshot.mockResolvedValue(readOnlySnapshot);
+    {
+      await using resources = new AsyncDisposableStack();
+      const owner = await loadPublishedOwner({ agentId: "main" }, resources);
+      expect(owner.modelCatalog).toBe(readOnlySnapshot.modelCatalog);
+      expect(mocks.releaseSnapshot).not.toHaveBeenCalled();
+    }
+    expect(mocks.releaseSnapshot).toHaveBeenCalledOnce();
+    expect(mocks.activateSnapshot).not.toHaveBeenCalled();
+  });
+
   it("retains the published owner until its refresh rejects", async () => {
     const release = mocks.releasePublishedSnapshot;
     const entered = createDeferred();

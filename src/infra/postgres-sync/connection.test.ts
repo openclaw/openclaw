@@ -132,6 +132,7 @@ function transportFixture(
     | "delayed",
 ) {
   let mode = initialMode;
+  let grantedMs = 0;
   let command: string | undefined;
   let queryError: PostgresErrorData | undefined;
   const { port1, port2 } = new MessageChannel();
@@ -175,6 +176,9 @@ function transportFixture(
       waits.push({ observed, timeout });
       if (mode === "delayed") {
         mode = "normal";
+        if (grantedMs) {
+          Atomics.store(control, 1, grantedMs);
+        }
         now += 121_000;
         return "timed-out";
       }
@@ -240,7 +244,10 @@ function transportFixture(
     suspend: (ms: number) => (wallNow += ms),
     normal: () => (mode = "normal"),
     dropReplies: () => (mode = "missing"),
-    delayNextReply: () => (mode = "delayed"),
+    delayNextReply: (bridgeGrantedMs = 0) => {
+      mode = "delayed";
+      grantedMs = bridgeGrantedMs;
+    },
     command: (value: string) => (command = value),
     rejectQuery: (error: PostgresErrorData) => (queryError = error),
   };
@@ -323,6 +330,28 @@ it("lets maintenance finish beyond the runtime deadline, then restores runtime l
   expect(fixture.db.isOpen).toBe(false);
 });
 
+it("waits past the deadline only while the bridge extends it for the current request", () => {
+  const fixture = transportFixture("normal");
+  fixture.command("COMMIT");
+  fixture.db.exec("BEGIN");
+  fixture.delayNextReply(30_000);
+  fixture.db.exec("COMMIT");
+  expect(fixture.db.isOpen).toBe(true);
+  expect(fixture.db.isTransaction).toBe(false);
+  fixture.db.exec("BEGIN");
+  fixture.delayNextReply();
+  expect(() => fixture.db.exec("COMMIT")).toThrow("PostgreSQL connection lost; outcome unknown");
+});
+
+it("lets only worker requests wait for a busy server", () => {
+  const fixture = transportFixture("normal");
+  fixture.db.exec("SELECT 7");
+  expect(fixture.sent.mock.calls.at(-1)?.[0]).toMatchObject({ busyServerGraceMs: 300_000 });
+  Object.assign(fixture.db, { mainThread: true });
+  withEngineStoreAdmission(() => fixture.db.exec("SELECT 7"));
+  expect(fixture.sent.mock.calls.at(-1)?.[0]).not.toHaveProperty("busyServerGraceMs");
+});
+
 it("validates retained idle connections after suspended wall time, never inside a transaction", () => {
   const fixture = transportFixture("normal");
   fixture.db.exec("SELECT 7");
@@ -361,7 +390,7 @@ it("checks transport status after a query error instead of reusing an earlier id
     fixture.sent.mockClear();
     fixture.db.releaseIdleTransport();
     expect(fixture.sent.mock.calls.map(([request]) => request)).toEqual([
-      { operation: "release", id: 4, deadlineMs: 120_000 },
+      { operation: "release", id: 4, deadlineMs: 120_000, busyServerGraceMs: 300_000 },
     ]);
   } finally {
     vi.advanceTimersByTime(3 * 60_000);

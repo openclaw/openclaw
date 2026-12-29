@@ -204,15 +204,6 @@ function decodeQuotedRemoteFileName(value: string): string {
     const fileName = value.slice(lastForwardSeparator + 1).replace(/\\([^\p{L}\p{N}])/gu, "$1");
     return `${prefix}${fileName}`;
   }
-  const firstBackslash = value.indexOf("\\");
-  if (
-    !windowsDrivePath &&
-    !windowsNetworkPath &&
-    firstBackslash === value.lastIndexOf("\\") &&
-    /\\[^\p{L}\p{N}]/u.test(value)
-  ) {
-    return value.replace(/\\(.)/gu, "$1");
-  }
   return value.replace(/\\"/gu, '"');
 }
 

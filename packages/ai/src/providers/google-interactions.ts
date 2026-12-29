@@ -1,13 +1,11 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import {
-  asNonNegativeInteger,
-  resolvePackageTimeoutMs,
-} from "@openclaw/normalization-core/number-coercion";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asRecord,
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";

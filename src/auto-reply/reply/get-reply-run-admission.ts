@@ -63,6 +63,7 @@ import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js"
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
+import type { QueueSettings } from "./queue/types.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import {
   isSlackDirectRoutedThreadTurn,
@@ -134,7 +135,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const operation = sessionKey ? getSessionControllerOperation(sessionKey, target) : undefined;
     return operation ? getSessionControllerEntryForOperation(operation) : undefined;
   };
-  const resolvedQueue =
+  let resolvedQueue: QueueSettings =
     sourceInput?.policy ??
     (useFastReplyRuntime
       ? { mode: "collect" as const, debounceMs: 0, cap: 1, dropPolicy: "summarize" as const }
@@ -146,7 +147,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
           inlineMode: effectiveQueueMode,
           inlineOptions: perMessageQueueOptions,
         }));
-  const activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
+  let activeRunQueueMode = effectiveResetTriggered ? "interrupt" : resolvedQueue.mode;
   const prioritySource =
     activeRunQueueMode === "interrupt" && !isRoomEvent ? sourceInput : undefined;
   if (sourceInput) {
@@ -539,6 +540,11 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     !applySlackRouteThreadSteeringGuard ||
     routeThreadIdsMatch(activeOperation?.routeThreadId, currentRouteThreadId);
 
+  if (sourceInput?.withdrawalHolds && activeRunQueueMode === "interrupt") {
+    activeRunQueueMode = "followup";
+    resolvedQueue = { ...resolvedQueue, mode: activeRunQueueMode };
+    updateSessionControllerSourcePolicy(sourceInput, resolvedQueue);
+  }
   const shouldSteer =
     !isRoomEvent &&
     activeRunAcceptsCurrentThread &&

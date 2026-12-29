@@ -183,6 +183,7 @@ export async function startGatewayDiscovery(params: {
             ...context,
             domain,
             displayName: formatBonjourInstanceName(params.machineDisplayName),
+            warn: (message) => params.logDiscovery.warn(message),
             tailnetIPv4,
             tailnetIPv6: pickPrimaryTailnetIPv6() ?? undefined,
           });

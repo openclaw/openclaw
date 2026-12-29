@@ -62,6 +62,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
   params?: unknown,
   extra?: GatewayRpcExtraOptions & {
     defaultTimeoutMs?: number | "gateway";
+    startupTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
     useStoredDeviceAuth?: boolean;
@@ -118,6 +119,10 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         sharedStateMode: extra?.sharedStateMode,
         signal: extra?.signal,
         timeoutMs,
+        ...(extra?.defaultTimeoutMs === "gateway" ? { defaultRequestTimeoutMs: 10_000 } : {}),
+        ...(extra?.startupTimeoutMs !== undefined
+          ? { startupTimeoutMs: extra.startupTimeoutMs }
+          : {}),
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,

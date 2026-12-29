@@ -601,10 +601,8 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
     maintenanceAuthority.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   }
   ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
-  setSqliteBusyTimeout(
-    db,
-    resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
-  );
+  const busyTimeoutMs = resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
+  setSqliteBusyTimeout(db, busyTimeoutMs);
   assertSupportedAgentSchemaVersion(db, pathname);
   assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
   const withIntegrityMutation: AgentSchemaMutationGuard = (run) =>
@@ -636,9 +634,7 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
       integrity.return(false);
     }
   }
-  configureSqlitePreSchemaPragmas(db, {
-    busyTimeoutMs: resolveTimeoutMs("database.sqlite.busy", OPENCLAW_SQLITE_BUSY_TIMEOUT_MS),
-  });
+  configureSqlitePreSchemaPragmas(db, { busyTimeoutMs });
   ensureAgentSchema(
     db,
     agentId,

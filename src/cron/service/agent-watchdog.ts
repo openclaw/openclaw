@@ -1,4 +1,8 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import {
+  observeAgentRunApprovalWait,
+  type AgentRunApprovalWait,
+} from "../../agents/agent-run-approval-wait.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import type {
@@ -72,6 +76,7 @@ export function createCronAgentWatchdog(params: {
   let setupTimeoutMs = setupWindowMs;
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
+  let approvalWait: AgentRunApprovalWait | undefined;
   let waitingForLane = false;
   let executionDeadlineExceeded = false;
 
@@ -91,7 +96,7 @@ export function createCronAgentWatchdog(params: {
     timeoutId = setTimeout(() => {
       const phase = activeExecution?.phase;
       setTimedOut(
-        timeoutErrorMessage(activeExecution),
+        timeoutErrorMessage(activeExecution, approvalWait?.pending),
         state === "executing" &&
           params.executionKind !== "command" &&
           phase !== undefined &&
@@ -166,6 +171,9 @@ export function createCronAgentWatchdog(params: {
       return;
     }
     activeExecution = { ...activeExecution, ...info };
+    if (!approvalWait && activeExecution.runId) {
+      approvalWait = observeAgentRunApprovalWait({ runId: activeExecution.runId });
+    }
     const stage = info.phase ? CRON_AGENT_PHASE_WATCHDOG_STAGE[info.phase] : undefined;
     const observedInitialProgress =
       state === "waiting_for_initial_progress" &&
@@ -242,6 +250,8 @@ export function createCronAgentWatchdog(params: {
       }
       clearSetupTimeout();
       clearPreExecutionTimeout();
+      approvalWait?.dispose();
+      approvalWait = undefined;
     },
   };
 }

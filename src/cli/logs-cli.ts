@@ -45,12 +45,9 @@ import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
-import {
-  parseLogsTimeoutMs,
-  requestLogsTail,
-  type LogsFollowConnection,
-} from "./logs-cli.gateway.js";
+import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
+import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
   source?: string;
@@ -88,6 +85,7 @@ type LogsCliOptions = GatewayRpcOpts & {
 };
 
 type LogsRequestOptions = LogsCliOptions & {
+  timeoutMs: number;
   localPortOverride?: number;
   connection: GatewayConnectionDetails;
   config?: OpenClawConfig;
@@ -296,8 +294,14 @@ export function registerLogsCli(program: Command) {
 
   logs.action(async (rawOpts: LogsCliOptions) => {
     const signal = getAsyncWorkSignal();
+    if (rawOpts.url !== undefined && !rawOpts.url.trim()) {
+      throwExpectedCliError("--url must not be blank. Omit it to use the configured Gateway.");
+    }
     const localPortOverride = resolveGatewayLocalPortOverride(rawOpts);
-    parseLogsTimeoutMs(rawOpts.timeout);
+    const explicitTimeoutMs =
+      logs.getOptionValueSource("timeout") === "default"
+        ? undefined
+        : parseTimeoutMsWithFallback(rawOpts.timeout, 30_000, { invalidType: "error" });
     let config: OpenClawConfig;
     let configUnavailable = false;
     try {
@@ -313,6 +317,9 @@ export function registerLogsCli(program: Command) {
     });
     const opts: LogsRequestOptions = {
       ...rawOpts,
+      timeoutMs:
+        explicitTimeoutMs ??
+        resolveTimeoutMs("cli.logs-cli-gateway.parse-logs-timeout", 30_000, config),
       localPortOverride,
       connection,
       ...(configUnavailable ? { config } : {}),
@@ -343,7 +350,7 @@ export function registerLogsCli(program: Command) {
       writer.write(toStdErr ? process.stderr : process.stdout, `${JSON.stringify(payload)}\n`);
     const interval = resolvePositiveTimerTimeoutMs(
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
-      resolveTimeoutMs("cli.logs-cli", 1000),
+      1000,
     );
     const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
     const maxBytes = Math.min(

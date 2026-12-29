@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { HealthSummary } from "../../commands/health.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
@@ -213,7 +214,7 @@ async function writeSupportExportFromCli(opts: {
   });
   await printGatewayResult(opts.json, result, (rich) => [
     colorize(rich, theme.heading, "Diagnostics export"),
-    `${colorize(rich, theme.muted, "Path:")} ${result.path}`,
+    colorize(rich, theme.muted, "Path:") + terminalText` ${result.path}`,
     `${colorize(rich, theme.muted, "Size:")} ${formatStabilityBytes(result.bytes)}`,
     `${colorize(rich, theme.muted, "Files:")} ${result.manifest.contents.length}`,
     `${colorize(rich, theme.muted, "Privacy:")} payload-free stability, sanitized logs/status/health/config`,
@@ -356,6 +357,9 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
+          if (agentId === "") {
+            throw new Error("--agent must not be blank");
+          }
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }

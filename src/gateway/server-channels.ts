@@ -267,22 +267,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     return next;
   };
 
-  const setRuntimeFromTaskStatus = (
-    channelId: ChannelId,
-    accountId: string,
-    patch: ChannelAccountSnapshot,
-    abortSignal: AbortSignal,
-  ): ChannelAccountSnapshot => {
-    const safePatch = abortSignal.aborted
-      ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, accountId))
-      : patch;
-    const next = setRuntime(channelId, accountId, safePatch);
-    if (!abortSignal.aborted && (next.lifecycle === "ready" || patch.terminalDisconnect === true)) {
-      releaseRouteHandoff(getStore(channelId), accountId);
-    }
-    return next;
-  };
-
   const setStoppedRuntime = (
     channelId: ChannelId,
     accountId: string,
@@ -659,6 +643,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             return;
           }
           let channelRunDurationMs: number | undefined;
+          let taskReconnectAttempts: number | undefined;
           setRuntime(channelId, id, {
             enabled: true,
             ...(linkState === "linked" ? { linked: true } : {}),
@@ -726,10 +711,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                     () =>
                       startAccount({
                         ...accountContext,
-                        setStatus: (next) =>
-                          isCurrentTask()
-                            ? setRuntimeFromTaskStatus(channelId, id, next, abort.signal)
-                            : getRuntime(channelId, id),
+                        setStatus: setTaskStatus,
                         invalidateDirectoryCache: () =>
                           resetDirectoryCache({ cfg, channel: channelId, accountId: id }),
                         ...(channelRuntimeForTask ? { channelRuntime: channelRuntimeForTask } : {}),
@@ -796,7 +778,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               }
               if (getRuntime(channelId, id).terminalDisconnect) {
                 restarts.delete(rKey);
-                setRestartState(false);
+                setRestartState(false, taskReconnectAttempts);
                 log.info?.(`[${id}] auto-restart skipped, terminal disconnect`);
                 return;
               }
@@ -861,6 +843,32 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 releaseRouteHandoff(store, id, routeHandoff);
               }
             });
+          function setTaskStatus(patch: ChannelAccountSnapshot) {
+            if (!isCurrentTask()) {
+              return getRuntime(channelId, id);
+            }
+            const safePatch = abort.signal.aborted
+              ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, id))
+              : patch;
+            if (Object.hasOwn(safePatch, "reconnectAttempts")) {
+              const current = getRuntime(channelId, id);
+              const copiesRestartState =
+                Object.hasOwn(safePatch, "restartPending") &&
+                safePatch.restartPending === current.restartPending &&
+                safePatch.reconnectAttempts === current.reconnectAttempts;
+              if (!copiesRestartState) {
+                taskReconnectAttempts = safePatch.reconnectAttempts;
+              }
+            }
+            const next = setRuntime(channelId, id, safePatch);
+            if (
+              !abort.signal.aborted &&
+              (next.lifecycle === "ready" || patch.terminalDisconnect === true)
+            ) {
+              releaseRouteHandoff(store, id);
+            }
+            return next;
+          }
           function releaseTask() {
             if (isCurrentTask()) {
               store.tasks.delete(id);

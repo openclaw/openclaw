@@ -11,6 +11,7 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
+import { unwritablePackageAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
@@ -115,7 +116,7 @@ export async function prepareUpdate(params: {
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
-  admitTarget?: (current: boolean) => Promise<void>;
+  admitTarget?: (current: boolean, version?: string) => Promise<void>;
   restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -130,7 +131,7 @@ export async function prepareUpdate(params: {
   const probeBudget = () => Math.min(toolProbeMs, remainingMs());
   const probeGit = (check: typeof describeUnsupportedGit) =>
     check(runCommandWithTimeout, { timeoutMs: probeBudget() });
-  const { channel, sha } = params;
+  const { channel, sha, signal } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
@@ -414,12 +415,12 @@ export async function prepareUpdate(params: {
       }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {
-        await params.admitTarget?.(false);
+        await params.admitTarget?.(false, packageTarget?.version);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
-          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+          `The global package at ${runningRoot} is not writable. ${await unwritablePackageAdvice(env, runningRoot, packageTarget?.spec, params.restart)}`,
         );
       }
       const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
@@ -556,8 +557,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = await publishStaging(staging);
-      staging = undefined;
+      releaseRoot = await publishStaging(staging, { deadlineAtMs: deadline, signal });
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -655,7 +655,7 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      const abandonedRoot = releaseRoot ?? staging?.releaseRoot;
       if (
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
@@ -667,7 +667,7 @@ export async function prepareUpdate(params: {
           ).catch(() => undefined);
         }
         await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .rm(path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
       try {

@@ -2,13 +2,16 @@ import type { ChildProcess } from "node:child_process";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 
 export const EXIT_STDIO_GRACE_MS = 100;
-const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
+export const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
 
 export function hasChildProcessExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;
 }
 
-export function createChildProcessOutputRelease(releaseOutput: () => void) {
+export function createChildProcessOutputRelease(
+  releaseOutput: () => void,
+  idleMs = resolveTimeoutMs("process.exit-stdio-grace", EXIT_STDIO_GRACE_MS),
+) {
   let idleTimer: NodeJS.Timeout | undefined;
   let releaseTimer: NodeJS.Timeout | undefined;
   let deadlineTimer: NodeJS.Timeout | undefined;
@@ -33,10 +36,7 @@ export function createChildProcessOutputRelease(releaseOutput: () => void) {
     clearTimeout(idleTimer);
     clearTimeout(releaseTimer);
     releaseTimer = undefined;
-    idleTimer = setTimeout(
-      scheduleRelease,
-      resolveTimeoutMs("process.exit-stdio-grace", EXIT_STDIO_GRACE_MS),
-    );
+    idleTimer = setTimeout(scheduleRelease, idleMs);
     idleTimer.unref();
   };
   const onData = () => {

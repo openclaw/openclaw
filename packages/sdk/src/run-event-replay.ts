@@ -1,7 +1,7 @@
 import { mergeChatStreamMessage, recoverTerminalReply } from "@openclaw/gateway-client";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { computeBackoff, sleepWithAbort } from "@openclaw/retry";
 import {
   normalizeSessionKeyPreservingOpaquePeerIds,

@@ -297,6 +297,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             if (resultPending) {
               await waitForPendingWorkerResult({
                 placements: options.placements,
+                environments: options.environments,
                 sessionId: identity.sessionId,
                 ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
               });
@@ -377,6 +378,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 }
                 await waitForPendingWorkerResult({
                   placements: options.placements,
+                  environments: options.environments,
                   sessionId: identity.sessionId,
                   ...(turn.abortSignal ? { signal: turn.abortSignal } : {}),
                 });

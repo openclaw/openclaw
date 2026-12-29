@@ -230,6 +230,16 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         ownerKey: resolveSystemAgentSessionOwnerKey({ client: request.client }),
         isLocalClient: request.client?.internal?.isLocalClient === true,
         activation: { ...activation, kind: "provider-auth" },
+        askForSaved: async (prompter) => {
+          const { askForSavedFreeStartChoice } =
+            await import("../../system-agent/saved-free-start.js");
+          return await askForSavedFreeStartChoice({
+            authChoice: activation.authChoice,
+            config: request.context.getRuntimeConfig(),
+            agentId: activation.agentId,
+            prompter,
+          });
+        },
         timeoutMs: getProviderAuthSessionTimeoutMs(),
       });
     },

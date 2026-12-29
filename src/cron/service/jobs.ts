@@ -67,6 +67,12 @@ function resetJobFailureState(job: CronStoredJob): void {
   }
 }
 
+function enablingResetsFailureState(job: CronStoredJob, wasEnabled = job.enabled): boolean {
+  return (
+    !wasEnabled || Boolean(job.state.autoDisabled) || job.state.streamRestartExhausted === true
+  );
+}
+
 type ScheduleNormalizationContext =
   | { kind: "create"; nowMs: number }
   | { kind: "patch"; previous: CronSchedule }
@@ -341,6 +347,7 @@ export function applyJobPatch(
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
   } & DeliveryValidationOptions,
 ) {
+  const wasEnabled = job.enabled;
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
@@ -518,7 +525,7 @@ export function applyJobPatch(
     }
     job.state = { ...job.state, ...statePatch };
   }
-  if (patch.enabled === true) {
+  if (patch.enabled === true && enablingResetsFailureState(job, wasEnabled)) {
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {
@@ -667,10 +674,7 @@ export function applyDeclarativeJobSpec(
     delete job.delivery;
   }
   if (opts.enabledExplicit) {
-    if (
-      input.enabled &&
-      (!job.enabled || job.state.autoDisabled || job.state.streamRestartExhausted)
-    ) {
+    if (input.enabled && enablingResetsFailureState(job)) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;

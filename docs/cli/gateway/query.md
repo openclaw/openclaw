@@ -288,7 +288,7 @@ Takes the [shared options](#shared-options) and:
 | `--expect-url <url>` | none    | Fail if the call would go to a different URL. Use `gateway.url` from `openclaw status --json`. |
 
 By default the CLI requests only the scopes the method needs.
-`openclaw.setup.detect` waits 40 seconds unless you set `gateway.callTimeoutMs` or `--timeout`.
+After connecting, `gateway call` waits 10 seconds for a response. A longer handshake timeout does not extend that wait. `openclaw.setup.detect` defaults to 40 seconds instead, adjustable with `timeouts["cli.gateway.setup-detect"]`. `gateway.callTimeoutMs` overrides those defaults, and `--timeout` takes precedence over both.
 
 To send a message to a session:
 

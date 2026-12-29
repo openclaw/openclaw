@@ -5,17 +5,7 @@ import {
   type ModelsProbeResult,
   validateModelsProbeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
-import {
-  buildModelAliasIndex,
-  resolveConfiguredModelFallbacks,
-  resolveConfiguredModelRef,
-  resolveModelRefFromString,
-} from "../../agents/model-selection-resolve.js";
-import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import {
   type AuthProbeResult,
   type AuthProbeReasonCode,
@@ -23,8 +13,8 @@ import {
   redactAuthProbeError,
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
+import { resolveChatModelRefs } from "../../commands/models/list.probe.models.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
@@ -63,7 +53,9 @@ function safeProbeError(status: AuthProbeStatus): string | undefined {
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
   excluded_by_auth_order:
-    "This profile is excluded by the provider auth order. Update the order or choose another profile, then retry.",
+    "The provider order excludes this account. Choose a listed account or use “Clear custom order” if shown.",
+  usage_limit_reached:
+    "You’ve used this account’s plan allowance. Wait for it to reset or choose another account.",
   missing_credential:
     "This credential is missing. Add it or remove the stale configuration, then retry.",
   expired: "This credential has expired. Sign in again or replace it, then retry.",
@@ -98,29 +90,6 @@ function safeProbeTargetError(result: AuthProbeResult): string | undefined {
   );
 }
 
-function modelCandidatesFromConfig(cfg: OpenClawConfig, agentId: string): string[] {
-  const selection = {
-    cfg,
-    agentId,
-    defaultProvider: DEFAULT_PROVIDER,
-    allowPluginNormalization: false,
-  };
-  const aliasIndex = buildModelAliasIndex(selection);
-  const primary = resolveNativeModelPrimary(cfg, agentId)
-    ? resolveConfiguredModelRef(selection)
-    : undefined;
-  const utility = readUtilityModelSetting(cfg, agentId);
-  const candidates = [
-    ...resolveConfiguredModelFallbacks(selection),
-    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
-    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
-  ].flatMap((raw) => {
-    const resolved = resolveModelRefFromString({ ...selection, raw, aliasIndex });
-    return resolved ? [modelKey(resolved.ref.provider, resolved.ref.model)] : [];
-  });
-  return primary ? [modelKey(primary.provider, primary.model), ...candidates] : candidates;
-}
-
 function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
   if (results.some((result) => result.status === "ok")) {
     return "ok";
@@ -138,7 +107,12 @@ function mapProbeResult(provider: string, results: AuthProbeResult[]): ModelsPro
     .map((result) => result.latencyMs)
     .filter((value): value is number => typeof value === "number")
     .toSorted((left, right) => left - right)[0];
-  const error = safeProbeError(status);
+  const reason = statusResults[0]?.reasonCode;
+  const error =
+    (reason === "excluded_by_auth_order" || reason === "usage_limit_reached") &&
+    results.every((result) => result.reasonCode === reason)
+      ? PROBE_REASON_MESSAGES[reason]
+      : safeProbeError(status);
   return {
     provider,
     status,
@@ -193,7 +167,7 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         agentDir: scope.agentDir,
         workspaceDir,
         providers: [provider],
-        modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
+        modelCandidates: resolveChatModelRefs(cfg, scope.agentId),
         onSetupKeyRecovered: () =>
           broadcastChatMetadataChanged(context, {
             agentId: scope.agentId,
