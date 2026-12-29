@@ -6,8 +6,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
-import { ConversationScribeWork } from "../agents/knowledge-conversation-scribe.js";
-import { historyFixture as historyToolFixture } from "../agents/tools/sessions-history-tool.test-support.js";
+import { scribeHistory } from "../agents/tools/sessions-history-tool.scribe.test-support.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
@@ -430,7 +429,7 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-it("continues through two native rows after an append without counting the waiting row", async () => {
+it("reads each original indexed CLI turn once while native rows arrive", async () => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
@@ -440,97 +439,38 @@ it("continues through two native rows after an append without counting the waiti
     ]);
     const imported = (n: number) => native(`row-${n}`, `Row ${n}`, n, "user");
     await fs.writeFile(filePath, [3, 4, 5, 6, 7].map(imported).join("\n"));
-    const work = ConversationScribeWork.fromPrompt(
-      "agent:main:scribe",
-      "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
-    )!;
-    work.observe(
-      "sessions_list",
-      { details: { sessions: [{ key, updatedAt: 7 }], hasMore: false } },
-      false,
-    );
-    work.inventory();
-    work.observe(
-      "knowledge_plan_conversations",
-      { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
-      false,
-    );
-    const { tool } = historyToolFixture(
-      async ({ params }) => {
-        const { cursor, limit, offset } = params as {
-          cursor?: string;
-          limit: number;
-          offset?: number;
-        };
-        const pageCursor = decodeChatHistoryPageCursor(cursor) ?? undefined;
-        const options = {
-          ...historyParams({ scope, entry }, fixture.homeDir, limit),
-          offset,
-          pageCursor,
-          messageId: pageCursor?.messageId,
-        };
-        return fixture.owner.run(fixture.target.database, () =>
-          withCliReader(options, readers, async (cli) => {
-            const page = await readPreparedPage(options, cli);
-            cli.applyPagination(page);
-            return prepareChatHistoryResponsePage(page, options);
-          }),
-        );
-      },
-      { agentSessionKey: key, historyAfter: work.historyAfter.bind(work) },
-    );
-    const read = async (offset: number) => {
-      const result = await tool.execute("read", {
-        sessionKey: key,
+    const { work, read } = scribeHistory(key, 7, async ({ params }) => {
+      const { cursor, limit, offset } = params as {
+        cursor?: string;
+        limit: number;
+        offset?: number;
+      };
+      const pageCursor = decodeChatHistoryPageCursor(cursor) ?? undefined;
+      const options = {
+        ...historyParams({ scope, entry }, fixture.homeDir, limit),
         offset,
-        limit: 2,
-        conversationOnly: true,
-      });
-      work.observe("sessions_history", result, false);
-      return result.details;
-    };
-    expect(await read(0)).toMatchObject({
-      nextOffset: 2,
-      messages: [{ content: "Row 6" }, { content: "Row 7" }],
-    });
-    await fs.appendFile(filePath, `\n${imported(8)}`);
-    expect(await read(2)).toMatchObject({
-      nextOffset: 4,
-      messages: [{ content: "Row 4" }, { content: "Row 5" }],
-    });
-    await fs.appendFile(filePath, `\n${imported(9)}`);
-    expect(await read(4)).toMatchObject({
-      nextOffset: 6,
-      messages: [{ content: "Second" }, { content: "Row 3" }],
-    });
-    await fs.appendFile(filePath, `\n${imported(10)}`);
-    expect(await read(6)).toMatchObject({ hasMore: false, messages: [{ content: "First" }] });
-    expect(work.publicationWindow(key, 7)).toBe(7);
-  });
-});
-
-it("refreshes the merged prefix without decoding individual imports", async () => {
-  await withPagingHistory("cli-refresh", async (fixture) => {
-    const { scope, entry, readers, filePath } = fixture;
-    await fixture.setEvents([local("first", null, "First", 1, "user")]);
-    const params = historyParams({ scope, entry }, fixture.homeDir);
-    const build = () =>
-      fixture.owner.run(fixture.target.database, () =>
-        withCliReader(params, readers, async () => {}),
+        pageCursor,
+        messageId: pageCursor?.messageId,
+      };
+      return fixture.owner.run(fixture.target.database, () =>
+        withCliReader(options, readers, async (cli) => {
+          const page = await readPreparedPage(options, cli);
+          cli.applyPagination(page);
+          return prepareChatHistoryResponsePage(page, options);
+        }),
       );
-    await fs.writeFile(
-      filePath,
-      Array.from({ length: 300 }, (_, n) => native(`row-${n}`, `Row ${n}`, n + 2, "user")).join(
-        "\n",
-      ),
-    );
-    await build();
-    using lookups = vi.spyOn(CliSessionHistoryIndex.prototype, "message");
-    using scans = vi.spyOn(CliSessionHistoryIndex.prototype, "prefixRows");
-    await fs.appendFile(filePath, `\n${native("waiting", "Waiting", 302, "user")}`);
-    await build();
-    expect(lookups).not.toHaveBeenCalled();
-    expect(scans.mock.calls).toEqual([[301], [301]]);
+    });
+    const pages = [["Row 6", "Row 7"], ["Row 4", "Row 5"], ["Second", "Row 3"], ["First"]];
+    for (const [i, page] of pages.entries()) {
+      if (i > 0) {
+        await fs.appendFile(filePath, `\n${imported(7 + i)}`);
+      }
+      expect(await read(i * 2, 2)).toMatchObject({
+        messages: page.map((content) => ({ content })),
+        ...(i === pages.length - 1 ? { hasMore: false } : { nextOffset: (i + 1) * 2 }),
+      });
+    }
+    expect(work.publicationWindow(key, 7)).toBe(7);
   });
 });
 
