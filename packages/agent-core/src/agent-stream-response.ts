@@ -654,7 +654,7 @@ export async function streamAgentResponse(
               if (executionFailure) {
                 return;
               }
-              if (!hasDenial) {
+              if (!hasDenial && !signal?.aborted) {
                 commitAnswer = undefined;
                 await commitFragment(original);
                 return;
@@ -682,7 +682,7 @@ export async function streamAgentResponse(
             if (canFinish && repeatDecision) {
               await repeatDecision;
             }
-            if (canFinish && (responseHasDenial || executionFailure)) {
+            if (canFinish && (responseHasDenial || executionFailure || signal?.aborted)) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {

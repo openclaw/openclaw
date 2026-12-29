@@ -784,6 +784,60 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
+  it.each(["toolUse", "stop"] as const)(
+    "honors Stop before a held %s call is cleared",
+    async (reason) => {
+      const executed: string[] = [];
+      const read = makeTool("read", executed);
+      let count = 0;
+      const { agent, events } = captureAgent([], {
+        resolveDeferredTool: ({ toolCall }) => {
+          if (toolCall.id === "held") {
+            agent.abort();
+            return { ...read, repeatable: true };
+          }
+          return read;
+        },
+        streamFn: () => {
+          if (++count === 1) {
+            return reply(
+              makeAssistantMessage(
+                Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+              ),
+            );
+          }
+          const response = makeAssistantMessage([
+            { ...makeCall("read", "held"), ...(reason === "stop" ? { async: true as const } : {}) },
+            ...answer,
+          ]);
+          return reply({
+            ...response,
+            stopReason: reason,
+            usage: { ...response.usage, input: 100, output: 20, totalTokens: 120 },
+          });
+        },
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      await agent.prompt("start");
+      expect(count).toBe(2);
+      expect(executed).toHaveLength(19);
+      const assistants = agent.state.messages.filter((m) => m.role === "assistant");
+      expect(assistants.at(-1)).toMatchObject({
+        stopReason: "aborted",
+        usage: { totalTokens: 120 },
+      });
+      expect(assistants.reduce((total, m) => total + m.usage.totalTokens, 0)).toBe(120);
+      expect(
+        events.some(
+          (event) =>
+            (event.type === "message_end" || event.type === "turn_end") &&
+            event.message.role === "assistant" &&
+            event.message.content.some((block) => block.type === "text" && block.text === "done"),
+        ),
+      ).toBe(false);
+    },
+  );
+
   it.each(["lookup", "answer-start"])(
     "does not publish a delayed answer when Stop interrupts %s",
     async (when) => {
