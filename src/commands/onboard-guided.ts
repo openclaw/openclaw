@@ -368,9 +368,13 @@ async function runGuidedOnboardingFlow(
     ...(wantsDiscovery
       ? {
           refreshSavedCandidates: async () =>
-            (
-              await import("../system-agent/setup-inference-detect.js")
-            ).listSavedSetupInferenceRetryCandidates(setupAgentId),
+            deps.detect
+              ? (await deps.detect()).candidates.filter((entry) =>
+                  entry.kind.startsWith("saved-auth:"),
+                )
+              : (
+                  await import("../system-agent/setup-inference-detect.js")
+                ).listSavedSetupInferenceRetryCandidates(setupAgentId),
         }
       : {}),
     config: existingConfig,

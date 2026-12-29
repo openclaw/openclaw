@@ -22,7 +22,11 @@ import type {
 } from "../system-agent/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
-import { answerGatewayWizardStep } from "./gateway-wizard-step.js";
+import {
+  answerGatewayWizardStep,
+  completeGatewayBrowserStep,
+  GATEWAY_SIGN_IN_STEP_TIMEOUT_MS,
+} from "./gateway-wizard-step.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
@@ -125,6 +129,13 @@ export async function runRemoteGatewayInferenceOnboarding(
     try {
       // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
       const signIn = params.kind === "provider-auth";
+      const next = async (answer?: { stepId: string; value: unknown }) =>
+        await request<WizardNextResult>({
+          method: "wizard.next",
+          params: { sessionId, ...(answer ? { answer } : {}) },
+          signal: params.signal,
+          timeoutMs: signIn ? GATEWAY_SIGN_IN_STEP_TIMEOUT_MS : activationTimeoutMs(params.kind),
+        });
       result = await request<WizardStartResult>({
         method: signIn ? "openclaw.setup.auth.start" : "openclaw.setup.activate.start",
         params: {
@@ -161,6 +172,25 @@ export async function runRemoteGatewayInferenceOnboarding(
             shownDeviceCode = step.deviceCode.code;
             await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
           }
+          if (step.type === "text" && step.externalUrl) {
+            result = await completeGatewayBrowserStep({
+              step,
+              signal: params.signal,
+              prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
+              poll: async () => {
+                try {
+                  return await next();
+                } catch (error) {
+                  if (isGatewayTransportError(error)) {
+                    return undefined;
+                  }
+                  throw error;
+                }
+              },
+              submit: next,
+            });
+            continue;
+          }
           const value: unknown =
             (step.type === "confirm" || step.type === "action") && step.executor === "gateway"
               ? undefined
@@ -169,12 +199,7 @@ export async function runRemoteGatewayInferenceOnboarding(
             answer = { stepId: step.id, value };
           }
         }
-        result = await request<WizardNextResult>({
-          method: "wizard.next",
-          params: { sessionId, ...(answer ? { answer } : {}) },
-          signal: params.signal,
-          timeoutMs: activationTimeoutMs(params.kind),
-        });
+        result = await next(answer);
       }
     } catch (error) {
       if (!result?.done && (result !== undefined || !isGatewayClientRequestError(error))) {

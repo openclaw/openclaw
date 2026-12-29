@@ -322,6 +322,73 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     );
   });
 
+  it.each(["browser approval", "late answer"] as const)(
+    "continues a browser sign-in that the Gateway finished first: %s",
+    async (mode) => {
+      const step = { id: "code", type: "text", externalUrl: "https://example.test/authorize" };
+      let approved = false;
+      let checked = false;
+      const answers: unknown[] = [];
+      const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
+        if (options.method === "openclaw.setup.auth.start") {
+          return { sessionId: "browser", done: false, status: "running", step };
+        }
+        if (options.method === "wizard.next") {
+          const { answer } = options.params as WizardNextParams;
+          if (answer) {
+            answers.push(answer.value);
+            if (answer.stepId === step.id && mode === "late answer") {
+              approved = true;
+              throw new Error("wizard: no pending step");
+            }
+          } else if (!approved) {
+            approved = true;
+            throw Object.assign(new Error("connection dropped"), {
+              name: "GatewayTransportError",
+              kind: "closed",
+              connectionDetails: {},
+            });
+          } else if (!checked) {
+            checked = true;
+            return { done: false, status: "running", step: { id: "check", type: "progress" } };
+          }
+        }
+        return setupReply(options, "fixture/free");
+      });
+      let promptSignal: AbortSignal | undefined;
+      const prompter = createWizardPrompter({
+        text: vi.fn(async ({ signal }) => {
+          promptSignal = signal;
+          if (mode === "late answer") {
+            return "pasted-address";
+          }
+          return await new Promise<string>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
+              once: true,
+            });
+          });
+        }),
+      });
+      await runWithGatewayMocks({
+        callGateway: asGatewayCall(call),
+        runGuidedOnboarding: async (_options, runtime, deps) => {
+          await expect(
+            deps?.activate?.({
+              kind: "provider-auth",
+              authChoice: "fixture-free",
+              surface: "cli",
+              runtime,
+              prompter,
+            }),
+          ).resolves.toMatchObject({ ok: true, modelRef: "fixture/free" });
+        },
+      });
+      expect(promptSignal?.aborted).toBe(true);
+      expect(answers).toEqual(mode === "late answer" ? ["pasted-address"] : []);
+      expect(call.mock.calls.map(([options]) => options.method)).not.toContain("wizard.cancel");
+    },
+  );
+
   it("shows a device code once, with its expiry", async () => {
     let polls = 0;
     const session = new WizardSession(async (prompter) => {
@@ -358,6 +425,11 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     expect(notes.filter((message) => message.includes("ABCD-1234"))).toEqual([
       expect.stringContaining("Code expires in 15 minutes."),
     ]);
+    for (const [options] of call.mock.calls) {
+      if (options.method === "wizard.next") {
+        expect(options.timeoutMs).toBeGreaterThan(15 * 60_000);
+      }
+    }
   });
 
   it("reports an unreachable provider after one check", async () => {
