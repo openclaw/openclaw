@@ -446,7 +446,7 @@ it("reports the effective ceiling when a capped budget expires", async () => {
     const rejected = expect(
       execute({ ...params, timeoutSeconds: Number.MAX_VALUE }),
     ).rejects.toThrow(
-      "2147000 second timeoutSeconds budget while waiting for the helper to prepare pass 1. The stalled phase was aborted; retry with a smaller review scope.",
+      "2147000 second timeoutSeconds budget while waiting for the helper to prepare pass 1. Cancellation was requested; the previous review may still be stopping. Wait for it to stop, then retry with a smaller review scope.",
     );
     await vi.waitFor(() => expect(guestCommands.at(-1)?.[2]).toBe("request"));
     await vi.advanceTimersByTimeAsync(2_147_000_000);
@@ -509,6 +509,8 @@ it("ends a stalled reviewer pass at the timeoutSeconds budget with the phase", a
   const failure = await execute({ ...params, timeoutSeconds: 1 }).catch((error: unknown) => error);
   assert(failure instanceof Error, "Expected budget error");
   expect(failure.message).toContain("running reviewer pass 1");
+  expect(failure.message).toContain("Cancellation was requested");
+  expect(failure.message).toContain("Wait for it to stop, then retry or raise timeoutSeconds.");
 });
 it("ends a stalled final delivery at the timeoutSeconds budget with the phase", async () => {
   helperHang = true;
