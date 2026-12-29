@@ -1,5 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  Virtualizer,
+} from "@tanstack/virtual-core";
+import {
   createContext,
   createMemo,
   createSignal,
@@ -11,7 +17,6 @@ import {
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
 import { registerChatComposerInvocationMenu } from "./chat-picker-overlay.ts";
 
 const ComposerMenuPointer = createContext<((event: PointerEvent) => boolean) | null>(null);
@@ -35,71 +40,111 @@ export function ComposerCommandWindow(props: {
   active: number;
   children: (rows: () => ComposerCommandRow[]) => JSX.Element;
 }) {
-  const row = (index: number, gridRow?: number): ComposerCommandRow => ({
-    gridRow,
-    command: props.commands[index]!,
-    index: index + props.offset,
-    count: props.count,
-  });
-  function WindowedCommands() {
-    const viewport = useContext(ComposerMenuViewport);
-    let list!: HTMLDivElement;
-    const size = () => props.commands.length;
-    const [middle, setMiddle] = createSignal(0);
-    const measure = () => {
-      const bounds = list.getBoundingClientRect();
-      if (bounds.height) {
-        const top = viewport().getBoundingClientRect().top - bounds.top;
-        const start = Math.floor((top * size()) / bounds.height) - 3;
-        setMiddle(start > 0 && start + WINDOW_SIZE < size() ? start : 0);
-      }
-    };
-    createLayoutMeasurement(() => props.commands, measure, { targets: () => [list, viewport()] });
-    onSettled(() => listen(viewport(), "scroll", measure));
-    const visible = createMemo(() => {
-      const indices = new Set<number>();
-      const last = size() - WINDOW_SIZE;
-      const start = Math.min(middle(), last);
-      for (let i = 0; i < WINDOW_SIZE; i++) {
-        indices.add(i);
-        indices.add(start + i);
-        indices.add(last + i);
-      }
-      return indices;
+  const viewport = useContext(ComposerMenuViewport);
+  let list!: HTMLDivElement;
+  const size = () => props.commands.length;
+  const windowed = () => size() > WINDOW_THRESHOLD;
+  const [range, setRange] = createSignal<readonly number[]>([]);
+
+  function ObserveWindow() {
+    const publish = () => setRange(virtualizer.getVirtualIndexes());
+    const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
+      count: 0,
+      getScrollElement: viewport,
+      estimateSize: () => 32,
+      observeElementRect,
+      observeElementOffset,
+      scrollToFn: elementScroll,
+      overscan: 4,
+      onChange: publish,
     });
-    const pinned = createMemo(() => {
-      const index = props.active - props.offset;
-      return index >= 0 && index < size() && !visible().has(index) ? index : -1;
+    onSettled(() => {
+      const { _didMount: mount } = virtualizer;
+      return mount();
     });
-    const rows = createMemo(() => {
-      const indices = Array.from(visible());
-      const extra = pinned();
-      if (extra >= 0) {
-        indices.push(extra);
-      }
-      return indices.toSorted((a, b) => a - b).map((index) => row(index, index + 1));
-    });
-    return (
-      <div
-        ref={(node) => (list = node)}
-        style={{
-          display: "grid",
-          "grid-template-columns": "minmax(0, 1fr)",
-          "grid-template-rows": `repeat(${size()}, 1fr)`,
-          "overflow-anchor": "none",
-        }}
-      >
-        {props.children(rows)}
-      </div>
+    createLayoutMeasurement(
+      () => ({ count: size() }),
+      (group) => {
+        if (!group?.count || !list.clientHeight) {
+          return;
+        }
+        const scroller = viewport();
+        const height = list.clientHeight / group.count;
+        const resized = virtualizer.options.estimateSize(0) !== height;
+        virtualizer.setOptions({
+          ...virtualizer.options,
+          count: group.count,
+          estimateSize: () => height,
+          scrollMargin:
+            list.getBoundingClientRect().top -
+            scroller.getBoundingClientRect().top +
+            scroller.scrollTop,
+        });
+        if (resized) {
+          virtualizer.measure();
+        }
+        const { _willUpdate: update } = virtualizer;
+        update();
+        publish();
+      },
+      { targets: () => [list, viewport()], changeTiming: "sync" },
     );
+    return null;
   }
+
+  const visible = createMemo(() => {
+    if (!windowed()) {
+      return null;
+    }
+    const count = size();
+    const indices = new Set(range().filter((index) => index < count));
+    for (let i = 0; i < WINDOW_SIZE; i++) {
+      indices.add(i);
+      indices.add(count - 1 - i);
+    }
+    return indices;
+  });
+  const pinned = createMemo(() => {
+    const indices = visible();
+    const index = props.active - props.offset;
+    return indices && index >= 0 && index < size() && !indices.has(index) ? index : -1;
+  });
+  const rows = createMemo(() => {
+    const row = (command: SlashCommandDef, index: number): ComposerCommandRow => ({
+      command,
+      index: index + props.offset,
+      count: props.count,
+      gridRow: windowed() ? index + 1 : undefined,
+    });
+    const current = visible();
+    if (!current) {
+      return props.commands.map(row);
+    }
+    const indices = Array.from(current);
+    if (pinned() >= 0) {
+      indices.push(pinned());
+    }
+    return indices.toSorted((a, b) => a - b).map((index) => row(props.commands[index]!, index));
+  });
   return (
-    <Show
-      when={props.commands.length > WINDOW_THRESHOLD}
-      fallback={props.children(createMemo(() => props.commands.map((_, i) => row(i))))}
+    <div
+      ref={(node) => (list = node)}
+      style={
+        windowed()
+          ? {
+              display: "grid",
+              "grid-template-columns": "minmax(0, 1fr)",
+              "grid-template-rows": `repeat(${size()}, 1fr)`,
+              "overflow-anchor": "none",
+            }
+          : { display: "contents" }
+      }
     >
-      <WindowedCommands />
-    </Show>
+      <Show when={windowed()}>
+        <ObserveWindow />
+      </Show>
+      {props.children(rows)}
+    </div>
   );
 }
 

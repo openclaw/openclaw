@@ -251,10 +251,11 @@ describe("chat composer suggestion accessibility", () => {
   });
 
   it("keeps the keyboard-selected command when a pending catalog refresh settles", async () => {
-    replaceSlashCommands([
+    const commands = [
       { key: "pair", name: "pair", description: "Generate setup codes." },
       { key: "pair-device", name: "pair-device", description: "Pair a specific device." },
-    ]);
+    ];
+    replaceSlashCommands(commands);
     const refresh = createDeferred();
     const { container } = createReactiveDraftHarness({ onSlashIntent: () => refresh.promise });
     inputDraftAtEnd(container, "/pair");
@@ -263,10 +264,21 @@ describe("chat composer suggestion accessibility", () => {
     const selectedId = activeId(container);
     expect(selectedId).toBe("chat-single-slash-option-command-pair-device");
 
+    const selected = container.querySelector(`#${selectedId}`);
+    replaceSlashCommands([
+      ...commands,
+      ...Array.from({ length: 50 }, (_, i) => ({
+        key: `pair-extra-${i}`,
+        name: `pair-extra-${i}`,
+        description: "Pair another device.",
+      })),
+    ]);
     refresh.resolve();
     await refresh.promise;
     await Promise.resolve();
     flush();
+    expect(container.querySelector(`#${selectedId}`)).toBe(selected);
+    expect(selected?.getAttribute("aria-setsize")).toBe("52");
     expect(activeId(container)).toBe(selectedId);
     expect(container.querySelector(`#${selectedId}`)?.getAttribute("aria-selected")).toBe("true");
     keydownComposer(container, "Enter");
