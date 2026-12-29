@@ -532,6 +532,19 @@ it("keeps other chats going when the provider refuses one early summary as too l
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it("keeps other chats going when the provider refuses one idle summary as too long", async () => {
+  contextWindow = 400_000;
+  await start();
+  const key = "agent:main:idle-too-long";
+  summaries = "too long";
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  expect(requests).toEqual(["answer", "summary"]);
+  expect([...promptCacheKeepWarmState.providerBackoffUntil.keys()]).toEqual([]);
+  expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
+}, 180_000);
+
 it("answers the next message as before when the provider counts the output against the window", async () => {
   const run = async (enabled: boolean) => {
     background = enabled;
