@@ -40,17 +40,6 @@ const directDeadlineArguments = new Map([
   ["openclaw/plugin-sdk/text-utility-runtime.fetchWithTimeout", 2],
 ]);
 
-const directDeadlineNames = new Map(
-  Array.from(directDeadlineArguments, ([member, slot]) => [
-    member.slice(member.lastIndexOf(".") + 1),
-    slot,
-  ]),
-);
-
-const deadlineKeyword = /timeout|--max-time/iu;
-const otherDirectDeadlineNames = [...directDeadlineNames.keys()].filter(
-  (name) => !deadlineKeyword.test(name),
-);
 const kotlinDeadlineArgument = "timeMillis";
 
 const signalFactories = new Set(["abort", "any", "timeout"]);
@@ -78,6 +67,86 @@ type TransportOptions = {
   fields?: readonly string[];
   optionalBag?: boolean;
 };
+const processRuntime = [
+  "src/process/exec.js",
+  "src/plugin-sdk/process-runtime.js",
+  "openclaw/plugin-sdk/process-runtime",
+];
+const processLibrary = ["src/library.js", "src/index.js", "openclaw"];
+const processRunner = "src/process/exec-runner.js";
+const processSpawn = "src/process/exec-spawn.js";
+type ProcessOptions = TransportOptions & { slots: readonly [number]; numeric?: true };
+function processExports(owners: string[], names: string[], options: ProcessOptions) {
+  return names.flatMap((name) => {
+    const signature = { ...options, consumer: owners[0] + "." + name };
+    return owners.map((owner) => [owner + "." + name, signature] as const);
+  });
+}
+const commandDeadline: ProcessOptions = {
+  slots: [1],
+  fields: ["timeoutMs", "noOutputTimeoutMs"],
+  signal: "signal",
+  numeric: true,
+};
+const spawnDeadline: ProcessOptions = { slots: [1], signal: "cancelSignal" };
+const processOptions = new Map([
+  ...processExports([processSpawn, "src/process/exec.js"], ["spawnCommand"], spawnDeadline),
+  ...processExports([processSpawn], ["spawnCommandWithInvocation"], spawnDeadline),
+  ...processExports([...processRuntime, ...processLibrary], ["runExec"], {
+    slots: [2],
+    fields: ["timeoutMs"],
+    signal: "signal",
+    numeric: true,
+  }),
+  ...processExports(
+    [processRunner, ...processRuntime, ...processLibrary],
+    ["runCommandWithTimeout"],
+    commandDeadline,
+  ),
+  ...processExports(
+    [processRunner, ...processRuntime],
+    ["runUtf8CommandWithTimeout"],
+    commandDeadline,
+  ),
+  ...processExports(
+    [processRunner],
+    ["runCommandBuffersWithTimeout", "runUtf8CommandBuffersWithTimeout"],
+    commandDeadline,
+  ),
+  ...processExports(processRuntime, ["runCommandBuffered"], {
+    slots: [1],
+    fields: commandDeadline.fields,
+    signal: "signal",
+  }),
+  ...processExports(
+    [
+      "src/plugin-sdk/run-command.js",
+      "openclaw/plugin-sdk/run-command",
+      "src/plugin-sdk/sandbox.js",
+      "openclaw/plugin-sdk/sandbox",
+      "extensions/device-pair/api.js",
+    ],
+    ["runPluginCommandWithTimeout"],
+    { slots: [0], fields: ["timeoutMs"], signal: "signal" },
+  ),
+]);
+for (const [member, signature] of processOptions) {
+  if (signature.numeric) {
+    directDeadlineArguments.set(member, signature.slots[0]);
+  }
+}
+
+const directDeadlineNames = new Map(
+  Array.from(directDeadlineArguments, ([member, slot]) => [
+    member.slice(member.lastIndexOf(".") + 1),
+    slot,
+  ]),
+);
+
+const deadlineKeyword = /timeout|--max-time/iu;
+const otherDirectDeadlineNames = [...directDeadlineNames.keys()].filter(
+  (name) => !deadlineKeyword.test(name),
+);
 const transportOptions: readonly [RegExp, TransportOptions][] = [
   [
     /^src\/gateway\/call\.js\.callGateway$/u,
@@ -2170,23 +2239,18 @@ function fixedTimeouts(
     }
     return values;
   }
-  const guardedChoices = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
   const choiceAmounts = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
-  function optionChoices(
-    value: ts.Expression,
-    sameSettingGuard = false,
-  ): ReadonlyMap<ts.Expression, boolean> {
+  function reachableChoices(value: ts.Expression): ReadonlyMap<ts.Expression, boolean> {
     const choice = boundValue(value);
     if (!ts.isConditionalExpression(choice)) {
       return new Map([[value, true]]);
     }
-    const cache = sameSettingGuard ? guardedChoices : choiceAmounts;
-    const cached = cache.get(choice);
+    const cached = choiceAmounts.get(choice);
     if (cached) {
       return cached;
     }
     const amounts = new Map<ts.Expression, boolean>();
-    cache.set(choice, amounts);
+    choiceAmounts.set(choice, amounts);
     const branches = branchResults(choice, (branch) => [branch])!;
     for (const branch of [choice.whenTrue, choice.whenFalse]) {
       if (!branches.includes(branch)) {
@@ -2195,10 +2259,8 @@ function fixedTimeouts(
       const other = branch === choice.whenTrue ? choice.whenFalse : choice.whenTrue;
       const independent =
         !branches.includes(other) ||
-        (sameSettingGuard
-          ? !suppliesSetting(choice.condition, branch === choice.whenTrue, [other])
-          : independentChoice(choice.condition, other));
-      for (const [amount, blocking] of optionChoices(branch, sameSettingGuard)) {
+        !suppliesSetting(choice.condition, branch === choice.whenTrue, [other]);
+      for (const [amount, blocking] of reachableChoices(branch)) {
         amounts.set(amount, amounts.get(amount) === true || (independent && blocking));
       }
     }
@@ -3698,6 +3760,18 @@ function fixedTimeouts(
         return { slots: [0], signal: "signal" };
       }
     }
+    const command = processOptions.get(api);
+    if (command) {
+      if (node.arguments.slice(0, command.slots[0] + 1).some(ts.isSpreadElement)) {
+        return undefined;
+      }
+      const tree = node.arguments[2];
+      return api === processSpawn + ".spawnCommandWithInvocation" &&
+        tree &&
+        spreadResults(tree).some(Boolean)
+        ? { ...command, fields: [] }
+        : command;
+    }
     if (api) {
       return transportOptions.find(([matches]) => matches.test(api))?.[1];
     }
@@ -3761,7 +3835,7 @@ function fixedTimeouts(
     blocking = true,
     seen = new Map<ts.Expression, boolean>(),
   ) {
-    for (const [part, independent] of optionChoices(expression, true)) {
+    for (const [part, independent] of reachableChoices(expression)) {
       for (const value of spreadResults(part)) {
         if (!value || typeof value !== "object" || !ts.isCallExpression(value)) {
           continue;
@@ -3801,7 +3875,7 @@ function fixedTimeouts(
       if (!value) {
         inherited = inherited === true || independent;
       } else if (spreadResults(value).includes(undefined)) {
-        for (const [part, blocking] of optionChoices(value, true)) {
+        for (const [part, blocking] of reachableChoices(value)) {
           if (spreadResults(part).includes(undefined)) {
             const choice = boundValue(part);
             const fallback =
@@ -4280,48 +4354,61 @@ function fixedTimeouts(
     api?: string,
     uses?: ReadonlyMap<Consumer, boolean>,
   ) {
-    const fixed = value && fixedValue(value);
-    if (!value || !fixed) {
+    if (!value) {
       return;
     }
-    const consumers: TimeoutHit["consumers"] = [];
-    if (uses) {
-      for (const [use, blocking] of uses) {
-        const soft = advisory || !blocking;
-        const key = JSON.stringify([api ?? label, fixed, soft]);
-        const counted = (use.counted ??= new Set());
-        if (!counted.has(key)) {
-          counted.add(key);
-          consumers.push({ api: use.api, advisory: soft });
+    for (const [amount, independent] of reachableChoices(value)) {
+      const fixed = fixedValue(amount);
+      if (!fixed) {
+        continue;
+      }
+      const consumers: TimeoutHit["consumers"] = [];
+      if (uses) {
+        for (const [use, blocking] of uses) {
+          const soft = advisory || !independent || !blocking;
+          const key = JSON.stringify([api ?? label, fixed, soft]);
+          const counted = (use.counted ??= new Set());
+          if (!counted.has(key)) {
+            counted.add(key);
+            consumers.push({ api: use.api, advisory: soft });
+          }
+        }
+        if (!consumers.length) {
+          continue;
         }
       }
-      if (!consumers.length) {
-        return;
-      }
+      hits.push({
+        label,
+        amount: fixed,
+        api,
+        consumers: uses ? consumers : undefined,
+        line: toLine(source, amount),
+        advisory: advisory || !independent,
+      });
     }
-    hits.push({
-      label,
-      amount: fixed,
-      api,
-      consumers: uses ? consumers : undefined,
-      line: toLine(source, value),
-      advisory,
-    });
   }
   function visit(node: ts.Node) {
     const key = observedOptions.get(node);
     if (key) {
       const field = ts.isBinaryExpression(node) ? node.right : optionValue(node);
       const uses = optionConsumers.get(node);
-      for (const [value, independent] of field ? optionChoices(field) : []) {
-        check(key, value, !independent || !uses, undefined, uses);
-      }
+      check(key, field, !uses, undefined, uses);
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
-      const api = importedMember(node.expression) ?? "";
+      const api = signalApi(node.expression, importedMember(node.expression));
       const position = directDeadlineArguments.get(api);
-      const checkArgument = (slot: number, advisory = false, owner = api) =>
-        check(callee, node.arguments[slot], advisory, owner || undefined);
+      const checkArgument = (
+        slot: number,
+        advisory = false,
+        owner = processOptions.get(api)?.consumer ?? api,
+      ) =>
+        check(
+          callee,
+          node.arguments[slot],
+          advisory,
+          owner || undefined,
+          new Map([[{ call: node, api: owner || callee }, true]]),
+        );
       if (
         ts.isIdentifier(node.expression) &&
         (api === "timers/promises.setTimeout" ||
@@ -4339,7 +4426,10 @@ function fixedTimeouts(
         playwrightMethod(node, node.expression)
       ) {
         checkArgument(0, true);
-      } else if (position !== undefined) {
+      } else if (
+        position !== undefined &&
+        !node.arguments.slice(0, position + 1).some(ts.isSpreadElement)
+      ) {
         checkArgument(position);
       } else if (directDeadlineNames.has(callee)) {
         checkArgument(directDeadlineNames.get(callee)!, true);

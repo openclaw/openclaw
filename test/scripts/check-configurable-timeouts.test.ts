@@ -159,6 +159,28 @@ it("compares imported deadline calls by owner, amount and severity, not local sp
     `import timers from "node:timers/promises";\nconst ${name} = timers.setTimeout;\nawait ${name}(5000);`;
   const cases = [
     ["amount", race("@openclaw/retry", 5000), race("@openclaw/retry", 6000)],
+    ...[
+      ["scalar", "runCommandWithTimeout", "exec-runner", "argv,5000"],
+      ["options", "runCommandWithTimeout", "exec-runner", "argv,{timeoutMs:5000}"],
+      ["spawn", "spawnCommand", "exec-spawn", "argv,{timeout:5000}"],
+    ].map(
+      ([name, op, source, args]) =>
+        [
+          "reexport-" + name,
+          `import {${op} as original} from "./process/${source}.js";original(${args});`,
+          `import {${op} as alias} from "./process/exec.js";alias(${args});`,
+        ] as const,
+    ),
+    [
+      "equal-branches",
+      race("@openclaw/retry", 5000),
+      race("@openclaw/retry", 5000).replace("5000", "flag ? 5000 : 5000"),
+    ],
+    [
+      "second-use",
+      race("@openclaw/retry", 5000),
+      race("@openclaw/retry", 5000) + "\nrun(job, flag ? 5000 : configured);",
+    ],
     ["owner", race("@openclaw/retry", 5000), race("openclaw/plugin-sdk/time-runtime", 5000)],
     [
       "promoted",
@@ -218,9 +240,162 @@ it("compares imported deadline calls by owner, amount and severity, not local sp
       "src/owner.ts:2 fixed run: 5000",
       "src/process/stdio-cleanup.ts:8 fixed wait: 5000",
       "src/promoted.ts:2 fixed settlesWithin: 5000",
+      "src/second-use.ts:3 fixed run: 5000",
       "src/timer-severity.ts:3 fixed arm: 5000",
     ]);
   expect(advisories).toEqual(["src/promise-amount.ts:2 fixed sleep: 6000"]);
+});
+
+it("follows reachable duration branches only at a deadline consumer", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const branches = [
+    ["flag ? 5100 : ms", [5100], []],
+    ["ms == null ? 5200 : ms", [], [5200]],
+    ["ms != null ? 5300 : ms", [5300], []],
+    ["flag ? (ms == null ? 5400 : ms) : 5500", [5500], [5400]],
+    ["false ? 5600 : ms", [], []],
+    ["ms ?? 5700", [], []],
+    ["cfg.mode === undefined ? 5800 : ms", [5800], []],
+    ["ms > 1000 ? 5900 : ms", [5900], []],
+  ] as const;
+  const families = [
+    ["option", "axios.get(url,{timeout:D})", "deadline"],
+    ["signal", "fetch(url,{signal:AbortSignal.timeout(D)})", "deadline"],
+    ["helper", "raceWithTimeout(job,D)", "deadline"],
+    ["timer", "setTimeout(() => controller.abort(), D)", "deadline"],
+    ["pause", "sleep(D)", "advisory"],
+    ["delay", "new Promise(resolve => setTimeout(resolve, D))", "delay"],
+    ["unused-signal", "record(AbortSignal.timeout(D))", "advisory"],
+    ["metadata", "record({timeout:D})", "advisory"],
+  ] as const;
+  const expected: string[] = [],
+    advice: string[] = [];
+  for (const [name, call, mode] of families) {
+    const path = `src/${name}.ts`;
+    const lines = [
+      'import axios from "axios"; import {raceWithTimeout} from "@openclaw/retry"; import {setTimeout as sleep} from "node:timers/promises";',
+      "const ms=cfg.timeoutMs, controller=new AbortController();",
+    ];
+    for (const [expression, blocked, advisory] of branches) {
+      lines.push(call.replace("D", expression) + ";");
+      const message = (amount: number) => `${path}:${lines.length} ${amount}`;
+      if (mode !== "delay") {
+        (mode === "deadline" ? expected : advice).push(...blocked.map(message));
+        advice.push(...advisory.map(message));
+      }
+    }
+    write(path, lines.join("\n"));
+  }
+  const warnings: string[] = [];
+  const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const amounts = (messages: string[]) =>
+    messages.map((hit) => hit.replace(/ fixed .+: /u, " ")).toSorted();
+  expect.soft(amounts(hits)).toEqual(expected.toSorted());
+  expect(amounts(warnings)).toEqual(advice.toSorted());
+});
+
+it("recognizes only the exported process overload and the fields forwarded by that overload", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const spawn = "{timeout:2100,cancelSignal:AbortSignal.timeout(2200),timeoutMs:2300}";
+  const runner =
+    "{timeoutMs:3100,noOutputTimeoutMs:3200,signal:AbortSignal.timeout(3300),cancelSignal:AbortSignal.timeout(3400),timeout:3500}";
+  const cases: [string, string, string, string, number[]][] = [
+    ["spawn", "./process/exec.js", "spawnCommand", `op(argv,${spawn})`, [2100, 2200]],
+    ["spawn-direct", "./process/exec-spawn.js", "spawnCommand", `op(argv,${spawn})`, [2100, 2200]],
+    [
+      "invoke",
+      "./process/exec-spawn.js",
+      "spawnCommandWithInvocation",
+      `op(argv,${spawn},undefined)`,
+      [2100, 2200],
+    ],
+    [
+      "invoke-supervised",
+      "./process/exec-spawn.js",
+      "spawnCommandWithInvocation",
+      `op(argv,${spawn},"require-extinction")`,
+      [2200],
+    ],
+    [
+      "invoke-wrong-slot",
+      "./process/exec-spawn.js",
+      "spawnCommandWithInvocation",
+      `op(argv,{},${spawn})`,
+      [],
+    ],
+    [
+      "invoke-not-exported",
+      "./process/exec.js",
+      "spawnCommandWithInvocation",
+      `op(argv,${spawn})`,
+      [],
+    ],
+    ["exec", "./process/exec.js", "runExec", `op(file,argv,${runner})`, [3100, 3300]],
+    ["exec-scalar", "openclaw", "runExec", "op(file,argv,flag ? 3600 : ms)", [3600]],
+    ["exec-wrong-slot", "./library.js", "runExec", `op(file,${runner},ms)`, []],
+    [
+      "runner",
+      "./process/exec-runner.js",
+      "runCommandWithTimeout",
+      `op(argv,${runner})`,
+      [3100, 3200, 3300],
+    ],
+    ["runner-alias", "./process/exec.js", "runCommandWithTimeout", "op(argv,3700)", [3700]],
+    [
+      "runner-sdk",
+      "openclaw/plugin-sdk/process-runtime",
+      "runUtf8CommandWithTimeout",
+      "op(argv,3800)",
+      [3800],
+    ],
+    [
+      "runner-buffer",
+      "./process/exec-runner.js",
+      "runUtf8CommandBuffersWithTimeout",
+      `op(argv,${runner})`,
+      [3100, 3200, 3300],
+    ],
+    [
+      "buffered",
+      "./process/exec.js",
+      "runCommandBuffered",
+      `op(argv,${runner})`,
+      [3100, 3200, 3300],
+    ],
+    ["buffered-not-scalar", "./process/exec.js", "runCommandBuffered", "op(argv,3900)", []],
+    [
+      "plugin",
+      "openclaw/plugin-sdk/run-command",
+      "runPluginCommandWithTimeout",
+      `op({argv,...${runner}})`,
+      [3100, 3300],
+    ],
+    [
+      "plugin-wrong-slot",
+      "openclaw/plugin-sdk/sandbox",
+      "runPluginCommandWithTimeout",
+      `op(argv,${runner})`,
+      [],
+    ],
+    ["wrong-owner", "./metrics.js", "runCommandWithTimeout", `op(argv,${runner})`, []],
+    ["wrong-export", "./process/exec-runner.js", "runExec", "op(file,argv,4000)", []],
+    ["numeric-only", "./process/exec.js", "runExec", "op(file,argv,4100)", [4100]],
+    ["spread-slots", "./process/exec.js", "runExec", `op(...args,argv,${runner})`, []],
+  ];
+  const expected: string[] = [];
+  for (const [name, module, member, call, amounts] of cases) {
+    const path = `src/${name}.ts`;
+    write(path, `import * as commands from "${module}"; const op=commands.${member}; ${call}`);
+    expected.push(...amounts.map((amount) => `${path}:1 ${amount}`));
+  }
+  const found = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+  expect(found.map((hit) => hit.replace(/ fixed .+: /u, " ")).toSorted()).toEqual(
+    expected.toSorted(),
+  );
 });
 
 it("compares options by the operations that consume each fixed field", async () => {
