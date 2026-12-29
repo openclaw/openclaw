@@ -703,6 +703,17 @@ export async function applyPluginUninstallDirectoryRemoval(
   let directoryRemoved = primary.directoryRemoved;
   if (removal.cleanup?.kind === "npm") {
     for (const target of removal.additionalTargets ?? []) {
+      const packageDir = path.join(
+        target,
+        "node_modules",
+        ...removal.cleanup.packageName.split("/"),
+      );
+      if (hasRetainedManagedNpmKeepFilesMarker(packageDir)) {
+        warnings.push(
+          `Retained leftover plugin directory ${target}: it is still referenced or marked to keep its files, so cleanup must wait until that reference is removed.`,
+        );
+        continue;
+      }
       const sibling = await applySinglePluginUninstallDirectoryRemoval(
         {
           target,
