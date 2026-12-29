@@ -736,13 +736,17 @@ export function createModelObserver(params: {
         if (index === undefined) {
           return true;
         }
-        if (!settled && (request.requireToolAdmission || request.deferredToolIndices?.has(index))) {
+        if (request.deferredToolIndices?.has(index)) {
+          return (
+            request.allowsToolTiming?.(index) ??
+            (settled && (state.retainedTools?.has(index) ?? true))
+          );
+        }
+        if (!settled && request.requireToolAdmission) {
           return request.allowsToolTiming?.(index) === true;
         }
         if (!state.retainedTools) {
-          return (
-            !request.deferredToolIndices?.has(index) || request.allowsToolTiming?.(index) !== false
-          );
+          return true;
         }
         const id = state.retainedTools.get(index);
         return id !== undefined && request.allowsToolTiming?.(index, id) !== false;

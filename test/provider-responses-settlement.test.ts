@@ -1444,7 +1444,7 @@ it.each(
 );
 
 it.each(
-  ["completed", "failed"].flatMap((producer) =>
+  ["completed", "failed", "length"].flatMap((producer) =>
     ["before", "queued", "drain"].flatMap((reader) =>
       ["none", "admitted", "denied"].flatMap((tool) =>
         [false, true].flatMap((projected) =>
@@ -1462,7 +1462,8 @@ it.each(
     if (!requestObservation) {
       throw new Error("missing request observer");
     }
-    requestObservation.allowsToolTiming = (index) => tool === "admitted" && index === 1;
+    requestObservation.allowsToolTiming = (index, pendingId) =>
+      (tool === "admitted" && index === 1) || pendingId === "call|tool";
     const deferred = tool !== "none";
     const pending = { type: "reasoning", id: "thought", summary: [] };
     const call = {
@@ -1532,14 +1533,18 @@ it.each(
         };
         return;
       }
-      yield {
-        type: "response.completed",
-        response: {
-          id: "resp",
-          status: "completed",
-          output: [reasoning, ...(deferred ? [call] : []), ...(projected ? [text] : [])],
-        },
-      };
+      const output = [reasoning, ...(deferred ? [call] : []), ...(projected ? [text] : [])];
+      yield producer === "length"
+        ? {
+            type: "response.incomplete",
+            response: {
+              id: "resp",
+              status: "incomplete",
+              incomplete_details: { reason: "max_output_tokens" },
+              output,
+            },
+          }
+        : { type: "response.completed", response: { id: "resp", status: "completed", output } };
     }
     const message = makeAssistantMessageFixture({
       content: [],
@@ -1566,6 +1571,7 @@ it.each(
       const ends = [];
       for await (const event of stream) {
         if (event.type === "toolcall_end") {
+          expect(event.toolCall.id).toBe("call|tool");
           ends.push(event.toolCall.arguments);
         } else if (event.type === "text_end" || event.type === "thinking_end") {
           ends.push(event.content);
@@ -1577,7 +1583,13 @@ it.each(
         ...(deferred ? [{ q: "read" }] : []),
       ]);
       expect((await stream.result()).stopReason).toBe(
-        producer === "failed" ? "error" : deferred ? "toolUse" : "stop",
+        producer === "failed"
+          ? "error"
+          : producer === "length"
+            ? "length"
+            : deferred
+              ? "toolUse"
+              : "stop",
       );
     }
     const bound =
