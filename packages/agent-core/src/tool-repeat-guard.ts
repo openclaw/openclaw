@@ -1,11 +1,18 @@
+import type { AssistantMessage } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
-import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  getInternalToolRepeatArguments,
+  hasEffectiveBeforeToolCall,
+} from "./internal-hooks.js";
 import {
   currentTurnInstructionText,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "./operator-messages.js";
 import type {
+  AgentContext,
+  AgentLoopConfig,
   AgentTool,
   AgentToolCall,
   AgentToolResult,
@@ -84,30 +91,33 @@ function isRepeatable(repeatable: ToolRepeatable | undefined, args: unknown): bo
 }
 
 export function mayBlockPendingToolCalls(
-  state: ToolRepeatState | undefined,
-  content: readonly { type: string; name?: string }[],
+  config: Pick<AgentLoopConfig, "toolRepeatState" | "beforeToolCall" | "resolveDeferredTool">,
+  tools: AgentContext["tools"],
+  content: AssistantMessage["content"],
   start: number,
 ): boolean {
-  let count = 0;
-  let previousName: string | undefined;
+  const state = config.toolRepeatState;
+  if (
+    !state ||
+    (!state.recovery &&
+      Math.max(state.count, state.exactCount) + content.length - start < TOOL_REPEAT_STOP_AT)
+  ) {
+    return false;
+  }
+  const preview = { ...state };
   for (let index = start; index < content.length; index++) {
     const block = content[index];
-    if (block?.type !== "toolCall" || !block.name) {
+    if (block?.type !== "toolCall") {
       continue;
     }
-    if (block.name !== previousName) {
-      const prior = previousName === undefined && state?.key?.startsWith(block.name + "\0");
-      count = prior && state ? Math.max(state.count, state.exactCount) : 0;
-      previousName = block.name;
-      if (state?.recovery) {
-        for (const blocked of state.recovery.blocked.values()) {
-          if (blocked.toolName === block.name) {
-            return true;
-          }
-        }
-      }
+    const tool = tools?.find((candidate) => candidate.name === block.name);
+    if (!tool && config.resolveDeferredTool) {
+      return true;
     }
-    if (++count >= TOOL_REPEAT_STOP_AT) {
+    if (
+      observeToolRepeat(preview, block, tool, !hasEffectiveBeforeToolCall(config.beforeToolCall))
+        ?.kind === "stop"
+    ) {
       return true;
     }
   }

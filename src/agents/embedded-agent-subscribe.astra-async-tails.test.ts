@@ -275,19 +275,46 @@ it.each(
   },
 );
 
-it.each([0, 1] as const)(
-  "keeps ordinary tool commentary and answer previews live before message_end (attempts=%s)",
-  async (recoveryAttempts) => {
+const deliveryPaths = [
+  { mode: "sync", asyncCall: false, deferred: false },
+  { mode: "async", asyncCall: true, deferred: false },
+  { mode: "deferred", asyncCall: true, deferred: true },
+] as const;
+const deliveryCases = [
+  { path: "ordinary", attempts: 0, stop: false },
+  { path: "ordinary", attempts: 1, stop: false },
+  { path: "fresh", attempts: 1, stop: false },
+  { path: "denied", attempts: 1, stop: false },
+  { path: "denied", attempts: 1, stop: true },
+] as const;
+
+it.each(
+  deliveryPaths.flatMap((mode) => deliveryCases.map((example) => Object.assign({}, mode, example))),
+)(
+  "delivers $path reads at the correct boundary ($mode, attempts=$attempts, stop=$stop)",
+  async ({ mode, asyncCall, deferred, path, attempts, stop }) => {
+    const ordinary = path === "ordinary";
+    const denied = path === "denied";
+    const reads: string[] = [];
+    const sent: string[] = [];
     const previews: string[] = [];
-    const blocks: string[] = [];
+    const started = createDeferred();
+    const entered = createDeferred();
+    const release = createDeferred();
+    const textEnded = createDeferred();
     const { emit, subscription } = createSubscribedSessionHarness({
-      runId: "ordinary-stream-" + recoveryAttempts,
+      runId: ["delivery", mode, path, attempts, stop].join("-"),
+      blockReplyBreak: "text_end",
       onBlockReply: async (payload) => {
         if (payload.text) {
-          blocks.push(payload.text);
+          sent.push(payload.text);
         }
       },
-      blockReplyBreak: "text_end",
+      onPartialReply: async (payload) => {
+        if (payload.text) {
+          previews.push(payload.text);
+        }
+      },
       onAgentEvent: ({ stream, data }) => {
         if (
           stream === "item" &&
@@ -297,206 +324,120 @@ it.each([0, 1] as const)(
           previews.push(data.progressText);
         }
       },
-      onPartialReply: async (payload) => {
-        if (payload.text) {
-          previews.push(payload.text);
+    });
+    const read = {
+      ...makeTool("read"),
+      parameters: Type.Object({ path: Type.String() }),
+      execute: async (_id: string, args: unknown) => {
+        if (
+          !args ||
+          typeof args !== "object" ||
+          !("path" in args) ||
+          typeof args.path !== "string"
+        ) {
+          throw new Error("Expected a read path");
+        }
+        reads.push(args.path);
+        const terminate = ordinary || args.path === "fresh.txt";
+        if (terminate) {
+          started.resolve();
+        }
+        return { content: [], details: {}, terminate };
+      },
+    };
+    const targetRequest = ordinary ? 1 : denied ? 2 : 3;
+    let count = 0;
+    const { agent } = captureAgent(deferred ? [] : [read], {
+      initialState: { model },
+      resolveDeferredTool: deferred
+        ? ({ toolCall }) => (toolCall.name === "read" ? read : undefined)
+        : undefined,
+      afterToolOutcome: async ({ executionStarted }) => {
+        if (denied && !executionStarted) {
+          entered.resolve();
+          await release.promise;
         }
       },
-    });
-    onTestFinished(() => subscription.unsubscribe());
-    const { agent } = captureAgent(
-      [
-        {
-          ...makeTool("read"),
-          parameters: Type.Object({ path: Type.String() }),
-          execute: async () => ({ content: [], details: {}, terminate: true }),
-        },
-      ],
-      {
-        initialState: { model },
-        streamFn: () =>
-          responsesStream("resp_single", [
-            syncLookup(1),
-            finalAnswer("msg_progress", "Checking.", "commentary"),
-            finalAnswer("msg_done", answer),
-          ]),
-      },
-    );
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts });
-    let early: string[] = [];
-    let earlyBlocks: string[] = [];
-    agent.subscribe(async (event) => {
-      if (event.type === "message_end" && event.message.role === "assistant") {
-        early = [...previews];
-        earlyBlocks = [...blocks];
-      }
-      emit(event);
-      await subscription.waitForPendingEvents();
-    });
-    await agent.prompt("Check the counter.");
-    expect(early).toContain("Checking.");
-    expect(early).toContain(answer);
-    expect(earlyBlocks).toEqual([answer]);
-    expect(blocks).toEqual([answer]);
-  },
-);
-
-it("sends at text_end after a different read clears the repeat guard", async () => {
-  const started = createDeferred();
-  const sent: string[] = [];
-  const { emit, subscription } = createSubscribedSessionHarness({
-    runId: "allowed-read",
-    blockReplyBreak: "text_end",
-    onBlockReply: async (payload) => {
-      if (payload.text) {
-        sent.push(payload.text);
-      }
-    },
-  });
-  onTestFinished(() => subscription.unsubscribe());
-  const reads: string[] = [];
-  const { agent, requests } = captureAgent(
-    [
-      {
-        ...makeTool("read"),
-        parameters: Type.Object({ path: Type.String() }),
-        execute: async (_id, args) => {
-          if (
-            !args ||
-            typeof args !== "object" ||
-            !("path" in args) ||
-            typeof args.path !== "string"
-          ) {
-            throw new Error("Expected a read path");
-          }
-          const fresh = args.path === "fresh.txt";
-          reads.push(args.path);
-          if (fresh) {
-            started.resolve();
-          }
-          return { content: [], details: {}, terminate: fresh };
-        },
-      },
-    ],
-    {
-      initialState: { model },
       streamFn: () => {
-        if (requests.length === 1) {
+        count++;
+        if (!ordinary && count === 1) {
           return responsesStream(
             "resp_start",
             Array.from({ length: 19 }, (_, i) => syncLookup(i)),
           );
         }
-        if (requests.length === 2) {
+        if (path === "fresh" && count === 2) {
           return responsesStream("resp_denied", [syncLookup(19)]);
         }
-        if (requests.length !== 3) {
+        if (count !== targetRequest) {
           throw new Error("Unexpected extra request");
         }
+        const call = { ...syncLookup(ordinary ? 0 : denied ? 19 : 20), async: asyncCall };
+        if (path === "fresh") {
+          call.arguments = JSON.stringify({ path: "fresh.txt" });
+        }
         return responsesStream(
-          "resp_allowed",
+          "resp_answer",
           [
-            { ...syncLookup(20), async: true, arguments: JSON.stringify({ path: "fresh.txt" }) },
+            call,
+            ...(ordinary ? [finalAnswer("msg_progress", "Checking.", "commentary")] : []),
             finalAnswer("msg_done", answer),
           ],
-          started.promise,
+          asyncCall && !denied ? started.promise : undefined,
         );
       },
-    },
-  );
-  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
-  let early: string[] = [];
-  agent.subscribe(async (event) => {
-    if (
-      event.type === "message_end" &&
-      event.message.role === "assistant" &&
-      event.message.stopReason === "stop"
-    ) {
-      early = [...sent];
-    }
-    emit(event);
-    await subscription.waitForPendingEvents();
-  });
-  await withTestTimeout(agent.prompt("Check again."), 3000, "Read was not admitted");
-  expect(reads).toEqual([...Array<string>(19).fill("counter.txt"), "fresh.txt"]);
-  expect(early).toEqual([answer]);
-  expect(sent).toEqual([answer]);
-});
-
-it.each([true, false].flatMap((stop) => [true, false].map((asyncCall) => ({ stop, asyncCall }))))(
-  "holds text_end block delivery until the repeat denial settles (stop=$stop, async=$asyncCall)",
-  async ({ stop, asyncCall }) => {
-    const entered = createDeferred();
-    const release = createDeferred();
-    const textEnded = createDeferred();
-    const sent: string[] = [];
-    const { emit, subscription } = createSubscribedSessionHarness({
-      runId: "pending-denial",
-      blockReplyBreak: "text_end",
-      onBlockReply: async (payload) => {
-        if (payload.text) {
-          sent.push(payload.text);
-        }
-      },
     });
-    const executed: string[] = [];
-    let count = 0;
-    const { agent } = captureAgent(
-      [{ ...makeTool("read", executed), parameters: Type.Object({ path: Type.String() }) }],
-      {
-        initialState: { model },
-        afterToolOutcome: async ({ executionStarted }) => {
-          if (!executionStarted) {
-            entered.resolve();
-            await release.promise;
-          }
-        },
-        streamFn: () => {
-          if (++count === 1) {
-            return responsesStream(
-              "resp_start",
-              Array.from({ length: 19 }, (_, i) => syncLookup(i)),
-            );
-          }
-          if (count !== 2) {
-            throw new Error("Unexpected recovery request");
-          }
-          return responsesStream("resp_blocked", [
-            { ...syncLookup(19), async: asyncCall },
-            finalAnswer("msg_final", answer),
-          ]);
-        },
-      },
-    );
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+    let early: string[] = [];
+    let live: string[] = [];
     agent.subscribe(async (event) => {
+      if (
+        event.type === "message_end" &&
+        event.message.role === "assistant" &&
+        event.message.responseId === "resp_answer"
+      ) {
+        early = [...sent];
+        live = [...previews];
+      }
       emit(event);
       await subscription.waitForPendingEvents();
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
         textEnded.resolve();
       }
     });
-    const run = agent.prompt("Find the counter.");
+    const run = agent.prompt("Check the counter.");
     onTestFinished(async () => {
+      started.resolve();
       release.resolve();
       await run;
       subscription.unsubscribe();
     });
-    await withTestTimeout(
-      Promise.all([entered.promise, textEnded.promise]),
-      3000,
-      "Missing denial or text_end",
-    );
-    const early = [...sent];
-    if (stop) {
-      agent.abort();
+    if (denied) {
+      await withTestTimeout(
+        Promise.all([entered.promise, textEnded.promise]),
+        3000,
+        "Missing denial or text_end",
+      );
+      expect(sent).toEqual([]);
+      if (stop) {
+        agent.abort();
+      }
+      release.resolve();
     }
-    release.resolve();
-    await run;
+    await withTestTimeout(run, 3000, "Read was not admitted");
     await subscription.waitForPendingEvents();
-    expect(executed).toHaveLength(19);
-    expect(count).toBe(2);
-    expect(early).toEqual([]);
+    expect(count).toBe(targetRequest);
+    expect(reads).toEqual([
+      ...Array<string>(ordinary ? 1 : 19).fill("counter.txt"),
+      ...(path === "fresh" ? ["fresh.txt"] : []),
+    ]);
+    if (ordinary) {
+      expect(live).toContain("Checking.");
+      expect(live).toContain(answer);
+    }
+    if (!denied) {
+      expect(early).toEqual([answer]);
+    }
     expect(sent).toEqual(stop ? [] : [answer]);
   },
 );
