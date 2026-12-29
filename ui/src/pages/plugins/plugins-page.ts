@@ -334,7 +334,7 @@ export function createPluginsPage(options: {
   );
   onSettled(() => {
     const stopUpdates = context.gateway.subscribeEvents(({ event }) => {
-      if (event === "plugins.update.changed" && surface === "settings") {
+      if (event === "plugins.update.changed" && (surface === "settings" || state.detail)) {
         void refreshCatalog();
       }
     });
