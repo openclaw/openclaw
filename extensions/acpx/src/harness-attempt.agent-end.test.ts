@@ -1906,6 +1906,22 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       visible: "Started.\n\nAll done.",
     },
     {
+      name: "anonymous reply chunks interleaved with usage and thinking updates",
+      agent: "antigravity",
+      events: [
+        chunk("Fir"),
+        usage,
+        chunk("st"),
+        thought,
+        chunk(" line."),
+        usage,
+        chunk("\n"),
+        chunk("Second line."),
+      ],
+      text: "First line.\nSecond line.",
+      visible: "First line.\nSecond line.",
+    },
+    {
       name: "a usage update inside another agent's anonymous message",
       events: [chunk("Fir"), usage, chunk("st.")],
       text: "First.",

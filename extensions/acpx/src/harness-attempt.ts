@@ -593,6 +593,7 @@ export async function runAcpHarnessAttempt(params: {
   let segmentText = "";
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
+  let preserveSegmentSpacing = false;
   let sawSilentSegment = false;
   let toolStarts = 0;
   let lastSilentAt = -1;
@@ -613,9 +614,11 @@ export async function runAcpHarnessAttempt(params: {
     if (!text) {
       return plainSilentLine(segmentText);
     }
-    const reply = plainSilentLine(segmentText.replace(/^\r?\n\r?\n/u, ""));
+    const leadingBreak = /^\r?\n\r?\n/u.exec(segmentText)?.[0] ?? "";
+    const reply = plainSilentLine(segmentText.slice(leadingBreak.length));
     const control = `${SILENT_REPLY_TOKEN}\n`;
-    return `${text}\n\n${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
+    const separator = preserveSegmentSpacing ? leadingBreak : "\n\n";
+    return `${text}${separator}${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   const visibleText = () => {
     if (!antigravity) {
@@ -641,6 +644,7 @@ export async function runAcpHarnessAttempt(params: {
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
+    preserveSegmentSpacing = false;
   };
   let assistantStarted = false;
   let reasoning = "";
@@ -1836,19 +1840,13 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            const sameIdentifiedSegment = Boolean(
-              segmentText &&
-              event.messageId &&
-              segmentMessageId &&
-              event.messageId === segmentMessageId,
-            );
-            if (
-              segmentText &&
-              (event.messageId && segmentMessageId
-                ? event.messageId !== segmentMessageId
-                : fallbackBoundary)
-            ) {
+            const messageBoundary =
+              event.messageId && segmentMessageId ? event.messageId !== segmentMessageId : undefined;
+            const sameIdentifiedSegment = Boolean(segmentText && messageBoundary === false);
+            if (segmentText && (messageBoundary ?? fallbackBoundary)) {
               finishSegment();
+              preserveSegmentSpacing =
+                antigravity && messageBoundary === undefined && !toolBoundaryPending;
             }
             if (toolBoundaryPending) {
               toolBoundaryPending = false;
