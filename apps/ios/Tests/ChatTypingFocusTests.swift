@@ -558,7 +558,15 @@ final class ChatTypingFocusTests: XCTestCase {
         } else {
             app.enterScreenshotFixtureMode()
         }
-        let config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
+        var config = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        if reconnect {
+            // Registration still observes changes with discovery off. Match its options so
+            // switching the fixture token cannot restart transport and invalidate the owner.
+            config.nodeOptions = await gatewayController.makeConnectOptions(deviceAuthGatewayID: nil)
+        }
+        var pendingConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        pendingConfig.nodeOptions = config.nodeOptions
         app.activeGatewayConnectConfig = config
         let owner = app.chatPresentation
         owner.sync(appModel: app)
@@ -566,7 +574,6 @@ final class ChatTypingFocusTests: XCTestCase {
         defer { model.detachTransport() }
         await model.bootstrapTask?.value
         let presentationID = owner.presentationID
-        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
         let rootCover = RootSidebarPresentation(isPresented: false)
         let renderedOwner = ChatTypingRenderedOwner(rootCover: rootCover)
         let controller = UIHostingController(rootView: renderedOwner
@@ -661,7 +668,7 @@ final class ChatTypingFocusTests: XCTestCase {
         if delayOwner {
             // RootTabs can still be reconciling the same route as the cover lifts.
             // The stale owner must neither open nor consume this confirmed request.
-            app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+            app.activeGatewayConnectConfig = pendingConfig
             XCTAssertEqual(owner.ownerID, app.chatViewModelOwnerID)
             XCTAssertFalse(owner.isCurrent(appModel: app))
         }
@@ -710,11 +717,14 @@ final class ChatTypingFocusTests: XCTestCase {
         XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
 
         guard delayOwner else { return }
-        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-pending-session")
+        app.activeGatewayConnectConfig = pendingConfig
         owner.sync(appModel: app)
         let replacement = try XCTUnwrap(owner.viewModel)
         defer { replacement.detachTransport() }
         await replacement.bootstrapTask?.value
+        await gatewayController.refreshActiveGatewayRegistrationFromSettings().value
+        let loops = app._test_hasGatewayLoopTasks()
+        XCTAssertFalse(loops.node || loops.operator)
         XCTAssertFalse(replacement === model)
         XCTAssertNotEqual(owner.presentationID, presentationID)
         // Bootstrap finishes independently of SwiftUI. Let Chat retire the old
