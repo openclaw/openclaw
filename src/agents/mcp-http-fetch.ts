@@ -1,5 +1,10 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCodeOrErrno,
+  readErrorCauses,
+} from "@openclaw/normalization-core/error-coercion";
 import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
@@ -15,6 +20,35 @@ import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
+const UNREACHABLE_ERROR_CODES = new Set([
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+export type McpServerAnswers = { unavailable?: boolean; final?: boolean };
+
+function recordAnswer(answers: McpServerAnswers | undefined, unavailable: boolean): void {
+  if (answers && !answers.final) {
+    answers.unavailable = answers.unavailable !== false && unavailable;
+  }
+}
+
+function isUnreachableError(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, readErrorCauses).some((candidate) =>
+    UNREACHABLE_ERROR_CODES.has(extractErrorCodeOrErrno(candidate) ?? ""),
+  );
+}
+
 type McpHttpFetchParams = {
   preserveHostHeader?: boolean;
   maxRedirects?: number;
@@ -27,6 +61,7 @@ type McpHttpFetchParams = {
   requestTimeoutMs?: number;
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
+  answers?: McpServerAnswers;
   dedicatedConnection?: boolean;
   propagateTraceState?: boolean;
 };
@@ -167,11 +202,12 @@ function buildMcpHttpFetchWithRedirectPolicy(
             return fetchWithUndiciGuard(input, options);
           }
         : fetchWithUndiciGuard,
-      onResponse:
-        progress &&
-        (() => {
+      onResponse: (status: number) => {
+        if (progress) {
           progress.receivedResponse = true;
-        }),
+        }
+        recordAnswer(params.answers, status === 401 || status === 403 || status >= 500);
+      },
       maxRedirects: params.maxRedirects ?? MCP_HTTP_MAX_REDIRECTS,
       returnRedirectResponse: params.returnRedirectResponse,
       ...(redirectPolicy === "reject"
@@ -189,7 +225,14 @@ function buildMcpHttpFetchWithRedirectPolicy(
       ...(policy ? { policy } : {}),
       ...(needsCustomDispatcher ? { resolveDispatcherPolicy: resolveCustomDispatcherPolicy } : {}),
     };
-    const { response, release, refreshTimeout } = await guardedFetch(guardedFetchOptions);
+    const { response, release, refreshTimeout } = await guardedFetch(guardedFetchOptions).catch(
+      (error: unknown) => {
+        if (!request.signal?.aborted) {
+          recordAnswer(params.answers, isUnreachableError(error));
+        }
+        throw error;
+      },
+    );
     if (!response.body) {
       void release();
     }

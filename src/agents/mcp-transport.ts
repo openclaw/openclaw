@@ -12,6 +12,7 @@ import {
   buildMcpOAuthHttpFetch,
   withoutMcpAuthorizationHeader,
   withSameOriginMcpHttpHeaders,
+  type McpServerAnswers,
 } from "./mcp-http-fetch.js";
 import {
   createMcpHttpErrorRedactor,
@@ -29,6 +30,7 @@ type ResolvedMcpTransport = {
   connectionTimeoutMs: number;
   requestTimeoutMs: number;
   supportsParallelToolCalls: boolean;
+  answers?: McpServerAnswers;
   detachStderr?: () => void;
 } & (
   | { transportType: "stdio"; transport: OpenClawStdioClientTransport }
@@ -135,6 +137,7 @@ export function resolveMcpTransport(
     : resolved.headers;
   const endpoint = new URL(resolved.url);
   const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
+  const answers: McpServerAnswers = {};
   const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
@@ -145,6 +148,7 @@ export function resolveMcpTransport(
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
+    answers,
   };
   const baseFetch = buildMcpHttpFetch(httpFetchOptions);
   const resourceFetch = withSameOriginMcpHttpHeaders({
@@ -197,6 +201,7 @@ export function resolveMcpTransport(
       ),
       transportType: "streamable-http",
       ...metadata,
+      answers,
     };
   }
   const sseHeaders: Record<string, string> = { ...headers };
@@ -220,5 +225,6 @@ export function resolveMcpTransport(
     ),
     transportType: "sse",
     ...metadata,
+    answers,
   };
 }

@@ -2,6 +2,7 @@ import type { Client, Transport, McpSubscription } from "@modelcontextprotocol/c
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
 import type {
   RequesterMcpConnect,
@@ -11,6 +12,7 @@ import type {
 } from "./agent-bundle-mcp-types.js";
 import type { bindMcpClientElicitation } from "./mcp-client-elicitation.runtime.js";
 import type { McpServerConnectionResolved } from "./mcp-connection-resolver.js";
+import type { McpServerAnswers } from "./mcp-http-fetch.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 import { McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import type { McpToolCatalogMetadata } from "./mcp-tool-metadata.js";
@@ -25,6 +27,21 @@ export type McpServerBackoffState = {
   failures: number;
   retryAfterMs?: number;
 };
+
+const unavailableServerDiagnostics = resolveGlobalSingleton(
+  Symbol.for("openclaw.mcpUnavailableServerDiagnostics"),
+  () => new WeakSet<McpToolCatalogDiagnostic>(),
+);
+
+export function markMcpServerUnavailable(catalog: McpToolCatalog): void {
+  for (const diagnostic of catalog.diagnostics ?? []) {
+    unavailableServerDiagnostics.add(diagnostic);
+  }
+}
+
+export function isMcpServerUnavailableDiagnostic(diagnostic: McpToolCatalogDiagnostic): boolean {
+  return unavailableServerDiagnostics.has(diagnostic);
+}
 
 function projectBundleMcpCatalogFailure(
   catalog: McpToolCatalog | undefined,
@@ -150,6 +167,7 @@ export type BundleMcpSession = {
   client: Client;
   transport: Transport;
   transportType: "stdio" | "sse" | "streamable-http";
+  answers?: McpServerAnswers;
   requestTimeoutMs: number;
   connected: boolean;
   disconnectReason?: string;
