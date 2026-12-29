@@ -1002,8 +1002,12 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
   }) =>
     workerArtifacts.fixtureLifetime.run(async () => {
       const { node } = workerArtifacts.createFixtureCommands();
+      const launches = [
+        { configForm: "separate", thp: undefined },
+        { configForm: "equals", thp: "1" },
+      ];
       const observed = await Promise.all(
-        ["separate", "equals"].map((configForm) =>
+        launches.map(({ configForm, thp }) =>
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
             const { config } = writeWorkerProbe(
@@ -1042,7 +1046,7 @@ import {resolveSharedVitestCompilerEnv} from ${JSON.stringify(pathToFileURL(path
 import {runVitestShutdownCommand} from ${JSON.stringify(pathToFileURL(path.join(root, "test/helpers/vitest-shutdown-command.ts")).href)};
 const ownerEnv = resolveSharedVitestCompilerEnv([process.env]);
 delete ownerEnv.OPENCLAW_VITEST_OBSERVATION_DIR;
-const owner = createVitestWorkerRun(ownerEnv);
+const owner = createVitestWorkerRun(Object.freeze(ownerEnv));
 try {
   const result = await runVitestShutdownCommand({
     workerRun: owner, env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(process.env.NODE_OPTIONS)} },
@@ -1059,7 +1063,9 @@ try {
               "compiler-budget.mjs",
               `import fs from "node:fs";
 if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
-  fs.writeFileSync(${JSON.stringify(budgetReceipt)}, JSON.stringify([process.env.RAYON_NUM_THREADS, process.env.TOKIO_WORKER_THREADS]));
+  fs.writeFileSync(${JSON.stringify(budgetReceipt)}, JSON.stringify([
+    process.env.RAYON_NUM_THREADS, process.env.TOKIO_WORKER_THREADS, process.env.MIMALLOC_ALLOW_THP,
+  ]));
 }`,
             );
             const result = await node(
@@ -1080,13 +1086,18 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
                 ...testRunnerFixtureEnv(),
                 OPENCLAW_VITEST_MAX_WORKERS: "2",
                 OPENCLAW_VITEST_OBSERVATION_DIR: observationDirectory,
+                MIMALLOC_ALLOW_THP: thp,
                 RAYON_NUM_THREADS: "",
                 TOKIO_WORKER_THREADS: "",
                 NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${pathToFileURL(preload).href}`,
               },
             );
             expect(result.code, result.stderr + result.stdout).toBe(0);
-            expect(JSON.parse(fs.readFileSync(budgetReceipt, "utf8"))).toEqual(["2", "2"]);
+            expect(JSON.parse(fs.readFileSync(budgetReceipt, "utf8"))).toEqual([
+              "2",
+              "2",
+              thp ?? (process.platform === "linux" ? "0" : null),
+            ]);
             expect(result.stderr.match(/\[vitest-workers\] prepared/g)).toHaveLength(1);
             const generations = fs
               .readFileSync(path.join(directory, "generations.jsonl"), "utf8")

@@ -637,13 +637,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ),
     retainSourceAuthority: () =>
       retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
-    reportOutputTokens: (outputTokens) => {
+    reportOutputTokens: (outputTokens, totalTokens) => {
       assertActive.assertScopeCurrent();
       const data = emitAgentRunOutputTokens({
         runId,
         lifecycleGeneration,
         sessionKey,
         outputTokens,
+        totalTokens,
       });
       if (data && onAgentEvent) {
         runBestEffortCallback({
