@@ -195,9 +195,7 @@ export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
   );
 }
 
-export type FindMockToolPlan = (
-  callId: string,
-) =>
+export type FindMockToolPlan = (callId: string) =>
   | (MockToolPlan & {
       matchedWait?: MockToolPlan;
       waits?: readonly MockToolPlan[];

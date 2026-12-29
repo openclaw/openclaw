@@ -173,9 +173,9 @@ export function resolveActiveScenarioTask(
         return {
           prompt: text,
           userItem: "item" in turn ? turn.item : undefined,
-          startsTask: "currentUser" in turn && turn.currentUser === true,
+          startsTask: "currentUser" in turn && turn.currentUser,
           beforeUnanchoredReceipt:
-            "beforeUnanchoredReceipt" in turn && turn.beforeUnanchoredReceipt === true,
+            "beforeUnanchoredReceipt" in turn && turn.beforeUnanchoredReceipt,
           projectedReadError,
           requestsImage: !imageHandled && QA_IMAGE_GENERATION_PROMPT_RE.test(text),
         };

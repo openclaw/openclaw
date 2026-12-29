@@ -1927,8 +1927,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         waits: [],
       };
     }
+    // A different prompt retires the old task, but a result without its call
+    // can belong to the new one. Drop it only when ordering or a known plan
+    // ties it to the previous task.
     const replacement =
-      startsTask && requestKind === "tool-continuation" ? activeTask.userItem : undefined;
+      startsTask &&
+      requestKind === "tool-continuation" &&
+      (activeTask.startsTask || rootCallId !== undefined)
+        ? activeTask.userItem
+        : undefined;
     const failedRead =
       requestKind === "compaction-summary"
         ? undefined

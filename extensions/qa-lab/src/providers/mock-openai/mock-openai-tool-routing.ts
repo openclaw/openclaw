@@ -290,7 +290,7 @@ export function canCallScenarioTool(
 }
 
 function readScenarioCompletedTool(call: ResponsesInputItem | undefined) {
-  if (!call) {
+  if (typeof call?.name !== "string") {
     return undefined;
   }
   if (call.name === "exec") {

@@ -170,6 +170,11 @@ function expectNoTool(response: unknown, name?: string) {
   ).toBe(false);
 }
 
+function expectFerryReply(response: unknown) {
+  expectNoTool(response);
+  expect(outputText(response)).toBe("FERRY-OK");
+}
+
 function expectFields(value: Record<string, unknown>, fields: Record<string, unknown>) {
   for (const [key, expected] of Object.entries(fields)) {
     expect(value[key], key).toBe(expected);
@@ -1378,9 +1383,7 @@ describe("qa mock openai server", () => {
         userInputs(exec, ferryPrompt, "Continue after compaction.", pending),
       ].entries()) {
         const late = options("late-pending-" + index);
-        const reply = await respondOpenAi(server, input, late);
-        expectNoTool(reply);
-        expect(outputText(reply)).toBe("FERRY-OK");
+        expectFerryReply(await respondOpenAi(server, input, late));
         expect(await openAiReply(server, [result], late)).not.toBe(marker);
       }
       for (const [index, partialReplay] of [
@@ -1393,13 +1396,9 @@ describe("qa mock openai server", () => {
         const late = options("late-wait-" + index);
         const lateWait = findToolCall(await respondOpenAi(server, running, late), "wait");
         const lateResult = toolResult(callIdOf(lateWait, "wait"), result.output);
-        const reply = await respondOpenAi(
-          server,
-          userInputs(...partialReplay, lateWait, lateResult),
-          late,
+        expectFerryReply(
+          await respondOpenAi(server, userInputs(...partialReplay, lateWait, lateResult), late),
         );
-        expectNoTool(reply);
-        expect(outputText(reply)).toBe("FERRY-OK");
         expect(await openAiReply(server, [lateResult], late)).not.toBe(marker);
       }
       const resume = options("genuine-resume");
@@ -1698,9 +1697,7 @@ describe("qa mock openai server", () => {
                     ferryPrompt,
                     order === "omitted read" ? toolResult("before", "old") : late,
                   );
-    const reply = await respondOpenAi(server, input, options);
-    expectNoTool(reply);
-    expect(outputText(reply)).toBe("FERRY-OK");
+    expectFerryReply(await respondOpenAi(server, input, options));
 
     const after = await respondOpenAi(server, [late], options);
     expectNoTool(after);
@@ -2112,9 +2109,7 @@ describe("qa mock openai server", () => {
         kind === "resumed"
           ? userInputs(ferryPrompt, receipt, "Continue after compaction.")
           : userInputs(ferryPrompt, receipt);
-      const reply = await respondOpenAi(server, input, options);
-      expectNoTool(reply);
-      expect(outputText(reply)).toBe("FERRY-OK");
+      expectFerryReply(await respondOpenAi(server, input, options));
       expectNoTool(await respondOpenAi(server, [pending], options));
     },
   );
@@ -2218,6 +2213,24 @@ describe("qa mock openai server", () => {
     findToolCall(await respondOpenAi(server, [poll], options), "wait");
   });
 
+  it("keeps a new task's read result while retiring the previous poll", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "next-read" } };
+    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
+    const pending = toolResult(
+      callIdOf(exec, "exec"),
+      JSON.stringify({ status: "waiting", runId: "old" }),
+    );
+    findToolCall(await respondOpenAi(server, [pending], options), "wait");
+
+    const input = userInputs(
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.",
+      makeToolOutput("Read code: aaaaaaaa-2222\nQA mission: read source and docs."),
+    );
+    expect(await openAiReply(server, input, options)).toContain("aaaaaaaa-2222");
+    expectNoTool(await respondOpenAi(server, [pending], options));
+  });
+
   it.each(["echo", "omitted", "conflict", "unknown"])(
     "retires ordinary read waits on a replacement (%s)",
     async (order) => {
@@ -2242,9 +2255,7 @@ describe("qa mock openai server", () => {
             : order === "conflict"
               ? userInputs(...running, ferryPrompt, wait, wrong)
               : userInputs(exec, ferryPrompt, pending);
-      const reply = await respondOpenAi(server, input, options);
-      expectNoTool(reply);
-      expect(outputText(reply)).toBe("FERRY-OK");
+      expectFerryReply(await respondOpenAi(server, input, options));
       for (const stale of [[pending], [active], running]) {
         expectNoTool(await respondOpenAi(server, stale, options));
       }
