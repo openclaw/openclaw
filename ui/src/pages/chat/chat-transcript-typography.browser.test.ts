@@ -18,6 +18,9 @@ const STYLESHEETS = [
   "chat/text",
   "chat/grouped",
   "chat/message-layout",
+  "sidebar-markdown",
+  "chat/sidebar",
+  "settings",
 ];
 
 let uiCss: string | undefined;
@@ -59,6 +62,18 @@ function transcriptHtml(): string {
         <h2>Preview heading</h2>
         <p>Preview <strong>emphasis</strong>.</p>
       </div>
+    </div>
+    <article class="sidebar-markdown" id="shared-doc">
+      <p>Plugin or skill document prose.</p>
+    </article>
+    <article class="sidebar-markdown-reader sidebar-markdown" id="detail-reader">
+      <p>Chat detail reader prose.</p>
+    </article>
+    <article class="sidebar-markdown sidebar-file-view__markdown" id="file-preview">
+      <p>Chat file preview prose.</p>
+    </article>
+    <div class="settings-typography-preview">
+      <p class="settings-typography-preview__prose" id="appearance-prose">Appearance prose sample.</p>
     </div>
   `;
 }
@@ -119,6 +134,10 @@ describeBrowser("chat transcript typography", () => {
             preview: read("#preview-text"),
             previewHeading: read("#preview-text h2"),
             previewStrong: read("#preview-text strong"),
+            sharedDoc: read("#shared-doc"),
+            detailReader: read("#detail-reader"),
+            filePreview: read("#file-preview"),
+            appearanceProse: read("#appearance-prose"),
           };
         });
 
@@ -140,6 +159,10 @@ describeBrowser("chat transcript typography", () => {
         expect(styles.previewHeading.color).toBe(styles.preview.color);
         expect(styles.previewStrong.color).toBe(styles.preview.color);
         expect(styles.previewStrong.fontWeight).toBe("700");
+        expect(styles.sharedDoc.fontSize).toBe("14px");
+        expect(styles.detailReader.fontSize).toBe("15px");
+        expect(styles.filePreview.fontSize).toBe("15px");
+        expect(styles.appearanceProse.fontSize).toBe("15px");
       },
     );
   });
@@ -184,16 +207,26 @@ describeBrowser("chat transcript typography", () => {
           const text = document.querySelector<HTMLElement>(".chat-text")!;
           const paragraph = document.querySelector<HTMLElement>(".chat-text p")!;
           const style = getComputedStyle(text);
+          const fontSize = (selector: string) =>
+            getComputedStyle(document.querySelector<HTMLElement>(selector)!).fontSize;
           return {
             fontSize: style.fontSize,
             lineHeight: style.lineHeight,
             paragraphMargin: getComputedStyle(paragraph).marginBottom,
+            sharedDoc: fontSize("#shared-doc"),
+            detailReader: fontSize("#detail-reader"),
+            filePreview: fontSize("#file-preview"),
+            appearanceProse: fontSize("#appearance-prose"),
           };
         });
 
         expect(metrics.fontSize).toBe("18.75px");
         expect(Number.parseFloat(metrics.lineHeight)).toBeCloseTo(30, 1);
         expect(metrics.paragraphMargin).toBe("18.75px");
+        expect(metrics.sharedDoc).toBe("17.5px");
+        expect(metrics.detailReader).toBe("18.75px");
+        expect(metrics.filePreview).toBe("18.75px");
+        expect(metrics.appearanceProse).toBe("18.75px");
       },
     );
   });

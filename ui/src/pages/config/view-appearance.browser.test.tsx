@@ -63,6 +63,7 @@ import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
 import "../../styles.css";
+import "../../styles/settings.css";
 import {
   renderAppearance,
   renderConfigInto,
@@ -204,6 +205,19 @@ describe("config appearance preferences", () => {
         ":scope > .settings-section__scope",
       )?.textContent,
     ).toContain("Saved to your profile");
+  });
+
+  it("previews the chat prose sample at the transcript reading size across text scales", () => {
+    const { container } = renderAppearance();
+    document.body.append(container);
+    onTestFinished(() => {
+      container.remove();
+      document.documentElement.style.removeProperty("--control-ui-text-scale");
+    });
+    const prose = required(container, ".settings-typography-preview__prose", HTMLElement);
+    expect(getComputedStyle(prose).fontSize).toBe("15px");
+    document.documentElement.style.setProperty("--control-ui-text-scale", "1.25");
+    expect(getComputedStyle(prose).fontSize).toBe("18.75px");
   });
 
   it("uses dark ink on a light custom accent swatch", () => {

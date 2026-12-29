@@ -485,6 +485,11 @@
   height: 4px;
 }
 
+.sidebar-markdown.sidebar-markdown-reader,
+.sidebar-markdown.sidebar-file-view__markdown {
+  font-size: var(--chat-reading-size);
+}
+
 .sidebar-markdown-reader {
   --md-preview-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
   position: relative;
@@ -510,7 +515,6 @@
   }
 
   &.sidebar-markdown {
-    font-size: var(--chat-reading-size);
     line-height: 1.72;
 
     :where(h1, h2) {

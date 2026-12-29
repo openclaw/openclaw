@@ -24,6 +24,7 @@ function chatDocument(body: string, theme: "dark" | "light") {
       "styles/chat/startup-layout",
       "styles/chat/text",
       "styles/sidebar-markdown",
+      "styles/chat/sidebar",
     ),
     body,
     theme === "light" ? 'data-theme="light" data-theme-mode="light"' : 'data-theme="dark"',
@@ -54,13 +55,18 @@ const LINK_FORMS = (
 
 const githubMarkup = LINK_FORMS.map(
   ({ className, kind, id, label, lead }) => `
-    <div class="chat-text" id="column-${id}">Reproduce the failing run and read the notes
+    <div class="chat-thread"><div class="chat-text" id="column-${id}">Reproduce the failing run and read the notes
       first, ${lead}<a id="${id}" class="${className}" ${kind ? `data-github-kind="${kind}"` : ""} href="https://github.com/openclaw/openclaw"
-      >${label}</a> before landing the fix.</div>`,
+      >${label}</a> before landing the fix.</div></div>`,
 ).join("");
 
-const presentationMarkup = `<div class="chat-thread"><div class="chat-text">${links("")}</div></div>
-  <article class="sidebar-markdown">${links("panel-")}</article>`;
+const presentationMarkup = `
+  <div class="chat-thread"><div class="chat-text">${links("")}</div></div>
+  <section class="sidebar-file-view"><div class="sidebar-file-view__markdown-scroll">
+    <article class="sidebar-markdown sidebar-file-view__markdown">${links("file-")}</article>
+  </div></section>
+  <article class="sidebar-markdown-reader sidebar-markdown">${links("panel-")}</article>
+  <article class="sidebar-markdown">${links("shared-")}</article>`;
 
 const LONG_CHIP_PATH = "packages/gateway-protocol/src/session-transport-envelope.ts";
 
@@ -83,8 +89,26 @@ const SEPARATION_CASES = [
   ),
 ];
 
-const WRAP_CONTAINERS = ["chat-text", "sidebar-markdown"] as const;
+const WRAP_CONTAINERS = [
+  "chat-text",
+  "file-preview",
+  "detail-reader",
+  "sidebar-markdown",
+] as const;
 type WrapContainer = (typeof WRAP_CONTAINERS)[number];
+
+const wrapContainerMarkup = (container: WrapContainer, content: string) => {
+  switch (container) {
+    case "chat-text":
+      return `<div class="chat-thread"><div class="chat-text" id="column">${content}</div></div>`;
+    case "file-preview":
+      return `<section class="sidebar-file-view"><div class="sidebar-file-view__markdown-scroll"><article class="sidebar-markdown sidebar-file-view__markdown" id="column">${content}</article></div></section>`;
+    case "detail-reader":
+      return `<article class="sidebar-markdown-reader sidebar-markdown" id="column">${content}</article>`;
+    case "sidebar-markdown":
+      return `<div class="sidebar-markdown" id="column">${content}</div>`;
+  }
+};
 
 const WRAP_CASES = (["light", "dark"] as const).flatMap((themeMode) =>
   WRAP_CONTAINERS.map((container) => ({ container, themeMode })),
@@ -97,17 +121,16 @@ function wrapFixtureDocument(themeMode: "dark" | "light", container: WrapContain
     return `<p><a id="${id}" class="markdown-file-link" data-file-kind="code"
         data-file-path="${filePath}"${lineAttribute}>${linkLabel}</a></p>`;
   }).join("\n");
-  return chatDocument(
-    `
-    ${presentationMarkup}<div class="${container}" id="column">
+  const content = `
       <ol><li>Reproduce the failing run, then read the harness entry point
         (<a id="wrap-chip" class="markdown-file-link" data-file-kind="code"
           data-file-path="test/harness.ts" data-file-line="182">harness.ts:182</a>)
         before landing the fix.</li></ol>
       <p><a id="long-chip" class="markdown-file-link" data-file-kind="code"
         data-file-path="${LONG_CHIP_PATH}">${LONG_CHIP_PATH}</a></p>
-      ${separationLinks}
-    </div>${githubMarkup}`,
+      ${separationLinks}`;
+  return chatDocument(
+    `${presentationMarkup}${wrapContainerMarkup(container, content)}${githubMarkup}`,
     themeMode,
   );
 }
@@ -144,6 +167,14 @@ async function probeWrap(themeMode: "dark" | "light", container: WrapContainer) 
           const measure = (id: string, columnId: string, min: number, max: number) => {
             const element = resolve("#" + id),
               column = resolve("#" + columnId);
+            const columnStyle = getComputedStyle(column);
+            const horizontalInset =
+              columnStyle.boxSizing === "border-box"
+                ? Number.parseFloat(columnStyle.paddingLeft) +
+                  Number.parseFloat(columnStyle.paddingRight) +
+                  Number.parseFloat(columnStyle.borderLeftWidth) +
+                  Number.parseFloat(columnStyle.borderRightWidth)
+                : 0;
             const text = element.firstChild;
             if (!text) {
               throw new Error(`Missing label: ${id}`);
@@ -151,7 +182,7 @@ async function probeWrap(themeMode: "dark" | "light", container: WrapContainer) 
             const range = document.createRange(),
               samples = [];
             for (let width = min; width <= max; width += 4) {
-              column.style.width = `${width}px`;
+              column.style.width = `${width + horizontalInset}px`;
               const rect = element.getBoundingClientRect(),
                 first = element.getClientRects()[0]!;
               range.setStart(text, 0);
@@ -182,9 +213,13 @@ async function probeWrap(themeMode: "dark" | "light", container: WrapContainer) 
               chatGlyph: glyph("#from-text"),
               fromCode: read("#from-code > code"),
               fromText: read("#from-text"),
+              fileFromCode: read("#file-from-code > code"),
+              fileFromText: read("#file-from-text"),
+              fileGlyph: glyph("#file-from-text"),
               panelFromCode: read("#panel-from-code > code"),
               panelFromText: read("#panel-from-text"),
               panelGlyph: glyph("#panel-from-text"),
+              sharedFromText: read("#shared-from-text"),
               plainCode: read("#plain-code"),
             },
             samples: measure("wrap-chip", "column", 220, 900),
@@ -240,15 +275,37 @@ fixture.describe("chat file link presentation", () => {
   );
 
   it.each(["light", "dark"] as const)(
-    "gives the Chat Detail Panel the same file-link treatment in %s",
+    "gives the Chat Detail Panel and file preview the same file-link treatment in %s",
     (themeMode) => {
       const probed = observation(themeMode).presentation;
-      expect([probed.panelFromText, probed.panelFromCode, probed.panelGlyph]).toEqual([
+      expect([
+        probed.panelFromText,
+        probed.panelFromCode,
+        probed.panelGlyph,
+        probed.fileFromText,
+        probed.fileFromCode,
+        probed.fileGlyph,
+      ]).toEqual([
+        probed.fromText,
+        probed.fromCode,
+        probed.chatGlyph,
         probed.fromText,
         probed.fromCode,
         probed.chatGlyph,
       ]);
       expect(probed.panelGlyph.maskImage).toContain("svg");
+      expect(probed.fileGlyph.maskImage).toContain("svg");
+    },
+  );
+
+  it.each(["light", "dark"] as const)(
+    "keeps generic sidebar Markdown documents at body size while chat readers use reading size in %s",
+    (themeMode) => {
+      const probed = observation(themeMode).presentation;
+      expect(probed.fromText.fontSize).toBe("15px");
+      expect(probed.panelFromText.fontSize).toBe("15px");
+      expect(probed.fileFromText.fontSize).toBe("15px");
+      expect(probed.sharedFromText.fontSize).toBe("14px");
     },
   );
 
@@ -425,12 +482,8 @@ const HEADING_LINKS = `
   <a href="https://example.com"><img class="markdown-link-favicon is-loaded" width="16" height="16" alt="">example</a>
 `;
 
-const headingMarkup = [`<div class="chat-text">`, `<div class="sidebar-markdown">`]
-  .map(
-    (open) =>
-      `${open}<h2 class="in-heading">${HEADING_LINKS}</h2><h3 class="in-body">${HEADING_LINKS}</h3><p class="in-body">${HEADING_LINKS}</p></div>`,
-  )
-  .join("");
+const headingContent = `<h2 class="in-heading">${HEADING_LINKS}</h2><h3 class="in-body">${HEADING_LINKS}</h3><p class="in-body">${HEADING_LINKS}</p>`;
+const headingMarkup = `<div class="chat-thread"><div class="chat-text">${headingContent}</div></div><div class="sidebar-markdown">${headingContent}</div>`;
 
 fixture.describe("chat heading link presentation", () => {
   it.each(["light", "dark"] as const)(

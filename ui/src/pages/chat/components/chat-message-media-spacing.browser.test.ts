@@ -12,7 +12,6 @@ import textCss from "../../../styles/chat/text.css?inline";
 
 const views = new Map<HTMLElement, ReturnType<typeof createGroupedMessageHarness>>();
 const originalThemeMode = document.documentElement.getAttribute("data-theme-mode");
-const originalTextSize = document.documentElement.style.getPropertyValue("--chat-text-size");
 const originalCopy = en.chat.pairingQrExpired;
 const imageUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHElEQVR4nGP4z8DwnxLMMGrAsDCAQv2jBgwPAwAxtf4Q24P5oAAAAABJRU5ErkJggg==";
@@ -50,7 +49,6 @@ afterEach(() => {
   }
   views.clear();
   vi.unstubAllGlobals();
-  document.documentElement.style.setProperty("--chat-text-size", originalTextSize);
   en.chat.pairingQrExpired = originalCopy;
   if (originalThemeMode === null) {
     document.documentElement.removeAttribute("data-theme-mode");
@@ -64,8 +62,12 @@ function mount(width: number, theme: string) {
   container.style.width = `${width}px`;
   const stylesheet = document.createElement("style");
   stylesheet.textContent = baseCss + startupLayoutCss + layoutCss + messageCss + textCss;
+  const thread = document.createElement("div");
+  thread.className = "chat-thread";
+  thread.style.height = "100vh";
   const group = document.createElement("div");
-  container.append(stylesheet, group);
+  thread.append(group);
+  container.append(stylesheet, thread);
   const view = createGroupedMessageHarness(group);
   views.set(container, view);
   document.documentElement.dataset.themeMode = theme;
@@ -91,7 +93,8 @@ function expectRhythm(container: HTMLElement, count: number) {
   const rendered = blocks(container);
   expect(rendered).toHaveLength(count);
   const paragraph = container.querySelector(".chat-text > p");
-  const probe = paragraph ? null : document.body.appendChild(document.createElement("div"));
+  const scope = container.querySelector(".chat-thread")!;
+  const probe = paragraph ? null : scope.appendChild(document.createElement("div"));
   if (probe) {
     probe.className = "chat-text";
     probe.textContent = "x";
@@ -185,7 +188,7 @@ it("reserves the image and both gaps while a streamed image loads", async () => 
 it.each(["assistant", "user"])("separates all heading levels in %s messages", (role) => {
   const { container, draw } = mount(390, "light");
   for (const textSize of [14, 20]) {
-    document.documentElement.style.setProperty("--chat-text-size", `${textSize}px`);
+    container.style.setProperty("--chat-reading-size", `${textSize}px`);
     for (const level of [1, 2, 3, 4, 5, 6]) {
       const heading = "#".repeat(level);
       const markdown = `${heading} First\n\nFirst paragraph.\n\nSecond paragraph.\n\n${heading} Section\n\n${heading} Subsection\n\nFollowing paragraph.\n\n- Item\n\n> Quote\n\n\`\`\`text\nCode\n\`\`\``;

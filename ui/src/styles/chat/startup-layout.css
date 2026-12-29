@@ -67,6 +67,8 @@
 }
 
 .chat-thread {
+  --chat-text-size: var(--chat-reading-size);
+  --chat-block-gap: var(--chat-text-size);
   container: chat-transcript / size;
   flex: 1 1 0;
   overflow: hidden auto;
@@ -182,11 +184,6 @@ div.chat-thread:where(.chat-thread--annotations) {
 .chat-thinking {
   -webkit-user-select: text;
   user-select: text;
-}
-
-.chat-thread {
-  --chat-text-size: var(--chat-reading-size);
-  --chat-block-gap: var(--chat-text-size);
 }
 
 .chat-text {
