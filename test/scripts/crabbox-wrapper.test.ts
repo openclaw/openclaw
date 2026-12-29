@@ -1698,9 +1698,9 @@ child.once("exit", (code, signal) => {
             recovered: false,
             eligible: false,
           });
-        } else if (proof.kind === "escaped" && !lateWriter) {
+        } else if (proof.kind === "escaped" && !lateWriter && !failedWriter && !signalExit) {
           expect(output).toContain("child cleanup failed");
-          if (signalExit || ownerExit || failedWriter) {
+          if (ownerExit) {
             expect(output).toContain("Timed out after 5000 ms");
             const stage = path.dirname(path.dirname(identity!.cwd));
             expect(output).toContain(

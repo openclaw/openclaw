@@ -119,9 +119,6 @@ export async function prepareStagingWriter(
     if (message === "ready") {
       reportReady(true);
     } else {
-      if (message.code !== 0 || message.signal) {
-        interrupt(graceMs);
-      }
       reportExit(message);
     }
   });

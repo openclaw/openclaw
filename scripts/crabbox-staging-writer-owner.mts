@@ -135,6 +135,7 @@ async function ownWriter() {
     if (process.connected) {
       process.send(outcome, () => {});
       if (outcome.code !== 0 || outcome.signal) {
+        cancelDeadline ??= performance.now() + graceMs;
         void finalizeGroup(root, outcome.signal ?? undefined);
       }
     }
