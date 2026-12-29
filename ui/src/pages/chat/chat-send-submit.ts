@@ -409,6 +409,7 @@ async function submitChat(
     }
     const localCommand =
       parsed?.command.executeLocal &&
+      !(parsed.command.key === "help" && parsed.args && !message.includes("\n")) &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;

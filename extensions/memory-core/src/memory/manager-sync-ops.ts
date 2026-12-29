@@ -267,6 +267,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         chunkOverlap: this.settings.chunking.overlap,
         vectorReady,
         hasIndexedChunks,
+        hasIndexedSessions: this.database.facts.hasIndexedSessions,
         ftsTokenizer: this.settings.store.fts.tokenizer,
       });
       if (

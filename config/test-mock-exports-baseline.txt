@@ -376,7 +376,6 @@
 ["extensions/file-transfer/src/workspace-service.test.ts","./shared/audit.js","ed978cbc28dc1f347f4729829593f6e1a94b1eb28ef47d18cd199f06b170e6ee",1]
 ["extensions/file-transfer/src/workspace-skills.windows.test.ts","./workspace-worker.js","c7faace9c85cddde2062182e39662519e9db46e694410aeb77a7b4694ee78550",1]
 ["extensions/geolocation/index.test.ts","./src/database-store.js","c7f83dbd65e30b949fbb29549da13fe0f7fc2d71f4e7f536af3aa0bbe8dfd595",1]
-["extensions/geolocation/src/lookup-route.test.ts","openclaw/plugin-sdk/plugin-runtime","7a504b680d878d42aa9cbb23ff77c34971d43f8d9c218a4989e674ec4746ad8d",1]
 ["extensions/github-copilot/auth-reconnect.test.ts","./register.runtime.js","258fa99137884f0b3f59186f44ec9a74091f8db7969b2ae52314147bf05713c4",1]
 ["extensions/github-copilot/index.test.ts","./register.runtime.js","cc0cc8c3fa6b36e2b3f3b8db796f6ebef343316a3ca58a6fcdc7bb52993783e7",1]
 ["extensions/github-copilot/oauth.test.ts","./login.js","6ac7f1ee277213da62557c916edbd6e736af161248ff7d8c1ed0f80a91e0ae3a",1]
