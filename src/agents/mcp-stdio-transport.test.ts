@@ -1,6 +1,7 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Client, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
@@ -85,6 +86,69 @@ afterEach(async () => {
 });
 
 describe("OpenClawStdioClientTransport", () => {
+  it.each(["ENOENT", "EACCES", "ENOTDIR"])(
+    "keeps the original spawn error and a bounded launcher hint for %s",
+    async (code) => {
+      const command = path.join("private-directory", "launcher");
+      const transport = createTransport({
+        command,
+        args: ["private-argument"],
+        cwd: "private-cwd",
+      });
+      const error = Object.assign(new Error("private error text"), {
+        code,
+        path: command,
+        syscall: `spawn ${command}`,
+      });
+      spawnMock.mockRejectedValueOnce(error);
+      await expect(transport.start()).rejects.toBe(error);
+      const hint = transport.launchFailureHint(error);
+      expect(hint).toContain('"launcher"');
+      expect(hint).toContain(code);
+      expect(hint).toContain("working directory");
+      expect(hint).not.toContain("private");
+      expect(transport.launchFailureHint(new Error("handshake failed"))).toBeUndefined();
+    },
+  );
+
+  it("does not report a data directory failure as a missing launcher", async () => {
+    const error = Object.assign(new Error("unavailable"), { code: "EACCES" });
+    vi.spyOn(fs, "mkdir").mockRejectedValueOnce(error);
+    const transport = createTransport({ prepareDataDir: "/owned-plugin-data" });
+    await expect(transport.start()).rejects.toThrow("unable to prepare PLUGIN_DATA");
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(transport.launchFailureHint(error)).toBeUndefined();
+  });
+
+  it.each(["startup", "reply", "close"] as const)(
+    "reports an early shell exit only before output or close (%s)",
+    async (mode) => {
+      const fixture = await startedFixture({ command: "example" });
+      const { transport } = fixture;
+      const probe = observeNativeMcpProbe(transport);
+      const failed = new SdkError(SdkErrorCode.EraNegotiationFailed, "discovery closed");
+      if (mode === "reply") {
+        writeRpc(fixture.stdout, { jsonrpc: "2.0", id: 1, result: {} });
+      } else if (mode === "close") {
+        void transport.close();
+      }
+      fixture.root.resolve({ code: 127, signal: null });
+      fixture.extinction.resolve();
+      await fixture.child.wait();
+      const hint = transport.launchFailureHint(failed);
+      if (mode === "startup") {
+        expect(hint).toContain("exited with code 127");
+        expect(hint).not.toContain("not found");
+        expect(probe.canRestartLegacy(failed)).toBe(true);
+      } else {
+        expect(hint).toBeUndefined();
+      }
+      expect(transport.launchFailureHint(new Error("unrelated"))).toBeUndefined();
+      probe.detach();
+      await transport.close();
+    },
+  );
+
   it.each(["exit", "error", "send", "close", "detached"] as const)(
     "keeps legacy probe eligibility and SDK callbacks through %s",
     async (mode) => {

@@ -15,6 +15,7 @@ import {
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
 
+type LaunchHint = (error: unknown) => string | undefined;
 type RateLimitKeys = { catalog: string; initialize: string };
 
 type StartupState = {
@@ -146,6 +147,7 @@ async function connectWithMcpStartupBackoff(
   recoveryRetryMs: number,
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
+  launchHint?: LaunchHint,
 ): Promise<void> {
   const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
@@ -227,12 +229,14 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    state.message = redactMcpDiagnosticError(error);
+    const hint = launchHint?.(error);
+    const message = redactMcpDiagnosticError(error);
+    state.message = hint ? `${message}. ${hint}` : message;
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
       (candidate) => candidate instanceof McpOAuthDiagnosticError,
     );
     state.promptMessage =
-      oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
+      oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : hint;
     const reportFailure =
       !state.authorization ||
       !startups.has(authorizationKey) ||
@@ -319,7 +323,7 @@ export function createMcpStartupBackoff(params: {
         authorizationKey,
         rateLimitKeys,
       ),
-    connect: (connect: () => Promise<void>) =>
+    connect: (connect: () => Promise<void>, launchHint?: LaunchHint) =>
       connectWithMcpStartupBackoff(
         key,
         params.signal,
@@ -327,6 +331,7 @@ export function createMcpStartupBackoff(params: {
         params.recoveryRetryMs,
         authorizationKey,
         rateLimitKeys,
+        launchHint,
       ),
     async recordCatalogFailure(error: unknown): Promise<McpStartupBackoffError | undefined> {
       const { SdkHttpError } = await import("@modelcontextprotocol/client");

@@ -14,6 +14,23 @@ describe("stdioCommandExists", () => {
     ).toBe(true);
   });
 
+  it("tracks installs and removals on an empty PATH segment without caching", async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "stdio-command-changes-"));
+    const name = process.platform === "win32" ? "example.exe" : "example";
+    const file = path.join(cwd, name);
+    const check = () => stdioCommandExists(name, cwd, { PATH: path.delimiter });
+    try {
+      expect(await check()).toBe(false);
+      await fs.writeFile(file, "", { mode: 0o755 });
+      expect(await check()).toBe(true);
+      await fs.unlink(file);
+      await fs.mkdir(file);
+      expect(await check()).toBe(false);
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("reports a command absent from every PATH entry", async () => {
     const missing = `openclaw-test-missing-command-${randomUUID()}`;
     expect(await stdioCommandExists(missing, undefined, { PATH: process.env.PATH ?? "" })).toBe(
@@ -113,6 +130,21 @@ describe("stdioCommandExists", () => {
   );
 
   describe.runIf(process.platform === "win32")("on Windows", () => {
+    it("uses the configured extension list and accepts an explicit Node entrypoint", async () => {
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "stdio-command-pathext-"));
+      try {
+        const env = { pAtH: cwd, Pathext: ".CMD" };
+        await fs.writeFile(path.join(cwd, "example.exe"), "");
+        await fs.writeFile(path.join(cwd, "example.cjs"), "");
+        expect(await stdioCommandExists("example.cjs", cwd, env)).toBe(true);
+        expect(await stdioCommandExists("example", cwd, env)).toBe(false);
+        await fs.writeFile(path.join(cwd, "example.cmd"), "");
+        expect(await stdioCommandExists("example", cwd, env)).toBe(true);
+      } finally {
+        await fs.rm(cwd, { recursive: true, force: true });
+      }
+    });
+
     it.each(["runnable.exe", "npm.cmd"])(
       "finds the Windows launcher %s without a suffix",
       async (file) => {

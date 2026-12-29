@@ -355,7 +355,7 @@ function createServerMcpRuntime(
         client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
+        lifecycle: { ensureMcpSessionConnected, getMcpStdioLaunchHint, isMcpHttpSessionExpired },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -543,7 +543,7 @@ function createServerMcpRuntime(
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
-            await startup.connect(async () => {
+            const handshake = async () => {
               try {
                 await connect(session!);
               } catch (error) {
@@ -568,7 +568,12 @@ function createServerMcpRuntime(
                 currentSession = session;
                 await connect(session);
               }
-            });
+            };
+            // A legacy retry replaces the transport. Only the final attempt
+            // can explain the failure that survives into backoff.
+            await startup.connect(handshake, (error) =>
+              getMcpStdioLaunchHint(session!.transport, error),
+            );
           } finally {
             probe?.detach();
           }

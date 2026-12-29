@@ -5,6 +5,7 @@ import { createSqliteWalHealth } from "../commands/sqlite-wal-health.test-suppor
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { createCoreHealthChecks } from "./doctor-core-checks.js";
+import { showDoctorHealthSummary } from "./doctor-health-contribution.js";
 import { exitCodeFromFindings } from "./doctor-lint-flow.js";
 import type { HealthFinding } from "./health-checks.js";
 
@@ -160,7 +161,7 @@ function mcpServers(servers: NonNullable<OpenClawConfig["mcp"]>["servers"]) {
   return { mcp: { servers } };
 }
 
-function mockBundleDiagnostic(serverName = "fuzzplugin") {
+function mockBundleDiagnostic(serverName = "fuzzplugin", promptMessage?: string) {
   mocks.mcpRuntime.mockReturnValueOnce({
     tools: [],
     diagnostics: [
@@ -169,6 +170,7 @@ function mockBundleDiagnostic(serverName = "fuzzplugin") {
         safeServerName: serverName,
         launchSummary: "node fuzzplugin-mcp.mjs",
         message: invalidMcpSchema,
+        promptMessage,
       },
     ],
     dispose: mocks.disposeMcp,
@@ -401,6 +403,22 @@ describe("doctor runtime tool schema checks", () => {
     ]);
     expectBundleCall({ excludeServerNames: new Set(["authenticated"]) });
     expect(mocks.disposeMcp).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows launcher advice in the plain summary without exposing the raw diagnostic", async () => {
+    const hint = 'Stdio launcher "example" could not start (ENOENT). Check PATH.';
+    mockBundleDiagnostic("fuzzplugin", hint);
+    const findings = await inspectSchemas(mcpConfig());
+    expectSchemaError(findings, { requirement: invalidMcpSchema, fixHint: hint });
+    const log = vi.fn();
+    showDoctorHealthSummary({
+      runtime: { log, error: log, exit() {} },
+      healthFindings: [...findings],
+    });
+    expect(log).toHaveBeenCalledWith(`  Next step: ${hint}`);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).not.toContain(invalidMcpSchema);
+    expect(output).not.toContain("fuzzplugin-mcp.mjs");
   });
 
   it("filters MCP diagnostics through server-level deny policy", async () => {

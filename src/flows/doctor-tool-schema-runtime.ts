@@ -45,6 +45,7 @@ function bundleMcpRuntimeDiagnosticFinding(diagnostic: McpToolCatalogDiagnostic)
     path: `mcp.servers.${diagnostic.serverName}`,
     requirement: diagnostic.message,
     fixHint:
+      diagnostic.promptMessage ??
       "Fix or disable the offending MCP server, then rerun doctor before relying on assistant tool startup.",
   };
 }

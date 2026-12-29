@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import {
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
+  SdkError,
+  SdkErrorCode,
   isJSONRPCRequest,
   serializeMessage,
   type Transport,
@@ -9,6 +12,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment } from "@modelcontextprotocol/client/stdio";
 import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
+import { isErrno } from "../infra/errno.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
@@ -71,6 +75,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
   private forceRequested = false;
   private closeNotified = false;
   private readonly startupAbort = new AbortController();
+  private startupExit?: number;
   private startupCleanupError?: OwnedStdioCleanupError;
   private cleanup?: ProcessCleanupResult;
   private docker?: Awaited<
@@ -147,11 +152,13 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       this.process = child;
       this.propagateTraceContext = this.serverParams.allowsTraceContext?.(env, child) === true;
       child.onError((error) => this.notifyError(error));
+      let sawStdout = false;
       const receive = (chunk: Buffer) => {
         if (this.closing) {
           return;
         }
         try {
+          sawStdout ||= chunk.length > 0;
           this.readBuffer.append(chunk);
           this.processReadBuffer();
         } catch (error) {
@@ -166,6 +173,11 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       }, receive);
       void child.wait().then(
         (exit) => {
+          // A shell may start successfully and then fail to exec. After output
+          // or a requested close, the exit is not evidence of an initial launch failure.
+          if (!this.closing && !sawStdout && (exit.code === 126 || exit.code === 127)) {
+            this.startupExit = exit.code;
+          }
           try {
             this.dispatchEvent(new Event("exit"));
             this.onexit?.(exit);
@@ -204,6 +216,37 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       this.notifyError(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
+  }
+
+  launchFailureHint(error: unknown): string | undefined {
+    if (this.docker) {
+      return;
+    }
+    const { command } = this.serverParams;
+    let reason: string;
+    // The process owner also spawns a Node relay. Its own ENOENT can
+    // require restarting the Gateway, not installing the configured tool.
+    if (
+      isErrno(error) &&
+      error.path === command &&
+      command !== process.execPath &&
+      (error.syscall === "spawn" || error.syscall === `spawn ${command}`) &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES")
+    ) {
+      reason = `could not start (${error.code})`;
+    } else if (
+      this.startupExit !== undefined &&
+      error instanceof SdkError &&
+      (error.code === SdkErrorCode.EraNegotiationFailed ||
+        error.code === SdkErrorCode.ConnectionClosed)
+    ) {
+      reason = `exited with code ${this.startupExit} during startup`;
+    } else {
+      return;
+    }
+    const name = path.basename(command);
+    const label = /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) ? ` "${name}"` : "";
+    return `Stdio launcher${label} ${reason}. Check that the program is installed and executable, then verify the working directory and PATH in the Gateway environment.`;
   }
 
   get stderr() {

@@ -30,6 +30,7 @@ import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import * as ownedStdio from "../process/owned-stdio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   createGatewaySchedulerClock,
@@ -922,20 +923,62 @@ describe("session MCP runtime", () => {
     expect(catalog.tools[0]?.description).toBe(`${safePrefix}...`);
   });
 
+  it("preserves the Node relay recovery advice on the first and backed-off attempts", async () => {
+    const workspaceDir = tempDirTracker.make("missing-node-relay");
+    const servers = { valid: { command: "example-launcher" } };
+    const advice = "The Node.js runtime cannot start worker processes. Restart the Gateway.";
+    const failure = Object.assign(new Error(advice), {
+      code: "ENOENT",
+      path: process.execPath,
+      syscall: `spawn ${process.execPath}`,
+    });
+    const spawn = vi.spyOn(ownedStdio, "createOwnedStdioProcess").mockRejectedValue(failure);
+    try {
+      for (const sessionId of ["relay", "relay-backed-off"]) {
+        const runtime = createConfiguredRuntime(sessionId, servers, { workspaceDir });
+        const diagnostic = expectDefined(
+          (await runtime.getCatalog()).diagnostics?.[0],
+          "relay failure",
+        );
+        expect(diagnostic.message).toContain(advice);
+        expect(diagnostic.message).toContain("retry after");
+        expect(diagnostic.promptMessage).toBeUndefined();
+      }
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   it("identifies the missing stdio launcher in catalog diagnostics", async () => {
     const command = `openclaw-test-missing-${randomUUID()}`;
-    const runtime = createConfiguredRuntime(
-      "missing-command",
-      { missingbinary: { command } },
-      { workspaceDir: tempDirTracker.make("missing-command") },
-    );
-    const catalog = await runtime.getCatalog();
-    expect(catalog.servers).toEqual({});
-    expect(catalog.tools).toEqual([]);
-    const diagnostic = expectDefined(catalog.diagnostics?.[0], "missing launcher diagnostic");
-    expect(diagnostic.serverName).toBe("missingbinary");
-    expect(diagnostic.message).toContain(command);
-    expect(diagnostic.message).toContain("PATH");
+    const workspaceDir = tempDirTracker.make("missing-command");
+    const servers = { missingbinary: { command, args: ["private-argument"] } };
+    const connect = vi.spyOn(mcpClientLifecycle, "ensureMcpSessionConnected");
+    try {
+      const first = createConfiguredRuntime("missing-command", servers, { workspaceDir });
+      const catalog = await first.getCatalog();
+      expect(catalog.servers).toEqual({});
+      expect(catalog.tools).toEqual([]);
+      const diagnostic = expectDefined(catalog.diagnostics?.[0], "missing launcher diagnostic");
+      expect(diagnostic.serverName).toBe("missingbinary");
+      expect(diagnostic.message).toContain(command);
+      expect(diagnostic.message).toContain("retry after");
+      expect(diagnostic.promptMessage).toContain(command);
+      expect(diagnostic.promptMessage).toContain("PATH");
+      expect(diagnostic.promptMessage).not.toContain("private-argument");
+      expect(diagnostic.promptMessage).not.toContain(workspaceDir);
+      const attempts = connect.mock.calls.length;
+      expect(attempts).toBeGreaterThan(0);
+      const next = createConfiguredRuntime("backed-off", servers, { workspaceDir });
+      expect((await next.getCatalog()).diagnostics?.[0]).toMatchObject({
+        promptMessage: diagnostic.promptMessage,
+        message: expect.stringContaining(command),
+      });
+      expect(connect).toHaveBeenCalledTimes(attempts);
+    } finally {
+      connect.mockRestore();
+    }
   });
 
   it.skipIf(process.platform === "win32")(
