@@ -129,3 +129,90 @@ it.each(["isolated", "current"] as const)(
   },
   120_000,
 );
+
+it("lets a guest change their own automation through the agent", async () => {
+  const signal = AbortSignal.timeout(110_000);
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol, providerReplies }) => {
+      const parent = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Garden", visibility: "shared" },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey: parent.key };
+      await sender.request(
+        "session.members.add",
+        { ...target, identityId: carol.id, access: "send" },
+        { signal },
+      );
+      const saved = createDeferred<string>();
+      const changed = createDeferred<string>();
+      let id: string | undefined;
+      let sequence = 0;
+      providerReplies.reply = (body, response) => {
+        const { input } = JSON.parse(body) as {
+          input: Array<{ type?: string; output?: unknown }>;
+        };
+        const last = input.at(-1);
+        const changing = body.includes("CHANGE_THE_GARDEN");
+        if (last?.type === "function_call_output") {
+          (changing ? changed : saved).resolve(JSON.stringify(last.output));
+        } else if (changing) {
+          writeToolCall(response, "automations", {
+            action: "update",
+            id,
+            patch: { payload: { kind: "agentTurn", message: "Water it twice" } },
+          });
+          return;
+        } else if (body.includes("SCHEDULE_THE_GARDEN")) {
+          writeToolCall(response, "automations", {
+            action: "add",
+            job: {
+              name: "Garden",
+              schedule: { kind: "every", everyMs: 3_600_000 },
+              sessionTarget: "isolated",
+              payload: { kind: "agentTurn", message: "Water it" },
+              delivery: { mode: "none" },
+            },
+          });
+          return;
+        }
+        const messageId = `guest-edit-${++sequence}`;
+        writeOpenAiResponsesText(response, {
+          text: "Done.",
+          messageId,
+          responseId: `${messageId}-response`,
+        });
+      };
+      const say = (message: string) =>
+        invited.request(
+          "chat.send",
+          { ...target, message, idempotencyKey: message },
+          { signal },
+        );
+      await say("SCHEDULE_THE_GARDEN");
+      const receipt = await withinTest(saved.promise, signal);
+      id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+      expect(id, receipt).toBeDefined();
+      await say("CHANGE_THE_GARDEN");
+      const result = await withinTest(changed.promise, signal);
+      const job = await sender.request<CronJob>("cron.get", { id }, { signal });
+      expect(job, result).toMatchObject({
+        enabled: true,
+        ownerProfileId: carol.id,
+        payload: { kind: "agentTurn", message: "Water it twice" },
+      });
+    },
+    {
+      maxInvitedAccess: "send",
+      invitedScopes: ["operator.sessions.read", "operator.cron"],
+      invitedTools: ["automations", "read"],
+      tools: {
+        allow: ["automations", "read"],
+        toolSearch: false,
+        codeMode: { enabled: false },
+      },
+    },
+  );
+}, 120_000);
