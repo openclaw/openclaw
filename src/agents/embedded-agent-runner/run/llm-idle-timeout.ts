@@ -387,6 +387,9 @@ export function streamWithIdleTimeout(
             clearTimers();
             return;
           }
+          if (requestDeadline && !requestDeadline.accepted) {
+            return;
+          }
           const now = performance.now();
           if (idleTimer) {
             idleTimer.refresh();
@@ -485,6 +488,9 @@ export function streamWithIdleTimeout(
               );
               const result = await withRequestTimeout(waiting);
               finishCreation();
+              if (requestDeadline?.accepted) {
+                clearRequestDeadline();
+              }
 
               if (result.done) {
                 finishIterator();

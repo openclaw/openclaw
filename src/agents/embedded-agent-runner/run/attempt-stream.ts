@@ -160,7 +160,6 @@ export function installEmbeddedAttemptStreamGuards(
       transport: effectiveAgentTransport,
       prepareHistoryPressure: attempt.sessionForkRequest !== undefined,
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
-      deferTurnDeadlineBy: (ms: number) => attempt.deferRunAbortDeadlineBy?.(ms),
     },
     (observation, snapshot) => {
       if (observation.broke) {

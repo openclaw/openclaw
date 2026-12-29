@@ -339,7 +339,6 @@ async function recordProviderPrompt(params: {
   payload: unknown;
   signal?: AbortSignal;
   getTurnDeadlineAtMs?: () => number | undefined;
-  deferTurnDeadlineBy?: (ms: number) => void;
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
@@ -379,15 +378,11 @@ async function recordProviderPrompt(params: {
     }
     return allowance;
   };
-  // The request owner keeps its full response window: time actually spent
-  // waiting on capacity is returned to every deadline that funded the wait.
   const deferRecoveryDeadline = (recoveryStartedAt: number | undefined) => {
     if (recoveryStartedAt === undefined) {
       return;
     }
-    const elapsedMs = performance.now() - recoveryStartedAt;
-    watchdog?.deferDeadlineBy(elapsedMs);
-    params.deferTurnDeadlineBy?.(elapsedMs);
+    watchdog?.deferDeadlineBy(performance.now() - recoveryStartedAt);
   };
   let payload;
   if (inputBytes === undefined) {
@@ -554,7 +549,6 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
   getRunAbortDeadlineAtMs?: () => number | undefined;
-  deferRunAbortDeadlineBy?: (ms: number) => void;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -620,7 +614,6 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           preparedRequest,
           signal: options?.signal,
           getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
-          deferTurnDeadlineBy: params.deferRunAbortDeadlineBy,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -688,7 +681,6 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         preparedRequest,
         signal: options?.signal,
         getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
-        deferTurnDeadlineBy: params.deferRunAbortDeadlineBy,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,
@@ -785,7 +777,6 @@ export async function preparePromptCacheHistory(
   signal?: AbortSignal,
   preparePressure = false,
   capacityWaitBudgetMs = 0,
-  onCapacityWait?: (elapsedMs: number) => void,
 ): Promise<void> {
   signal?.throwIfAborted();
   const missing: Message[] = [];
@@ -835,48 +826,37 @@ export async function preparePromptCacheHistory(
       // measurement time cannot extend the shared wait deadline.
       waitBudget = capacityWaitDeadline - performance.now();
       let submission = 0;
-      let recoveryStartedAt: number | undefined;
-      let result: PromptPreparationResult;
-      try {
-        result = await runSessionReadWithCapacityWait(
-          () => {
-            const attempt = submission++;
-            if (attempt === 0) {
-              // Ordinary admission keeps the caller's deadline; every batch gets
-              // one normal worker attempt even after the wait budget expires.
-              return promptHashPool.run(input, {
-                signal,
-                inputBytes,
-              });
-            }
-            const timeoutMs = capacityWaitDeadline - performance.now();
-            if (!(timeoutMs > 0)) {
-              return Promise.reject(
-                new WorkerTaskError(
-                  "history preparation budget exhausted before worker submission",
-                  "timeout",
-                ),
-              );
-            }
+      const result = await runSessionReadWithCapacityWait(
+        () => {
+          const attempt = submission++;
+          if (attempt === 0) {
+            // Ordinary admission keeps the caller's deadline; every batch gets
+            // one normal worker attempt even after the wait budget expires.
             return promptHashPool.run(input, {
               signal,
               inputBytes,
-              // Carry the remaining preparation budget into recovered retries
-              // that pass admission while compute permits are still occupied.
-              timeoutMs,
             });
-          },
-          waitBudget,
-          signal,
-          () => {
-            recoveryStartedAt ??= performance.now();
-          },
-        );
-      } finally {
-        if (recoveryStartedAt !== undefined) {
-          onCapacityWait?.(performance.now() - recoveryStartedAt);
-        }
-      }
+          }
+          const timeoutMs = capacityWaitDeadline - performance.now();
+          if (!(timeoutMs > 0)) {
+            return Promise.reject(
+              new WorkerTaskError(
+                "history preparation budget exhausted before worker submission",
+                "timeout",
+              ),
+            );
+          }
+          return promptHashPool.run(input, {
+            signal,
+            inputBytes,
+            // Carry the remaining preparation budget into recovered retries
+            // that pass admission while compute permits are still occupied.
+            timeoutMs,
+          });
+        },
+        waitBudget,
+        signal,
+      );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
       }

@@ -67,11 +67,14 @@ vi.mock("../agents/embedded-agent-runner/prompt-cache-history.js", async (import
 // Pass-through instrumentation for the actual compaction watchdog and attempt
 // deadline owners, so traces report observed deadlines instead of constants.
 const ownerProbes = vi.hoisted(() => ({
+  activeCompactionWatchdogs: 0,
   summaryWatchdogStarts: [] as Array<{
     timeoutMs?: number;
     maxTotalMs?: number;
     atMs: number;
     summaryRequest: boolean;
+    nested: boolean;
+    source: "session-execution" | "session-compaction" | "keep-warm" | "other";
   }>,
   watchdogStreams: [] as Array<{
     firstEventTimeoutMs?: number;
@@ -92,15 +95,30 @@ vi.mock("../node-host/with-timeout.js", async (importOriginal) => {
   return {
     ...actual,
     runAbortableTimeout: ((work, timeoutMs, label, maxTotalMs) => {
-      if (label === "Compaction") {
-        ownerProbes.summaryWatchdogStarts.push({
-          timeoutMs,
-          maxTotalMs,
-          atMs: performance.now(),
-          summaryRequest: summaryRequestStore.getStore() === true,
-        });
+      if (label !== "Compaction") {
+        return actual.runAbortableTimeout(work, timeoutMs, label, maxTotalMs);
       }
-      return actual.runAbortableTimeout(work, timeoutMs, label, maxTotalMs);
+      const nested = ownerProbes.activeCompactionWatchdogs > 0;
+      ownerProbes.activeCompactionWatchdogs += 1;
+      const stack = new Error().stack ?? "";
+      const source = stack.includes("compaction-session-execution.ts")
+        ? "session-execution"
+        : stack.includes("agent-session-compaction.ts")
+          ? "session-compaction"
+          : stack.includes("prompt-cache-keep-warm.ts")
+            ? "keep-warm"
+            : "other";
+      ownerProbes.summaryWatchdogStarts.push({
+        timeoutMs,
+        maxTotalMs,
+        atMs: performance.now(),
+        summaryRequest: summaryRequestStore.getStore() === true,
+        nested,
+        source,
+      });
+      return actual.runAbortableTimeout(work, timeoutMs, label, maxTotalMs).finally(() => {
+        ownerProbes.activeCompactionWatchdogs -= 1;
+      });
     }) as typeof actual.runAbortableTimeout,
   };
 });
@@ -179,6 +197,8 @@ const counters = {
   summaryInlineHistory: 0,
   providerRequests: 0,
   summaryRequests: 0,
+  warmSummaryRequests: 0,
+  coldSummaryRequests: 0,
 };
 
 type PromptSubmission = {
@@ -195,10 +215,24 @@ type PromptSubmission = {
 
 const CHECKPOINT_WARM_MARKER = "WARM-COMMIT-4f1c";
 const CHECKPOINT_COLD_MARKER = "COLD-COMMIT-4f1c";
+// Cold checkpoint history shortens long replies, so the unshortened seeded
+// answer prefix identifies the warm request regardless of arrival order.
+const WARM_PRESERVED_HISTORY = "x".repeat(1_500);
 const K_PROVIDER_ID = "mock-openai-k";
 const K_MODEL_ID = "prompt-worker-capacity-k";
 const K_AGENT_ID = "kprobe";
 const K_MODEL_REF = `${K_PROVIDER_ID}/${K_MODEL_ID}`;
+const ELIGIBLE_PROVIDER_ID = "mock-openai-eligible";
+const ELIGIBLE_MODEL_ID = "prompt-worker-capacity-eligible";
+const ELIGIBLE_AGENT_ID = "eligible";
+const ELIGIBLE_MODEL_REF = `${ELIGIBLE_PROVIDER_ID}/${ELIGIBLE_MODEL_ID}`;
+const ELIGIBLE_REPLY_DELAY_MS = 19_000;
+const ELIGIBLE_RECOVERY_RELEASE_MS = 1_300;
+
+function selectOuterSummaryWatchdog() {
+  const matching = ownerProbes.summaryWatchdogStarts.filter((start) => start.summaryRequest);
+  return matching.find((start) => !start.nested) ?? matching[0];
+}
 
 const traceFile = process.env.OPENCLAW_E2E_TRACE_FILE;
 let fixture: ReturnType<typeof createChatFixture>;
@@ -218,6 +252,23 @@ let activeSummaryRunId: string | undefined;
 let compactionEventStartedAt = 0;
 let lastProviderRefusalAt = 0;
 let lastSlowProviderRequestAt = 0;
+let warmSummaryWatchdogAt = 0;
+let warmSummaryRequestAt = 0;
+let warmSummaryReplyAt = 0;
+let warmSummaryPreparationRefusalsAtDispatch = 0;
+let warmSummaryInlineFallbacksAtDispatch = 0;
+let warmSummaryCommitAt = 0;
+let lastEligibleProviderRequestAt = 0;
+let lastEligibleProviderReplyAt = 0;
+const summaryPreparationRefusals: Array<{
+  atMs: number;
+  kind: "history" | "provider";
+  errorCode: string;
+}> = [];
+const summaryInlineFallbacks: Array<{
+  atMs: number;
+  kind: "history" | "provider";
+}> = [];
 const summaryDispatchGapsMs: number[] = [];
 const summaryReplyDurationsMs: number[] = [];
 const checkpointCompletionDurationsMs: number[] = [];
@@ -269,8 +320,20 @@ function resetCounters() {
   counters.summaryInlineHistory = 0;
   counters.providerRequests = 0;
   counters.summaryRequests = 0;
+  counters.warmSummaryRequests = 0;
+  counters.coldSummaryRequests = 0;
   providerResponseDelayMs = 0;
   lastSlowProviderRequestAt = 0;
+  warmSummaryWatchdogAt = 0;
+  warmSummaryRequestAt = 0;
+  warmSummaryReplyAt = 0;
+  warmSummaryPreparationRefusalsAtDispatch = 0;
+  warmSummaryInlineFallbacksAtDispatch = 0;
+  warmSummaryCommitAt = 0;
+  lastEligibleProviderRequestAt = 0;
+  lastEligibleProviderReplyAt = 0;
+  summaryPreparationRefusals.length = 0;
+  summaryInlineFallbacks.length = 0;
   summaryDispatchGapsMs.length = 0;
   summaryReplyDurationsMs.length = 0;
   checkpointCompletionDurationsMs.length = 0;
@@ -550,6 +613,13 @@ describe("gateway prompt worker capacity behavior", () => {
             typeof (error as { code?: unknown })?.code === "string"
               ? (error as { code: string }).code
               : "unknown";
+          if (submission.summary) {
+            summaryPreparationRefusals.push({
+              atMs: performance.now(),
+              kind: submission.kind,
+              errorCode: submission.errorCode,
+            });
+          }
           traceEvent("worker_submission_settled", {
             id: submission.id,
             kind: submission.kind,
@@ -575,6 +645,7 @@ describe("gateway prompt worker capacity behavior", () => {
       counters.inlineProvider++;
       if (summary) {
         counters.summaryInlineProvider++;
+        summaryInlineFallbacks.push({ atMs: performance.now(), kind: "provider" });
       }
       traceEvent("inline_provider_preparation", {
         count: counters.inlineProvider,
@@ -592,6 +663,7 @@ describe("gateway prompt worker capacity behavior", () => {
         counters.inlineHistory++;
         if (summary) {
           counters.summaryInlineHistory++;
+          summaryInlineFallbacks.push({ atMs: performance.now(), kind: "history" });
         }
         traceEvent("inline_history_preparation", {
           count: counters.inlineHistory,
@@ -666,17 +738,24 @@ describe("gateway prompt worker capacity behavior", () => {
             const compactionEventDurationMs = roundedMs(
               performance.now() - compactionEventStartedAt,
             );
-            const watchdogStart = ownerProbes.summaryWatchdogStarts.findLast(
-              (start) => start.summaryRequest,
-            );
+            const watchdogStart = selectOuterSummaryWatchdog();
             if (watchdogStart) {
-              const durationMs = roundedMs(performance.now() - watchdogStart.atMs);
+              const committedAt = performance.now();
+              const durationMs = roundedMs(committedAt - watchdogStart.atMs);
               checkpointCompletionDurationsMs.push(durationMs);
+              if (warmSummaryReplyAt > 0) {
+                warmSummaryCommitAt = committedAt;
+              }
               traceEvent("checkpoint_committed", {
                 durationMs,
                 compactionEventDurationMs,
-                watchdogMs: 1_000,
+                watchdogMs: watchdogStart.timeoutMs ?? 1_000,
+                watchdogNested: watchdogStart.nested,
+                watchdogSource: watchdogStart.source,
                 watchdogStartOffsetMs: roundedMs(watchdogStart.atMs - scenarioStartedAt),
+                ...(warmSummaryReplyAt > 0
+                  ? { warmReplyToCommitMs: roundedMs(committedAt - warmSummaryReplyAt) }
+                  : {}),
               });
             } else {
               traceEvent("checkpoint_committed_without_watchdog_probe", {
@@ -696,12 +775,15 @@ describe("gateway prompt worker capacity behavior", () => {
             ...cfg.agents?.defaults,
             timeoutSeconds: 30,
             model: { primary: model.modelRef, fallbacks: [] },
-            modelPolicy: { allow: [model.modelRef, K_MODEL_REF] },
+            modelPolicy: {
+              allow: [model.modelRef, K_MODEL_REF, ELIGIBLE_MODEL_REF],
+            },
           },
           entries: {
             ...cfg.agents?.entries,
             main: {},
             [K_AGENT_ID]: { model: { primary: K_MODEL_REF, fallbacks: [] } },
+            [ELIGIBLE_AGENT_ID]: { model: { primary: ELIGIBLE_MODEL_REF, fallbacks: [] } },
           },
         },
         models: {
@@ -716,6 +798,15 @@ describe("gateway prompt worker capacity behavior", () => {
                 name: K_MODEL_ID,
               })),
               timeoutSeconds: 8,
+            },
+            [ELIGIBLE_PROVIDER_ID]: {
+              ...model.config,
+              models: model.config.models.map((entry) => ({
+                ...entry,
+                id: ELIGIBLE_MODEL_ID,
+                name: ELIGIBLE_MODEL_ID,
+              })),
+              timeoutSeconds: 20,
             },
           },
         },
@@ -741,26 +832,70 @@ describe("gateway prompt worker capacity behavior", () => {
           });
           return "Seven second loopback reply.";
         }
+        if (body.includes("near-deadline-eligible")) {
+          lastEligibleProviderRequestAt = performance.now();
+          traceEvent("near_deadline_provider_request", {
+            replyDelayMs: ELIGIBLE_REPLY_DELAY_MS,
+          });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, ELIGIBLE_REPLY_DELAY_MS);
+          });
+          lastEligibleProviderReplyAt = performance.now();
+          traceEvent("near_deadline_provider_reply", {
+            replyMs: roundedMs(lastEligibleProviderReplyAt - lastEligibleProviderRequestAt),
+          });
+          return "Near-deadline eligible loopback reply.";
+        }
         if (body.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
           counters.summaryRequests++;
           const attemptIndex = counters.summaryRequests;
+          const warmShaped = body.includes(WARM_PRESERVED_HISTORY);
+          if (warmShaped) {
+            counters.warmSummaryRequests++;
+          } else {
+            counters.coldSummaryRequests++;
+          }
+          const marker = warmShaped ? CHECKPOINT_WARM_MARKER : CHECKPOINT_COLD_MARKER;
           summaryStartedAt = performance.now();
           const dispatchGapMs = roundedMs(summaryStartedAt - lastProviderRefusalAt);
           summaryDispatchGapsMs.push(dispatchGapMs);
           const summaryWatchdogs = ownerProbes.summaryWatchdogStarts.filter(
             (start) => start.summaryRequest,
           );
-          const watchdogStart = summaryWatchdogs.at(-1);
-          const sinceWatchdogStartMs = watchdogStart
-            ? roundedMs(summaryStartedAt - watchdogStart.atMs)
+          const outerWatchdog = selectOuterSummaryWatchdog();
+          const sinceOuterWatchdogStartMs = outerWatchdog
+            ? roundedMs(summaryStartedAt - outerWatchdog.atMs)
             : undefined;
-          const marker = attemptIndex === 1 ? CHECKPOINT_WARM_MARKER : CHECKPOINT_COLD_MARKER;
+          const preparationRefusals = promptSubmissions.filter(
+            (entry) => entry.summary && entry.kind === "provider" && entry.outcome === "failed",
+          ).length;
+          const inlineFallbacks = counters.summaryInlineProvider;
+          if (warmShaped) {
+            warmSummaryWatchdogAt = outerWatchdog?.atMs ?? 0;
+            warmSummaryRequestAt = summaryStartedAt;
+            warmSummaryPreparationRefusalsAtDispatch = preparationRefusals;
+            warmSummaryInlineFallbacksAtDispatch = inlineFallbacks;
+          }
           traceEvent("summary_provider_request", {
             attemptIndex,
             marker,
+            warmShaped,
             replyDelayMs: 400,
             dispatchGapMs,
-            ...(sinceWatchdogStartMs === undefined ? {} : { sinceWatchdogStartMs }),
+            preparationRefusals,
+            inlineFallbacks,
+            ...(sinceOuterWatchdogStartMs === undefined ? {} : { sinceOuterWatchdogStartMs }),
+            ...(outerWatchdog
+              ? {
+                  outerWatchdog: {
+                    tMs: roundedMs(outerWatchdog.atMs - scenarioStartedAt),
+                    timeoutMs: outerWatchdog.timeoutMs,
+                    maxTotalMs: outerWatchdog.maxTotalMs,
+                    nested: outerWatchdog.nested,
+                    source: outerWatchdog.source,
+                  },
+                }
+              : {}),
             watchdogProbeCount: summaryWatchdogs.length,
             watchdogTotalProbeCount: ownerProbes.summaryWatchdogStarts.length,
           });
@@ -769,9 +904,13 @@ describe("gateway prompt worker capacity behavior", () => {
           });
           const replyMs = roundedMs(performance.now() - summaryStartedAt);
           summaryReplyDurationsMs.push(replyMs);
+          if (warmShaped) {
+            warmSummaryReplyAt = performance.now();
+          }
           traceEvent("summary_provider_reply", {
             attemptIndex,
             marker,
+            warmShaped,
             replyMs,
           });
           return checkpointText({
@@ -1533,18 +1672,85 @@ describe("gateway prompt worker capacity behavior", () => {
               (start) => start.summaryRequest,
             );
             const latestDeadlineProbe = ownerProbes.attemptDeadlines.get(accepted.runId);
+            const outerWatchdog = selectOuterSummaryWatchdog();
             traceEvent("checkpoint_commit_correlation", {
               committedWarm,
               committedCold,
               summaryCount: compactedSummaries.length,
               summaryRequests: counters.summaryRequests,
+              warmSummaryRequests: counters.warmSummaryRequests,
+              coldSummaryRequests: counters.coldSummaryRequests,
               summaryWatchdogStarts: summaryWatchdogStarts.length,
+              summaryWatchdogProbes: summaryWatchdogStarts.map((start) => ({
+                timeoutMs: start.timeoutMs,
+                nested: start.nested,
+                source: start.source,
+              })),
               summaryProviderRefusals: summaryProviderRefusals.length,
               historyRefusals: historySubmissions.filter(
                 (entry) => entry.outcome === "failed",
               ).length,
               inlineHistory: counters.inlineHistory,
               summaryInlineProvider: counters.summaryInlineProvider,
+              warmSummaryTiming:
+                warmSummaryRequestAt > 0 && outerWatchdog
+                  ? {
+                      outerWatchdog: {
+                        offsetMs: roundedMs(outerWatchdog.atMs - scenarioStartedAt),
+                        timeoutMs: outerWatchdog.timeoutMs,
+                        maxTotalMs: outerWatchdog.maxTotalMs,
+                        nested: outerWatchdog.nested,
+                        source: outerWatchdog.source,
+                      },
+                      preparationRefusals: summaryPreparationRefusals
+                        .filter((entry) => entry.atMs <= warmSummaryRequestAt)
+                        .map((entry) => ({
+                          kind: entry.kind,
+                          errorCode: entry.errorCode,
+                          offsetMs: roundedMs(entry.atMs - scenarioStartedAt),
+                          sinceWatchdogStartMs: roundedMs(entry.atMs - outerWatchdog.atMs),
+                        })),
+                      inlineFallbacks: summaryInlineFallbacks
+                        .filter((entry) => entry.atMs <= warmSummaryRequestAt)
+                        .map((entry) => ({
+                          kind: entry.kind,
+                          offsetMs: roundedMs(entry.atMs - scenarioStartedAt),
+                          sinceWatchdogStartMs: roundedMs(entry.atMs - outerWatchdog.atMs),
+                        })),
+                      request: {
+                        offsetMs: roundedMs(warmSummaryRequestAt - scenarioStartedAt),
+                        sinceWatchdogStartMs: roundedMs(
+                          warmSummaryRequestAt - outerWatchdog.atMs,
+                        ),
+                      },
+                      reply: {
+                        offsetMs: roundedMs(warmSummaryReplyAt - scenarioStartedAt),
+                        sinceWatchdogStartMs: roundedMs(warmSummaryReplyAt - outerWatchdog.atMs),
+                        replyMs: roundedMs(warmSummaryReplyAt - warmSummaryRequestAt),
+                      },
+                      persistedCheckpoint:
+                        warmSummaryCommitAt > 0
+                          ? {
+                              commitOffsetMs: roundedMs(
+                                warmSummaryCommitAt - scenarioStartedAt,
+                              ),
+                              sinceWatchdogStartMs: roundedMs(
+                                warmSummaryCommitAt - outerWatchdog.atMs,
+                              ),
+                              commitAfterReplyMs: roundedMs(
+                                warmSummaryCommitAt - warmSummaryReplyAt,
+                              ),
+                            }
+                          : undefined,
+                      sinceOuterWatchdogStartMs: roundedMs(
+                        warmSummaryRequestAt - warmSummaryWatchdogAt,
+                      ),
+                      replyMs: roundedMs(warmSummaryReplyAt - warmSummaryRequestAt),
+                      preparationRefusalsAtDispatch:
+                        warmSummaryPreparationRefusalsAtDispatch,
+                      inlineFallbacksAtDispatch: warmSummaryInlineFallbacksAtDispatch,
+                    }
+                  : undefined,
               parentDeadlineOffsetMs: latestDeadlineProbe
                 ? roundedMs(latestDeadlineProbe.deadlineAtMs - scenarioStartedWallMs)
                 : undefined,
@@ -1567,23 +1773,56 @@ describe("gateway prompt worker capacity behavior", () => {
                 tMs: roundedMs(start.atMs - scenarioStartedAt),
                 maxTotalMs: start.maxTotalMs,
                 summaryRequest: start.summaryRequest,
+                nested: start.nested,
+                source: start.source,
               })),
               summaryDispatchGapsMs,
               summaryReplyDurationsMs,
               checkpointCompletionDurationsMs,
               submissions: traceSubmissions(),
             });
-            // The warm attempt must be the request that commits: a single
-            // summary request armed with real one-second summary watchdogs
-            // (outer compaction guard and its nested request bound), and the
-            // committed transcript carries the warm marker only.
+            // The request shape identifies the warm request independently of
+            // arrival order, and its preparation, reply, and persisted
+            // checkpoint all sit inside the warm attempt's outer watchdog.
             expect(counters.summaryRequests).toBe(1);
+            expect(counters.warmSummaryRequests).toBe(1);
+            expect(counters.coldSummaryRequests).toBe(0);
             expect(summaryWatchdogStarts.length).toBeGreaterThanOrEqual(1);
             for (const start of summaryWatchdogStarts) {
               expect(start.summaryRequest).toBe(true);
               expect(start.timeoutMs).toBe(1_000);
               expect(start.atMs - summaryWatchdogStarts[0]!.atMs).toBeLessThan(1_000);
             }
+            expect(outerWatchdog).toBeDefined();
+            expect(outerWatchdog!.source).toBe("session-compaction");
+            expect(outerWatchdog!.timeoutMs).toBe(1_000);
+            expect(outerWatchdog!.maxTotalMs).toBeGreaterThan(0);
+            expect(outerWatchdog!.maxTotalMs).toBeLessThanOrEqual(10_000);
+            expect(warmSummaryWatchdogAt).toBe(outerWatchdog!.atMs);
+            const watchdogDeadline = warmSummaryWatchdogAt + 1_000;
+            expect(warmSummaryRequestAt).toBeGreaterThan(warmSummaryWatchdogAt);
+            expect(warmSummaryRequestAt - warmSummaryWatchdogAt).toBeLessThan(1_000);
+            expect(warmSummaryReplyAt - warmSummaryRequestAt).toBeGreaterThanOrEqual(350);
+            expect(warmSummaryReplyAt - warmSummaryRequestAt).toBeLessThan(1_000);
+            expect(warmSummaryPreparationRefusalsAtDispatch).toBeGreaterThanOrEqual(1);
+            expect(warmSummaryInlineFallbacksAtDispatch).toBeGreaterThanOrEqual(1);
+            const warmPreparationRefusals = summaryPreparationRefusals.filter(
+              (entry) => entry.atMs <= warmSummaryRequestAt,
+            );
+            const warmInlineFallbacks = summaryInlineFallbacks.filter(
+              (entry) => entry.atMs <= warmSummaryRequestAt,
+            );
+            expect(warmPreparationRefusals.length).toBeGreaterThanOrEqual(1);
+            expect(warmInlineFallbacks.length).toBeGreaterThanOrEqual(1);
+            for (const entry of [...warmPreparationRefusals, ...warmInlineFallbacks]) {
+              expect(entry.atMs).toBeGreaterThan(warmSummaryWatchdogAt);
+              expect(entry.atMs).toBeLessThan(warmSummaryRequestAt);
+              expect(entry.atMs).toBeLessThan(watchdogDeadline);
+            }
+            expect(warmSummaryReplyAt).toBeLessThan(watchdogDeadline);
+            expect(warmSummaryCommitAt).toBeGreaterThan(warmSummaryReplyAt);
+            expect(warmSummaryCommitAt).toBeLessThan(watchdogDeadline);
+            expect(warmSummaryCommitAt - warmSummaryWatchdogAt).toBeLessThan(1_000);
             expect(committedWarm).toBe(true);
             expect(committedCold).toBe(false);
             expect(compactedSummaries.length).toBeGreaterThanOrEqual(1);
@@ -1682,6 +1921,156 @@ describe("gateway prompt worker capacity behavior", () => {
             );
             expect(providerSubmissions).toHaveLength(1);
             expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
+        } finally {
+          blocker.release();
+        }
+      }, 90_000);
+
+      it("L: an eligible twenty-second provider watchdog refunds measured capacity recovery for a near-deadline reply under the attempt limit", async () => {
+        const sessionKey = `agent:${ELIGIBLE_AGENT_ID}:capacity-l-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          "Seed session for the eligible provider watchdog",
+          60_000,
+        );
+        resetCounters();
+        beginScenario("L", {
+          parentTurnTimeoutSeconds: 30,
+          providerWatchdogSeconds: 20,
+          replyDelayMs: ELIGIBLE_REPLY_DELAY_MS,
+          recoveryReleaseMs: ELIGIBLE_RECOVERY_RELEASE_MS,
+        });
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          const pending = sendChatAndWait(
+            fixture.client,
+            sessionKey,
+            "near-deadline-eligible reply please",
+            30_000,
+          );
+          await vi.waitFor(
+            () => {
+              expect(
+                promptSubmissions.some(
+                  (entry) =>
+                    entry.kind === "provider" && !entry.summary && entry.outcome === "failed",
+                ),
+              ).toBe(true);
+            },
+            { timeout: 15_000, interval: 10 },
+          );
+          const providerRefusal = promptSubmissions.find(
+            (entry) => entry.kind === "provider" && !entry.summary && entry.outcome === "failed",
+          );
+          const refusedAt = performance.now();
+          traceEvent("provider_preparation_refused", {
+            elapsedMs: roundedMs(refusedAt - startedAt),
+            submissionId: providerRefusal?.id,
+            pendingBytes: promptPoolAdmission().inputBytes,
+          });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, ELIGIBLE_RECOVERY_RELEASE_MS);
+          });
+          blocker.release();
+          const releasedAt = performance.now();
+          traceEvent("capacity_wait_released", {
+            elapsedMs: roundedMs(releasedAt - startedAt),
+            waitMs: roundedMs(releasedAt - refusedAt),
+          });
+          const runId = await pending;
+          const elapsed = performance.now() - startedAt;
+          const deadlineProbe = ownerProbes.attemptDeadlines.get(runId);
+          const providerSubmissions = promptSubmissions.filter(
+            (entry) => entry.kind === "provider" && !entry.summary,
+          );
+          const providerWatchdogs = ownerProbes.watchdogStreams.filter(
+            (stream) => stream.firstEventTimeoutMs === 20_000,
+          );
+          const providerStreamOpenedAt = providerWatchdogs[0]?.atMs;
+          const providerRequestToReplyMs =
+            lastEligibleProviderRequestAt > 0 && lastEligibleProviderReplyAt > 0
+              ? roundedMs(lastEligibleProviderReplyAt - lastEligibleProviderRequestAt)
+              : undefined;
+          const streamOpenToReplyMs =
+            providerStreamOpenedAt !== undefined && lastEligibleProviderReplyAt > 0
+              ? roundedMs(lastEligibleProviderReplyAt - providerStreamOpenedAt)
+              : undefined;
+          const streamOpenedBeforeSubmissionMs =
+            providerStreamOpenedAt !== undefined && providerSubmissions[0]
+              ? roundedMs(providerSubmissions[0].startedAt - providerStreamOpenedAt)
+              : undefined;
+          const streamOpenedToProviderRequestMs =
+            providerStreamOpenedAt !== undefined && lastEligibleProviderRequestAt > 0
+              ? roundedMs(lastEligibleProviderRequestAt - providerStreamOpenedAt)
+              : undefined;
+          traceEvent("chat_settled", {
+            elapsedMs: roundedMs(elapsed),
+            parentTurnTimeoutSeconds: 30,
+            attemptDeadlineOffsetMs: deadlineProbe
+              ? roundedMs(deadlineProbe.deadlineAtMs - scenarioStartedWallMs)
+              : undefined,
+            attemptDeadlineWindowMs: deadlineProbe
+              ? roundedMs(deadlineProbe.deadlineAtMs - deadlineProbe.observedAtMs)
+              : undefined,
+            providerWatchdogMs: 20_000,
+            providerWatchdogStreams: providerWatchdogs.map((stream) => ({
+              firstEventTimeoutMs: stream.firstEventTimeoutMs,
+              timeoutMs: stream.timeoutMs,
+              tMs: roundedMs(stream.atMs - scenarioStartedAt),
+            })),
+            providerStreamOpenedOffsetMs:
+              providerStreamOpenedAt !== undefined
+                ? roundedMs(providerStreamOpenedAt - scenarioStartedAt)
+                : undefined,
+            streamOpenToReplyMs,
+            streamOpenedBeforeSubmissionMs,
+            streamOpenedToProviderRequestMs,
+            providerRequestToReplyMs,
+            capacityRecovery: {
+              refusedAtMs: roundedMs(refusedAt - startedAt),
+              releaseDelayMs: roundedMs(releasedAt - refusedAt),
+              releasedAtMs: roundedMs(releasedAt - startedAt),
+            },
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            workerSuccess: counters.workerSuccess,
+            providerSubmissions: traceSubmissions(),
+          });
+          expect(providerWatchdogs.length).toBeGreaterThanOrEqual(1);
+          expect(providerSubmissions).toHaveLength(2);
+          expect(providerSubmissions[0]!.outcome).toBe("failed");
+          expect(providerSubmissions[0]!.errorCode).toBe("overloaded");
+          expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
+          expect(providerSubmissions[1]!.outcome).toBe("ok");
+          expect(providerSubmissions[1]!.timeoutMs).toBeGreaterThan(0);
+          expect(providerSubmissions[1]!.timeoutMs).toBeLessThanOrEqual(2_000);
+          expect(providerStreamOpenedAt).toBeDefined();
+          expect(providerStreamOpenedAt!).toBeLessThanOrEqual(
+            providerSubmissions[0]!.startedAt,
+          );
+          expect(streamOpenedBeforeSubmissionMs).toBeDefined();
+          expect(streamOpenedBeforeSubmissionMs!).toBeGreaterThanOrEqual(0);
+          expect(streamOpenedToProviderRequestMs).toBeDefined();
+          expect(streamOpenedToProviderRequestMs!).toBeGreaterThan(1_000);
+          expect(providerRequestToReplyMs).toBeDefined();
+          expect(providerRequestToReplyMs!).toBeGreaterThanOrEqual(19_000);
+          expect(providerRequestToReplyMs!).toBeLessThan(20_000);
+          expect(streamOpenToReplyMs).toBeDefined();
+          expect(streamOpenToReplyMs!).toBeGreaterThan(20_000);
+          expect(streamOpenToReplyMs!).toBeLessThan(22_000);
+          expect(counters.providerRequests).toBe(1);
+          expect(counters.inlineProvider).toBe(0);
+          expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+          expect(counters.workerSuccess).toBeGreaterThanOrEqual(1);
+          expect(elapsed).toBeLessThan(30_000);
+          expect(deadlineProbe).toBeDefined();
+          expect(deadlineProbe!.timeoutMs).toBe(30_000);
+          const deadlineWindowMs = deadlineProbe!.deadlineAtMs - deadlineProbe!.observedAtMs;
+          expect(deadlineWindowMs).toBeLessThanOrEqual(30_000);
+          expect(deadlineWindowMs).toBeGreaterThan(29_000);
         } finally {
           blocker.release();
         }

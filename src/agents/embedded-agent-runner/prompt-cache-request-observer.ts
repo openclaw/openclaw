@@ -68,7 +68,6 @@ export function createPromptCacheRequestObserver(
   > & {
     getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
     prepareHistoryPressure?: boolean;
-    deferTurnDeadlineBy?: (ms: number) => void;
   },
   onObservation: (
     observation: PromptCacheRequestObservation,
@@ -98,7 +97,6 @@ export function createPromptCacheRequestObserver(
         signal,
         params.prepareHistoryPressure,
         capacityWaitBudgetMs,
-        params.deferTurnDeadlineBy,
       );
       if (request) {
         completePromptCacheObservation(params);
