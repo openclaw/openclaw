@@ -145,12 +145,7 @@ export async function acquireTtsRequest(
   }
   const prefs = await readTtsPrefsAsync(prefsPath);
   const persona = resolveTtsPersonaFromPrefs(config, prefs);
-  const catalogQuery = {
-    key: "speechProviders" as const,
-    cfg,
-    additionalProviderIds: params.additionalProviderIds,
-  };
-  const queries = await acquirePluginCapabilityProviders(catalogQuery);
+  const queries = await acquirePluginCapabilityProviders({ key: "speechProviders", cfg });
   try {
     const setup = await queries.run(async () => {
       const catalog = queries.providers;
@@ -172,7 +167,18 @@ export async function acquireTtsRequest(
         !overrideProvider && !preferredProvider ? config.provider : undefined,
         ...catalog.map((provider) => provider.id),
       ];
-      const providers = await queries.resolveProviders(catalogQuery);
+      const providerIndex = buildCapabilityProviderIndex(
+        await queries.resolveProviders({ cfg }),
+        "canonical",
+      );
+      for (const providerId of params.additionalProviderIds ?? []) {
+        const provider = await queries.resolveProvider({ providerId, cfg });
+        const canonical = normalizeSpeechProviderId(provider?.id);
+        if (provider && canonical && !providerIndex.has(canonical)) {
+          providerIndex.set(canonical, provider);
+        }
+      }
+      const providers = [...providerIndex.values()];
       const lookups = new Map<string, SpeechProviderPlugin | undefined>();
       const requested = new Set(
         [...requestedInputs, ...providers.map((provider) => provider.id)].flatMap((id) => {
