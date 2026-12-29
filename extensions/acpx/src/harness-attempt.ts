@@ -2108,6 +2108,20 @@ export async function runAcpHarnessAttempt(params: {
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
     } else {
+      const afterDenial = antigravity
+        ? stripAgyCompletionMarker(textSinceDenial ?? "")
+        : textSinceDenial;
+      if (
+        textSinceDenial !== undefined &&
+        !afterDenial?.trim() &&
+        text.trim() &&
+        !isSilentReplyText(text) &&
+        !cancelled &&
+        !delivered?.aborted
+      ) {
+        log.warn("ACP turn ended after a denied permission request", { runId: input.runId });
+        text = `${text}\n\n${params.label} was not given permission for a tool it asked to use, so part of this request may not be done. Ask for another way to do it, or change what this chat is allowed to do.`;
+      }
       await publishText(text);
     }
     await drainPartialReply();
@@ -2119,14 +2133,12 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    const unansweredDenial =
+    if (
+      emptyReply &&
       textSinceDenial !== undefined &&
-      (emptyReply ||
-        (!cancelled &&
-          !toolFacts?.didDeliverSourceReplyViaMessageTool &&
-          !stripAgyCompletionMarker(textSinceDenial).trim()));
-    if (unansweredDenial) {
-      const message = `${params.label} could not complete this turn because permission was not granted. Ask for another way to do it, or change what this chat is allowed to do.`;
+      !toolFacts?.didDeliverSourceReplyViaMessageTool
+    ) {
+      const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
