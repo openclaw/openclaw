@@ -9,6 +9,7 @@ import {
 } from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
+  type CallGatewayRequest,
   historyFixture,
   readHistory,
   readHistoryDetails,
@@ -545,6 +546,30 @@ it("keeps one message whole when only the model limit is exceeded", async () => 
   });
 });
 
+type HistoryRow = { role: string; timestamp: number; content: string };
+
+function pagedSource(source: HistoryRow[], defaultLimit: number) {
+  return ({ params }: CallGatewayRequest) => {
+    const { offset = 0, limit = defaultLimit } = params as { offset?: number; limit?: number };
+    const end = Math.max(0, source.length - offset);
+    const start = Math.max(0, end - limit);
+    return {
+      messages: source.slice(start, end),
+      offset,
+      ...(start > 0 ? { nextOffset: source.length - start } : {}),
+      hasMore: start > 0,
+      totalMessages: source.length,
+    };
+  };
+}
+
+function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
+  return historyFixture(pagedSource(source, 2), {
+    historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+    historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
+  });
+}
+
 it.each([0, 4])(
   "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
   async (batch) => {
@@ -579,24 +604,10 @@ it.each([0, 4])(
       { role: "assistant", timestamp: 2000, content: "🦊".repeat(30_000) },
       { role: "user", timestamp: 3000, content: "newest normal message" },
     ];
-    const { tool } = historyFixture(
-      (request) => {
-        const { offset = 0, limit = 10 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, messages.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: messages.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: messages.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
-      },
-    );
+    const { tool } = historyFixture(pagedSource(messages, 10), {
+      historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+      recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
+    });
 
     const first = await tool.execute("p0", {
       sessionKey: key,
@@ -671,6 +682,12 @@ it.each([0, 4])(
   },
 );
 
+const scheduledTodayPrompt = [
+  'Scheduled run of the Knowledge scribe "Learn from conversations".',
+  "- Conversations: active only, from today on (new conversations only).",
+  "Use knowledge_plan_conversations.",
+].join("\n");
+
 it("keeps yesterday's unfinished conversations eligible after midnight for scheduled from-today scribes", () => {
   const tz = "America/New_York";
   const now = Date.parse("2026-12-29T00:05:00-05:00");
@@ -680,11 +697,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
 
   const scheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     now,
   )!;
@@ -724,11 +737,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
 
   const startedToday = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     Date.parse("2026-12-29T09:00:00-05:00"),
     Date.parse("2026-12-29T09:00:00-05:00"),
@@ -784,11 +793,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
   const newYearsEve = Date.parse("2026-12-31T23:55:00-05:00");
   const newYearScheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     newYearNow,
   )!;
@@ -806,11 +811,7 @@ it("filters invalid carryover sessionKeys without failing carryoverSources", () 
   const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
   const scheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     now,
   )!;
@@ -891,25 +892,6 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { role: "assistant", timestamp: 300, content: "middle reply" },
     { role: "user", timestamp: 400, content: "newest before pause" },
   ];
-  const makeFixture = (work: ConversationScribeWork, source: typeof messages) =>
-    historyFixture(
-      (request) => {
-        const { offset = 0, limit = 2 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, source.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: source.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: source.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: source.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
-      },
-    );
 
   const run1 = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
   run1.observe(
@@ -923,7 +905,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const { tool: tool1 } = makeFixture(run1, messages);
+  const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
     sessionKey: key,
     conversationOnly: true,
@@ -983,7 +965,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: tool2 } = makeFixture(run2, updatedMessages);
+  const { tool: tool2 } = resumedHistory(run2, updatedMessages);
   const seenTexts: string[] = [];
   const seenStamps: number[] = [];
   let offset: number | undefined = 0;
@@ -1041,7 +1023,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: tool3 } = makeFixture(run3, filteredOnlyMessages);
+  const { tool: tool3 } = resumedHistory(run3, filteredOnlyMessages);
   const emptyResume = await tool3.execute("r3", {
     sessionKey: key,
     conversationOnly: true,
@@ -1081,7 +1063,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const { tool: scopedTool } = makeFixture(scopedRun, scopedMessages);
+  const { tool: scopedTool } = resumedHistory(scopedRun, scopedMessages);
   const scopedPage = await scopedTool.execute("s0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1116,7 +1098,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: widenedTool } = makeFixture(widenedRun, scopedMessages);
+  const { tool: widenedTool } = resumedHistory(widenedRun, scopedMessages);
   const widenedPage = await widenedTool.execute("w0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1212,25 +1194,6 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     { role: "user", timestamp: 1050, content: "partial boundary" },
     { role: "assistant", timestamp: 1100, content: "newest arrival" },
   ];
-  const makePagedTool = (work: ConversationScribeWork, source: typeof historyMessages) =>
-    historyFixture(
-      (request) => {
-        const { offset = 0, limit = 2 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, source.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: source.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: source.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: source.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
-      },
-    );
 
   const partialThenWiden = ConversationScribeWork.fromPrompt("agent:main:scribe", allTimePrompt)!;
   partialThenWiden.observe(
@@ -1261,7 +1224,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     false,
   );
   expect(partialThenWiden.historyAfter(key)).toBeUndefined();
-  const { tool: toolPtw } = makePagedTool(partialThenWiden, historyMessages);
+  const { tool: toolPtw } = resumedHistory(partialThenWiden, historyMessages);
   const ptwTexts: string[] = [];
   let ptwOffset: number | undefined = 0;
   while (ptwOffset !== undefined) {
@@ -1302,7 +1265,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     },
     false,
   );
-  const { tool: toolW1 } = makePagedTool(widenRun1, historyMessages.slice(0, 6));
+  const { tool: toolW1 } = resumedHistory(widenRun1, historyMessages.slice(0, 6));
   const w1p0 = await toolW1.execute("w1-0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1342,7 +1305,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     },
     false,
   );
-  const { tool: toolW2 } = makePagedTool(widenRun2, historyMessages.slice(0, 6));
+  const { tool: toolW2 } = resumedHistory(widenRun2, historyMessages.slice(0, 6));
   const w2Texts: string[] = [];
   let w2Offset: number | undefined = 0;
   while (w2Offset !== undefined) {
