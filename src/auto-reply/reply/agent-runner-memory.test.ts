@@ -535,7 +535,7 @@ describe("runMemoryFlushIfNeeded", () => {
         return { payloads: [], meta: {} };
       },
     );
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
       const result = await runDefaultMemoryFlush(entry, {
         cfg: compactionConfig({ timeoutSeconds: 20, memoryFlush: {} }),
@@ -562,7 +562,7 @@ describe("runMemoryFlushIfNeeded", () => {
     runEmbeddedAgentMock.mockImplementationOnce(
       async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
         flushSignal = run.abortSignal;
-        for (let elapsed = 1; elapsed < 50; elapsed++) {
+        for (let elapsed = 1; elapsed < 15; elapsed++) {
           vi.advanceTimersByTime(1_000);
           run.onMemoryFlushModelProgress();
         }
@@ -571,7 +571,7 @@ describe("runMemoryFlushIfNeeded", () => {
         return { payloads: [], meta: {} };
       },
     );
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
       const maintenance = withSessionTurn(scope, async (replyOperation) => {
         const result = await runDefaultMemoryFlush(entry, {

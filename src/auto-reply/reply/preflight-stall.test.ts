@@ -186,18 +186,54 @@ it("caps the background wait and its cleanup grace even with continuous output",
     undefined,
   );
   const observers = guard.runObservers(guard.signal);
-  for (let elapsed = 4; elapsed <= 48; elapsed += 4) {
+  for (let elapsed = 4; elapsed <= 12; elapsed += 4) {
     vi.advanceTimersByTime(4_000);
     observers.onMemoryFlushModelProgress();
   }
-  expect(updateDeadline).toHaveBeenLastCalledWith(50_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS);
-  vi.advanceTimersByTime(1_999);
+  expect(updateDeadline).toHaveBeenLastCalledWith(15_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS);
+  vi.advanceTimersByTime(2_999);
   expect(guard.signal.aborted).toBe(false);
   vi.advanceTimersByTime(1);
   expect(guard.signal.aborted).toBe(true);
-  expect(guard.stall?.message).toContain("after 50s");
+  expect(guard.stall?.message).toContain("after 15s");
   guard.stop();
 });
+
+it.each([240_000, -240_000])(
+  "keeps the background ceiling after a wall clock adjustment of %i ms",
+  (adjustment) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { replyOperation, updateDeadline } = makeMockWatchdog();
+    const guard = startMemoryFlushStallGuard(
+      {
+        cfg: { agents: { defaults: { compaction: { timeoutSeconds: 20 } } } },
+        replyOperation,
+        backgroundMaintenance: true,
+      },
+      { provider: "ollama", model: "qwen-local" },
+      undefined,
+    );
+    const observers = guard.runObservers(guard.signal);
+    vi.advanceTimersByTime(15_000);
+    vi.setSystemTime(Date.now() + adjustment);
+    observers.onMemoryFlushModelProgress();
+    vi.advanceTimersByTime(15_000);
+    expect(guard.signal.aborted).toBe(false);
+    expect(updateDeadline).toHaveBeenLastCalledWith(
+      Date.now() + 5_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
+    );
+    observers.onMemoryFlushModelProgress();
+    vi.advanceTimersByTime(15_000);
+    observers.onMemoryFlushModelProgress();
+    vi.advanceTimersByTime(14_999);
+    expect(guard.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(guard.signal.aborted).toBe(true);
+    expect(guard.stall?.message).toContain("after 60s total");
+    guard.stop();
+  },
+);
 
 it("preserves a fresh semantic horizon when a silent flush exits early", () => {
   vi.useFakeTimers();
