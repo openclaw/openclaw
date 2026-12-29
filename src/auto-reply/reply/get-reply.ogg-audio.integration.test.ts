@@ -383,3 +383,56 @@ for (const scenario of ["unanswered history", "tool continuation", "steered with
     });
   });
 }
+
+it.each(["escaped caption", "blocked image"])(
+  "retains the admitted note after %s",
+  async (mode) => {
+    const { normalizeMessagesForLlmBoundary } =
+      await import("../../agents/embedded-agent-runner/run/attempt-llm-boundary.js");
+    const { convertToLlmWithBlockImages } = await import("../../agents/sessions/messages.js");
+    await withOpenClawTestState({ label: "ogg-conversion" }, async (state) => {
+      const dir = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "note.ogg"), voiceNote);
+      const marker = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>";
+      const note = {
+        role: "user" as const,
+        timestamp: 1,
+        content: mode === "escaped caption" ? marker : "caption",
+        __openclaw: {
+          media: [{ url: "media://inbound/note.ogg", kind: "audio", contentType: "audio/ogg" }],
+        },
+      };
+      if (mode === "blocked image") {
+        attachRuntimePromptMediaFacts(note, [{ kind: "image", url: "media://inbound/photo.png" }]);
+      }
+      const inputs = [{ runtimeMessage: note, transcriptMessage: note }];
+      const normalized = normalizeMessagesForLlmBoundary([note], {
+        includeTimestamp: false,
+        sessionVersion: 4,
+        userTranscriptContexts: inputs,
+      });
+      const messages = convertToLlmWithBlockImages(normalized, mode === "blocked image");
+      expect(messages[0]).not.toBe(note);
+      const stored = JSON.stringify(messages);
+      expect(stored).not.toContain(marker);
+      if (mode === "blocked image") {
+        expect(stored).toContain("Image reading is disabled.");
+      }
+      const send = (active: typeof messages) =>
+        materializeProviderContext({
+          context: { messages: active },
+          workspaceDir: state.stateDir,
+          supportsNativeAudio: true,
+          sendOggVoiceNotes: true,
+          admittedInputs: inputs,
+        });
+      expect(JSON.stringify((await send(messages)).messages)).toContain(
+        voiceNote.toString("base64"),
+      );
+      expect(JSON.stringify((await send(JSON.parse(stored))).messages)).not.toContain(
+        voiceNote.toString("base64"),
+      );
+    });
+  },
+);

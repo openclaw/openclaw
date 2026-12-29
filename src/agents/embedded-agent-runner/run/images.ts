@@ -57,7 +57,7 @@ import {
 } from "../../tool-images.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
-import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
+import { admittedInput, type UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   audioUploadText,
   mediaFactToImageRef,
@@ -920,14 +920,13 @@ async function materializePromptMediaMessages(
   beforeHistory?.(audioBudget);
   if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
     // Reuse the input binding established before sender and timestamp projection.
-    const admitted = new Map(
+    const admitted = new Map<unknown, AgentMessage>(
       options.admittedInputs.map(
-        (input) =>
-          [input.projectedMessage ?? input.runtimeMessage, input.transcriptMessage] as const,
+        (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
       ),
     );
     for (const [index, source] of messages.entries()) {
-      const transcript = admitted.get(source);
+      const transcript = admitted.get(Reflect.get(source, admittedInput) ?? source);
       const current = hydrated?.[index];
       if (
         !transcript ||
