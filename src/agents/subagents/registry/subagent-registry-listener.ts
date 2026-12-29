@@ -329,6 +329,7 @@ export function createSubagentRegistryListener(config: {
         const pendingTerminal = {
           runId,
           expectedEntry: completion.expectedEntry,
+          readbackGuard,
           endedAt,
           startedAt,
           terminalReply,
