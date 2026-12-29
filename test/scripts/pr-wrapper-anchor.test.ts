@@ -724,12 +724,25 @@ echo "canonical wrapper executed";`,
     });
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
     expect(result.stdout).not.toContain("openclaw-pr-timing");
+    const phases = Array.from(
+      result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+      ([, phase]) => phase,
+    );
+    expect(phases).toContain("wrapper-bootstrap");
+    expect(phases).toContain("dependency-reentry");
+    expect(phases).toContain("dependency-collection");
     expect(
-      Array.from(
-        result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
-        ([, phase]) => phase,
-      ).filter((phase) => phase !== "wrapper-bootstrap"),
-    ).toEqual(["wrapper-export", "wrapper-verify", "dependency-handoff", "operation-lock"]);
+      [...new Set(phases)].filter(
+        (phase) =>
+          !["wrapper-bootstrap", "dependency-reentry", "dependency-collection"].includes(phase),
+      ),
+    ).toEqual([
+      "wrapper-export",
+      "wrapper-verify",
+      "dependency-handoff",
+      "operation-lock",
+      "workflow-qualification",
+    ]);
     expect(result.stdout).toContain("canonical wrapper executed");
     expect(result.stdout).toContain("anchored paths verified");
     expect(result.stdout).not.toContain("local wrapper executed");
