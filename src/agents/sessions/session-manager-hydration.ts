@@ -30,10 +30,11 @@ import {
 } from "./session-manager-incognito.js";
 import { SessionEntryCommittedError } from "./session-manager-persistence-error.js";
 import { consumeSessionManagerReload } from "./session-manager-reload.js";
-import type { CompactionEntry } from "./session-manager-types.js";
+import type { CompactionEntry, SessionEntry } from "./session-manager-types.js";
 import {
   sessionManagerLoadRewriteHistory,
   sessionManagerReadPersistedCompaction,
+  sessionManagerReadTranscriptBranch,
 } from "./session-manager-view-types.js";
 import type {
   PreparedSessionTranscriptReload,
@@ -47,6 +48,8 @@ function isPreparedCheckpoint(event: unknown, entryId: string): event is Compact
   const { __openclaw: metadata } = event;
   return metadata?.itemId === entryId;
 }
+
+type RewriteCheck = (entries: readonly SessionEntry[], complete: boolean) => boolean;
 
 export class SessionManagerHydration extends SessionManagerCore {
   private fullReload?: {
@@ -136,14 +139,9 @@ export class SessionManagerHydration extends SessionManagerCore {
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    mode:
-      | "retarget"
-      | "reload"
-      | "complete"
-      | "compaction"
-      | "rewrite"
-      | SessionManagerTranscriptCohort,
+    mode: "retarget" | "reload" | "complete" | "compaction" | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
+    needsRewrite?: RewriteCheck,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
     const recovery =
@@ -162,7 +160,7 @@ export class SessionManagerHydration extends SessionManagerCore {
           ? undefined
           : mode === "compaction"
             ? { compaction: true }
-            : mode === "rewrite" && this.boundedContextLimits
+            : needsRewrite && this.boundedContextLimits
               ? { ...this.boundedContextLimits, omitReplacedMessages: undefined }
               : this.boundedContextLimits,
       signal,
@@ -184,6 +182,9 @@ export class SessionManagerHydration extends SessionManagerCore {
     const publish = (prepared: PreparedSessionTranscriptReload) => {
       signal?.throwIfAborted();
       assertOwned();
+      if (needsRewrite?.(prepared.snapshot.events.filter(isIndexedSessionEntry), true) === false) {
+        return;
+      }
       hydration.assertCurrent();
       const current = prior && this.captureTranscriptView();
       if (
@@ -191,7 +192,7 @@ export class SessionManagerHydration extends SessionManagerCore {
         this.transcriptViewFailure !== recovery ||
         this.fileEntries.length !== entryCount ||
         this.opaqueFileEntries.length !== opaqueCount ||
-        (mode === "rewrite" &&
+        (needsRewrite &&
           !sameSessionTranscriptContextVersion(
             prepared.snapshot.version,
             this.transcriptVersion,
@@ -292,10 +293,13 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
   }
 
-  async [sessionManagerLoadRewriteHistory](needed: () => boolean): Promise<void> {
+  async [sessionManagerLoadRewriteHistory](needed: RewriteCheck): Promise<void> {
     const target = this.persistenceTarget;
-    if (target && this.replacedMessagesOmitted && needed()) {
-      await withoutSessionTranscriptReadFence(() => this.hydrateSessionTarget(target, "rewrite"));
+    const omitted = target && this.replacedMessagesOmitted;
+    if (omitted && needed(this[sessionManagerReadTranscriptBranch](), false)) {
+      await withoutSessionTranscriptReadFence(() =>
+        this.hydrateSessionTarget(target, "reload", undefined, needed),
+      );
     }
   }
 

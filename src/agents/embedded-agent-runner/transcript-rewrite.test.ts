@@ -923,8 +923,13 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     const bounded = await SessionManager.openAsync(target, directory, limits);
     const loaded = bounded.getEntries();
     expect(loaded.map((entry) => entry.id)).not.toContain(ids[2]);
-    const same = await rewrite(bounded, ids[3]!, getBranchMessages(bounded).at(-2)!);
-    expect(same.changed).toBe(false);
+    const replacements = full
+      .getBranch()
+      .flatMap((entry) =>
+        entry.type === "message" ? { entryId: entry.id, message: entry.message } : [],
+      );
+    const same = { sessionManager: bounded, replacements };
+    expect((await rewriteTranscriptEntriesInSessionManager(same)).changed).toBe(false);
     expect(bounded.getEntries()).toEqual(loaded);
     const changed = makeUserMessage("rewritten", index);
     await runWithSessionTranscriptReadFence(
