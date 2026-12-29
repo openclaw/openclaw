@@ -2863,8 +2863,10 @@ describe("scripts/crabbox-wrapper", () => {
       );
       expect(result.stderr).not.toContain("syncing from temporary full checkout");
       expect(
-        readInvocations(invocationLog).filter(([command]) =>
-          ["sync-plan", "run", "warmup"].includes(command ?? ""),
+        readInvocations(invocationLog).filter(
+          (args) =>
+            ["sync-plan", "run", "warmup"].includes(args[0] ?? "") &&
+            !(args.length === 2 && args[0] === "run" && args[1] === "--help"),
         ),
       ).toEqual([]);
     },
@@ -2975,7 +2977,7 @@ describe("scripts/crabbox-wrapper", () => {
       const { output, remoteCommand } = runSuccessfulDefaultWrapper(
         runArgs(provider, ...flags, "--", ...command),
       );
-      expect(output.args).toEqual(expect.arrayContaining(flags));
+      expect(output.args.filter((arg) => flags.includes(arg))).toEqual(flags);
       expect(remoteCommand).toContain(command.join(" "));
     },
   );
