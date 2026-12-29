@@ -39,6 +39,7 @@ import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
 import { SessionManagerPersistence } from "./session-manager-persistence.js";
 import type { SessionEntry } from "./session-manager-types.js";
+import type { SessionManagerPersistenceTarget } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import {
   runSessionPersistenceAsync,
@@ -178,45 +179,43 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     if (removableEntryIds.size === 0) {
       return 0;
     }
-    if (
-      this.boundedContextIncomplete &&
-      scanStart === 0 &&
-      this.persistenceTarget &&
-      this.persistedSuffixStartSeq !== undefined
-    ) {
-      const target = this.persistenceTarget;
-      const beforeSeq = this.persistedSuffixStartSeq;
-      const previous = yield* sessionPersistenceStep(
-        () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
+    const target = this.persistenceTarget;
+    const readSeq = (owner: SessionManagerPersistenceTarget, eventId: string) =>
+      sessionPersistenceStep(
+        () =>
+          readTranscriptIdentityByEventId(
+            openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptReadScope(owner))),
+            owner.sessionId,
+            eventId,
+          )?.seq,
         worker
-          ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
+          ? async () => (await worker.read({ operation: "identity", eventId })).seq
           : undefined,
       );
-      // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
-      const previousEntry = previous as SessionEntry | undefined;
-      if (previousEntry && !isPendingResultEntry(previousEntry) && predicate(previousEntry)) {
-        throw new RangeError("Bounded transcript cleanup cannot cross the hydrated removal window");
+    if (this.boundedContextIncomplete && scanStart === 0 && target) {
+      let nextSeq = this.persistedSuffixStartSeq;
+      while (nextSeq !== undefined) {
+        const beforeSeq = nextSeq;
+        const previous = yield* sessionPersistenceStep(
+          () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
+          worker
+            ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
+            : undefined,
+        );
+        // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
+        const previousEntry = previous as SessionEntry | undefined;
+        const pendingResult = previousEntry && isPendingResultEntry(previousEntry);
+        if (previousEntry && !pendingResult && predicate(previousEntry)) {
+          throw new RangeError(
+            "Bounded transcript cleanup cannot cross the hydrated removal window",
+          );
+        }
+        nextSeq = pendingResult ? yield* readSeq(target, previousEntry.id) : undefined;
       }
     }
     const candidate = activeBranch[candidateRemoveStart];
-    const target = this.persistenceTarget;
     const candidateSeq =
-      target && isIndexedSessionEntry(candidate)
-        ? yield* sessionPersistenceStep(
-            () =>
-              readTranscriptIdentityByEventId(
-                openOpenClawAgentDatabase(
-                  toDatabaseOptions(resolveSqliteTranscriptReadScope(target)),
-                ),
-                target.sessionId,
-                candidate.id,
-              )?.seq,
-            worker
-              ? async () =>
-                  (await worker.read({ operation: "identity", eventId: candidate.id })).seq
-              : undefined,
-          )
-        : undefined;
+      target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
     const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     this.ownTranscriptEntries([
       ...this.fileEntries,

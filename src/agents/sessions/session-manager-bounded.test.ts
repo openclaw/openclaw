@@ -42,6 +42,7 @@ import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import * as reloads from "./session-manager-reload.js";
+import type { SessionEntry } from "./session-manager-types.js";
 import {
   withSessionManagerWrite,
   withSessionManagerWriteAssertion,
@@ -639,6 +640,44 @@ it("trims a bounded reply when the row before the window is a pending result", a
   expect(reopened.getBranch().map((entry) => entry.id)).toEqual([user, result]);
   expect(reopened.getLeafId()).toBe(result);
 });
+
+it.each(["sync", "async"] as const)(
+  "refuses a bounded trim with a matching reply behind unloaded pending results (%s)",
+  async (mode) => {
+    const { dir, scope, openWindow } = await createSessionScope(`bounded-behind-pending-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    await seed.appendMessageAsync(makeUserMessage("Continue", 1));
+    await seed.appendMessageAsync(buildAssistantMessage("remove first"));
+    for (const finding of ["First finding", "Second finding"]) {
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage(finding), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      );
+    }
+    await seed.appendMessageAsync(buildAssistantMessage("remove last"));
+    await reconcile(scope);
+    const stored = seed.getBranch().map((entry) => entry.id);
+
+    const manager = openWindow(1);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    await expect(
+      (async () =>
+        mode === "sync"
+          ? manager.removeTrailingEntries(matches)
+          : await manager.removeTrailingEntriesAsync(matches))(),
+    ).rejects.toThrow("Bounded transcript cleanup cannot cross the hydrated removal window");
+    expect(
+      SessionManager.open(scope, dir)
+        .getBranch()
+        .map((entry) => entry.id),
+    ).toEqual(stored);
+  },
+);
 
 it("ignores inactive matching rows before the bounded active cleanup window", async () => {
   const { dir, scope, openWindow, appendText } = await createSessionScope(
