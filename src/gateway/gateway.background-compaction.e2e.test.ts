@@ -1408,6 +1408,23 @@ it("recovers a rejected message with the summary that is ready", async () => {
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
+it.each([3_000, ABOVE_EARLY_MARK / 2])(
+  "writes a new summary when the ready one keeps less than %i recent tokens",
+  async (keepRecentTokens) => {
+    await start();
+    const key = `agent:main:manual-retention-${keepRecentTokens}`;
+    await fillWithSummary(key);
+    await fs.writeFile(
+      path.join(resolveAgentDir({}, "main"), "settings.json"),
+      JSON.stringify({ compaction: { keepRecentTokens } }),
+    );
+    expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+    expect(requests).toEqual(["summary"]);
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
 it("writes a new summary for a request with instructions", async () => {
   await start();
   const key = "agent:main:manual-focus";
