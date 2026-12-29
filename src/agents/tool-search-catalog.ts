@@ -738,26 +738,42 @@ export function applyToolCatalogCompaction(
         ? createToolExecutionMatcher(params.toolExecutionAllow)
         : undefined;
       const direct = new Set<string>();
+      const clientNames =
+        catalogRef.directClientToolNames &&
+        new Set(Array.from(catalogRef.directClientToolNames, normalizeToolPolicyName));
+      const required = (tool: AnyAgentTool) =>
+        !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
+      const project = (extra: readonly string[]) =>
+        catalogRef.resolvePluginNames?.(marked, () => [
+          ...tools.filter(required).map((t) => t.name),
+          ...(catalogRef.directClientToolNames ?? []),
+          ...extra,
+        ]);
+      const published = project([]);
       const eligible = marked.filter((tool) => {
         if (
           catalogRef.directClientToolNames?.has(tool.name) ||
-          catalogRef.pluginPublishedNames?.get(tool.name)?.length === 0
+          published?.get(tool.name)?.length === 0
         ) {
           return false;
         }
-        if (!catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name)) {
+        if (required(tool)) {
           direct.add(tool.name);
           return true;
         }
         return (
           unique.has(tool.name) &&
+          !clientNames?.has(normalizeToolPolicyName(tool.name)) &&
           isAgentToolExecutionAvailable(tool) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );
       });
-      pluginDefaults = new Set(
-        params.selectPluginTools(eligible, direct, catalogRef.pluginPublishedNames),
-      );
+      const chosen = params.selectPluginTools(eligible, direct, published);
+      pluginDefaults = new Set(chosen);
+      if (published && chosen.length) {
+        const repriced = new Set(params.selectPluginTools(eligible, direct, project(chosen)));
+        pluginDefaults = new Set(chosen.filter((name) => repriced.has(name)));
+      }
     }
   }
   for (const tool of tools) {

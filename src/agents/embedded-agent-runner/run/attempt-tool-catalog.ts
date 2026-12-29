@@ -101,7 +101,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       catalogRef?.current && (definitions || deferredBySelector) ? readBindings?.() : undefined;
     const pin =
       snapshot?.pin ?? input.attempt.memoryFlushPin ?? input.attempt.sessionForkRequest?.pin;
-    let publishedNames: Map<string, string[]> | undefined;
+    const unresolved = pin?.unresolvedToolNames && new Set(pin.unresolvedToolNames);
+    let refusals: Set<string> | undefined;
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -117,12 +118,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (
         deferredBySelector &&
-        (!listed || search.include || pin?.unresolvedToolNames?.includes(name)) &&
+        (!listed || search.include || unresolved?.has(name)) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
         if (additive && definitions && !listed) {
-          legacyRefusalAliases = new Set(legacyRefusalAliases).add(name);
+          (refusals ??= new Set(legacyRefusalAliases)).add(name);
         }
         if (!deferredBySelector({ source: "mcp", name: match.name })) {
           (aliases ??= new Set()).add(match.name);
@@ -131,6 +132,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       (names ??= new Set()).add(match.name);
     };
+    if (catalogRef) {
+      catalogRef.resolvePluginNames = undefined;
+    }
     if (definitions) {
       names = new Set();
       let mcpNames: Set<string> | undefined;
@@ -164,33 +168,20 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           placeVerified(name, identity);
         }
       }
-      if (additive) {
-        const marked = tools.filter(
-          (tool) => getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined,
-        );
-        const namesFor = createSessionToolNameResolver(snapshot.bindings, reserved, () => [
-          ...collectAllowedToolNames({
-            tools: current.effectiveTools,
-            clientTools: input.bundleTools.clientTools,
-          }),
-          ...(names ?? []),
-          ...marked.map((tool) => tool.name),
-        ]);
-        for (const tool of marked) {
-          const published = namesFor(tool, !snapshot.requesterChanged);
-          if (published.length !== 1 || published[0] !== tool.name) {
-            (publishedNames ??= new Map()).set(tool.name, published);
-          }
-        }
+      if (additive && catalogRef && aliases?.size) {
+        const { bindings, requesterChanged } = snapshot;
+        catalogRef.resolvePluginNames = (marked, occupied) => {
+          const namesFor = createSessionToolNameResolver(bindings, reserved, occupied);
+          return new Map(marked.map((tool) => [tool.name, namesFor(tool, !requesterChanged)]));
+        };
       }
     }
-    if (catalogRef) {
-      catalogRef.pluginPublishedNames = publishedNames;
-    }
+    legacyRefusalAliases = refusals ?? legacyRefusalAliases;
     return {
       names,
       aliasesRequireRefresh:
-        setToolSearchPinnedMcpAliases(catalogRef, aliases) || publishedNames !== undefined,
+        setToolSearchPinnedMcpAliases(catalogRef, aliases) ||
+        Boolean(catalogRef?.resolvePluginNames),
     };
   };
   const buildCatalog = (
@@ -572,6 +563,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           next = first;
         }
         catalogRef.sessionPinnedToolNames = next;
+        if (!catalogChanged && additive && next && catalogRef.hasSessionToolListing) {
+          catalogChanged = current.effectiveTools.some(
+            (t) => !next.has(t.name) && getPluginToolMeta(t)?.alwaysLoadedRank !== undefined,
+          );
+        }
         if (!catalogChanged && next && additive && !previous && !catalogRef.hasSessionToolListing) {
           catalogChanged = entries.some((entry) => next.has(entry.name) && !entry.directVisible);
         } else if (!catalogChanged && next) {
