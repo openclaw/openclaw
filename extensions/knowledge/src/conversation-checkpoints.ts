@@ -32,6 +32,8 @@ const progressField =
   /^(?:through|cursor|timestamp|savedupto|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu;
 const progressLabel =
   /\b(?:through|cursor|timestamp|saved up to|last (?:learned|read|processed|message))\b/iu;
+const namedLastProgressField =
+  /^(?:[-*+] )?last (?:learned|read|processed|message)(?: (?:at|time|timestamp))?\s*[:=]/iu;
 const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/iu;
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
@@ -237,7 +239,9 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
     const progress = progressLine(next);
     const explicitContinuation =
       /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next) ||
-      (explicit && progress && /\p{L}/u.test(next.replace(timestamp, "")));
+      (explicit &&
+        (namedLastProgressField.test(next) ||
+          (progress && /\p{L}/u.test(next.replace(timestamp, "")))));
     if (
       !reason &&
       ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
@@ -478,7 +482,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       const keys = new Set(
         exact !== undefined ? [exact] : (tab?.names ?? tokens(line).filter(Boolean)),
       );
-      const owner = tab?.owner ?? separatorKey;
+      const owner = partial?.key ?? tab?.owner ?? separatorKey;
       if (owner !== undefined) {
         owned.add(owner);
       } else if (!tab && !partial && exact === undefined) {

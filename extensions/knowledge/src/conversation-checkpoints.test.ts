@@ -695,3 +695,28 @@ it("does not use an older receipt to suppress two conflicting newer legacy bound
   const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
   expect(() => resolve(key)).toThrow("is ambiguous");
 });
+
+it.each([":", "."])("resumes an exact partial beside a later skip for a %s neighbor", (suffix) => {
+  const partialBefore = through - 1_000;
+  const partial = ["partial:" + key, iso, partialBefore, original].join("\t");
+  const later = new Date(through + 10_000).toISOString();
+  const skip = "- `" + key + suffix + "` — skipped\n  through: " + later;
+  const resolve = conversationCheckpoints(
+    new Map([
+      [1, note(1, partial)],
+      [2, note(2, skip)],
+    ]),
+    receipts,
+  );
+  expect(resolve(key).cursor).toMatchObject({ through, partialBefore, requestId: original });
+  expect(() => resolve(key + suffix)).toThrow("is ambiguous");
+});
+
+it.each([`${iso} (from archive)`, iso.slice(0, 10)])(
+  "refuses a detached Last learned value with legacy formatting: %s",
+  (value) => {
+    const row = `- ${key} — skipped\n\nLast learned: ${value}`;
+    const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
+    expect(() => resolve(key)).toThrow("is ambiguous");
+  },
+);
