@@ -371,13 +371,9 @@ describe("memory maintenance reindex backoff", () => {
     ).toMatchObject({ model: "fts-only", version: MEMORY_CHUNKING_VERSION });
   });
 
-  it.each([
-    { reopened: false, trigger: "search" },
-    { reopened: true, trigger: "search" },
-    { reopened: true, trigger: "periodic pass" },
-  ])(
-    "rebuilds an older sessions-only index after one $trigger (reopened=$reopened)",
-    async ({ reopened, trigger }) => {
+  it.each([false, true])(
+    "rebuilds an older sessions-only index after one search (reopened=%s)",
+    async (reopened) => {
       const session = { sessionId: "sessions-only", sessionKey: "agent:main:chat:sessions-only" };
       const cfg = fixture.createConfig({
         provider: "openai",
@@ -413,11 +409,7 @@ describe("memory maintenance reindex backoff", () => {
       const release = createDeferred<void>();
       fixture.provider.beforeEmbedBatch = () => release.promise;
       try {
-        if (trigger === "search") {
-          expect(await manager.search("amethyst")).toEqual(hit);
-        } else {
-          runPeriodicPass();
-        }
+        expect(await manager.search("amethyst")).toEqual(hit);
         expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
       } finally {
         release.resolve();
@@ -445,48 +437,81 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
-  it("leaves an older sessions-only index with a changed model for the next search", async () => {
+  async function reopenOldSessionsIndex(provider: string, model?: string) {
     const config = {
-      provider: "openai",
+      provider,
       sources: ["sessions" as const],
       sessionMemory: true,
       minScore: 0,
       cacheEnabled: false,
     };
-    let manager = await fixture.getPersistentManager(fixture.createConfig(config));
+    const original = await fixture.getPersistentManager(fixture.createConfig(config));
     await fixture.seedSessionTranscript({
-      sessionId: "changed-model",
-      sessionKey: "agent:main:chat:changed-model",
+      sessionId: "reopened",
+      sessionKey: "agent:main:chat:reopened",
       messages: [{ role: "user", timestamp: 1, content: "Amethyst upgrade marker." }],
     });
-    await manager.sync({ reason: "baseline", force: true });
-    memoryIndexFixtureWriter(manager).exec(oldChunking);
-    await manager.close();
+    await original.sync({ reason: "baseline", force: true });
+    memoryIndexFixtureWriter(original).exec(oldChunking);
+    await original.close();
     await memory.closeAllMemorySearchManagers();
-    manager = await fixture.getFreshManager(
-      fixture.createConfig({ ...config, model: "changed-model" }),
+    return await fixture.getFreshManager(
+      fixture.createConfig({ ...config, ...(model ? { model } : {}) }),
     );
-    const scheduler = manager as unknown as {
-      sessionRecoveryAt: number;
-      scheduleSessionIndexPass(): void;
-      hasPendingFormatUpgrade(): Promise<boolean>;
+  }
+
+  it.each([undefined, "changed-model"])(
+    "leaves an older sessions-only index for the next search (model=%s)",
+    async (model) => {
+      const manager = await reopenOldSessionsIndex("openai", model);
+      const scheduler = manager as unknown as {
+        sessionRecoveryAt: number;
+        scheduleSessionIndexPass(): void;
+        syncPublishedIndexInBackground(): Promise<void>;
+        awaitManagerIdle(): Promise<void>;
+      };
+      const indexVersion = () =>
+        memoryIndexFixtureWriter(manager)
+          .prepare(
+            "SELECT json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
+          )
+          .get();
+      const maintenance = vi.spyOn(scheduler, "syncPublishedIndexInBackground");
+      scheduler.sessionRecoveryAt = 0;
+      scheduler.scheduleSessionIndexPass();
+      await vi.waitFor(() => expect(scheduler.sessionRecoveryAt).toBeGreaterThan(0));
+      await scheduler.awaitManagerIdle();
+      expect(maintenance).not.toHaveBeenCalled();
+      expect(indexVersion()).toMatchObject({ version: 0 });
+
+      expect(await manager.search("amethyst")).toEqual([
+        expect.objectContaining({ source: "sessions" }),
+      ]);
+      await vi.waitFor(
+        () => expect(indexVersion()).toMatchObject({ version: MEMORY_CHUNKING_VERSION }),
+        { timeout: 30_000, interval: 50 },
+      );
+    },
+  );
+
+  it("attempts the announced rebuild when the model changed during a provider outage", async () => {
+    const manager = await reopenOldSessionsIndex("auto", "changed-model");
+    const fields = manager as unknown as {
+      markEmbeddingBootstrapFailure(error: Error): void;
       awaitManagerIdle(): Promise<void>;
     };
-    const inspection = vi.spyOn(scheduler, "hasPendingFormatUpgrade");
-    const embedding = vi.fn(async () => {});
-    fixture.provider.beforeEmbedBatch = embedding;
-    scheduler.sessionRecoveryAt = 0;
-    scheduler.scheduleSessionIndexPass();
-    await vi.waitFor(() => expect(inspection).toHaveBeenCalledTimes(1));
-    await expect(inspection.mock.results[0]?.value).resolves.toBe(false);
-    await scheduler.awaitManagerIdle();
-    expect(embedding).not.toHaveBeenCalled();
-
-    expect(await manager.search("amethyst")).toEqual([
-      expect.objectContaining({ source: "sessions" }),
-    ]);
-    expect(embedding).toHaveBeenCalled();
-    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    fields.markEmbeddingBootstrapFailure(new Error("provider outage"));
+    failEmbedding("provider outage");
+    const hit = [expect.objectContaining({ source: "sessions" })];
+    const guidance = () => resolveMemorySearchStaleness(manager.status(), "main")?.warning;
+    expect(await manager.search("amethyst")).toEqual(hit);
+    expect(guidance()).toContain("rebuild is in progress");
+    await vi.waitFor(() => expect(manager.status().lastSyncError).toBeTruthy(), {
+      timeout: 10_000,
+    });
+    await fields.awaitManagerIdle();
+    expect(guidance()).toContain("repair failed");
+    expect(await manager.search("amethyst")).toEqual(hit);
   });
 
   it.each([false, true])("publishes queued sessions during backoff (force=%s)", async (force) => {

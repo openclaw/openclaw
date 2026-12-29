@@ -55,6 +55,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
   private sessionFullSyncActive = false;
+  private indexRecoveryRequested = false;
   private sessionIndexRetryRequested = false;
   protected abstract hasPendingFormatUpgrade(): Promise<boolean>;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
@@ -430,6 +431,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected requestIndexRecovery(): void {
+    this.indexRecoveryRequested = true;
     if (this.sessionFullSyncActive) {
       return;
     }
@@ -540,8 +542,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
-          if (!this.dirty && !this.sessionsDirty) {
+          if (this.indexRecoveryRequested && !this.dirty && !this.sessionsDirty) {
             this.sessionsDirty = await this.hasPendingFormatUpgrade();
+            this.indexRecoveryRequested = this.sessionsDirty;
           }
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });

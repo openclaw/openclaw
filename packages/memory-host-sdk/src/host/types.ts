@@ -308,6 +308,9 @@ export function resolveMemoryIndexIdentityDiagnostic(
   return undefined;
 }
 
+const EMBEDDING_REBUILD_COST_DISCLOSURE =
+  "Rebuilding may call the configured embedding provider and can incur provider cost.";
+
 export function formatMemoryIndexRebuildGuidance(
   status: Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider">>,
   agentId?: string,
@@ -317,7 +320,7 @@ export function formatMemoryIndexRebuildGuidance(
   const disclosure =
     configuredProvider === "none"
       ? "Rebuilding uses keyword indexing only and does not call an embedding provider."
-      : "Rebuilding may call the configured embedding provider and can incur provider cost.";
+      : EMBEDDING_REBUILD_COST_DISCLOSURE;
   return `${command}. ${disclosure}`;
 }
 
@@ -380,8 +383,7 @@ export function resolveMemorySearchStaleness(
     if (status.custom?.indexRebuildActive === true) {
       return {
         stale: true,
-        warning:
-          "Memory index rebuild is in progress. Results use the last published index and may be incomplete.",
+        warning: `Memory index rebuild is in progress. Results use the last published index and may be incomplete. ${EMBEDDING_REBUILD_COST_DISCLOSURE}`,
         action: "Retry the search after the rebuild finishes.",
       };
     }

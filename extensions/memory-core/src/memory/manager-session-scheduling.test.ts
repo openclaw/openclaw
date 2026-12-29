@@ -212,18 +212,29 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(1);
   });
 
-  it("maintains an unchanged sessions-only index only while its format is old", async () => {
+  it("rebuilds an unchanged sessions-only index only after a search requests it", async () => {
     await append("unchanged");
     await advanceSessionTime(30_000);
     harness.syncCalls.length = 0;
     harness["sessionsDirty"] = false;
     harness["markSessionStartupCatchupDirtyFiles"] = async () => [];
+    harness.formatUpgradePending = true;
     await advanceSessionTime(900_000);
     expect(harness.syncCalls).toEqual([]);
 
-    harness.formatUpgradePending = true;
-    await advanceSessionTime(300_000);
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    harness["sessionsDirty"] = false;
+    await advanceSessionTime(300_000);
+    expect(harness.syncCalls).toHaveLength(2);
+
+    harness["sessionsDirty"] = false;
+    harness.formatUpgradePending = false;
+    await advanceSessionTime(300_000);
+    harness.formatUpgradePending = true;
+    await advanceSessionTime(900_000);
+    expect(harness.syncCalls).toHaveLength(2);
   });
 
   it("reports a rebuild only while a full pass is due or running", async () => {

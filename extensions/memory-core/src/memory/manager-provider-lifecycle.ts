@@ -281,14 +281,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
   protected async hasPendingFormatUpgrade(): Promise<boolean> {
     await this.publishedDatabase.refreshFacts();
     const state = this.refreshIndexIdentityDirty({ providerKeyKnown: this.providerInitialized });
-    if (!this.isSemanticChunkingUpgrade(state, this.database.facts.meta)) {
-      return false;
-    }
-    await this.ensureProviderInitialized();
-    return this.canDeferFormatUpgrade(
-      this.refreshIndexIdentityDirty({ providerKeyKnown: true }),
-      this.database.facts.meta,
-    );
+    return this.isSemanticChunkingUpgrade(state, this.database.facts.meta);
   }
 
   protected refreshEmbeddingBootstrapFailure(failure: MemoryEmbeddingBootstrapDebug) {

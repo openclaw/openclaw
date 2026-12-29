@@ -84,7 +84,7 @@ describe("memory search staleness", () => {
     expect(staleness({ ...status, custom }, "main")).toEqual({
       stale: true,
       warning:
-        "Memory index rebuild is in progress. Results use the last published index and may be incomplete.",
+        "Memory index rebuild is in progress. Results use the last published index and may be incomplete. Rebuilding may call the configured embedding provider and can incur provider cost.",
       action: "Retry the search after the rebuild finishes.",
     });
     custom.indexRebuildActive = false;
