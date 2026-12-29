@@ -695,16 +695,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     canContinueTranscript &&
     canContinueToolResults &&
     attempt.itemLifecycle.activeCount === 0;
+  const failedStepNeedsModel =
+    failoverRefusal || (temporaryFailure && !replaySafe && canContinueSettledTools);
+  const replyState =
+    canFallback && !commandStillRunning && (failedStepNeedsModel || modelWentSilent)
+      ? await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)
+      : undefined;
   const stepCanMoveToNextModel =
-    canFallback &&
-    !commandStillRunning &&
-    (failoverRefusal || (temporaryFailure && !replaySafe && canContinueSettledTools)) &&
-    !attempt.toolMetas.some((entry) => entry.codeModeSuspended === true) &&
-    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
+    failedStepNeedsModel &&
+    replyState === "owed" &&
+    !attempt.toolMetas.some((entry) => entry.codeModeSuspended === true);
   const refusalHandoff = failoverRefusal && stepCanMoveToNextModel;
   const interruptedStepHandoff =
     (temporaryFailure && stepCanMoveToNextModel) ||
-    (modelWentSilent && canFallback && !commandStillRunning);
+    (modelWentSilent && replyState !== undefined && replyState !== "delivered");
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -888,8 +892,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       !(canRepairCurrentStep || canRecoverRejection) ||
       outputLimitFailure ||
       !canContinueSettledTools ||
-      (modelWentSilent && commandStillRunning) ||
-      (temporaryFailure && canFallback && !stepCanMoveToNextModel) ||
+      (canFallback && (modelWentSilent || temporaryFailure) && !interruptedStepHandoff) ||
       (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");

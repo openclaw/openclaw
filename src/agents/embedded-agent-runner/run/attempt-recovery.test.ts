@@ -1337,6 +1337,21 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
     });
 
+    it("does not switch models once the reply was delivered, even after a retry", async () => {
+      const fixture = await recoverAfterTransportDrop({
+        ...silent,
+        providerRetryMaxRetries: 0,
+        resolveReplyDelivery: async () => "delivered",
+      });
+      expectNoContinuation(fixture);
+      fixture.attempt.currentAttemptReplayMetadata = {
+        hadPotentialSideEffects: false,
+        replaySafe: true,
+      };
+      expect(await fixture.recover()).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+
     it("waits for an ordinary background command but not for a started service", async () => {
       const scenario = { ...silent, providerRetryMaxRetries: 0 };
       const command = backgroundCommand(runId);
