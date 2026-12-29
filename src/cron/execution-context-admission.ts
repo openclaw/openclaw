@@ -236,6 +236,7 @@ export async function admitScheduledOccurrence(
     job.schedule.kind === "stream"
       ? "operator.write"
       : "operator.cron";
+  const signedIn = job.accessSource !== undefined && !job.accessSource.unsigned;
   const admitGuest = async (agentId: string) => {
     if (!job.guestLimit) {
       return undefined;
@@ -330,7 +331,6 @@ export async function admitScheduledOccurrence(
               : undefined;
         requesterProfileId = requesterAdmission ? profileId : undefined;
         ownerChecked = requesterAdmission !== undefined && checksCronOwnerAtStart(job);
-        const signedIn = job.accessSource !== undefined && !job.accessSource.unsigned;
         if (ownerChecked && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
           requesterAccess = {
             profileId,
@@ -395,7 +395,7 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             ...(requesterAccess ? { requesterAccess } : {}),
             ownerChecked,
-            signedIn: job.accessSource !== undefined && !job.accessSource.unsigned,
+            signedIn,
             requesterProfileId,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
