@@ -1004,6 +1004,14 @@ after verifying removal. Both modes skip ordinary collection and dependency
 installation. Apply requires Python with descriptor-relative removal support
 and refuses to cross a mount boundary.
 
+Before detach, the selected operation refuses sockets, FIFOs and other special
+files in the installation. It requires effective write and search access on the
+installation parent and each directory containing children to remove. An
+unsupported access check refuses. Empty read-only directories, read-only regular
+files, hardlinks and external symlink targets remain supported. These checks do
+not change permissions or follow symlink targets. Later permission changes or
+filesystem restrictions can still prevent removal and retain the stage for reconciliation.
+
 The private `operator-retired-<SHA256>` stage is derived from the canonical plan
 fields, independently of the reviewed JSON's whitespace and property order. If
 detach is interrupted before the SQLite deletion commits, an ordinary hold or

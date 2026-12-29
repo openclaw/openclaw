@@ -706,6 +706,14 @@ def newest_mtime(path, initial):
 
 
 def verify_installation_volume(path, device, references=None):
+    def removal_access(directory):
+        try:
+            allowed = os.access(directory, os.W_OK | os.X_OK, effective_ids=True, follow_symlinks=False)
+        except (NotImplementedError, TypeError):
+            raise ValueError("installation-access-unavailable") from None
+        if not allowed:
+            raise ValueError("installation-removal-denied")
+
     if os.scandir not in os.supports_fd or os.rmdir not in os.supports_dir_fd:
         raise ValueError("descriptor-relative-removal-unavailable")
     if sys.platform == "linux":
@@ -732,11 +740,19 @@ def verify_installation_volume(path, device, references=None):
             os.close(proc_fd)
     if references is not None and object_identity(os.lstat(path)) in references.objects:
         raise ValueError("process-references")
+    removal_access(os.path.dirname(path))
     pending = [path]
     while pending:
-        with os.scandir(pending.pop()) as entries:
+        directory = pending.pop()
+        access_checked = False
+        with os.scandir(directory) as entries:
             for entry in entries:
+                if not access_checked:
+                    removal_access(directory)
+                    access_checked = True
                 value = entry.stat(follow_symlinks=False)
+                if not (stat.S_ISDIR(value.st_mode) or stat.S_ISREG(value.st_mode) or stat.S_ISLNK(value.st_mode)):
+                    raise ValueError("installation-special-file")
                 if value.st_dev != device:
                     raise ValueError("installation-crosses-volume")
                 if references is not None and object_identity(value) in references.objects:

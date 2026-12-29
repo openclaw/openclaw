@@ -8,6 +8,7 @@ import io
 import os
 import select
 import shutil
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -205,7 +206,7 @@ class DarwinCensusTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin native file census")
     def test_native_cwd_descriptor_and_closed_descriptor_mapping(self):
-        with tempfile.TemporaryDirectory(prefix="pr-retirement-holder-") as root:
+        with tempfile.TemporaryDirectory(prefix="pr-h-") as root:
             directory = Path(root).resolve()
             opened, mapped = directory / "opened", directory / "mapped"
             opened.write_bytes(b"x" * 4096)
@@ -919,6 +920,12 @@ class RetirementTests(unittest.TestCase):
         outside.mkdir()
         (outside / "keep").write_text("untouched")
         (self.anchor / "alias").symlink_to(outside, target_is_directory=True)
+        empty = self.anchor / "empty"
+        empty.mkdir(mode=0o555)
+        readonly = self.anchor / "readonly"
+        readonly.write_text("retained hardlink")
+        readonly.chmod(0o444)
+        os.link(readonly, outside / "hardlink")
         references = empty_references(self.anchor)
         self.assertEqual(self.retire(({}, references))["state"], "verified")
         self.assertTrue(self.anchor.exists())
@@ -926,6 +933,81 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.retire(({}, references))["state"], "retired")
         self.assertFalse(self.anchor.exists())
         self.assertEqual((outside / "keep").read_text(), "untouched")
+        self.assertEqual((outside / "hardlink").read_text(), "retained hardlink")
+        self.assertEqual((outside / "hardlink").stat().st_mode & 0o777, 0o444)
+
+    def test_settled_installation_refuses_socket_bound_through_external_alias(self):
+        with tempfile.TemporaryDirectory(prefix="pr-s-") as raw:
+            root = Path(raw).resolve()
+            selected, alias = root / "selected", root / "alias"
+            selected.mkdir(mode=0o700)
+            alias.symlink_to(selected, target_is_directory=True)
+            references = empty_references(selected)
+            candidate = {"id": "fixture", "path": str(selected), "identity": identity(selected),
+                         "targets": [str(selected)], "settledInstallation": True, "checkOnly": True}
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as held:
+                held.bind(str(alias / "socket"))
+                self.assertEqual(held.getsockname(), str(alias / "socket"))
+                result = OWNER.retire(candidate, ({}, references), time.time())
+                self.assertEqual(result["reason"], "installation-special-file")
+                self.assertTrue((selected / "socket").is_socket())
+                self.assertTrue(alias.is_symlink())
+
+    def test_settled_installation_refuses_fifo_before_removal(self):
+        self.candidate.pop("lease")
+        self.candidate["settledInstallation"] = True
+        references = empty_references(self.anchor)
+        fifo = self.anchor / "fifo"
+        os.mkfifo(fifo, 0o600)
+        for check in (True, False):
+            with self.subTest(checkOnly=check):
+                self.candidate["checkOnly"] = check
+                self.assertEqual(self.retire(({}, references))["reason"], "installation-special-file")
+                self.assertTrue(fifo.is_fifo())
+
+    def test_settled_removal_access_requires_effective_nofollow_checks(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        nested = self.anchor / "nested"
+        nested.mkdir()
+        leaf = nested / "keep"
+        leaf.write_text("untouched")
+        references = empty_references(self.anchor)
+        native_access = os.access
+        for denied in (self.root, self.anchor, nested):
+            def access(path, mode, *, effective_ids=False, follow_symlinks=True):
+                self.assertEqual(mode, os.W_OK | os.X_OK)
+                self.assertTrue(effective_ids)
+                self.assertFalse(follow_symlinks)
+                return False if Path(path) == denied else native_access(
+                    path, mode, effective_ids=effective_ids, follow_symlinks=follow_symlinks)
+            with self.subTest(denied=denied.name), mock.patch.object(OWNER.os, "access", side_effect=access):
+                self.assertEqual(self.retire(({}, references))["reason"], "installation-removal-denied")
+            self.assertEqual(leaf.read_text(), "untouched")
+        for error in (NotImplementedError, TypeError):
+            with self.subTest(unsupported=error.__name__), mock.patch.object(OWNER.os, "access", side_effect=error):
+                self.assertEqual(self.retire(({}, references))["reason"], "installation-access-unavailable")
+            self.assertEqual(leaf.read_text(), "untouched")
+
+    @unittest.skipIf(os.geteuid() == 0, "native readonly directory requires a non-root process")
+    def test_settled_installation_refuses_native_populated_readonly_directory(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        nested = self.anchor / "nested"
+        nested.mkdir()
+        leaf = nested / "keep"
+        leaf.write_text("untouched")
+        references = empty_references(self.anchor)
+        for directory in (nested, self.root):
+            original = directory.stat().st_mode & 0o777
+            directory.chmod(0o555)
+            try:
+                self.assertFalse(os.access(directory, os.W_OK | os.X_OK, effective_ids=True, follow_symlinks=False))
+                self.assertEqual(self.retire(({}, references))["reason"], "installation-removal-denied")
+                self.assertEqual(leaf.read_text(), "untouched")
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o555)
+            finally:
+                directory.chmod(original)
 
     def test_settled_installation_does_not_enter_mount_opened_after_preflight(self):
         self.candidate.pop("lease")
