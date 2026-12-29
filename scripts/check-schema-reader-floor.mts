@@ -12,6 +12,7 @@ import { withAgentDatabaseMaintenanceLease } from "../src/state/openclaw-agent-d
 import { persistAgentSchemaMetadata } from "../src/state/openclaw-agent-db-metadata-write.ts";
 import { ensureOpenClawAgentDatabaseSchema } from "../src/state/openclaw-agent-db-schema.ts";
 import { getOpenClawAgentMigrationSchema } from "../src/state/openclaw-agent-schema-history.ts";
+import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import {
@@ -329,6 +330,7 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
       }
     });
   } finally {
+    await closeOpenClawStateDatabaseAsync();
     fs.rmSync(directory, { recursive: true, force: true });
   }
   return { messages, seconds: (performance.now() - started) / 1000 };

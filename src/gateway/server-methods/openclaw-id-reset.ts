@@ -55,7 +55,20 @@ export async function handleOpenClawIdReset(opts: GatewayRequestHandlerOptions):
         opts.respond(true, await live.reset.start(() => authority.assertCurrent()));
         return;
       case "status":
-        opts.respond(true, live.reset.status());
+        {
+          const status = live.reset.status();
+          const unknownCommands =
+            status.state === "published" ? await service.unknownCommands() : undefined;
+          const error =
+            status.state === "publication_pending" && service.stopUnconfirmed()
+              ? "Work that remote access started may still be running. OpenClaw keeps trying to stop it. You can also stop it in its chat."
+              : undefined;
+          opts.respond(true, {
+            ...status,
+            ...(unknownCommands ? { unknownCommands } : {}),
+            ...(error ? { error } : {}),
+          });
+        }
         return;
       case "cancel":
         authority.assertCurrent();

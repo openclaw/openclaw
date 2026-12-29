@@ -198,4 +198,13 @@ it("reuses readonly engine charges across interleaved contexts while measuring c
     effectiveEngines: Object.freeze({ ...engines, state: "postgres" }),
   });
   expect(requestBytes(request)).toBe(335);
+  expect(
+    requestBytes({
+      ...request,
+      postgresTrace: {
+        traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+        comment: true,
+      },
+    }),
+  ).toBe(427);
 });

@@ -26,6 +26,7 @@ import {
 } from "./runtime-snapshot-owner.js";
 import { publishPreparedRuntimeAuthProfileStoreSnapshot } from "./runtime-snapshot-publication.js";
 import {
+  announceSharedOAuthRenewal,
   clearRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath,
   getRuntimeAuthProfileStoreSnapshotRevisionAtDatabasePath,
@@ -40,7 +41,7 @@ import {
 } from "./sqlite-read.js";
 import type { watchAuthProfileNativeCommits } from "./store-update-commit.js";
 import type { AuthStoreUpdateCommitted } from "./store-update.worker.js";
-import type { PreparedAuthProfileStoreOwner } from "./types.js";
+import type { AuthProfileStore, PreparedAuthProfileStoreOwner } from "./types.js";
 
 export function createAuthProfileStoreUpdatePublication(params: {
   databasePath: string;
@@ -163,6 +164,30 @@ export async function publishAuthProfileStoreUpdate(
       await reader.dispose();
     }
   }
+  try {
+    await publishSharedAuthProfileStoreUpdate(
+      owner,
+      currentStore,
+      mutation,
+      isCommittedCurrent,
+      prepareReader,
+      assertCurrent,
+    );
+  } finally {
+    if (mutation.oauthRenewal) {
+      announceSharedOAuthRenewal(mutation.oauthRenewal);
+    }
+  }
+}
+
+async function publishSharedAuthProfileStoreUpdate(
+  owner: PreparedAuthProfileStoreOwner,
+  currentStore: AuthProfileStore,
+  mutation: AuthStoreUpdateCommitted["publication"],
+  isCommittedCurrent: () => boolean,
+  prepareReader: (databasePath: string) => ReturnType<typeof prepareAgentAuthProfileRowsRead>,
+  assertCurrent: () => void,
+): Promise<void> {
   const installed = publishRuntimeAuthProfileSharedCredentialMutation(
     owner,
     currentStore,
@@ -175,7 +200,7 @@ export async function publishAuthProfileStoreUpdate(
     ...(current ? [current] : []),
     ...listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner, mutation),
   ];
-  if (mutation.stateChanged && !mutation.availabilityOnly) {
+  if (mutation.stateChanged && !mutation.availabilityOnly && !mutation.oauthRenewal) {
     for (const entry of entries) {
       if (entry.databasePath !== owner.databasePath) {
         clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(entry.databasePath, entry.agentDir);
@@ -259,7 +284,18 @@ export async function publishAuthProfileStoreUpdate(
         latest,
         targetOwner,
         refreshed,
-        { candidates },
+        {
+          candidates,
+          ...(mutation.oauthRenewal
+            ? {
+                renewal: {
+                  detached: entry,
+                  oauthRenewal: mutation.oauthRenewal,
+                  announcedByOwner: true,
+                },
+              }
+            : {}),
+        },
       );
     } finally {
       if (reader) {

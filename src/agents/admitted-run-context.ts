@@ -63,6 +63,8 @@ export type AdmittedRunContext = Readonly<{
 
 /** The permission mode and root a run executes under, fixed when the run is admitted. */
 export type ExecutionGrant = Readonly<{
+  /** The scheduler's restriction survives destination permission changes for this turn. */
+  scheduledOwnerReadOnly?: true;
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
   /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
@@ -141,9 +143,11 @@ export function createAdmittedRunOperatorAuthority(
     openclawIdPrincipal: source.openclawIdPrincipal
       ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
+    openclawIdDeviceId: source.openclawIdDeviceId,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
+    roleOnly: source.roleOnly,
     sharedGeneration: source.sharedGeneration,
     ingress:
       source.ingress &&
@@ -353,9 +357,7 @@ export function runWithPreparedRunSourceScope<T>(
   if (params.admittedRunContext) {
     const captured = resolveAdmittedRunActiveAssertion(params.admittedRunContext);
     if (!captured) {
-      return Promise.reject(
-        new Error("This agent run is no longer active. Start a new turn to retry."),
-      );
+      return Promise.reject(createInactiveAdmittedRunError(params.admittedRunContext));
     }
     assertion = captured;
   }
@@ -401,7 +403,7 @@ export function readAdmittedRunOperatorAuthority(
     return undefined;
   }
   if (!getAdmittedRunDelegatedAuthority(context)) {
-    throw new Error("This agent run is no longer active. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(context);
   }
   return operatorAuthority;
 }
@@ -435,6 +437,23 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
+class InactiveAdmittedRunError extends Error {
+  constructor(
+    options?: ErrorOptions,
+    message = "This agent run is no longer active. Start a new turn to retry.",
+  ) {
+    super(message, options);
+  }
+}
+
+export function createInactiveAdmittedRunError(context: AdmittedRunContext, message?: string) {
+  const lease = delegatedAuthorityLeases.get(context);
+  return new InactiveAdmittedRunError(
+    lease && readAgentRunDelegatedAuthorityFailure(lease.authority),
+    message,
+  );
+}
+
 export function resolveAdmittedRunActiveAssertion(
   context: AdmittedRunContext,
   signal?: AbortSignal,
@@ -446,10 +465,7 @@ export function resolveAdmittedRunActiveAssertion(
   const { authority } = lease;
   const operationalRunInstance = context.operationalRunInstance;
   const refuse = (): never => {
-    throw new Error(
-      "This agent run is no longer active. Start a new turn to retry.",
-      readAgentRunDelegatedAuthorityFailure(authority),
-    );
+    throw new InactiveAdmittedRunError(readAgentRunDelegatedAuthorityFailure(authority));
   };
   const source = captureAgentRunDelegatedSourceAssertion(authority, refuse);
   if (!source) {
@@ -583,12 +599,7 @@ export function prepareAgentRunAdmission(params: {
           assertSources();
         } catch (error) {
           if (!isOperatorAuthorityUnavailable(error)) {
-            sourceFailure = new Error(
-              "This agent run is no longer active. Start a new turn to retry.",
-              {
-                cause: error,
-              },
-            );
+            sourceFailure = new InactiveAdmittedRunError({ cause: error });
           }
           throw error;
         }
@@ -623,7 +634,7 @@ export function prepareAgentRunAdmission(params: {
       }
       const assertActive = resolveAdmittedRunActiveAssertion(admittedContext);
       if (!assertActive) {
-        throw new Error("This agent run is no longer active. Start a new turn to retry.");
+        throw createInactiveAdmittedRunError(admittedContext);
       }
       assertActive.assertScopeCurrent();
     },
@@ -683,7 +694,10 @@ export function prepareAgentRunAdmission(params: {
           try {
             await params.onAdmitted?.(context);
             if (closed || !getAdmittedRunDelegatedAuthority(context)) {
-              throw new Error("prepared execution authority closed during admission");
+              throw createInactiveAdmittedRunError(
+                context,
+                "prepared execution authority closed during admission",
+              );
             }
             return context;
           } catch (error) {
@@ -717,7 +731,7 @@ export async function resolvePreparedRunAdmission(params: {
   }
   const lease = delegatedAuthorityLeases.get(admitted);
   if (lease && !getAdmittedRunDelegatedAuthority(admitted)) {
-    throw new Error("This agent run is no longer active. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(admitted);
   }
   return admitted;
 }

@@ -148,6 +148,17 @@ final class SessionDashboardEntryUITests: XCTestCase {
         self.capture("List-05-back-A")
     }
 
+    func testDashboardBlobDownloadOffersSaveToFiles() throws {
+        defer { app.terminate() }
+        _ = try self.startInA("Download")
+        self.pinned("Download")
+        self.openDetails(self.b)
+        self.tap(self.app.buttons["chat-info-dashboard"].firstMatch)
+        self.tap(self.app.webViews.buttons["Download"].firstMatch)
+        let save = self.app.descendants(matching: .any)["Save to Files"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10), "Dashboard download did not reach the system share sheet")
+    }
+
     func testSidebarSearchOpensChatForSessionWithDashboard() throws {
         defer { app.terminate() }
         let amber = try startInA("Search", appearance: "dark")

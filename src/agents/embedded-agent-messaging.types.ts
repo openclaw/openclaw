@@ -1,4 +1,4 @@
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import type { ReplyPayload } from "../shared/reply-payload.types.js";
 
 export type MessagingToolSend = {
   tool: string;
@@ -12,6 +12,8 @@ export type MessagingToolSend = {
   mediaUrls?: string[];
   hasRichContent?: true;
   sourceReplyFinal?: boolean;
+  partialDelivery?: true;
+  allMediaDelivered?: boolean;
 };
 
 export type MessagingToolSourceReplyPayload = Pick<

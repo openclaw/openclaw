@@ -1,6 +1,6 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.desktopHandoffQuestion
@@ -30,7 +30,7 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 internal fun ChatDesktopHandoff(
   prompt: ChatQuestionPrompt,
-  page: NodeRuntime.GatewayControlPage?,
+  page: GatewayControlPage?,
   connected: Boolean,
   foreground: Boolean,
   onDismiss: () -> Unit,
@@ -114,7 +114,7 @@ internal fun ChatDesktopHandoff(
 @Composable
 internal fun ChatDesktopCommand(
   sourceID: String,
-  page: NodeRuntime.GatewayControlPage?,
+  page: GatewayControlPage?,
   connected: Boolean,
   foreground: Boolean,
   onDismiss: () -> Unit,

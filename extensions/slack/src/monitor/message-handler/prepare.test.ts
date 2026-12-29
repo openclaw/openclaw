@@ -1534,6 +1534,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       assert(prepared);
       const payload = prepared.ctxPayload;
+      expect(replies).toHaveBeenCalledTimes(2);
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
       const history = payload.ThreadHistoryBody;
       const reused = payload.ThreadHistoryBodyForReusedSession;
@@ -1564,6 +1565,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(reused.body).toContain(rootText);
           expect(reused.body).toContain("unseen discussion");
           expect(reused.body).not.toContain(followUpText);
+          if (historyKind === "unseen") {
+            const { invalidateSlackThreadStarter } = await import("../thread.js");
+            await invalidateSlackThreadStarter({
+              channelId: "D123",
+              threadTs: rootTs,
+              workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+            });
+            replies.mockResolvedValue({ messages: [{ ...root, text: "corrected opener" }] });
+            const latest = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+            expect(latest?.body).toBe(reused.body.replace(rootText, "corrected opener"));
+          }
         } else if (
           historyKind === "no-usable-history" ||
           historyKind === "unchanged-window" ||
@@ -1572,7 +1584,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
         }
       }
-      expect(replies).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -1649,16 +1660,28 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      replies.mockImplementation(async (params: { limit?: number }) =>
+        slackReply(history.slice(0, params.limit === 1 ? 1 : history.length)),
+      );
       for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
         const ts = ((now + index * 1_000) / 1_000).toFixed(6);
         history.push({ text, ts, user: "U1" });
-        replies
-          .mockResolvedValueOnce(slackReply([root]))
-          .mockResolvedValueOnce(slackReply([...history]));
         const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
         assert(prepared);
         expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
-        if (source === "short-root collision" && index === 0) {
+        if (source === "assistant" && index === 1) {
+          const queuedHistory =
+            prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+            prepared.ctxPayload.ThreadHistoryBody;
+          expect(queuedHistory).toContain("Change that to Sunday");
+          expect(queuedHistory).not.toContain(root.text);
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: { role: "assistant", content: "Changed to Sunday", stopReason: "stop" },
+          });
+          const refreshed = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+          expect(refreshed?.body).toBeNull();
+        } else if (source === "short-root collision" && index === 0) {
           const body =
             prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
             prepared.ctxPayload.ThreadHistoryBody;
@@ -1689,6 +1712,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             },
           },
         });
+        if (source === "assistant" && index === 0) {
+          continue;
+        }
         const answer = index === 0 ? "Changed to Sunday" : "Time retained";
         await appendSessionTranscriptMessageByIdentity({
           ...target,
@@ -1703,67 +1729,368 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it("keeps unavailable thread-root files visible beside hydrated media", async () => {
-    mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
-      (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(
-        "missing.pdf",
-      )
-        ? new Response("Not Found", { status: 404 })
-        : imageResponse(),
-    );
-
-    const rootMessage = {
-      text: `${"Root context. ".repeat(200)}Inspect both attachments`,
-      user: "U1",
-      ts: "760.000",
-      files: [
-        slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
-        slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
-      ],
+  it.each([
+    {
+      kind: "link preview",
+      thread: 720,
+      extra: {
+        attachments: [
+          {
+            from_url: "https://example.com/rollout",
+            original_url: "https://example.com/rollout",
+            title: "Rollout plan",
+            text: "Phased rollout for the new billing service",
+            image_url: "https://example.com/preview.png",
+            service_name: "example.com",
+          },
+        ],
+      },
+      repeated: false,
+    },
+    {
+      kind: "file",
+      thread: 730,
+      extra: { files: [{ id: "F1", name: "rollout.pdf", mimetype: "application/pdf" }] },
+      repeated: true,
+    },
+    {
+      kind: "forwarded message",
+      thread: 740,
+      stored: "[Forwarded message from Alice]\nbilling cutover is Friday",
+      extra: {
+        attachments: [{ is_share: true, text: "billing cutover is Friday", author_name: "Alice" }],
+      },
+      repeated: true,
+    },
+  ])("handles an answered DM request with a $kind in a later thread reply", async (testCase) => {
+    const { storePath } = storeFixture.makeTmpStorePath();
+    const now = Date.now();
+    const target = {
+      agentId: "main",
+      sessionId: "answered-attachment-session",
+      sessionKey: "agent:main:main",
+      storePath,
     };
-    const replies = vi.fn(async (params: { limit?: number }) =>
-      slackReply(
-        params.limit === 1
-          ? [rootMessage]
-          : Array.from({ length: 21 }, (_, index) => ({
-              text: `Prior reply ${index}`,
-              user: "U1",
-              ts: `760.${String(index + 100).padStart(3, "0")}`,
-            })),
-      ),
-    );
-    const slackCtx = createThreadSlackCtx({ replies, named: true });
-    slackCtx.historyLimit = 50;
-
-    const prepared = await prepareThreadMessage(slackCtx, {
-      channel: "CROOTPARTIAL",
-      text: "Please use the files from the root",
-      ts: "761.000",
-      thread_ts: "760.000",
+    await seedSessionEntries(storePath, {
+      [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now, lastInteractionAt: now },
     });
-
+    const root = {
+      text: "summarize <https://example.com/rollout>",
+      user: "U1",
+      ts: `${testCase.thread}.000`,
+      ...testCase.extra,
+    };
+    const replyTs = `${testCase.thread + 1}.000`;
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: testCase.stored ? `${root.text}\n${testCase.stored}` : root.text,
+        timestamp: now,
+        __openclaw: { transport: { channel: "slack", messageId: root.ts } },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Here is the summary" }],
+        stopReason: "stop",
+      },
+    });
+    const replies = vi
+      .fn()
+      .mockResolvedValueOnce(slackReply([root]))
+      .mockResolvedValueOnce(
+        slackReply([
+          root,
+          { text: "Here is the summary", bot_id: "B1", ts: `${testCase.thread}.500` },
+          { text: "thanks, what about step 2?", user: "U1", ts: replyTs },
+        ]),
+      );
+    const ctx = createInboundSlackCtx({
+      cfg: slackConfig({}, { session: { store: storePath } }),
+      appClient: { conversations: { replies } } as unknown as App["client"],
+    });
+    setRuntimeConfigSnapshot(ctx.cfg);
+    const prepared = await prepareInbound(ctx, {
+      text: "thanks, what about step 2?",
+      ts: replyTs,
+      thread_ts: root.ts,
+    });
     assert(prepared);
-
-    expect(prepared.ctxPayload.media).toHaveLength(1);
-    expect(prepared.ctxPayload.media?.[0]).toMatchObject({
-      contentType: "image/png",
-      fileName: "available.png",
-    });
-    expect(prepared.ctxPayload.ThreadStarterBody).toMatch(/^\[slack attachment unavailable\]/);
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("Inspect both attachments");
-    expect(prepared.ctxPayload.ThreadStarterBody?.slice(0, 2_000)).toContain("missing.pdf");
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
-    expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
-    expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
+    expect(replies).toHaveBeenCalledTimes(2);
+    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+    const reused = prepared.ctxPayload.ThreadHistoryBodyForReusedSession;
+    if (testCase.repeated) {
+      expect(reused).toBeUndefined();
+    } else {
+      expect(reused).toEqual({ sessionKey: target.sessionKey, body: "" });
+    }
+    const latest = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+    const queuedBody =
+      latest === undefined ? (reused?.body ?? prepared.ctxPayload.ThreadHistoryBody) : latest.body;
+    expect(queuedBody?.includes(root.text) ?? false).toBe(testCase.repeated);
   });
+
+  it.each([
+    ["before queueing", true, false, 700, undefined],
+    ["while queued", false, false, 710, undefined],
+    ["after an answered batch", true, true, 715, undefined],
+    ["when the initial opener lookup fails", false, false, 717, "initial"],
+    ["when the queued opener lookup fails", false, false, 718, "queued"],
+  ] as const)(
+    "refreshes selected DM history %s",
+    async (_timing, answeredBeforeQueue, batched, threadNumber, lookupFailure) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const now = Date.now();
+      const target = {
+        agentId: "main",
+        sessionId: "answered-opener-session",
+        sessionKey: "agent:main:main",
+        storePath,
+      };
+      await seedSessionEntries(storePath, {
+        [target.sessionKey]: {
+          sessionId: target.sessionId,
+          updatedAt: now,
+          lastInteractionAt: now,
+        },
+      });
+
+      const root = {
+        text: "the service uses port 3000",
+        user: "U1",
+        ts: `${threadNumber}.000`,
+      };
+      const sibling = { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` };
+      const replyTs = `${threadNumber + 1}.000`;
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: {
+          role: "user",
+          content: batched ? `${root.text}\n${sibling.text}` : root.text,
+          timestamp: now,
+          __openclaw: {
+            transport: {
+              channel: "slack",
+              messageId: batched ? sibling.ts : root.ts,
+              ...(batched ? { messageIds: [root.ts, sibling.ts] } : {}),
+            },
+          },
+        },
+      });
+      const answer = () =>
+        appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Noted" }],
+            stopReason: "stop",
+          },
+        });
+      if (answeredBeforeQueue) {
+        await answer();
+      }
+      const history = [
+        root,
+        sibling,
+        ...(answeredBeforeQueue
+          ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
+          : []),
+        { text: "which port?", user: "U1", ts: replyTs },
+      ];
+      const replies = vi.fn(async (params: { limit?: number }) => {
+        if (params.limit === 1 && lookupFailure === "initial") {
+          throw new Error("opener lookup unavailable");
+        }
+        return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
+      });
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        appClient: { conversations: { replies } } as unknown as App["client"],
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const prepared = await prepareInbound(ctx, {
+        text: "which port?",
+        ts: replyTs,
+        thread_ts: root.ts,
+      });
+      assert(prepared);
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+      const read = prepared.readQueuedThreadStarter;
+      const captured =
+        prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+        prepared.ctxPayload.ThreadHistoryBody;
+      const refreshedBody = async () => {
+        const latest = read
+          ? await read(new AbortController().signal).catch(() => undefined)
+          : undefined;
+        return latest === undefined ? captured : latest.body;
+      };
+      const { invalidateSlackThreadStarter } = await import("../thread.js");
+      const invalidate = () =>
+        invalidateSlackThreadStarter({
+          channelId: "D123",
+          threadTs: root.ts,
+          workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+        });
+      if (answeredBeforeQueue) {
+        if (batched) {
+          expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+            sessionKey: target.sessionKey,
+            body: "",
+          });
+        } else {
+          expect(captured).toContain(sibling.text);
+          expect(captured).not.toContain(root.text);
+        }
+        expect((await refreshedBody()) ?? "").toBe(captured ?? "");
+      } else {
+        expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
+        expect(await refreshedBody()).toBe(captured);
+        await answer();
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: sibling.text,
+            timestamp: now + 1,
+            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+          },
+        });
+        await answer();
+        if (lookupFailure === "queued") {
+          await invalidate();
+          replies.mockRejectedValue(new Error("opener lookup unavailable"));
+        }
+        expect(await refreshedBody()).toBeNull();
+      }
+      if (lookupFailure === "initial") {
+        return;
+      }
+      await invalidate();
+      replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+      const filter =
+        (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
+          ? vi.spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+          : undefined;
+      try {
+        if (answeredBeforeQueue && !batched) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+        }
+        const edited = await refreshedBody();
+        if (answeredBeforeQueue && !batched) {
+          expect(edited).toBe(
+            prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+          );
+        } else {
+          expect(edited).toContain("the service uses port 4000");
+          expect(edited).not.toContain("port 3000");
+          expect(edited).not.toContain(sibling.text);
+        }
+        if (!answeredBeforeQueue && !lookupFailure) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+          await invalidate();
+          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
+          const deleted = await refreshedBody();
+          expect(deleted).toContain(sibling.text);
+          expect(deleted).not.toContain("port 3000");
+          expect(deleted).not.toContain("port 4000");
+        }
+      } finally {
+        filter?.mockRestore();
+      }
+    },
+  );
+
+  it.each(["channel", "im"] as const)(
+    "keeps unavailable root files for %s",
+    async (channelType) => {
+      mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        (typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+        ).includes("missing.pdf")
+          ? new Response("Not Found", { status: 404 })
+          : imageResponse(),
+      );
+
+      const rootMessage = {
+        text: `  ${"Root context. ".repeat(200)}Inspect both attachments  `,
+        user: "U1",
+        ts: "760.000",
+        files: [
+          slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
+          slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
+        ],
+      };
+      const replies = vi.fn(async (params: { limit?: number }) =>
+        slackReply(
+          params.limit === 1
+            ? [rootMessage]
+            : [
+                ...(channelType === "im" ? [rootMessage] : []),
+                ...Array.from({ length: channelType === "im" ? 2 : 21 }, (_, index) => ({
+                  text: `Prior reply ${index}`,
+                  user: "U1",
+                  ts: `760.${String(index + 100).padStart(3, "0")}`,
+                })),
+              ],
+        ),
+      );
+      const slackCtx = createThreadSlackCtx({ replies, named: true });
+      slackCtx.historyLimit = 50;
+
+      const prepared = await prepareThreadMessage(slackCtx, {
+        channel: channelType === "im" ? "DROOTPARTIAL" : "CROOTPARTIAL",
+        channel_type: channelType,
+        text: "Please use the files from the root",
+        ts: "761.000",
+        thread_ts: "760.000",
+      });
+
+      assert(prepared);
+
+      expect(prepared.ctxPayload.media).toHaveLength(1);
+      expect(prepared.ctxPayload.media?.[0]).toMatchObject({
+        contentType: "image/png",
+        fileName: "available.png",
+      });
+      const mediaContext =
+        channelType === "im"
+          ? prepared.ctxPayload.ThreadHistoryBody
+          : prepared.ctxPayload.ThreadStarterBody;
+      if (channelType === "channel") {
+        expect(mediaContext).toMatch(/^\[slack attachment unavailable\]/);
+      }
+      expect(mediaContext).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(mediaContext).toContain("HTTP 404");
+      expect(mediaContext).toContain("Inspect both attachments");
+      expect(mediaContext?.slice(0, 2_000)).toContain("missing.pdf");
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
+      expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(
+        channelType === "im" ? 3 : 20,
+      );
+      expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
+      expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
+      if (channelType === "im") {
+        assert(prepared.readQueuedThreadStarter);
+        const latest = await prepared.readQueuedThreadStarter(new AbortController().signal);
+        expect(latest === undefined ? mediaContext : latest.body).toBe(mediaContext);
+      }
+    },
+  );
 
   it.each(["without runtime", "stale"] as const)(
     "recovers thread history according to %s session freshness",

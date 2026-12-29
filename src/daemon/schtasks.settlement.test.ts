@@ -8,12 +8,15 @@ import {
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { getWindowsCmdExePath } from "../infra/windows-install-roots.js";
 import {
   GATEWAY_OWNER,
   SUCCESS_RESPONSE,
   INSTALLED_GATEWAY_COMMAND_LINE,
   formatWindowsTaskSupervisorChildArgument,
   callGatewayCli,
+  hasOrphanedGatewayLauncher,
+  installScheduledTask,
   mockWindowsTaskkillSuccess,
   mockLingeringGatewayListener,
   readActiveGatewayLockIdentity,
@@ -129,6 +132,55 @@ describe("Scheduled Task shutdown and SQLite handle release", () => {
     expect(callGatewayCli).not.toHaveBeenCalled();
     expectNoNativeMutation();
   });
+
+  test.for(["stopped", "direct", "disabled", "running", "custom", "vbs"])(
+    "rebuilds a leftover task only when it is ours, enabled and no Gateway runs (%s)",
+    async (state, { env, stdout }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const scriptPath = resolveTaskScriptPath(env);
+      await fs.rm(scriptPath);
+      delete env.OPENCLAW_GATEWAY_PORT;
+      if (state === "running") {
+        readActiveGatewayLockIdentity.mockResolvedValue(gatewayFileLock);
+      }
+      const launcher = state === "custom" ? "C:\\tools\\gateway.cmd" : scriptPath;
+      const action =
+        state === "direct"
+          ? { path: scriptPath, arguments: "" }
+          : state === "vbs"
+            ? { path: scriptPath.replace(/\.cmd$/i, ".vbs"), arguments: "" }
+            : { path: getWindowsCmdExePath(), arguments: `/d /s /c ""${launcher}""` };
+      const probe = () =>
+        jsonResult({
+          state: taskAction("/Run") ? 4 : state === "disabled" ? 1 : 3,
+          enabled: state !== "disabled",
+          lastRunResult: taskAction("/Run") ? 267009 : 0,
+          lastRunTime: "2026-09-27T00:00:00.0000000Z",
+          actions: [{ type: 0, ...action, workingDirectory: "" }],
+        });
+      mockProcessCommands(() => jsonResult([]), probe);
+
+      expect(await hasOrphanedGatewayLauncher(env)).toBe(
+        ["stopped", "direct", "running"].includes(state),
+      );
+      const installation = installScheduledTask({
+        env,
+        stdout,
+        programArguments: ["C:\\node.exe", "C:\\openclaw\\index.js", "gateway", "--port", "18789"],
+        environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: "18789" },
+      });
+      if (state === "stopped" || state === "direct") {
+        await installation;
+        expect(taskAction("/Create")).toBe(true);
+        expect(taskAction("/End")).toBe(false);
+        await fs.access(scriptPath);
+      } else {
+        await expect(installation).rejects.toThrow("Gateway identity unavailable");
+        expect(taskAction("/Create")).toBe(false);
+        expectNoNativeMutation();
+      }
+    },
+  );
 
   test.for(["still alive", "unverified"])(
     "refuses lease-read recovery for a captured process that is %s",
