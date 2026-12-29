@@ -170,12 +170,14 @@ export async function prepareToolExecutionEnd(
             });
           }
         } else if (
-          (call.id === "knowledge_finish_conversation" ||
-            call.id.endsWith(":knowledge_finish_conversation")) &&
-          typeof args?.sessionKey === "string" &&
-          typeof args.through === "number"
+          call.id === "knowledge_finish_conversation" ||
+          call.id.endsWith(":knowledge_finish_conversation")
         ) {
-          failedScribeCalls.set(event, { sessionKey: args.sessionKey, through: args.through });
+          if (evt.executionStarted === false && evt.errorKind === "argument-validation") {
+            failedScribeCalls.set(event, null);
+          } else if (typeof args?.sessionKey === "string" && typeof args.through === "number") {
+            failedScribeCalls.set(event, { sessionKey: args.sessionKey, through: args.through });
+          }
         }
       }
     }

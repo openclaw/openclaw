@@ -234,7 +234,10 @@ export class ConversationScribeWork {
 
   observe(name: string, result: unknown, error: boolean, failedRead?: FailedScribeCall) {
     if (failedRead && "through" in failedRead) {
-      this.failedTools.add(JSON.stringify([failedRead.sessionKey, failedRead.through]));
+      const window = this.windows.get(failedRead.sessionKey);
+      if (window?.through === failedRead.through) {
+        this.failedTools.add(JSON.stringify([failedRead.sessionKey, failedRead.through]));
+      }
       return;
     }
     if (failedRead === null) {
@@ -268,7 +271,9 @@ export class ConversationScribeWork {
       outcome?.status === "error" ||
       outcome?.status === "forbidden" ||
       typeof outcome?.error === "string" ||
-      (tool === "knowledge_finish_conversation" && outcome?.state !== "published")
+      (tool === "knowledge_finish_conversation" && outcome?.state !== "published") ||
+      ((tool === "knowledge_edit_body" || tool === "knowledge_correct") &&
+        (outcome?.state === "rejected" || outcome?.state === "conflict"))
     ) {
       const readWindow =
         tool === "sessions_history" && typeof failureSource === "string"
@@ -299,8 +304,16 @@ export class ConversationScribeWork {
       }
       return;
     }
-    if (tool !== "sessions_history" && tool !== "knowledge_finish_conversation") {
+    if (tool === "sessions_list" || tool === "knowledge_plan_conversations") {
       this.failedTools.delete(tool);
+    }
+    if (
+      name === "dispatch_action" &&
+      (tool === "sessions_history" || tool === "knowledge_finish_conversation") &&
+      outcome
+    ) {
+      this.observe(tool, { details: outcome }, false);
+      return;
     }
     if (!data) {
       return;
@@ -941,7 +954,14 @@ export class ConversationScribeWork {
         ([key, window]) => this.listed.has(key) && !window.released && outstanding(window),
       );
       const readFailed = active.some(([, window]) => window.readFailed);
-      if (this.failedTools.size || (!attention && readFailed)) {
+      if (
+        (this.failedTools.size &&
+          active.some(
+            ([, window]) =>
+              window.state === "pending" && !window.complete && window.nextOffset !== undefined,
+          )) ||
+        (!attention && readFailed)
+      ) {
         if (failed) {
           return undefined;
         }
@@ -996,7 +1016,7 @@ export class ConversationScribeWork {
     } else {
       for (const key of this.listed.keys()) {
         const window = this.windows.get(key);
-        if (this.remaining !== undefined && !window) {
+        if (window?.pageDeferred || (this.remaining !== undefined && !window)) {
           continue;
         }
         if (
