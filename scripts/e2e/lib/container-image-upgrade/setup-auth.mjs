@@ -17,7 +17,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
 
 const [source, image] = process.argv.slice(2);
 assert(source && image, "Pass the source checkout and a preloaded OpenClaw Docker image.");
@@ -53,6 +52,60 @@ const composePlugin = execFileSync(
 ).trim();
 assert(composePlugin, "Docker Compose must be installed to exercise setup.");
 const password = randomUUID();
+// Exercise the actual producer and consumer without starting a Gateway for every
+// quoting case. Node's parseEnv is not Docker Compose's dotenv implementation.
+const setupSource = readFileSync(join(source, "scripts/docker/setup.sh"), "utf8");
+const setupFunction = (name, next) => {
+  const start = setupSource.indexOf(`${name}() {`);
+  const end = setupSource.indexOf(`\n${next}() {`, start);
+  assert(start >= 0 && end > start);
+  return setupSource.slice(start, end);
+};
+const dotenvFunctions = `${setupFunction("read_setup_env_value", "sync_gateway_config")}\n${setupFunction("write_setup_env_value", "upsert_env")}`;
+const dotenvCases = [
+  "plain",
+  "interior=equals",
+  "apostrophe'value",
+  "space value",
+  "in#word",
+  "space #hash",
+  '"balanced"',
+  "'balanced'",
+  "back\\slash",
+  "final\\",
+  "literal${UNSET_FIXTURE}",
+  "$TOKEN",
+  " leading trailing ",
+];
+const tableRoot = mkdtempSync(join(tmpdir(), "openclaw-compose-token-"));
+try {
+  for (const [index, value] of dotenvCases.entries()) {
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail
+${dotenvFunctions}
+write_setup_env_value OPENCLAW_GATEWAY_TOKEN "$1" >"$2"
+read_setup_env_value "$2" OPENCLAW_GATEWAY_TOKEN`,
+        "compose-token-table",
+        value,
+        join(tableRoot, ".env"),
+      ],
+      {
+        cwd: tableRoot,
+        env: { ...process.env, OPENCLAW_GATEWAY_TOKEN: "ignored-parent-fixture" },
+        encoding: "utf8",
+        timeout: 30000,
+      },
+    );
+    assert.equal(result.status, 0, `Compose token row ${index} failed`);
+    assert.ok(result.stdout === value, `Compose token row ${index} changed bytes`);
+  }
+  console.log(`Docker Compose token serialization: ${dotenvCases.length} passed`);
+} finally {
+  rmSync(tableRoot, { recursive: true, force: true });
+}
 /** @satisfies {Array<[label: string, uid: number, auth: object | null, outcome: string, remote?: object]>} */
 const cases = [
   ["implicit password", 1000, { password }, "password"],
@@ -82,6 +135,10 @@ const cases = [
   ],
   ["restored empty auth", 0, {}, "generate"],
   ["readable config token", process.getuid(), { token: randomUUID() }, "reuse"],
+  ["restored config token", 0, { token: randomUUID() }, "reuse"],
+  ["included config token", 1000, { token: randomUUID() }, "reuse"],
+  ["quoted config token", 1000, { token: '\"quoted fixture\"' }, "reuse"],
+  ["comment-like config token", 1000, { token: "fixture #literal" }, "reuse"],
   ["readable JSON5 token", process.getuid(), { token: randomUUID() }, "reuse"],
   [
     "token reference",
@@ -212,7 +269,14 @@ for (const [label, uid, auth, outcome, remote] of cases) {
         })
       : "{";
     const configBytes =
-      label === "readable JSON5 token" ? rawConfig.slice(0, -1) + ",}" : rawConfig;
+      label === "included config token"
+        ? JSON.stringify({ $include: "included.json" })
+        : label === "readable JSON5 token"
+          ? rawConfig.slice(0, -1) + ",}"
+          : rawConfig;
+    if (label === "included config token") {
+      writeFileSync(join(config, "included.json"), rawConfig, { mode: 0o644 });
+    }
     writeFileSync(join(seedDir, "openclaw.json"), configBytes, { mode: 0o600 });
     // Docker can apply the stopped container's user to archive entries. Both owners match the fixture.
     const archive = execFileSync("tar", [
@@ -244,7 +308,9 @@ for (const [label, uid, auth, outcome, remote] of cases) {
       const starts = outcome !== "refuse";
       assert.equal(result.status, starts ? 0 : 1, label + " attempt " + attempt);
       if (starts) {
-        const token = parseEnv(readFileSync(dotenv, "utf8")).OPENCLAW_GATEWAY_TOKEN;
+        const resolvedCompose = JSON.parse(docker([...compose, "config", "--format", "json"]));
+        const token =
+          resolvedCompose.services["openclaw-gateway"].environment.OPENCLAW_GATEWAY_TOKEN;
         if (outcome === "generate") {
           assert.ok(/^[a-f0-9]{64}$/u.test(token), label);
         }

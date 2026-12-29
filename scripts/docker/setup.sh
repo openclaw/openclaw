@@ -137,8 +137,8 @@ try {
   token = JSON.parse(json)?.gateway?.auth?.token;
 } catch {
   if (process.argv[2] !== "1") process.exit(0);
-  // The selected image owns the JSON5 dependency. The host retries this same reader
-  // with a verified file mount. Parse only the raw document, without config expansion.
+  // The selected image owns the JSON5 dependency. Parse the verified raw document;
+  // included credentials are resolved by the mounted Gateway SDK below.
   if (!mounted) process.exit(1);
   const JSON5 = require("json5");
   try {
@@ -152,11 +152,6 @@ if (typeof token === "string") {
   process.stdout.write(token.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""));
 }
 '
-  if [[ -z "$IMAGE_PREPARED" ]]; then
-    node -e "$script" "" "$SKIP_ONBOARDING" <"$config_path"
-    return
-  fi
-
   local -a checksum=(sha256sum)
   if ! command -v sha256sum >/dev/null 2>&1; then
     if ! command -v shasum >/dev/null 2>&1; then
@@ -180,20 +175,22 @@ if (typeof token === "string") {
 read_setup_env_value() {
   local env_path="$1"
   local key="$2"
-  local line=""
-  local value=""
+  local line values
   if [[ ! -f "$env_path" ]]; then
     return 0
   fi
+  # Compose owns quoting, interpolation and comments. Reading raw assignment text
+  # can silently select a different credential from the one the container receives.
+  values="$(
+    unset "$key"
+    docker compose --env-file "$env_path" -f - config --environment 2>/dev/null <<<'services: {}'
+  )" || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
     if [[ "$line" == "$key="* ]]; then
-      value="${line#*=}"
+      printf '%s' "${line#*=}"
+      return
     fi
-  done <"$env_path"
-  if [[ -n "$value" ]]; then
-    printf '%s' "$value"
-  fi
+  done <<<"$values"
 }
 
 sync_gateway_config() {
@@ -681,9 +678,7 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
 fi
 
 prepare_persistence_mounts() {
-  if [[ -z "$IMAGE_PREPARED" ]]; then
-    prepare_image
-  fi
+  prepare_image
 
   if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
     fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
@@ -723,36 +718,7 @@ generate_gateway_token() {
   [[ "$OPENCLAW_GATEWAY_TOKEN" =~ ^[0-9a-f]{64}$ ]] || fail "Expected 32 random bytes for the gateway token."
 }
 
-IMAGE_PREPARED=""
-CHECK_MOUNTED_AUTH=""
-if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
-  config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
-  if [[ -f "$config_path" && -r "$config_path" ]]; then
-    if ! command -v node >/dev/null 2>&1 ||
-      ! OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path" 2>/dev/null)"; then
-      prepare_image
-      IMAGE_PREPARED=1
-      OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path")" ||
-        fail "Could not read the existing gateway config at $config_path. Check the Docker bind mount or set OPENCLAW_GATEWAY_TOKEN explicitly."
-    fi
-  fi
-  if [[ -n "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
-    echo "Reusing gateway token from $config_path"
-  else
-    OPENCLAW_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN)"
-    if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
-      echo "Reusing gateway token from $ROOT_DIR/.env"
-    elif [[ -f "$config_path" && -n "$SKIP_ONBOARDING" ]]; then
-      # Repair can make a restored config host-readable. Classify retries the same way.
-      CHECK_MOUNTED_AUTH=1
-    elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
-      fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
-    else
-      generate_gateway_token
-    fi
-  fi
-fi
-export OPENCLAW_GATEWAY_TOKEN
+export OPENCLAW_GATEWAY_TOKEN="${OPENCLAW_GATEWAY_TOKEN:-}"
 
 VALID_MOUNTS=()
 if [[ -n "$EXTRA_MOUNTS" ]]; then
@@ -776,12 +742,32 @@ if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
   fi
 fi
 
-if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
-  COMPOSE_ARGS=(-f "$COMPOSE_FILE")
-  if [[ -n "$extra_compose" ]]; then
-    COMPOSE_ARGS+=(-f -)
+# Restore the existing persistence mounts before choosing credentials. The first
+# invocation must see the same restored config as every subsequent invocation.
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -n "$extra_compose" ]]; then
+  COMPOSE_ARGS+=(-f -)
+fi
+prepare_persistence_mounts <<<"$extra_compose"
+
+CHECK_MOUNTED_AUTH=""
+UNREADABLE_CONFIG=""
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+  config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
+  if [[ -f "$config_path" && -r "$config_path" ]]; then
+    OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path")" ||
+      fail "Could not read the existing gateway config at $config_path. Check the Docker bind mount or set OPENCLAW_GATEWAY_TOKEN explicitly."
   fi
-  prepare_persistence_mounts <<<"$extra_compose"
+  if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+    echo "Reusing gateway token from $config_path"
+  elif [[ -f "$config_path" && -n "$SKIP_ONBOARDING" ]]; then
+    CHECK_MOUNTED_AUTH=1
+  elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
+    UNREADABLE_CONFIG=1
+  fi
+fi
+
+if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
   auth_mode="$(run_prestart_node --input-type=module --eval '
 import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
 import { resolveGatewayAuth } from "openclaw/plugin-sdk/gateway-runtime";
@@ -792,7 +778,7 @@ import {
   resolveRequiredConfiguredSecretRefInputString,
 } from "openclaw/plugin-sdk/secret-input-runtime";
 
-const snapshot = await readConfigFileSnapshot();
+const snapshot = await readConfigFileSnapshot({ observe: false });
 if (!snapshot.exists || !snapshot.valid) process.exit(1);
 // The Gateway resolver selects the full-config credential plan by snapshot identity.
 setRuntimeConfigSnapshot(snapshot.config);
@@ -802,7 +788,7 @@ if (auth?.mode && !["token", "password", "none"].includes(auth.mode)) process.ex
 const defaults = config.secrets?.defaults;
 const hasToken = hasConfiguredSecretInput(auth?.token, defaults);
 const hasPassword = hasConfiguredSecretInput(auth?.password, defaults);
-if (hasToken && auth?.mode !== "password") process.exit(1);
+if (coerceSecretRef(auth?.token, defaults) && auth?.mode !== "password") process.exit(1);
 if ((auth?.mode === "token" || auth?.mode === "none") && hasPassword) process.exit(1);
 const ref = coerceSecretRef(auth?.password, defaults);
 let authOverride;
@@ -818,7 +804,9 @@ const resolved = resolveGatewayAuth({ authConfig: auth, authOverride });
 const remote = config.gateway?.remote ?? {};
 const hasRemoteCredential = Object.hasOwn(remote, "token") || Object.hasOwn(remote, "password");
 const noSharedCredential = !hasToken && !hasPassword && !resolved.token && !resolved.password && !hasRemoteCredential;
-if (resolved.mode === "password" && resolved.password) {
+if (resolved.mode === "token" && resolved.token && !hasPassword) {
+  process.stdout.write(`token\n${resolved.token}`);
+} else if (resolved.mode === "password" && resolved.password) {
   process.stdout.write("password");
 } else if (resolved.mode === "token" && noSharedCredential) {
   process.stdout.write("unconfigured");
@@ -828,7 +816,6 @@ if (resolved.mode === "password" && resolved.password) {
   process.exit(1);
 }
 ' <<<"$extra_compose" 2>/dev/null)" || auth_mode=""
-  COMPOSE_ARGS=()
   # A loopback Gateway with explicit auth=none ignores the setup token. Check the bind
   # sync_gateway_config will apply, which can differ from the mounted config.
   if [[ "$auth_mode" == none && "$OPENCLAW_GATEWAY_BIND" == loopback ]]; then
@@ -836,10 +823,26 @@ if (resolved.mode === "password" && resolved.password) {
   fi
   case "$auth_mode" in
     password) echo "Using password authentication from the mounted Gateway config." ;;
-    unconfigured) generate_gateway_token ;;
+    unconfigured) ;;
+    token$'\n'*) OPENCLAW_GATEWAY_TOKEN="${auth_mode#*$'\n'}" ;;
     *) fail "Cannot confirm authentication in the mounted Gateway config. Restore a valid config with working credentials or set OPENCLAW_GATEWAY_TOKEN explicitly." ;;
   esac
 fi
+if [[ -z "$OPENCLAW_GATEWAY_TOKEN" && "${auth_mode:-}" != password ]]; then
+  OPENCLAW_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN)" ||
+    fail "Could not read the saved gateway token with Docker Compose."
+  if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+    echo "Reusing gateway token from $ROOT_DIR/.env"
+  elif [[ -n "$UNREADABLE_CONFIG" ]]; then
+    fail "Cannot read $config_path after restoring data-directory permissions and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+  else
+    generate_gateway_token
+  fi
+fi
+if contains_disallowed_chars "$OPENCLAW_GATEWAY_TOKEN"; then
+  fail "Gateway token contains unsupported control characters."
+fi
+COMPOSE_ARGS=()
 
 if [[ -n "$extra_compose" ]]; then
   printf '%s\n' "$extra_compose" >"$EXTRA_COMPOSE_FILE"
@@ -855,6 +858,23 @@ COMPOSE_HINT="docker compose"
 for compose_file in "${COMPOSE_FILES[@]}"; do
   COMPOSE_HINT+=" -f ${compose_file}"
 done
+
+write_setup_env_value() {
+  local key="$1" value="$2"
+  if [[ "$value" =~ ^[a-zA-Z0-9_./:=,@%+-]*$ ]]; then
+    printf '%s=%s\n' "$key" "$value"
+    return
+  fi
+  # Double quoting protects whitespace/comments; Compose uses $$ for a literal
+  # dollar. Escape backslashes first so its dotenv decoder restores exact bytes.
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//\$/\$\$}"
+  value="${value//$'\n'/\\n}"
+  value="${value//$'\r'/\\r}"
+  value="${value//$'\t'/\\t}"
+  printf '%s="%s"\n' "$key" "$value"
+}
 
 upsert_env() {
   local file="$1"
@@ -872,7 +892,7 @@ upsert_env() {
       local replaced=false
       for k in "${keys[@]}"; do
         if [[ "$key" == "$k" ]]; then
-          printf '%s=%s\n' "$k" "${!k-}" >>"$tmp"
+          write_setup_env_value "$k" "${!k-}" >>"$tmp"
           seen="$seen$k "
           replaced=true
           break
@@ -886,7 +906,7 @@ upsert_env() {
 
   for k in "${keys[@]}"; do
     if [[ "$seen" != *" $k "* ]]; then
-      printf '%s=%s\n' "$k" "${!k-}" >>"$tmp"
+      write_setup_env_value "$k" "${!k-}" >>"$tmp"
     fi
   done
 
@@ -930,10 +950,6 @@ upsert_env "$ENV_FILE" \
   OTEL_SEMCONV_STABILITY_OPT_IN \
   OPENCLAW_OTEL_PRELOADED \
   OPENCLAW_SKIP_ONBOARDING
-
-if [[ -z "$CHECK_MOUNTED_AUTH" ]]; then
-  prepare_persistence_mounts
-fi
 
 echo ""
 if [[ -n "$SKIP_ONBOARDING" ]]; then
