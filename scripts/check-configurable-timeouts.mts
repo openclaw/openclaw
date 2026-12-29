@@ -65,7 +65,6 @@ type TransportOptions = {
   signal?: SignalField;
   mode?: OptionMode;
   fields?: readonly string[];
-  optionalBag?: boolean;
 };
 const processRuntime = [
   "src/process/exec.js",
@@ -2276,6 +2275,7 @@ function fixedTimeouts(
       candidates: Map<ts.Node, string>;
       dataOnly?: boolean;
       optionalBag?: boolean;
+      emptyAlternative?: (value: ts.Expression) => boolean;
     },
     include?: EntryFilter,
     form: OptionsForm = "options",
@@ -2352,6 +2352,9 @@ function fixedTimeouts(
       return false;
     }
     seen.add(node);
+    if (form === "overload" && deadlineKeys.emptyAlternative?.(node)) {
+      return true;
+    }
     const signalBag = isObjectForm(form) && deadlineKeys.possible.some(isSignalField);
     const results =
       ((signalBag || form === "overload" || ts.isConditionalExpression(node)) &&
@@ -2933,7 +2936,13 @@ function fixedTimeouts(
           : undefined;
     return global && !checker.getSymbolAtLocation(global)?.declarations?.length ? value : undefined;
   }
+  const activeControllers = new Set<ts.NewExpression>();
   const requestControllers = new Map<ts.Expression, ts.NewExpression>();
+  function signalController(signal: ts.Expression) {
+    const part = memberOrigin(signal);
+    const controller = part?.name === "signal" && abortController(part.owner);
+    return controller && !changedMember(controller, "signal") ? controller : undefined;
+  }
   const raced = new Set<ts.Expression>();
   function recordRace(node: ts.CallExpression) {
     const list = node.arguments[0] && unwrapExpression(node.arguments[0]);
@@ -3090,6 +3099,13 @@ function fixedTimeouts(
     if (!handler) {
       return "delay";
     }
+    function connectedController(owner: ts.Expression) {
+      const controller = abortController(owner);
+      return controller &&
+        (idle ? idle.request && idle.controller === controller : activeControllers.has(controller))
+        ? controller
+        : undefined;
+    }
     if (
       typeof handler !== "string" &&
       ts.isCallExpression(handler) &&
@@ -3123,10 +3139,9 @@ function fixedTimeouts(
           ) {
             return "deadline";
           }
-          const controller = method.name.text === "abort" && abortController(target);
+          const controller = method.name.text === "abort" && connectedController(target);
           if (
             controller &&
-            (!idle || (idle.request && idle.controller === controller)) &&
             abortController(method.expression) === controller &&
             !changedMember(controller, "abort.bind")
           ) {
@@ -3205,15 +3220,11 @@ function fixedTimeouts(
           possible = true;
           const name = target.name.text;
           const owner = unwrapExpression(target.expression);
-          if (idle?.request) {
-            if (name === "abort" && idle.controller && abortController(owner) === idle.controller) {
-              return true;
-            }
-          } else if (ts.isIdentifier(owner)) {
+          if (name === "abort" && connectedController(owner)) {
+            return true;
+          }
+          if (!idle?.request && ts.isIdentifier(owner)) {
             const value = resolveObjectInitializer(owner);
-            if (name === "abort" && abortController(owner)) {
-              return true;
-            }
             if (idle && /^(?:abort|destroy|close|end)$/u.test(name)) {
               if (
                 (socket &&
@@ -3653,28 +3664,13 @@ function fixedTimeouts(
       ? { declaration, owner: declaration.parent.name.text }
       : undefined;
   }
-  function httpOptions(node: ts.CallExpression | ts.NewExpression, api: string): TransportOptions {
-    const [first, second] = node.arguments ?? [];
-    if (!first || node.arguments?.some(ts.isSpreadElement)) {
-      return { slots: [], mode: "request" };
-    }
-    const input = reference(first, true, true).value;
+  function requestAddress(input: ts.Expression, api: string) {
     const constructed = ts.isNewExpression(input) && globalBuiltin(input.expression, "URL");
     const address =
       constructed && input.arguments?.[0] ? reference(input.arguments[0], true, true).value : input;
-    const url =
-      ts.isStringLiteral(address) || ts.isNoSubstitutionTemplateLiteral(address)
-        ? URL.parse(address.text)?.protocol === (api.startsWith("https.") ? "https:" : "http:")
-        : constructed;
-    if (!second || callbackArgument(second)) {
-      return { slots: url ? [] : [0], mode: "request", signal: "signal" };
-    }
-    return {
-      slots: !url && node.arguments?.length === 2 ? "overload" : [1],
-      mode: "request",
-      signal: "signal",
-      optionalBag: url && node.arguments?.length === 2,
-    };
+    return ts.isStringLiteral(address) || ts.isNoSubstitutionTemplateLiteral(address)
+      ? URL.parse(address.text)?.protocol === (api.startsWith("https.") ? "https:" : "http:")
+      : constructed;
   }
   function optionsFor(
     node: ts.CallExpression | ts.NewExpression,
@@ -3682,7 +3678,16 @@ function fixedTimeouts(
   ): TransportOptions | undefined {
     const callee = unwrapExpression(node.expression);
     if (isNodeRequest(node, api)) {
-      return httpOptions(node, api);
+      const args = node.arguments ?? [];
+      return {
+        slots: args.some(ts.isSpreadElement)
+          ? []
+          : args.length === 2
+            ? "overload"
+            : [args[1] && !callbackArgument(args[1]) ? 1 : 0],
+        mode: "request",
+        signal: "signal",
+      };
     }
     if (ts.isNewExpression(node)) {
       if (gatewayClientOwner.test(api)) {
@@ -3765,12 +3770,7 @@ function fixedTimeouts(
       if (node.arguments.slice(0, command.slots[0] + 1).some(ts.isSpreadElement)) {
         return undefined;
       }
-      const tree = node.arguments[2];
-      return api === processSpawn + ".spawnCommandWithInvocation" &&
-        tree &&
-        spreadResults(tree).some(Boolean)
-        ? { ...command, fields: [] }
-        : command;
+      return command;
     }
     if (api) {
       return transportOptions.find(([matches]) => matches.test(api))?.[1];
@@ -3837,7 +3837,14 @@ function fixedTimeouts(
   ) {
     for (const [part, independent] of reachableChoices(expression)) {
       for (const value of spreadResults(part)) {
-        if (!value || typeof value !== "object" || !ts.isCallExpression(value)) {
+        if (!value || typeof value !== "object") {
+          continue;
+        }
+        if (!ts.isCallExpression(value)) {
+          const controller = blocking && independent && signalController(value);
+          if (controller) {
+            activeControllers.add(controller);
+          }
           continue;
         }
         const method = signalMethod(value.expression);
@@ -4119,9 +4126,8 @@ function fixedTimeouts(
     if (isSignalField(key)) {
       consumeSignals(claim, consumer, blocking);
       if (request && claim?.value && !claim.optional) {
-        const part = memberOrigin(claim.value);
-        const controller = part?.name === "signal" && abortController(part.owner);
-        if (controller && !changedMember(controller, "signal")) {
+        const controller = signalController(claim.value);
+        if (controller) {
           requestControllers.set(consumer.call, controller);
         }
       }
@@ -4152,8 +4158,11 @@ function fixedTimeouts(
       const factory = api === "axios.create";
       const signalKey = !node.arguments?.some(ts.isSpreadElement) && signature?.signal;
       const options: OptionsArgument[] = [];
+      let address = false;
+      let callback = false;
       for (const [index, argument] of (node.arguments ?? []).entries()) {
-        const eligible = slots === "overload" || slots.includes(index);
+        const eligible =
+          slots === "overload" ? index === 0 || !callbackArgument(argument) : slots.includes(index);
         const keys = eligible ? fields : [];
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
@@ -4165,18 +4174,30 @@ function fixedTimeouts(
             possible: eligible && signalKey ? [...keys, signalKey] : keys,
             blocking: (key) => keys.includes(key),
             candidates,
-            optionalBag: eligible && signature?.optionalBag,
+            optionalBag: slots === "overload" && index === 1 && address,
+            emptyAlternative:
+              slots !== "overload"
+                ? undefined
+                : index === 0
+                  ? (value) => requestAddress(value, api) && (address = true)
+                  : (value) =>
+                      (callbackArgument(value) || (address && isNullish(value, checker))) &&
+                      (callback = true),
           },
           undefined,
           eligible ? "overload" : "options",
         );
-        if (eligible && (!signature?.optionalBag || object)) {
+        if (eligible) {
           options.push({ argument, object, claimed, candidates });
         }
       }
       const selected =
         slots === "overload"
-          ? options.filter((option) => option.object).slice(0, 1)
+          ? options.filter(
+              (option, index) =>
+                option.object &&
+                (index === 0 ? callback || !options[1]?.object : address || !options[0]?.object),
+            )
           : mode === "firstBag" && options[0]?.object
             ? options.slice(0, 1)
             : mode === "spawn" || mode === "execFile"

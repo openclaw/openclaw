@@ -187,21 +187,35 @@ it("compares imported deadline calls by owner, amount and severity, not local sp
       'import { settlesWithin } from "./metrics.js";\nsettlesWithin(job, 5000);',
       'import { settlesWithin } from "./shared/settle-within.js";\nsettlesWithin(job, 5000);',
     ],
-    [
-      "node-timer",
-      timer("setTimeout", "node:timers", "arm"),
-      timer("setTimeout", "timers", "schedule"),
-    ],
-    [
-      "safe-timer",
-      timer("setSafeTimeout", "./utils/timer-delay.js", "arm"),
-      timer("setSafeTimeout", "./utils/timer-delay.js", "schedule"),
-    ],
-    [
-      "timer-severity",
-      timer("setTimeout", "node:timers", "arm", "onTimeout"),
-      timer("setTimeout", "node:timers", "arm"),
-    ],
+    ...(
+      [
+        [
+          "node-timer",
+          timer("setTimeout", "node:timers", "arm"),
+          timer("setTimeout", "timers", "schedule"),
+        ],
+        [
+          "safe-timer",
+          timer("setSafeTimeout", "./utils/timer-delay.js", "arm"),
+          timer("setSafeTimeout", "./utils/timer-delay.js", "schedule"),
+        ],
+        [
+          "timer-severity",
+          timer("setTimeout", "node:timers", "arm", "onTimeout"),
+          timer("setTimeout", "node:timers", "arm"),
+        ],
+      ] as const
+    ).flatMap(
+      ([name, before, after]) =>
+        [
+          [name, before, after],
+          [
+            name + "-connected",
+            before + "\nfetch(url, { signal: gate.signal });",
+            after + "\nfetch(url, { signal: gate.signal });",
+          ],
+        ] as const,
+    ),
     ["promise-timer", promiseTimer("timers"), promiseTimer("clock")],
     ["indirect-pause", indirectPause("pause"), indirectPause("sleep")],
     [
@@ -241,7 +255,7 @@ it("compares imported deadline calls by owner, amount and severity, not local sp
       "src/process/stdio-cleanup.ts:8 fixed wait: 5000",
       "src/promoted.ts:2 fixed settlesWithin: 5000",
       "src/second-use.ts:3 fixed run: 5000",
-      "src/timer-severity.ts:3 fixed arm: 5000",
+      "src/timer-severity-connected.ts:3 fixed arm: 5000",
     ]);
   expect(advisories).toEqual(["src/promise-amount.ts:2 fixed sleep: 6000"]);
 });
@@ -263,7 +277,8 @@ it("follows reachable duration branches only at a deadline consumer", async () =
     ["option", "axios.get(url,{timeout:D})", "deadline"],
     ["signal", "fetch(url,{signal:AbortSignal.timeout(D)})", "deadline"],
     ["helper", "raceWithTimeout(job,D)", "deadline"],
-    ["timer", "setTimeout(() => controller.abort(), D)", "deadline"],
+    ["timer", "setTimeout(() => controller.abort(), D)", "advisory"],
+    ["connected-timer", "setTimeout(() => controller.abort(), D)", "deadline"],
     ["pause", "sleep(D)", "advisory"],
     ["delay", "new Promise(resolve => setTimeout(resolve, D))", "delay"],
     ["unused-signal", "record(AbortSignal.timeout(D))", "advisory"],
@@ -277,6 +292,9 @@ it("follows reachable duration branches only at a deadline consumer", async () =
       'import axios from "axios"; import {raceWithTimeout} from "@openclaw/retry"; import {setTimeout as sleep} from "node:timers/promises";',
       "const ms=cfg.timeoutMs, controller=new AbortController();",
     ];
+    if (name === "connected-timer") {
+      lines.push("fetch(url, {signal: controller.signal});");
+    }
     for (const [expression, blocked, advisory] of branches) {
       lines.push(call.replace("D", expression) + ";");
       const message = (amount: number) => `${path}:${lines.length} ${amount}`;
@@ -318,7 +336,14 @@ it("recognizes only the exported process overload and the fields forwarded by th
       "./process/exec-spawn.js",
       "spawnCommandWithInvocation",
       `op(argv,${spawn},"require-extinction")`,
-      [2200],
+      [2100, 2200],
+    ],
+    [
+      "invoke-conditional",
+      "./process/exec-spawn.js",
+      "spawnCommandWithInvocation",
+      `op(argv,${spawn},flag ? "release-on-success" : undefined)`,
+      [2100, 2200],
     ],
     [
       "invoke-wrong-slot",
@@ -1041,6 +1066,12 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
     for (const api of ["get", "request"]) {
       const send = `client.${api}`;
       cases.push(
+        [
+          `${protocol}-${api}-address-or-options`,
+          `${setup} const first = flag ? endpoint : {signal:A, headers:{data:B}}; ${send}(first, onResponse)`,
+          [1000],
+          [5000],
+        ],
         [
           `${protocol}-${api}-optional`,
           `${setup} ${send}(endpoint, flag ? {signal:A,headers:{data:B}} : undefined)`,
@@ -2024,6 +2055,11 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     'import type { Page as Tab, Locator } from "playwright-core"; function run(page: Tab, locator: Locator) {' +
     body +
     "}";
+  const abortTimers = (name: string, body: string) =>
+    [
+      ["ts", name, body, false],
+      ["ts", name + "-connected", body + "; fetch(url, {signal: gate.signal});", true],
+    ] as const;
   const cases = [
     [
       "ts",
@@ -3333,12 +3369,10 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       "const onTimeout = () => new AbortController().abort(); function arm(onTimeout) { const handler = onTimeout; setTimeout(handler, 5000) }",
       false,
     ],
-    [
-      "ts",
+    ...abortTimers(
       "mixed-timeout-handler",
       "const gate = new AbortController(); function arm(onTimeout) { setTimeout(() => { onTimeout(); gate.abort() }, 5000) }",
-      true,
-    ],
+    ),
     [
       "ts",
       "implemented-notification",
@@ -3359,12 +3393,10 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       true,
     ],
     ["ts", "ordinary-callback", "function schedule(notify) { setTimeout(notify, 5000) }", null],
-    [
-      "ts",
+    ...abortTimers(
       "aliased-termination",
       "const gate = new AbortController(); function onTimeout() { gate.abort() } const stop = onTimeout; setTimeout(stop, 5000)",
-      true,
-    ],
+    ),
     [
       "ts",
       "reassigned-handler",
@@ -3389,18 +3421,14 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       "function schedule(task) { function stop() { task.abort() } setTimeout(stop, 5000) }",
       false,
     ],
-    [
-      "ts",
+    ...abortTimers(
       "unverified-before-proven",
       "const gate = new AbortController(); function arm(job) { setTimeout(() => { job.abort(); gate.abort() }, 5000) }",
-      true,
-    ],
-    [
-      "ts",
+    ),
+    ...abortTimers(
       "unverified-after-proven",
       "const gate = new AbortController(); function arm(job) { setTimeout(() => { gate.abort(); job.abort() }, 5000) }",
-      true,
-    ],
+    ),
     [
       "ts",
       "mixed-rejection",
@@ -4363,8 +4391,8 @@ it("selects the proven options argument of an overloaded Node request", async ()
       "const chosen = flag ? new URL(url) : { timeout: 5333 }; const alias = chosen;",
       "request(alias, imported)",
       stop,
-      [],
       [5333],
+      [],
     ],
     [
       "const chosen = flag ? Object.freeze({ ...input, timeout: 5100 }) : structuredClone({ timeout: 5200 }); const alias = chosen;",
@@ -4388,6 +4416,7 @@ it("selects the proven options argument of an overloaded Node request", async ()
       [],
     ],
     ["", `request(new URL(url), ${options}, imported)`, stop, [5000, 10000], []],
+    ["", "request({ timeout: 5340 }, () => {}, ignored)", stop, [5340], []],
     ["", `request("http://example.test", ${options})`, stop, [5000, 10000], []],
     ["", 'request("http://example.test", flag ? { timeout: 5100 } : undefined)', stop, [5100], []],
     [
@@ -4397,14 +4426,46 @@ it("selects the proven options argument of an overloaded Node request", async ()
       [],
       [5100],
     ],
-    ["", "request(flag ? new URL(url) : { timeout: 5700 }, imported)", stop, [], [5700]],
+    ["", "request(flag ? new URL(url) : { timeout: 5700 }, imported)", stop, [5700], []],
+    ...["imported", "onResponse", "() => {}", "receive"].map(
+      (callback) =>
+        [
+          "function receive() {} const endpoint = flag ? 'http://example.test' : { timeout: 5350 }; const alias = endpoint;",
+          `request(alias, ${callback})`,
+          stop,
+          [5350],
+          [],
+        ] as const,
+    ),
+    [
+      "",
+      'request(flag ? "http://example.test" : { timeout: 5360 }, imported)',
+      "notify",
+      [],
+      [5360],
+    ],
+    ["", 'request(false ? { timeout: 5370 } : "http://example.test", imported)', stop, [], []],
+    [
+      "",
+      'request(flag ? "http://example.test" : { timeout: 5380 }, {timeout: 5390})',
+      stop,
+      [5390],
+      [5380],
+    ],
+    [
+      "",
+      'request(flag ? "http://example.test" : {timeout: 5410}, other ? () => {} : {timeout: 5420})',
+      stop,
+      [5410, 5420],
+      [],
+    ],
     ["", "request(flag ? { timeout: 5800 } : input, onResponse)", stop, [], [5800]],
     [
       "",
       'request(Object.freeze(flag ? { timeout: 5900 } : "http://example.test"), imported)',
       stop,
-      [],
       [5900],
+      [],
     ],
     ["", "request(flag ? { timeout: 6000, ...input } : {}, onResponse)", stop, [], [6000]],
     ["", `request(${options}, onResponse)`, "notify", [], [5000, 10000]],
@@ -4742,6 +4803,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "packages/example/src/request.ts",
     "const controller = new AbortController(); setTimeout(() => controller.abort(), 9000);",
   );
+  write(
+    "packages/example/src/connected.ts",
+    "const controller = new AbortController(); setTimeout(() => controller.abort(), 9000); fetch(url, {signal:controller.signal});",
+  );
   write("ui/src/request.ts", "request({ timeoutMs: 3000 });");
   write("src/client.test.ts", "AbortSignal.timeout(1000);");
   write(
@@ -4762,18 +4827,20 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "packages/example/src/request.ts",
     'setTimeout(() => refresh("abort"), 9000); // AbortSignal.timeout(30)',
   );
+  write("packages/example/src/connected.ts", "");
   write("ui/src/request.ts", "request({ timeoutMs: configured, timeout: 0 });");
   const stagedAdvice: string[] = [];
   expect(
     await findNewFixedTimeouts(root, ["--staged"], (message) => stagedAdvice.push(message)),
   ).toEqual([
     "extensions/example/index.ts:5 fixed AbortSignal.timeout: 5 * 1000",
-    "packages/example/src/request.ts:1 fixed setTimeout: 9000",
+    "packages/example/src/connected.ts:1 fixed setTimeout: 9000",
     "src/client.ts:2 fixed timeoutMs: 20",
     "ui/src/request.ts:1 fixed timeoutMs: 3000",
   ]);
   expect(stagedAdvice).toEqual([
     "extensions/example/index.ts:3 fixed AbortSignal.timeout: 5 * 1000",
+    "packages/example/src/request.ts:1 fixed setTimeout: 9000",
   ]);
   expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write(
@@ -5427,7 +5494,12 @@ it("checks explicitly bound timeout handlers without equating fresh functions", 
     ),
     ...(
       [
-        ["", "c.abort.bind(c)", true],
+        ["", "c.abort.bind(c)", false],
+        ["const signal = c.signal; http.get(url, { signal });", "c.abort.bind(c)", true],
+        ["record(c.signal);", "c.abort.bind(c)", false],
+        ["record(c);", "c.abort.bind(c)", false],
+        ["fetch(url, {headers:{data:c.signal}});", "c.abort.bind(c)", false],
+        ["fetch(url, {signal:AbortSignal.any([c.signal])});", "c.abort.bind(c)", true],
         ["const r = http.get(url);", "r.destroy.bind(r)", true],
         ["const other = new AbortController();", "c.abort.bind(other)", false],
         ["c.abort = notify;", "c.abort.bind(c)", false],
@@ -5673,7 +5745,7 @@ it("distinguishes an observed request promise from a discarded timeout notificat
   expect(warnings).toEqual(expected(false));
 });
 
-it("keeps a cancellation timer advisory only when its own finally clears it before suspension", async () => {
+it("blocks cancellation timers only when connected work can outlive setup", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
   const start = (clock = "setTimeout") => `${clock}(() => gate.abort(), 5000)`;
@@ -5758,19 +5830,24 @@ it("keeps a cancellation timer advisory only when its own finally clears it befo
   ] as const;
   const expected: [string[], string[]] = [[], []];
   for (const [name, body, blocks, clock = "setTimeout"] of cases) {
-    const file = `src/${name}.ts`;
-    write(
-      file,
-      [
-        'import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";',
-        'import { setSafeTimeout as safe } from "./utils/timer-delay.js";',
-        `async function${name === "yield-in-try" ? "*" : ""} setup(enabled, done, other) {`,
-        "  const gate = new AbortController(); let handle;",
-        body,
-        "}",
-      ].join("\n"),
-    );
-    expected[blocks ? 0 : 1].push(`${file}:5 fixed ${clock}: 5000`);
+    for (const connected of [false, true]) {
+      const file = `src/${name}${connected ? "-connected" : ""}.ts`;
+      write(
+        file,
+        [
+          'import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";',
+          'import { setSafeTimeout as safe } from "./utils/timer-delay.js";',
+          `async function${name === "yield-in-try" ? "*" : ""} setup(enabled, done, other) {`,
+          "  const gate = new AbortController(); let handle;",
+          connected
+            ? "const active = fetch(url, {signal: gate.signal}); " +
+              body.replaceAll("work()", "active")
+            : body,
+          "}",
+        ].join("\n"),
+      );
+      expected[connected && blocks ? 0 : 1].push(`${file}:5 fixed ${clock}: 5000`);
+    }
   }
   const advisories: string[] = [];
   const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
