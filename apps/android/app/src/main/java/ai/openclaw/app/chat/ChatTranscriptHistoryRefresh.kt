@@ -38,7 +38,7 @@ internal class HistoryOpenRetries {
   }
 }
 
-/** Preserves independent history reads and coalesces recovery after worker refusals. */
+/** Runs one transcript read per owner; events during a read share one trailing read. */
 internal class ChatTranscriptHistoryRefresh(
   private val scope: CoroutineScope,
   private val retryDelayMs: Long,
@@ -58,7 +58,14 @@ internal class ChatTranscriptHistoryRefresh(
     var job: Job? = null
   }
 
+  private class Reading(
+    val owner: Owner,
+  ) {
+    var readAgain = false
+  }
+
   private var pending: Pending? = null
+  private var reading: Reading? = null
 
   fun request(
     owner: Owner,
@@ -66,12 +73,39 @@ internal class ChatTranscriptHistoryRefresh(
     refresh: suspend () -> Unit,
   ) {
     if (!isCurrent()) return
-    scope.launch {
-      if (!isCurrent()) return@launch
-      runCatchingCancellable { refresh() }.onFailure { err ->
-        if (isRetryableRefusal(err)) queueRecovery(owner, isCurrent, refresh)
+    val read =
+      synchronized(this) {
+        reading?.takeIf { it.owner == owner }?.let {
+          // The active read may have started before this message was saved.
+          it.readAgain = true
+          return
+        }
+        Reading(owner).also { reading = it }
       }
-    }
+    scope
+      .launch {
+        while (isCurrent()) {
+          var refused = false
+          runCatchingCancellable { refresh() }.onFailure { err ->
+            refused = isRetryableRefusal(err)
+          }
+          // Recovery reads later, so it also covers events that arrived during the refused read.
+          if (refused) queueRecovery(owner, isCurrent, refresh)
+          val finished =
+            synchronized(this@ChatTranscriptHistoryRefresh) {
+              if (refused || !read.readAgain) {
+                if (reading === read) reading = null
+                true
+              } else {
+                read.readAgain = false
+                false
+              }
+            }
+          if (finished) break
+        }
+      }.invokeOnCompletion {
+        synchronized(this) { if (reading === read) reading = null }
+      }
   }
 
   private fun queueRecovery(

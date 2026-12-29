@@ -83,4 +83,41 @@ class ChatTranscriptHistoryRefreshTest {
       runCurrent()
       assertEquals(2, refusedReads)
     }
+
+  @Test
+  fun eventsDuringAReadShareOneTrailingRead() =
+    runTest {
+      val refresh = ChatTranscriptHistoryRefresh(backgroundScope, 750)
+      val owner = ChatTranscriptHistoryRefresh.Owner("main", 1, ChatCacheScope("gateway", 1), "main")
+      val firstRead = CompletableDeferred<Unit>()
+      var reads = 0
+
+      fun messageEvent() = refresh.request(owner, isCurrent = { true }, refresh = { if (++reads == 1) firstRead.await() })
+      messageEvent()
+      runCurrent()
+      repeat(5) { messageEvent() }
+      runCurrent()
+      assertEquals(1, reads)
+      firstRead.complete(Unit)
+      runCurrent()
+      assertEquals(2, reads)
+      messageEvent()
+      runCurrent()
+      assertEquals(3, reads)
+    }
+
+  @Test
+  fun aNewOwnerReadsWithoutWaitingForTheOldOne() =
+    runTest {
+      val refresh = ChatTranscriptHistoryRefresh(backgroundScope, 750)
+      val old = ChatTranscriptHistoryRefresh.Owner("old", 1, ChatCacheScope("gateway", 1), "main")
+      val current = old.copy(sessionKey = "current", generation = 2)
+      val oldRead = CompletableDeferred<Unit>()
+      var currentReads = 0
+      refresh.request(old, isCurrent = { true }, refresh = { oldRead.await() })
+      runCurrent()
+      refresh.request(current, isCurrent = { true }, refresh = { currentReads += 1 })
+      runCurrent()
+      assertEquals(1, currentReads)
+    }
 }

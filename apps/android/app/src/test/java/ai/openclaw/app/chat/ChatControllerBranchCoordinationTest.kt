@@ -1066,18 +1066,19 @@ class ChatControllerBranchCoordinationTest {
     val initial = requireNotNull(outbox.branchState("gateway-a", branchScope))
     val ownerJob = requireNotNull(controllerScopes.last().coroutineContext[Job])
 
-    fun requestHistory(runId: String): List<Job> {
+    fun requestHistory(terminalEvent: String): List<Job> {
       val before = ownerJob.children.toSet()
-      controller.handleGatewayEvent("chat", chatTerminalPayload(key, runId, seq = 1))
+      controller.handleGatewayEvent("chat", terminalEvent)
       return ownerJob.children
         .filterNot { it in before }
         .toList()
         .also { assertTrue(it.isNotEmpty()) }
     }
     try {
-      val older = requestHistory("external-older")
+      val older = requestHistory(chatTerminalPayload(key, "external-older", seq = 1))
       awaitBranchProgress { entered[1].isCompleted }
-      val newer = requestHistory("external-newer")
+      // Without a run ID, the event restores the session beside the active transcript read.
+      val newer = requestHistory("""{"sessionKey":"$key","state":"final"}""")
       awaitBranchProgress { entered[2].isCompleted }
       assertEquals(initial, outbox.branchState("gateway-a", branchScope))
 
