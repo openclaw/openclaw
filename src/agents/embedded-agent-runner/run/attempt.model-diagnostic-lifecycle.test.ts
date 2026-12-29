@@ -1901,9 +1901,13 @@ describe("model diagnostic lifecycle", () => {
     expect(JSON.stringify(events)).not.toContain("private preparation fixture");
   });
 
-  it.each(["disabled", "unobserved", "unrelated"] as const)(
-    "skips unconsumed prompt and byte statistics when diagnostics are %s",
-    async (mode) => {
+  it.each(
+    ["disabled", "unobserved", "unrelated"].flatMap((mode) =>
+      [false, true].map((explicit) => ({ mode, explicit })),
+    ),
+  )(
+    "skips unconsumed prompt and byte statistics when diagnostics are $mode (explicit: $explicit)",
+    async ({ mode, explicit }) => {
       resetDiagnosticEventsForTest();
       setDiagnosticsEnabledForProcess(mode !== "disabled");
       if (mode === "unrelated") {
@@ -1965,12 +1969,15 @@ describe("model diagnostic lifecycle", () => {
             partial,
           });
           for (const delta of ['{"q":', '"ready"', "}"]) {
-            stream.push({
-              type: "toolcall_delta",
-              contentIndex: 0,
-              delta,
-              partial,
-            });
+            stream.push(
+              {
+                type: "toolcall_delta",
+                contentIndex: 0,
+                delta,
+                partial,
+              },
+              explicit ? { toolAcceptance: { confirmed: true } } : undefined,
+            );
           }
           stream.push({ type: "done", reason: "stop", message: assistant });
           stream.end(assistant);
@@ -2060,9 +2067,11 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "counts hook bytes without reading tool previews (diagnostics enabled: %s)",
-    async (enabled) => {
+  it.each(
+    [false, true].flatMap((enabled) => [false, true].map((explicit) => ({ enabled, explicit }))),
+  )(
+    "counts hook bytes without reading tool previews (diagnostics enabled: $enabled, explicit: $explicit)",
+    async ({ enabled, explicit }) => {
       resetDiagnosticEventsForTest();
       setDiagnosticsEnabledForProcess(enabled);
       const { ended } = hooks();
@@ -2097,7 +2106,10 @@ describe("model diagnostic lifecycle", () => {
         await options?.onPayload?.(payload, model);
         const source = createAssistantMessageEventStream();
         source.push({ ...opening, partial: preview, buffered: true });
-        source.push({ type: "toolcall_delta", contentIndex: 0, delta, partial: preview });
+        source.push(
+          { type: "toolcall_delta", contentIndex: 0, delta, partial: preview },
+          explicit ? { toolAcceptance: { confirmed: true } } : undefined,
+        );
         source.push(terminal);
         source.end(result);
         return source;
@@ -2120,6 +2132,40 @@ describe("model diagnostic lifecycle", () => {
       }).toEqual({ previewReads: 0, argumentReads: 0 });
     },
   );
+
+  it("leaves standalone SDK streams unobserved before and after request settlement", async () => {
+    const reads = vi.fn(() => [
+      { type: "toolCall" as const, id: "call", name: "read", arguments: {} },
+    ]);
+    const partial = {
+      ...makeAssistantMessageFixture(),
+      get content() {
+        return reads();
+      },
+    };
+    const standalone = async () => {
+      const source = createAssistantMessageEventStream();
+      source.push(
+        { type: "toolcall_delta", contentIndex: 0, partial, delta: "{}" },
+        { toolAcceptance: { confirmed: true } },
+      );
+      source.end(makeAssistantMessageFixture({ stopReason: "stop", content: [] }));
+      await drain(source);
+    };
+    await collect(async () => {
+      await standalone();
+      expect.soft(reads).not.toHaveBeenCalled();
+      reads.mockClear();
+      const stream = await wrap(async () => {
+        await Promise.resolve();
+        return completedStream();
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      await stream.result();
+      await standalone();
+      expect(reads).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(["hook", "trace"] as const)(
     "preserves byte statistics for a %s consumer without diagnostic listeners",

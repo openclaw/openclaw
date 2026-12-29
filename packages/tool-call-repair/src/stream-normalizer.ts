@@ -1179,27 +1179,28 @@ export async function* normalizePlainTextToolCallStreamEvents(
     if (auxiliarySources && projectionSource) {
       const tail = pending.entries.at(-1);
       if (tail) {
-        const timing = queued
-          ? { first: projectionSource, last: projectionSource }
-          : auxiliarySources.get(tail);
-        if (timing) {
-          timing.last = projectionSource;
+        let timing = auxiliarySources.get(tail);
+        if (!timing) {
+          timing = { first: projectionSource, last: projectionSource };
+          auxiliarySources.set(tail, timing);
+        } else {
           if (queued) {
-            auxiliarySources.set(queued, timing);
+            timing.first = projectionSource;
           }
-          if (
-            record.type === "toolcall_delta" &&
-            typeof record.delta === "string" &&
-            typeof tail.delta === "string" &&
-            record.delta
-          ) {
-            options.queueToolTiming?.(
-              timing,
-              projectionSource,
-              tail.delta.length - record.delta.length,
-              tail.delta.length,
-            );
-          }
+          timing.last = projectionSource;
+        }
+        if (
+          record.type === "toolcall_delta" &&
+          typeof record.delta === "string" &&
+          typeof tail.delta === "string" &&
+          record.delta
+        ) {
+          options.queueToolTiming?.(
+            timing,
+            projectionSource,
+            tail.delta.length - record.delta.length,
+            tail.delta.length,
+          );
         }
       }
     }

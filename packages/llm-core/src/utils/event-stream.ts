@@ -30,6 +30,33 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const observedToolStreams = new WeakSet<object>();
 let toolInterest: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
 
+const pendingToolStreams = new WeakMap<object, number>();
+function currentProducer() {
+  return typeof process !== "undefined"
+    ? process.getBuiltinModule?.("node:async_hooks")?.executionAsyncResource()
+    : undefined;
+}
+export async function awaitObservedToolStream<T>(stream: PromiseLike<T>): Promise<T> {
+  const owner = currentProducer();
+  if (!owner) {
+    return await stream;
+  }
+  pendingToolStreams.set(owner, (pendingToolStreams.get(owner) ?? 0) + 1);
+  try {
+    return await stream;
+  } finally {
+    const count = pendingToolStreams.get(owner) ?? 0;
+    if (count > 1) {
+      pendingToolStreams.set(owner, count - 1);
+    } else {
+      pendingToolStreams.delete(owner);
+    }
+  }
+}
+function awaitingToolStream() {
+  const owner = currentProducer();
+  return owner !== undefined && pendingToolStreams.has(owner);
+}
 export function withToolPreviewInterest<T>(enabled: boolean, run: () => T): T {
   if (enabled && !toolInterest && typeof process !== "undefined") {
     const hooks = process.getBuiltinModule?.("node:async_hooks");
@@ -620,8 +647,8 @@ export class AssistantMessageEventStream
         event.type === "toolcall_delta" ||
         event.type === "toolcall_end") &&
       (observedToolStreams.has(this) ||
-        toolInterest?.getStore() ||
-        (typeof timing === "object" && "toolAcceptance" in timing))
+        (toolInterest?.getStore() ??
+          (typeof timing === "object" && "toolAcceptance" in timing && awaitingToolStream())))
     ) {
       const observed = assistantEventTimes.get(event);
       if (observed && observed.toolPreview === undefined) {

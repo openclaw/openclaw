@@ -4656,6 +4656,66 @@ it.each(
   });
 });
 
+it.each([" ", "  ", "\t"].flatMap((space) => [true, false].map((before) => ({ space, before }))))(
+  "queued argument whitespace: $space with prefix=$before",
+  async ({ space, before }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const model = openRouterModel;
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+      {
+        runId: "whitespace",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "whitespace",
+      },
+    )(model, { messages: [] });
+    const marker = "<function=read><parameter=path>pending";
+    const inside = before && space !== "\t";
+    const prefix = inside ? '{"path":"' : before ? '{"path":' : "";
+    const tail = inside ? ["a", 'b"}'] : before ? ['"a', 'b"}'] : ['{"path":"a', 'b"}'];
+    const tool: ToolCall = {
+      type: "toolCall",
+      id: "read-id",
+      name: "read",
+      arguments: { path: (inside ? space : "") + "ab" },
+    };
+    const message = makeAssistantMessageFixture({
+      stopReason: "toolUse",
+      content: [tool, { type: "text", text: marker }],
+    });
+    const push = (ms: number, delta: string) => {
+      clock.mockReturnValue(start + ms);
+      source.push({ type: "toolcall_delta", contentIndex: 0, partial: message, delta });
+    };
+    if (prefix) {
+      push(20, prefix);
+    }
+    clock.mockReturnValue(start + 30);
+    source.push({ type: "text_delta", contentIndex: 1, delta: marker });
+    push(40, space);
+    push(60, tail[0] ?? "");
+    push(70, tail[1] ?? "");
+    clock.mockReturnValue(start + 100);
+    source.push({ type: "done", reason: "toolUse", message });
+    source.end(message);
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta") {
+        seen.push(event.delta);
+      }
+    }
+    expect(seen).toEqual([...(prefix ? [prefix] : []), space + tail.join("")]);
+    expect((await stream.result()).content).toEqual([tool]);
+    const first = before ? 20 : 60;
+    expect(await exportedTiming()).toEqual({ first, generation: 100 - first, bound: undefined });
+  },
+);
+
 it.each([
   "single",
   "whitespace",
