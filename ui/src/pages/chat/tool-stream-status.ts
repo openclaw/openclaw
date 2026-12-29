@@ -9,6 +9,7 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
+import { readContinuationSource } from "./chat-turn-boundary.ts";
 import type {
   AgentEventPayload,
   CompactionStatus,
@@ -259,6 +260,10 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
   if (!acceptsToolStreamSession(host, payload)) {
     return;
   }
+  const source = readContinuationSource(payload.data.continuation);
+  if (phase === "start" && (source || host.chatRunContinuation?.runId !== payload.runId)) {
+    host.chatRunContinuation = source ? { runId: payload.runId, source } : null;
+  }
   // A failed or cancelled run may save no reply to take over its view; a newer run replaces it.
   const failed = phase === "error" || (phase === "end" && aborted === true);
   if (
@@ -317,7 +322,9 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
   }
   if (
     payload.stream === "run_status" &&
-    (payload.data.phase === "waiting_for_model" || payload.data.phase === "starting_model")
+    (payload.data.phase === "waiting_for_model" ||
+      payload.data.phase === "starting_model" ||
+      payload.data.phase === "provisioning_environment")
   ) {
     reconcileChatRunStartup(host, {
       state: "status",
@@ -325,7 +332,9 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
       phase: payload.data.phase,
       ...(payload.data.phase === "waiting_for_model"
         ? { waitReason: payload.data.reason === "slot" ? "slot" : "response" }
-        : {}),
+        : payload.data.reason === "device"
+          ? { waitReason: "device" as const }
+          : {}),
       seq: payload.seq,
     });
     return true;
@@ -379,6 +388,7 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
         ...(typeof payload.data.retryAt === "number" && Number.isFinite(payload.data.retryAt)
           ? { retryAt: payload.data.retryAt }
           : {}),
+        offline: payload.data.reason === "offline" || undefined,
         seq: payload.seq,
       });
     }

@@ -46,7 +46,6 @@ const PROJECTION_RECOVERY_TIMEOUT_MS = 30_000;
 export async function prepareSessionForkTranscript(
   input: ForkSessionFromParentTranscriptParams & {
     sessionActor?: SessionActorStorageBinding;
-    contextOnly?: boolean;
   },
 ): Promise<
   | { status: "missing-parent" }
@@ -220,7 +219,7 @@ export async function forkSessionEntryFromParentTarget(
 }
 
 export async function forkSessionEntryFromParentTargetWithPatch(
-  params: ParentForkEntryParams & { commitGuard?: () => void },
+  params: ParentForkEntryParams & { commitGuard?: () => void; signal?: AbortSignal },
   patch?: ParentForkEntryPatch,
 ): Promise<ForkSessionEntryFromParentTargetResult> {
   const memory = forkMemorySessionEntryFromParent(params, patch);

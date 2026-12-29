@@ -44,6 +44,7 @@ import { captureSessionControllerInterruptBefore } from "../../sessions/session-
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -256,7 +257,14 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
+  if (admittedRunAbort.registered) {
+    admittedRunAbort.entry.adapter.stopQueuedInput =
+      readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
+  }
   const reservedInput = admittedRunAbort.entry?.input;
+  if (reservedInput && progressRefresh) {
+    reservedInput.progressCardRefresh = true;
+  }
   if (
     reservedInput &&
     p.queueMode === "steer" &&

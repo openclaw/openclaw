@@ -132,6 +132,7 @@ export function buildChatItems(
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
+      props.liveContinuation?.runId === props.soleActiveRunId ? props.soleActiveRunId : undefined,
     );
     return progress;
   };
@@ -199,8 +200,8 @@ export function buildChatItems(
   const compactionRunIdentity = createCompactionRunLookup(history, props.runId);
   let hasPersistedCompaction = false;
   let latestResetAt: number | undefined;
-  let lastModelTransition: string | undefined;
-  const projectSubmittedModel = createSubmittedModelNoticeProjector();
+  let lastModelTransition = facts?.seed?.fallback;
+  const projectSubmittedModel = createSubmittedModelNoticeProjector(facts?.seed?.model);
   // A recorded switch view relabels the turn's last model change into the model that received it
   // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
   // that records the view. A view with no change shown in its turn (a changed default) adds one.
@@ -511,6 +512,9 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
+  }
+  if (facts) {
+    facts.end = { model: projectSubmittedModel.state(), fallback: lastModelTransition };
   }
   // The latest turn shows the view its running request was sent until a saved reply records it.
   if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
@@ -895,7 +899,8 @@ export function buildChatItems(
       !searchFiltering &&
       progressIndex === contentEnd &&
       !widgetTails.length &&
-      !completedWidgets.length
+      !completedWidgets.length &&
+      !automation
     ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }

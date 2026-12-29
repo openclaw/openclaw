@@ -78,7 +78,7 @@ When validation fails:
 
 An invalid edit to a running Gateway is skipped, and the last accepted config stays in use.
 
-At startup the Gateway migrates legacy keys itself when the whole result validates. It does not migrate configs that use `$include`, are managed by Nix, or were written by a newer OpenClaw version. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
+At startup the Gateway migrates legacy keys itself when the whole result validates. It does not migrate configs that are managed by Nix or were written by a newer OpenClaw version. If you use `$include`, all legacy keys must be in the same file, and the repair must not bring back an old value from another file. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
 
 ### Recover a damaged config
 

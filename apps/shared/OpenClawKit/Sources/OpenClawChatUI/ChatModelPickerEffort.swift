@@ -64,7 +64,7 @@ struct ChatModelPickerEffort: View {
                             .accessibilityHidden(true)
                         }
                         .sensoryFeedback(.selection, trigger: self.preview.levelID) { _, new in new != nil }
-                        .disabled(lock != nil)
+                        .disabled(!self.viewModel.composerEffortMutationAvailable)
                 }
             } else {
                 self.speed.frame(maxWidth: .infinity, alignment: .trailing)
@@ -112,7 +112,7 @@ struct ChatModelPickerEffort: View {
             }
             .menuOrder(.fixed)
             .modifier(ChatModelSpeedStyle())
-            .disabled(self.viewModel.composerPhoneEffortLockReason != nil)
+            .disabled(!self.viewModel.composerEffortMutationAvailable)
             .accessibilityLabel(Text("Speed"))
             .accessibilityValue(Text(verbatim: ChatEffortBar.speedLabel(selection)))
             .accessibilityIdentifier("chat-model-picker-speed")

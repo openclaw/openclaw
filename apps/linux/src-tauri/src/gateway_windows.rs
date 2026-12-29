@@ -2521,7 +2521,8 @@ fn reconcile_primary(app: &AppHandle, label: &str) -> Result<(), String> {
 fn retire_document(app: &AppHandle, label: &str, error: &str) -> Result<(), String> {
     if let Some(previous) = app.get_webview(label) {
         crate::window_chrome::loading(&previous);
-        crate::native_browser_platform::detach_surface(&previous)?;
+        #[cfg(target_os = "linux")]
+        crate::native_browser::hide_tabs_before_dashboard_replacement(&previous);
         previous.close().map_err(|_| error)?;
     }
     Ok(())

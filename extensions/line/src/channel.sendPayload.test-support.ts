@@ -62,12 +62,7 @@ export function createRuntime() {
   };
   moduleMocks.push(...Object.values(mocks));
   const text = {
-    chunkMarkdownText: vi.fn<PluginRuntime["channel"]["text"]["chunkMarkdownText"]>((value) => [
-      value,
-    ]),
-    resolveTextChunkLimit: vi.fn<PluginRuntime["channel"]["text"]["resolveTextChunkLimit"]>(
-      () => 123,
-    ),
+    chunkText: vi.fn<PluginRuntime["channel"]["text"]["chunkText"]>((value) => [value]),
   };
   return {
     runtime: { channel: { text } } as unknown as PluginRuntime,

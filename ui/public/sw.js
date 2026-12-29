@@ -377,6 +377,17 @@ self.addEventListener("install", (event) => {
   event.waitUntil(prepareOfflineShell().then(() => self.skipWaiting()));
 });
 
+self.serviceWorker?.addEventListener("statechange", () => {
+  if (self.serviceWorker.state === "installed") {
+    const now = Date.now();
+    void waitForForeground(now + 10_000, now + 1_000).then(() => {
+      if (self.serviceWorker.state === "installed") {
+        void self.skipWaiting();
+      }
+    });
+  }
+});
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
@@ -584,7 +595,11 @@ self.addEventListener("fetch", (event) => {
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
-    const cached = permitsCache ? await matchControlUiAsset(event.request, cacheable) : undefined;
+    // A reload asks for the file from the network, which also replaces the browser's own copy.
+    const cached =
+      permitsCache && event.request.cache !== "reload"
+        ? await matchControlUiAsset(event.request, cacheable)
+        : undefined;
     return cached || fetchControlUiRequest(event, cacheable);
   });
 });

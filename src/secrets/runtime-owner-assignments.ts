@@ -32,6 +32,7 @@ import {
 } from "./runtime-shared.js";
 import { hasSameSecretProviderDefinition } from "./runtime-source-contract.js";
 import { getActiveSecretsRuntimeSnapshotState } from "./runtime-state.js";
+import { isExpectedResolvedSecretValue } from "./secret-value.js";
 
 type SecretResolutionOptions = Parameters<typeof resolveSecretRefValues>[1];
 
@@ -98,7 +99,7 @@ function resolveOwnerFailureReason(params: {
   }
   const owner = params.assignments[0];
   return owner &&
-    getSecretAssignmentSource(owner) === "auth-store" &&
+    (owner.isolateAnyFailure || getSecretAssignmentSource(owner) === "auth-store") &&
     isProviderScopedSecretResolutionError(params.error) &&
     params.error.code === "SECRET_PROVIDER_NOT_CONFIGURED"
     ? AUTH_STORE_PROVIDER_UNCONFIGURED_REASON
@@ -388,6 +389,7 @@ function assertOwnerCanBeIsolated(
     fallback: describeSecretResolutionError(error),
   });
   const isolatableFailure =
+    owner.isolateAnyFailure ||
     reason === AUTH_STORE_PROVIDER_UNCONFIGURED_REASON ||
     reason === "resolved secret value is a redaction placeholder" ||
     (reason !== undefined && isRetryableSecretDegradationReason(reason));
@@ -475,6 +477,23 @@ export async function resolveAndApplySecretAssignments(params: {
       ) {
         existing.refFailureReason = reason;
       }
+    }
+  }
+
+  for (const assignments of owners) {
+    if (
+      !failedOwners.has(assignments) &&
+      assignments.some((assignment) => {
+        const refKey = secretRefKey(assignment.ref);
+        return (
+          assignment.isolateAnyFailure &&
+          resolution.resolved.has(refKey) &&
+          !isExpectedResolvedSecretValue(resolution.resolved.get(refKey), assignment.expected)
+        );
+      })
+    ) {
+      const reason = "resolved secret value was invalid";
+      failedOwners.set(assignments, { reason, providerFailures: [], refFailureReason: reason });
     }
   }
 

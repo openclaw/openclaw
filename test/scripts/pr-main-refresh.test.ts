@@ -1111,6 +1111,50 @@ ${readFileSync(gitShim, "utf8")}
     expect(readFileSync(commonConfig, "utf8")).toBe(beforeConfig);
   });
 
+  it.each(["baseline", "checked-out candidate"])(
+    "sets up a review from %s without repeating entry or replacing same-head artifacts",
+    (start) => {
+      const f = fixture();
+      f.git(f.canonical, "update-ref", "refs/heads/pr-42", f.head);
+      if (start === "checked-out candidate") {
+        f.git(f.worktree, "checkout", "-B", "pr-42", f.head);
+      } else {
+        f.git(f.worktree, "checkout", "--detach", f.main);
+      }
+      const reviewPath = join(f.local, "review.json");
+      const existingReview = readFileSync(reviewPath, "utf8");
+
+      const setup = f.run("review-setup");
+      expect(setup.status, setup.stdout + setup.stderr).toBe(0);
+      expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+      expect(f.git(f.worktree, "branch", "--show-current")).toBe("");
+      expect(readFileSync(join(f.local, "review-mode.env"), "utf8")).toContain("REVIEW_MODE=pr");
+      expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+      expect(existsSync(join(f.local, "review-transition.json"))).toBe(false);
+      expect(f.events().filter((event) => event.kind === "main-fetch")).toHaveLength(1);
+      const commands = f.events().filter((event) => event.kind === "git-runtime");
+      expect(commands.filter((event) => event.args?.includes("fetch"))).toHaveLength(1);
+      const checkouts = commands.filter((event) => event.args?.[0] === "checkout");
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0]?.args?.at(-1)).toBe(f.head);
+    },
+  );
+
+  it("refuses to stamp a candidate that changes during review setup checkout", () => {
+    const f = fixture();
+    const reviewPath = join(f.local, "review.json");
+    const metaPath = join(f.local, "pr-meta.json");
+    const existingReview = readFileSync(reviewPath, "utf8");
+    const existingMetadata = readFileSync(metaPath, "utf8");
+    f.configure({ prHeadDriftsAfterCheckout: true });
+
+    const setup = f.run("review-setup");
+    expect(setup.status).toBe(1);
+    expect(setup.stdout + setup.stderr).toContain("PR head changed while collecting file metadata");
+    expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+    expect(readFileSync(metaPath, "utf8")).toBe(existingMetadata);
+  });
+
   it("records the selected baseline and candidate without losing fresh private main checkpoints", () => {
     const f = fixture();
     f.enableReviewTests();
@@ -1646,7 +1690,9 @@ read -r release < "$OPENCLAW_TEST_FETCH_HOLD"
       const result = f.run("merge-verify");
       expect(result.status, result.stdout + result.stderr).toBe(strict ? 1 : 0);
       expect(result.stdout).toContain(
-        strict ? "Merge verify failed: mainline drift" : "WARNING — mainline drift",
+        strict
+          ? "Merge verify failed: mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #42."
+          : "WARNING — mainline drift",
       );
       const events = f.events().slice(before);
       expect(events.filter((e) => e.kind === "fetched").map((e) => e.sha)).toEqual([
@@ -1808,6 +1854,33 @@ printf 'caller-locale=%s\\n' "$LC_ALL"
         : "Mainline files overlapping prepared files (1):",
     );
     expect(result.stdout).toContain(`  - ${source}\n`);
+  });
+
+  it("counts each drift list once and limits each preview to twelve paths", () => {
+    const f = fixture();
+    f.git(f.canonical, "checkout", "--detach", f.movedMain);
+    const paths = Array.from({ length: 13 }, (_, i) => `scripts/drift-${10 + i}.sh`);
+    for (const path of paths) {
+      writeFileSync(join(f.canonical, path), "");
+    }
+    f.git(f.canonical, "add", "--", ...paths);
+    f.git(f.canonical, "commit", "-qm", "test: drift across scripts");
+
+    const result = f.shell(`
+wc() { printf x >>drift-counts; command wc "$@"; }
+mainline_drift_requires_sync ${f.main} ${f.head} HEAD
+`);
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.trimEnd().split("\n")).toEqual([
+      "Mainline files overlapping prepared files (1):",
+      "  - src/subject.ts",
+      "Mainline files touching merge-critical infrastructure (13):",
+      ...paths.slice(0, 12).map((path) => `  - ${path}`),
+      "  ... +1 more",
+      "Mainline drift relevance: relevant input changes found.",
+    ]);
+    expect(readFileSync(join(f.canonical, "drift-counts"))).toHaveLength(3);
   });
 
   it.each([

@@ -31,6 +31,7 @@ import {
   publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
+  wakeSessionControllerMailbox,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -396,6 +397,9 @@ function reserveOrJoinSessionControllerSource(
   } else {
     signal.addEventListener("abort", abort, { once: true });
   }
+  if (mailbox.stalled) {
+    wakeSessionControllerMailbox(mailbox);
+  }
   return { input, created: true };
 }
 
@@ -576,4 +580,7 @@ export function retargetSessionControllerSource(
     next.priority = input;
   }
   previous.wake();
+  if (next.stalled) {
+    wakeSessionControllerMailbox(next);
+  }
 }

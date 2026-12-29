@@ -24,7 +24,10 @@ import {
 } from "./data.ts";
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
+  accountUsageMethod,
+  hasIndependentUsage,
   hasSeparateAccountLimits,
+  isOrganizationUsage,
   isProviderUsable,
   needsAuthAttention,
   renderMutationMessage,
@@ -635,24 +638,29 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     keyEditorOpen(props) &&
     message()?.kind === "error" &&
     props.probeResults[card().id]?.status === "auth";
-  const organizationUsage = () =>
-    card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
+  const organizationUsage = () => isOrganizationUsage(card());
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
     const { id, profiles, profileProviderIds, usage } = card();
     return (
       props.canViewProfiles &&
-      props.accountUsage &&
       usage &&
-      canonicalModelAuthProviderId(usage.provider) === "openai" &&
-      id === "openai" &&
+      canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      profiles.some(
-        ({ profileId, type }) =>
-          type !== "api_key" &&
-          (profileProviderIds[profileId] ?? id) === "openai" &&
-          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error)),
-      )
+      !usage.error &&
+      !hasIndependentUsage(card()) &&
+      profiles.some((profile) => {
+        const { profileId } = profile;
+        const owner = profileProviderIds[profileId] ?? id;
+        const method = accountUsageMethod(owner, profile);
+        return (
+          method &&
+          (method !== "usage.account" || usage.accountUsage !== false) &&
+          props.accountUsage?.(method, profileId) &&
+          canonicalModelAuthProviderId(owner) === id &&
+          (!usage.authProfileId || usage.authProfileId === profileId)
+        );
+      })
     );
   });
   const limits = () =>
