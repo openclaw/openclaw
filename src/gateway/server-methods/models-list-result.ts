@@ -91,6 +91,7 @@ import {
 } from "./models-list-public-projection.js";
 import { resolveDefaultModelsPreview } from "./models-list-result.default-models.js";
 import { prepareModelPickerRuntimeProjection } from "./models-list-runtime-choices.js";
+import { createSavableThinkingProfileResolver } from "./models-list-thinking.js";
 
 type StatedRuntimeModelChoice = ModelChoice & {
   agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;
@@ -455,6 +456,14 @@ export async function prepareModelsListResult({
         pluginRegistry: preparedPluginRegistry,
       });
       const declaredNames = readDeclaredProviderNames(preparedPluginRegistry);
+      const savableThinking = createSavableThinkingProfileResolver({
+        cfg,
+        agentId,
+        snapshot,
+        variantsOf: preparedCatalog.variantsOf,
+        pluginRegistry: preparedPluginRegistry,
+        resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
+      });
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
         entry: ModelCatalogEntry,
@@ -492,18 +501,20 @@ export async function prepareModelsListResult({
           const thinkingProfile =
             typeof publicEntry.reasoning !== "boolean"
               ? undefined
-              : resolveGatewayModelThinkingProfile({
-                  cfg,
-                  agentId,
-                  provider: entry.provider,
-                  model: entry.id,
-                  agentRuntime: selectedRuntime.id,
-                  modelCatalog,
-                  // The selected variant carries its own route metadata and prepared policy.
-                  // Looking up the policy provider by name can select a different model's row.
-                  catalogResolver: () => entry,
-                  configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
-                });
+              : runtimeChoice === undefined
+                ? savableThinking({ provider: entry.provider, model: entry.id })
+                : resolveGatewayModelThinkingProfile({
+                    cfg,
+                    agentId,
+                    provider: entry.provider,
+                    model: entry.id,
+                    agentRuntime: selectedRuntime.id,
+                    modelCatalog,
+                    // The selected variant carries its own route metadata and prepared policy.
+                    // Looking up the policy provider by name can select a different model's row.
+                    catalogResolver: () => entry,
+                    configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
+                  });
           const fastModeState = resolveFastModeState({
             cfg,
             agentId,

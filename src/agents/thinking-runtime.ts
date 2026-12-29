@@ -58,6 +58,9 @@ export function resolveEffectiveAgentRuntime(
       "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked"
     >;
     mode?: "execution" | "projection";
+    resolveOpenAIProviderRoutes?: Parameters<
+      typeof resolveAvailableAgentHarnessPolicy
+    >[0]["resolveOpenAIProviderRoutes"];
   } & AgentRuntimePolicyScope,
 ): string {
   const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
