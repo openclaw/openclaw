@@ -6,6 +6,7 @@ import { note } from "../../../packages/terminal-core/src/note.js";
 import { writeJsonFile } from "../../../test/helpers/temp-repo.js";
 import { noteStaleUpdateRuns } from "../../commands/doctor-update-run.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
+import { PLUGIN_COHORT_RECOVERY_KEY_PREFIX } from "../../infra/update-plugin-cohort-schema.js";
 import { readUpdateRunDriver } from "../../infra/update-run-driver.js";
 import {
   createUpdateRun,
@@ -176,18 +177,25 @@ it.each(["ok", "warning"] as const)(
 );
 
 it.each([
-  { status: "running", blocks: true },
-  { status: "failed", blocks: false },
+  { status: "running", plugins: true, blocks: true },
+  { status: "failed", plugins: true, blocks: false },
+  { status: "failed", plugins: false, blocks: true },
 ])(
-  "blocks the next update only for an open run ($status), even if its record is damaged",
-  async ({ status, blocks }) => {
+  "blocks the next update for a $status run (plugin recovery: $plugins): $blocks, even if its record is damaged",
+  async ({ status, plugins, blocks }) => {
     const { run } = await seedForeignCohort();
     if (status === "failed") {
       finishUpdateRun(run.runId, { status, reason: "interrupted" });
     }
     runOpenClawStateWriteTransaction(
-      ({ db }) =>
-        db.prepare("UPDATE update_runs SET origin_json = '{' WHERE run_id = ?").run(run.runId),
+      ({ db }) => {
+        db.prepare("UPDATE update_runs SET origin_json = '{' WHERE run_id = ?").run(run.runId);
+        if (!plugins) {
+          db.prepare("DELETE FROM config_machine_state WHERE state_key = ?").run(
+            PLUGIN_COHORT_RECOVERY_KEY_PREFIX + run.runId,
+          );
+        }
+      },
       { env: state.env },
     );
     expect(() => getUpdateRun(run.runId)).toThrow();
