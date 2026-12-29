@@ -322,6 +322,7 @@ function desktopRpc(
 
   return {
     context,
+    client,
     rpc,
     start,
     switchToRemote: () => {
@@ -329,23 +330,104 @@ function desktopRpc(
     },
   };
 }
+function useFullDesktopSetup(context: WizardTestContext, file: string) {
+  context.wizardRunner = async (opts, _runtime, prompter) => {
+    const { desktopPrompter } = await import("../../wizard/desktop-prompter.js");
+    const { setupGatewayDesktop } = await import("../../wizard/setup.desktop.js");
+    await setupGatewayDesktop({
+      config: JSON.parse(await fs.readFile(file, "utf8")),
+      configPath: file,
+      agentId: "main",
+      prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
+      scope: opts.desktopSetupScope,
+    });
+  };
+}
+
+it("releases a saved desktop grant for a different administrator to revoke", async () => {
+  await withHostedDesktop(async ({ context, client, start, file, passiveStatus, check }) => {
+    const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+    const { sendAuthorizationRequest } =
+      await import("../server-methods.authorization.test-support.js");
+    expectRpcError(
+      await sendAuthorizationRequest(
+        "wizard.start",
+        { flow: "desktop", desktopAction: "off" },
+        { scopes: ["operator.read"], context },
+      ),
+      { code: "FORBIDDEN" },
+    );
+    const remote = authorizationClient("remote", ["operator.admin"]);
+    const other = desktopRpc(context, remote, () => true);
+    const grant = await start("setup");
+    const stale = {
+      sessionId: grant.sessionId,
+      answer: { stepId: getSession(context, grant.sessionId).getCurrentStep()?.id, value: "allow" },
+    };
+    expectRpcError(await callWizard("wizard.next", stale, context, vi.fn(), undefined, remote), {
+      code: "INVALID_REQUEST",
+    });
+    expectBusy(
+      await callWizard(
+        "wizard.start",
+        { flow: "desktop", desktopAction: "off" },
+        context,
+        vi.fn(),
+        undefined,
+        remote,
+      ),
+    );
+    let saved = await grant.next("allow");
+    while (saved.step?.type === "progress") {
+      saved = await grant.next();
+    }
+    expect(await hasStoredComputerConsent(file)).toBe(true);
+    expect(await passiveStatus()).toMatchObject({
+      desktop: {
+        selection: "on",
+        actions: expect.arrayContaining(["off"]),
+        lastTest: { outcome: "passed" },
+      },
+    });
+    const off = await other.start("off");
+    expect(saved).toMatchObject({ done: true, status: "done", desktopOutcome: "saved" });
+    expect(saved.step).toBeUndefined();
+    expect((await off.next("off")).step?.message).toContain("as Off");
+    expect((await off.next()).desktopOutcome).toBe("off");
+    expectRpcError(await callWizard("wizard.next", stale, context, vi.fn(), undefined, client), {
+      code: "INVALID_REQUEST",
+    });
+    expect(await hasStoredComputerConsent(file)).toBe(false);
+    expect(await passiveStatus()).toMatchObject({ desktop: { selection: "off", lastTest: null } });
+    expectRpcError(
+      await callWizard(
+        "wizard.start",
+        { flow: "desktop", desktopAction: "setup" },
+        context,
+        vi.fn(),
+        undefined,
+        remote,
+      ),
+      { code: "UNAVAILABLE" },
+    );
+    const again = await start("setup");
+    let result = await again.next("allow");
+    while (result.step?.type === "progress") {
+      result = await again.next();
+    }
+    expect(result).toMatchObject({ done: true, desktopOutcome: "saved" });
+    expect(await hasStoredComputerConsent(file)).toBe(true);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
 it.each(["setup", "desktop"])(
   "reports hosted %s readiness through passive computer status",
   async (flow) => {
     await withHostedDesktop(async ({ context, start, file, check, passiveStatus, service }) => {
       const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
-      const { desktopPrompter } = await import("../../wizard/desktop-prompter.js");
-      const { setupGatewayDesktop } = await import("../../wizard/setup.desktop.js");
       if (flow === "setup") {
-        context.wizardRunner = async (opts, _runtime, prompter) => {
-          await setupGatewayDesktop({
-            config: JSON.parse(await fs.readFile(file, "utf8")),
-            configPath: file,
-            agentId: "main",
-            prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
-            scope: opts.desktopSetupScope,
-          });
-        };
+        useFullDesktopSetup(context, file);
       }
       const action = flow === "desktop" ? "setup" : undefined;
       const skip = await start(action);
@@ -369,8 +451,23 @@ it.each(["setup", "desktop"])(
       while (result.step?.type === "progress") {
         result = await setup.next();
       }
-      expect(result.step?.initialValue).toBe("continue");
-      expect((await setup.next("continue")).done).toBe(true);
+      if (flow === "setup") {
+        expect(result.step?.initialValue).toBe("continue");
+        expectBusy(
+          await callWizard(
+            "wizard.start",
+            { flow: "desktop", desktopAction: "off" },
+            context,
+            vi.fn(),
+            undefined,
+            authorizationClient("remote", ["operator.admin"]),
+          ),
+          { retryable: true },
+        );
+        expect((await setup.next("continue")).done).toBe(true);
+      } else {
+        expect(result).toMatchObject({ done: true, desktopOutcome: "saved" });
+      }
       expect(await passiveStatus()).toMatchObject({
         desktop: {
           selection: "on",
@@ -455,16 +552,37 @@ it.each([
         check.mockClear();
       }
       const grant = await start("setup");
-      let view = await grant.next("allow");
-      while (view.step?.type === "progress") {
-        view = await grant.next();
-      }
-      expect(view.step?.initialValue).toBe("continue");
       const session = getSession(context, grant.sessionId);
-      const stopped = await rpc("wizard.cancel", { sessionId: grant.sessionId });
-      expect(stopped).toMatchObject({ status: "cancelled", desktopOutcome: "saved" });
-      expect(stopped.error).not.toContain("configure --section");
-      await whenAdmittedWizardSessionSettled(session);
+      const machine = await import("../../state/config-machine-state-async.js");
+      const write = machine.writeConfigMachineStateAsync;
+      const committed = createEnteredGate();
+      using barrier = vi
+        .spyOn(machine, "writeConfigMachineStateAsync")
+        .mockImplementation(async (...args) => {
+          const version = await write(...args);
+          if (args[3]?.onCommitting && args[1] !== null) {
+            await committed.hold();
+          }
+          return version;
+        });
+      try {
+        const view = await grant.next("allow");
+        expect(view.step?.type).toBe("progress");
+        await committed.waitForEntry(session.whenSettled(), "Desktop approval was not committed");
+        expect(barrier).toHaveBeenCalledWith(
+          expect.stringMatching(/^desktop[.]computer[.]/u),
+          expect.any(String),
+          {},
+          expect.objectContaining({ onCommitting: expect.any(Function) }),
+        );
+        expect(await hasStoredComputerConsent(file)).toBe(true);
+        const stopped = await rpc("wizard.cancel", { sessionId: grant.sessionId });
+        expect(stopped).toMatchObject({ status: "cancelled", desktopOutcome: "saved" });
+        expect(stopped.error).not.toContain("configure --section");
+      } finally {
+        committed.release();
+        await whenAdmittedWizardSessionSettled(session);
+      }
       await closeOpenClawStateDatabaseAsync();
       expect(await hasStoredComputerConsent(file)).toBe(true);
       if (remoteOff) {
@@ -507,16 +625,20 @@ it.each([
     try {
       let inline;
       if (!manual) {
-        const setup = await start("setup");
+        if (scenario === "inline") {
+          useFullDesktopSetup(context, file);
+        }
+        const setup = await start(scenario === "inline" ? undefined : "setup");
         let view = await setup.next("allow");
         while (view.step?.type === "progress") {
           view = await setup.next();
         }
-        expect(view.step?.initialValue).toBe("continue");
         if (scenario === "inline") {
+          expect(view.step?.initialValue).toBe("continue");
+          expect(view.step?.options).toContainEqual(expect.objectContaining({ value: "off" }));
           inline = setup;
         } else {
-          expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+          expect(view).toMatchObject({ done: true, desktopOutcome: "saved" });
         }
         expect(await hasStoredComputerConsent(file)).toBe(true);
       }
@@ -602,10 +724,17 @@ it.each([
           expect((await pending).desktopOutcome).toBe("unknown");
         } else {
           const stopped = await rpc("wizard.cancel", { sessionId: off.sessionId });
-          expect(stopped).toMatchObject({
-            status: "cancelled",
-            desktopOutcome: scenario === "published" ? "off" : "unknown",
-          });
+          if (inline) {
+            expect(stopped).toMatchObject({
+              status: "cancelled",
+              error: expect.stringContaining("could not be confirmed"),
+            });
+          } else {
+            expect(stopped).toMatchObject({
+              status: "cancelled",
+              desktopOutcome: scenario === "published" ? "off" : "unknown",
+            });
+          }
           release.resolve();
           await pending;
         }
@@ -638,7 +767,7 @@ it("keeps Windows retest available when identity times out but not when approval
     while (result.step?.type === "progress") {
       result = await setup.next();
     }
-    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    expect(result).toMatchObject({ done: true, desktopOutcome: "saved" });
     const saved = JSON.parse(await fs.readFile(file, "utf8"));
     const { mockProcessPlatform } = await import("../../test-utils/vitest-spies.js");
     const roots = await import("../../infra/windows-install-roots.js");
@@ -704,8 +833,7 @@ it("chooses a readiness agent without limiting approval or prompting for Off", a
     while (result.step?.type === "progress") {
       result = await setup.next();
     }
-    expect(result.step?.initialValue).toBe("continue");
-    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    expect(result).toMatchObject({ done: true, desktopOutcome: "saved" });
     const saved = JSON.parse(await fs.readFile(file, "utf8"));
     expect(service.desktopTests.read(saved, file)?.outcome).toBe("passed");
     const test = await start("test");
@@ -743,7 +871,7 @@ it("distinguishes cached helper recovery before and after approval without expos
     while (r.step?.type === "progress") {
       r = await setup.next();
     }
-    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    expect(r).toMatchObject({ done: true, desktopOutcome: "saved" });
     check.mockRejectedValueOnce(error);
     const test = await start("test");
     r = await test.next("test");

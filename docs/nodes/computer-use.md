@@ -51,7 +51,7 @@ Keep the screen unlocked and the temporary test window visible on the main displ
 
 OpenClaw remembers approval on this Gateway computer and profile across restarts, sign-ins and updates. Copying the configuration does not transfer approval. If you enabled the plugin manually, your current routing stays in place until you choose **Allow and test**. Older versions do not understand `desktop.computer`. Before downgrading, turn off desktop control, then restore your pre-setup configuration. Removing the field alone restores manual routing if the provider is enabled.
 
-After approval, choose **Continue setup** or **Turn off Gateway desktop control**. Cancelling after approval was saved does not revoke it. To revoke it later, choose **Turn off** in **Settings → Gateway → Computer Control**. This leaves OS permissions, cloud sessions and paired nodes alone. Retesting never grants new access.
+After approval, continue or choose **Turn off Gateway desktop control**. Restart the Gateway if automatic reload is disabled. Cancelling won’t revoke saved access. **Turn off** in Computer Control leaves OS permissions, cloud sessions and paired nodes unchanged. Retesting never grants access.
 
 A saved approval is not a readiness check. Desktop status can show unknown availability or permissions when the Gateway has no current evidence. The last test applies only to that desktop and profile and may be unavailable after a restart. On a Mac, choose **Repair**, then **Repair and test** to repair a missing or unverified signed helper for an approved desktop. Repair keeps the previous helper. Approve OS prompts on the Gateway Mac, never on a remote client.
 

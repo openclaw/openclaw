@@ -729,6 +729,9 @@ export async function setupGatewayDesktop(params: {
       };
       const saved = confirmed ? current : await save(plugin.config, binding).catch(reportSaved);
       recordTest({ outcome: "passed" }, saved);
+      if (!confirmed && params.action && scope?.onDesktopCommit) {
+        return saved;
+      }
       const message = [
         `Desktop test passed on ${host}.`,
         process.platform === "linux"
