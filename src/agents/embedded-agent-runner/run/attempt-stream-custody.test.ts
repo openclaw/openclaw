@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import {
@@ -198,6 +199,29 @@ it.each([
     }
   },
 );
+
+it("reports only embedded model starts outside boundary compaction to Telegram QA", async () => {
+  const fixture = await createFixture(() => {
+    const stream = createAssistantMessageEventStream();
+    stream.end(createAssistant(testModel, "private response"));
+    return stream;
+  });
+  fixture.input.setup.recordPrepWait = vi.fn();
+  const events: unknown[] = [];
+  const diagnostics = channel("openclaw.qa.telegram.v1");
+  const collect = (value: unknown) => events.push(value);
+  diagnostics.subscribe(collect);
+  try {
+    await fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
+      await (await checkpointSummaryRequest.run(true, fixture.open)).result();
+    });
+    expect(events).toEqual([]);
+    await (await fixture.open()).result();
+    expect(events).toEqual([15]);
+  } finally {
+    diagnostics.unsubscribe(collect);
+  }
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {

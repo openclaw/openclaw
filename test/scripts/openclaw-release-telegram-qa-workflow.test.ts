@@ -1,6 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  chmodSync,
+  linkSync,
+  rmSync,
+  readdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -693,6 +704,192 @@ describe("release Telegram QA workflow", () => {
     expect(output).toContain("embedded run start: safe");
     expect(output).not.toContain("private trace");
   });
+
+  it.runIf(process.platform === "linux")(
+    "bounds typed events after the armed main-thread stop without propagating I/O errors",
+    () => {
+      const root = tempDirs.make("openclaw-telegram-preload-");
+      const preload = join(root, "preload.mjs");
+      writeFileSync(preload, sutScript("PRELOAD"));
+      const run = (events: string, state = root) =>
+        spawnSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `
+      import { channel } from "node:diagnostics_channel";
+      import assert from "node:assert/strict";
+      const events=channel("openclaw.qa.telegram.v1");
+      let stops=0;
+      process.kill=(pid,signal)=>{
+        assert.equal(pid,process.pid);
+        assert.equal(signal,"SIGSTOP");
+        assert.equal(process.env.OPENCLAW_QA_SUT_PREENTRY_STOP,undefined);
+        assert.equal(events.hasSubscribers,false);
+        stops++;
+      };
+      await import("./preload.mjs");
+      assert.equal(stops,1);
+      ${events}
+    `,
+          ],
+          {
+            cwd: root,
+            env: { OPENCLAW_QA_SUT_PREENTRY_STOP: "1", OPENCLAW_STATE_DIR: state },
+            encoding: "utf8",
+          },
+        );
+      for (const [events, total] of [
+        ["events.publish(4)", 1],
+        ["events.publish(4);events.publish({body:'private'})", 0xffffffff],
+        ["for(let i=0;i<131073;i++)events.publish(4)", 0xffffffff],
+      ] as const) {
+        const result = run(events);
+        expect(result.status, result.stderr).toBe(0);
+        const frame = readFileSync(join(root, `.qa-telegram-${result.pid}`));
+        expect(frame.length).toBe(64);
+        expect(frame.readUInt32LE()).toBe(total);
+        expect(frame.includes("private")).toBe(false);
+      }
+      const failed = run("events.publish(4)", join(root, "absent"));
+      expect([failed.status, failed.stdout, failed.stderr]).toEqual([0, "", ""]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "reconciles closed Telegram launches before selecting eight private summaries",
+    () => {
+      const root = tempDirs.make("openclaw-telegram-frames-");
+      const uid = process.getuid!();
+      const boundary = join(root, "process-boundary");
+      const stage = join(root, "diagnostics");
+      const output = join(root, "selected");
+      const tmp = join(root, "tmp");
+      for (const dir of [boundary, stage, output, tmp, join(tmp, `openclaw-${uid}`)]) {
+        mkdirSync(dir, { mode: 0o700 });
+      }
+      const launcher = sutScript("LAUNCHER");
+      const capture = requireRun("run_telegram", "Capture isolated Telegram runtime diagnostics");
+      const cleanup = launcher.slice(
+        launcher.indexOf(`trap 'rm -rf --one-file-system`),
+        launcher.indexOf('if [[ "${1:-}" == "--verify"'),
+      );
+      const local = cleanup
+        .slice(0, cleanup.indexOf("\nfi"))
+        .replace(/\/usr\/bin\/env -i \/usr\/bin\/setpriv [\s\S]*?(?=\/usr\/bin\/python3)/u, "")
+        .replace(/chown .*?"\$stage"/u, ":");
+      const proxy = join(root, "cleanup");
+      writeFileSync(
+        proxy,
+        `#!/bin/bash\nset -eu\nRUNTIME_ROOT="$(dirname "$0")"\ntemp_root="$2"\n${local}\n`,
+        { mode: 0o700 },
+      );
+      const select = extractHereDocument(capture, "SELECT").replace(
+        "/usr/local/bin/openclaw-telegram-sut-launcher",
+        proxy,
+      );
+      const run = () =>
+        spawnSync("/usr/bin/python3", ["-I", "-S", "-", root, boundary, output], {
+          input: select,
+          encoding: "utf8",
+        });
+      const launches = Array.from({ length: 10 }, (_, index) => ({
+        pid: 1000 - index,
+        procStartTicks: String(index + 1),
+      }));
+      const part = join(boundary, `runtime-boundary-${"a".repeat(36)}.json`);
+      writeFileSync(part, JSON.stringify({ launches }), { mode: 0o600 });
+      const makeRoot = (index: number) => {
+        const suite = join(tmp, `openclaw-qa-suite-${index}`);
+        mkdirSync(join(suite, "state"), { recursive: true, mode: 0o700 });
+        writeFileSync(join(suite, "openclaw-raw.log"), "private-message");
+        return suite;
+      };
+      for (const [i, launch] of launches.entries()) {
+        const suite = makeRoot(i);
+        const frame = Buffer.alloc(64);
+        frame.writeUInt32LE(2 * i + 4);
+        frame.writeUInt32LE(i + 1, 12);
+        frame.writeUInt32LE(1, 8);
+        frame.writeUInt32LE(i + 1, 16);
+        frame.writeUInt32LE(1, 56);
+        writeFileSync(join(suite, "state", `.qa-telegram-${launch.pid}`), frame, { mode: 0o600 });
+        if (i % 2 === 0) {
+          const result = spawnSync(proxy, ["--cleanup-temp-root", suite], { encoding: "utf8" });
+          expect(result.status, result.stderr).toBe(0);
+          expect(existsSync(suite)).toBe(false);
+        }
+      }
+      const selected = run();
+      expect(selected.status, selected.stderr).toBe(0);
+      expect(readdirSync(tmp)).toEqual([`openclaw-${uid}`]);
+      expect(readdirSync(output)).toHaveLength(8);
+      for (let i = 0; i < 8; i++) {
+        const text = readFileSync(join(output, `tail-${i}`), "utf8");
+        expect(JSON.parse(text)).toMatchObject({ pollEmpty: 10 - i, cycleClosed: 1 });
+        expect(text).not.toMatch(/private|pid|procStartTicks|qa-telegram/u);
+      }
+      rmSync(output, { recursive: true });
+      mkdirSync(output);
+      const stages = readdirSync(stage);
+      const missing = stages[0];
+      if (!missing) {
+        throw new Error("Missing staged fixture");
+      }
+      rmSync(join(stage, missing));
+      expect(run().status).not.toBe(0);
+      expect(readdirSync(output)).toEqual([]);
+      const invalid = makeRoot(11);
+      writeFileSync(join(invalid, "state", ".qa-telegram-11"), "private-message");
+      expect(run().status).not.toBe(0);
+      expect(existsSync(invalid)).toBe(false);
+      expect(readdirSync(stage).some((name) => name.startsWith("pending."))).toBe(true);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "rejects unsafe, malformed and lost Telegram diagnostic frames",
+    () => {
+      const root = tempDirs.make("openclaw-telegram-loss-");
+      const state = join(root, "state");
+      mkdirSync(state, { mode: 0o700 });
+      const leaf = join(state, ".qa-telegram-73");
+      const input = extractHereDocument(sutScript("LAUNCHER"), "FRAME");
+      const run = () =>
+        spawnSync("/usr/bin/python3", ["-I", "-S", "-", root], { input, encoding: "utf8" });
+      const frame = Buffer.alloc(64);
+      frame.writeUInt32LE(1);
+      frame.writeUInt32LE(1, 16);
+      writeFileSync(leaf, frame, { mode: 0o600 });
+      expect(run().status).toBe(0);
+      for (const bad of [
+        Buffer.alloc(64),
+        Buffer.alloc(65),
+        frame.subarray(0, 63),
+        Buffer.alloc(64, 255),
+        Buffer.from("private-message"),
+      ]) {
+        writeFileSync(leaf, bad);
+        const result = run();
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toBe("");
+      }
+      writeFileSync(leaf, frame);
+      chmodSync(leaf, 0o644);
+      expect(run().status).not.toBe(0);
+      chmodSync(leaf, 0o600);
+      const outside = join(root, "other");
+      linkSync(leaf, outside);
+      expect(run().status).not.toBe(0);
+      rmSync(leaf);
+      symlinkSync(outside, leaf);
+      expect(run().status).not.toBe(0);
+      rmSync(state, { recursive: true });
+      symlinkSync(root, state);
+      expect(run().status).not.toBe(0);
+    },
+  );
 
   it("shares only the isolated workspace with the trusted scenario host", () => {
     const createSut = sutScript();

@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
@@ -68,6 +69,8 @@ import {
   type RequestContextObservation,
 } from "./preemptive-compaction.js";
 import { requestImagePressure } from "./request-image-pressure.js";
+
+const telegramQaDiagnostics = channel("openclaw.qa.telegram.v1");
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -429,6 +432,7 @@ export function installEmbeddedAttemptStreamGuards(
         emitModelDispatch();
       }
       if (!boundaryCompaction) {
+        telegramQaDiagnostics.publish(15);
         settleRecreatedNotice(attempt.sessionKey, attempt);
       }
       attempt.onExecutionPhase?.({
