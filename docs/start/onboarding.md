@@ -128,6 +128,7 @@ non-interactive runs, or runs with `--skip-ui` or `--tui`.
 
 On a configured installation, onboarding offers the current default model
 first. Select it to verify and repair it. A failed check never replaces it.
+**Skip for now** keeps your AI model settings.
 
 ### Choose one agent or a team
 

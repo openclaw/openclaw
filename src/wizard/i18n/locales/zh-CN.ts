@@ -369,6 +369,7 @@ export const zh_CN = {
       appliedTitle: "推理已就绪",
       localSetupTitle: "本地设置",
       complete: "OpenClaw 已准备就绪。",
+      completeModelKept: "OpenClaw 设置已保存。你的 AI 模型设置保持不变。",
       completeWithoutAi: "OpenClaw 设置已保存。连接 AI 后再打开聊天。",
       detected: "AI 检测完成。",
       detectedCandidate: "{label} — {detail}{recommended}",
@@ -414,7 +415,7 @@ export const zh_CN = {
       invalidConfigUnknown: "- 无法解析配置。",
       manualChoice: "你想如何连接 AI？",
       nextSteps:
-        "工作区：{workspace}\n添加频道：`openclaw channels add`\n更喜欢聊天？运行 `openclaw setup`，然后说 `connect telegram`（或 `connect slack`）。\n打开 dashboard：`openclaw dashboard`\n稍后聊天：`openclaw`",
+        "工作区：{workspace}\n更改 AI：重新运行 `{onboardCommand}`\n添加频道：`{channelsCommand}`\n打开 dashboard：`{dashboardCommand}`",
       nextStepsWithoutAi:
         "工作区：{workspace}\n稍后添加 AI：重新运行 `{onboardCommand}`\n连接 AI 后添加频道：`{channelsCommand}`\n打开 dashboard：`{dashboardCommand}`",
       nextStepsTitle: "下一步",

@@ -383,6 +383,7 @@ export const en = {
       workspaceSetupFailed: "Workspace setup failed",
       gatewaySetupFailed: "Gateway setup failed",
       complete: "OpenClaw is ready.",
+      completeModelKept: "OpenClaw setup is saved. Your AI model settings were kept.",
       completeWithoutAi: "OpenClaw setup is saved. Connect AI before opening chat.",
       detected: "AI detection complete.",
       detectedCandidate: "{label} — {detail}{recommended}",
@@ -429,7 +430,7 @@ export const en = {
       invalidConfigUnknown: "- The config could not be parsed.",
       manualChoice: "How would you like to connect AI?",
       nextSteps:
-        "Workspace: {workspace}\nAdd a channel: `openclaw channels add`\nPrefer chatting? Run `openclaw setup` and say `connect telegram` (or `connect slack`).\nOpen the dashboard: `openclaw dashboard`\nChat later: `openclaw`",
+        "Workspace: {workspace}\nChange AI: re-run `{onboardCommand}`\nAdd a channel: `{channelsCommand}`\nOpen the dashboard: `{dashboardCommand}`",
       nextStepsWithoutAi:
         "Workspace: {workspace}\nAdd AI later: re-run `{onboardCommand}`\nAfter AI connects, add a channel: `{channelsCommand}`\nOpen the dashboard: `{dashboardCommand}`",
       nextStepsTitle: "Next steps",

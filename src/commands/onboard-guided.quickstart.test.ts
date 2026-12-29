@@ -19,7 +19,9 @@ describe("runGuidedOnboarding quick start", () => {
     ensureAuthProfileStore,
     localOnboarding,
     makeRuntime,
+    pendingLocalSetup,
     promptAuthChoiceGrouped,
+    readConfigFileSnapshot,
     restoreTerminalState,
     runGuidedOnboardingImpl,
     setupApplyResult,
@@ -61,6 +63,135 @@ describe("runGuidedOnboarding quick start", () => {
       }
     },
   );
+
+  it.each([
+    { accessMode: "full", handoffMode: "hatch", model: "primary" },
+    { accessMode: "guarded", handoffMode: "hatch", model: "primary" },
+    { accessMode: "full", handoffMode: "chat", model: "primary" },
+    { accessMode: "full", handoffMode: "hatch", model: "primary", interrupted: true },
+    { accessMode: "guarded", handoffMode: "hatch", model: "primary", interrupted: true },
+    { accessMode: "full", handoffMode: "hatch", model: "acp" },
+    { accessMode: "guarded", handoffMode: "hatch", model: "acp" },
+    { accessMode: "full", handoffMode: "chat", model: "acp" },
+    { accessMode: "full", handoffMode: "hatch", model: "none" },
+    { accessMode: "guarded", handoffMode: "hatch", model: "none" },
+  ] satisfies Array<{
+    accessMode: "full" | "guarded";
+    handoffMode: "hatch" | "chat";
+    model: "primary" | "acp" | "none";
+    interrupted?: boolean;
+  }>)(
+    "describes the saved model when a rerun skips AI: $accessMode, $handoffMode, model $model, interrupted $interrupted",
+    async ({ accessMode, handoffMode, model, interrupted }) => {
+      const hasModel = model === "primary";
+      localOnboarding.persisted.config = {
+        agents: {
+          defaults: {
+            workspace: "/tmp/openclaw-workspace",
+            ...(hasModel ? { model: { primary: "openai/test-model" } } : {}),
+          },
+          entries: {
+            main:
+              model === "acp"
+                ? {
+                    runtime: { type: "acp", acp: { agent: "codex" } },
+                    model: { primary: "openai/test-model" },
+                  }
+                : {},
+          },
+        },
+        ...(interrupted ? {} : { gateway: { mode: "local" as const } }),
+        wizard: { securityAcknowledgedAt: "2026-08-01T00:00:00.000Z", accessMode },
+      };
+      readConfigFileSnapshot.mockImplementation(async () => {
+        const config = localOnboarding.persisted.config ?? {};
+        const snapshot = {
+          exists: true,
+          valid: true,
+          path: "/tmp/openclaw.json",
+          issues: [],
+          config,
+          sourceConfigBeforeMigrations: config,
+        };
+        return snapshot;
+      });
+      if (interrupted) {
+        pendingLocalSetup({
+          runId: "interrupted",
+          workspace: "/tmp/openclaw-workspace",
+          securityAcknowledgedAt: "2026-08-01T00:00:00.000Z",
+        });
+      }
+      const found = {
+        candidates: [],
+        unavailableCandidates: [],
+        recommendedInstalls: [],
+        manualProviders: [],
+        authOptions: [],
+        workspace: "/tmp/openclaw-workspace",
+        setupComplete: hasModel || (model === "acp" && accessMode === "full"),
+      };
+      const detect = vi
+        .spyOn(await import("../system-agent/setup-inference.js"), "detectSetupInference")
+        .mockResolvedValue(found);
+      const prompter = createWizardPrompter();
+      vi.mocked(prompter.select).mockImplementation(async ({ options, initialValue }) => {
+        const selected =
+          options.find(({ value }) => value === "manual") ??
+          options.find(({ value }) => value === initialValue);
+        return selected!.value;
+      });
+      promptAuthChoiceGrouped.mockResolvedValueOnce("skip");
+      const deps = setupDeps({ prompter, handoffMode });
+      deps.listManualOptions.mockResolvedValue(found);
+
+      await runGuidedOnboardingImpl({}, makeRuntime(), {
+        ...deps,
+        detect: undefined,
+      });
+
+      expect(detect).toHaveBeenCalledTimes(accessMode === "full" ? 1 : 0);
+      detect.mockRestore();
+      expect(deps.listManualOptions).toHaveBeenCalledTimes(accessMode === "full" ? 0 : 1);
+      expect(deps.activate).not.toHaveBeenCalled();
+      expect(deps.applySetup).toHaveBeenCalledTimes(interrupted ? 1 : 0);
+      const nextSteps = vi
+        .mocked(prompter.note)
+        .mock.calls.find(([, title]) => title === "Next steps")?.[0];
+      expect(nextSteps).toContain(
+        hasModel
+          ? "Change AI: re-run `openclaw onboard`"
+          : "Add AI later: re-run `openclaw onboard`",
+      );
+      expect(vi.mocked(prompter.outro).mock.calls).toEqual(
+        handoffMode === "chat"
+          ? []
+          : [
+              [
+                hasModel
+                  ? "OpenClaw setup is saved. Your AI model settings were kept."
+                  : "OpenClaw setup is saved. Connect AI before opening chat.",
+              ],
+            ],
+      );
+    },
+  );
+
+  it("keeps the connect AI guidance when a remote Gateway setup skips AI", async () => {
+    localOnboarding.persisted.config = {
+      agents: { defaults: { model: { primary: "openai/test-model" } }, entries: { main: {} } },
+      wizard: { securityAcknowledgedAt: "2026-08-01T00:00:00.000Z" },
+    };
+    const prompter = createWizardPrompter();
+    promptAuthChoiceGrouped.mockResolvedValueOnce("skip");
+
+    await runGuidedOnboardingImpl({}, makeRuntime(), setupDeps({ prompter, handoffMode: "chat" }));
+
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("Add AI later: re-run `openclaw onboard`"),
+      "Next steps",
+    );
+  });
 
   it("quick start restores stdin before foreground launch", async () => {
     const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
