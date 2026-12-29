@@ -185,6 +185,7 @@ async function setup(kind: "channel" | "direct" = "channel") {
     historyLimit: 3,
   });
   const turn = {
+    cfg,
     historyKey: sessionKey,
     agentId: "main",
     channelId: "room",

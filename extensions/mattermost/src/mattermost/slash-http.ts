@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -26,6 +27,7 @@ import {
   MATTERMOST_PAIRING_QUEUE_FULL_TEXT,
   normalizeMattermostAllowList,
 } from "./monitor-auth.js";
+import { bindMattermostSendToAccount } from "./monitor-context.js";
 import { planMattermostEventRoute } from "./monitor-event-plan.js";
 import { deliverMattermostReplyPayload } from "./reply-delivery.js";
 import {
@@ -53,6 +55,7 @@ import {
 type SlashHttpHandlerParams = {
   account: ResolvedMattermostAccount;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   registeredCommands: readonly MattermostRegisteredCommand[];
   triggerMap?: ReadonlyMap<string, string>;
@@ -269,7 +272,8 @@ async function fetchCurrentMattermostCommandUncached(params: {
 }
 
 export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
-  const { account, cfg, runtime, registeredCommands, triggerMap, log } = params;
+  const readConfig = params.readConfig ?? createRuntimeConfigReader(params.cfg);
+  const { account, runtime, registeredCommands, triggerMap, log } = params;
 
   return async (
     req: IncomingMessage,
@@ -303,12 +307,14 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       return;
     }
 
+    const cfg = readConfig();
     const client = createMattermostClient({
       baseUrl: account.baseUrl ?? "",
       botToken: account.botToken ?? "",
       allowPrivateNetwork: account.config.network?.dangerouslyAllowPrivateNetwork === true,
     });
 
+    const sendMessage = bindMattermostSendToAccount(params.cfg, client, sendMessageMattermost);
     const validationAccountId = account.accountId;
     const admittedCommand = registeredCommand;
     const token = payload.token;
@@ -510,7 +516,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
           });
         const data = await buildPreparedModelsProviderData(cfg, route.agentId, { sessionEntry });
         if (data.providers.length === 0) {
-          const delivered = await sendMessageMattermost(
+          const delivered = await sendMessage(
             `channel:${channelId}`,
             [data.refreshWarning, "No models available."].filter(Boolean).join("\n\n"),
             { cfg, accountId, replyToId: replyRootId },
@@ -536,7 +542,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
                   provider: pickerEntry.provider,
                   page: 1,
                 });
-        const delivered = await sendMessageMattermost(
+        const delivered = await sendMessage(
           `channel:${channelId}`,
           [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
           { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
@@ -597,7 +603,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
               replyToId: replyRootId,
               textLimit,
               tableMode,
-              sendMessage: sendMessageMattermost,
+              sendMessage,
             });
             if (result.visibleReplySent) {
               runtime.log?.(`delivered slash reply to ${to}`);
@@ -635,7 +641,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
       );
       try {
         const to = `channel:${channelId}`;
-        await sendMessageMattermost(to, "Sorry, something went wrong processing that command.", {
+        await sendMessage(to, "Sorry, something went wrong processing that command.", {
           cfg,
           accountId: account.accountId,
           replyToId: replyRootId,

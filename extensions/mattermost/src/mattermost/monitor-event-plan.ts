@@ -54,6 +54,7 @@ export function planMattermostEventRoute(
         : `mattermost:channel:${params.channelId}`;
 
   return {
+    cfg: monitor.cfg,
     channelId: params.channelId,
     senderId: params.senderId,
     kind,

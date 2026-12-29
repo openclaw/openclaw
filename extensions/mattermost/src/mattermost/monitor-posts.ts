@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/channel-policy";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,
@@ -29,6 +30,7 @@ import {
   resolveMattermostMonitorInboundAccess,
   shouldRetainMattermostSenderHistory,
 } from "./monitor-auth.js";
+import { bindMattermostSendToAccount } from "./monitor-context.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import {
   matchesMattermostBotMention,
@@ -58,10 +60,16 @@ export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
   groupHistory = createMattermostGroupHistory(),
 ) {
-  const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
-  const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
+  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
+  const sendMessage = bindMattermostSendToAccount(
+    monitor.cfg,
+    monitor.client,
+    sendMessageMattermost,
+  );
+  const { account, botUserId, botUsername, core, groupPolicy, pairing, resources } = monitor;
+  const groups = resolveChannelGroups(monitor.cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
-    cfg,
+    cfg: monitor.cfg,
     channel: "mattermost",
     accountId: account.accountId,
     groups,
@@ -69,7 +77,7 @@ export function createMattermostPostHandler(
   const { resolveMattermostMedia, resolveUserInfo } = resources;
   const channelHistories = groupHistory.histories;
   const historyLimit = resolvePromptHistoryLimit(
-    account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
+    account.config.historyLimit ?? monitor.cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
   );
 
@@ -81,6 +89,7 @@ export function createMattermostPostHandler(
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     messageIds?: string[],
   ) => {
+    const cfg = readConfig();
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
     if (!channelId) {
       monitor.logVerboseMessage("mattermost: drop post (missing channel id)");
@@ -101,17 +110,20 @@ export function createMattermostPostHandler(
       return;
     }
 
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId,
-      senderId,
-      postId: post.id,
-      threadRootId: normalizeOptionalString(post.root_id),
-      channelTypeFallback: payload.data?.channel_type,
-      teamId: payload.data?.team_id,
-      channelName: payload.data?.channel_name,
-      channelDisplay: payload.data?.channel_display_name,
-      dropLabel: "post",
-    });
+    const eventPlan = await buildMattermostEventPlan(
+      { ...monitor, cfg },
+      {
+        channelId,
+        senderId,
+        postId: post.id,
+        threadRootId: normalizeOptionalString(post.root_id),
+        channelTypeFallback: payload.data?.channel_type,
+        teamId: payload.data?.team_id,
+        channelName: payload.data?.channel_name,
+        channelDisplay: payload.data?.channel_display_name,
+        dropLabel: "post",
+      },
+    );
     if (!eventPlan) {
       return;
     }
@@ -221,7 +233,7 @@ export function createMattermostPostHandler(
           );
           if (created) {
             try {
-              await sendMessageMattermost(
+              await sendMessage(
                 `channel:${channelId}`,
                 core.channel.pairing.buildPairingReply({
                   channel: "mattermost",
@@ -459,6 +471,7 @@ export function createMattermostPostHandler(
     const backfill =
       historyKey && effectiveReplyToId
         ? await recoverThread({
+            cfg,
             historyKey,
             threadRootId: effectiveReplyToId,
             currentPostId: post.id,

@@ -16,11 +16,17 @@ import {
   createPluginRuntimeMock,
   createTestInboundDebounceFlush,
 } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { MattermostPost } from "./client.js";
@@ -544,6 +550,107 @@ describe("mattermost inbound user posts", () => {
     mockState.dispatchInboundMessage.mockImplementation(async () => {
       mockState.abortController?.abort();
     });
+  });
+
+  it("applies DM isolation and agent bindings without reconnecting", async () => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const config = mattermostConfig(
+      { allowFrom: ["*"], streaming: { mode: "off" } },
+      {
+        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+        bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+      },
+    );
+    const core = installRuntime(config);
+    Object.assign(core.channel.routing, { resolveAgentRoute });
+    mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
+    const receivingClient = { baseUrl: "https://receiving.example.test", token: "receiving-token" };
+    mockState.createMattermostClient.mockReturnValue(receivingClient);
+    setRuntimeConfigSnapshot(config, config);
+    const authStarted = createDeferred<void>();
+    const authenticated = createDeferred<typeof botUser>();
+    mockState.fetchMattermostMe.mockImplementationOnce(() => {
+      authStarted.resolve();
+      return authenticated.promise;
+    });
+    const starting = openMonitor(config);
+    await authStarted.promise;
+    const duringStartup: OpenClawConfig = { ...config, session: { dmScope: "main" } };
+    setRuntimeConfigSnapshot(duringStartup, duringStartup);
+    authenticated.resolve(botUser);
+    const provider = await starting;
+    let sequence = 0;
+    const send = (senderId: string) =>
+      emitMattermostChannelPost(provider.socket, {
+        id: `post-${++sequence}`,
+        senderId,
+        message: "hello",
+      });
+    try {
+      await send("alice");
+      const isolated: OpenClawConfig = {
+        ...config,
+        session: { dmScope: "per-channel-peer" },
+      };
+      setRuntimeConfigSnapshot(isolated, isolated);
+      await send("alice");
+      await send("bob");
+      const rebound: OpenClawConfig = {
+        ...isolated,
+        bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+      };
+      const lookupStarted = createDeferred<void>();
+      const lookup = createDeferred<{ id: string; type: string }>();
+      mockState.resolveChannelInfo.mockImplementationOnce(() => {
+        lookupStarted.resolve();
+        return lookup.promise;
+      });
+      const inFlight = send("bob");
+      await lookupStarted.promise;
+      setRuntimeConfigSnapshot(rebound, rebound);
+      lookup.resolve({ id: "chan-1", type: "D" });
+      await inFlight;
+      await send("bob");
+      expect(
+        mockState.dispatchInboundMessage.mock.calls.map(([{ ctx }]) => ctx.SessionKey),
+      ).toEqual([
+        "agent:main:main",
+        "agent:main:mattermost:direct:alice",
+        "agent:main:mattermost:direct:bob",
+        "agent:main:mattermost:direct:bob",
+        "agent:helper:mattermost:direct:bob",
+      ]);
+      const replacement: OpenClawConfig = {
+        ...rebound,
+        channels: {
+          mattermost: {
+            ...rebound.channels?.mattermost,
+            baseUrl: "https://replacement.example.test",
+            botToken: "replacement-token",
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(replacement, replacement);
+      mockState.dispatchInboundMessage.mockImplementationOnce(async () => {
+        const { options } = mockState.createReplyDispatcherWithTyping.mock.results.at(-1)!.value;
+        await options.deliver({ text: "Account-bound reply" }, { kind: "final" });
+      });
+      await send("bob");
+      expect(mockState.dispatchInboundMessage.mock.calls.at(-1)?.[0].cfg).toBe(replacement);
+      expect(mockState.sendMessageMattermost).toHaveBeenLastCalledWith(
+        "channel:chan-1",
+        "Account-bound reply",
+        expect.objectContaining({
+          cfg: config,
+          baseUrl: receivingClient.baseUrl,
+          botToken: receivingClient.token,
+        }),
+      );
+      expect(mockState.createWebSocket).toHaveBeenCalledTimes(1);
+    } finally {
+      await provider.stop();
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   registerMattermostIngressDebounceTests({

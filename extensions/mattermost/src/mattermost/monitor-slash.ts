@@ -26,6 +26,7 @@ import { activateSlashCommands } from "./slash-state.js";
 export async function registerMattermostMonitorSlashCommands(params: {
   client: MattermostClient;
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   account: ResolvedMattermostAccount;
   baseUrl: string;
@@ -134,7 +135,7 @@ export async function registerMattermostMonitorSlashCommands(params: {
       account: params.account,
       registeredCommands: registered,
       triggerMap,
-      api: { cfg: params.cfg, runtime: params.runtime },
+      api: { cfg: params.cfg, readConfig: params.readConfig, runtime: params.runtime },
       log: (msg) => params.runtime.log?.(msg),
     });
 

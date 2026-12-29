@@ -8,6 +8,10 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -239,6 +243,48 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("applies DM isolation and agent bindings without reconnecting", async ({ signal }) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const core = installMonitorRuntime();
+    const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+    await withIngressQueue(async (queue, resources) => {
+      const server = await resources.server(startMonitorServer());
+      const config: CoreConfig = {
+        ...monitorConfig(server.port, "bot", openInboundConfig),
+        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+        bindings: [{ agentId: "main", match: { channel: "irc" } }],
+      };
+      setRuntimeConfigSnapshot(config, config);
+      await resources.monitor({ config });
+      const send = async (sender: string) => {
+        const completed = observeIngressCompletion(queue);
+        server.sendInbound("bot", false, sender);
+        await withinTest(completed, signal);
+      };
+      await send("alice");
+      const isolated: CoreConfig = {
+        ...config,
+        session: { dmScope: "per-channel-peer" },
+      };
+      setRuntimeConfigSnapshot(isolated, isolated);
+      await send("alice");
+      await send("bob");
+      const rebound: CoreConfig = {
+        ...isolated,
+        bindings: [{ agentId: "helper", match: { channel: "irc" } }],
+      };
+      setRuntimeConfigSnapshot(rebound, rebound);
+      await send("bob");
+      expect(dispatch.mock.calls.map(([{ ctx }]) => ctx.SessionKey)).toEqual([
+        "agent:main:main",
+        "agent:main:irc:direct:alice",
+        "agent:main:irc:direct:bob",
+        "agent:helper:irc:direct:bob",
+      ]);
+      expect(server.connectionCount).toBe(1);
+    });
+  });
+
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);

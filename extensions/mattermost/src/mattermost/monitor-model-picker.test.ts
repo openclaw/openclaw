@@ -90,6 +90,7 @@ it.each(scenarios)(
       content: "model updated",
     });
     mocks.buildEventPlan.mockResolvedValue({
+      cfg: {},
       channelId: "channel-1",
       channelDisplay: "Lifecycle",
       kind: "channel",

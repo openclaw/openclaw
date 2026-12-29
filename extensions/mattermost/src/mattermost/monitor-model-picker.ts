@@ -1,3 +1,4 @@
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   recordDeliveredCommandExchange,
@@ -41,10 +42,12 @@ export type MattermostModelPickerInteractionHandler = (params: {
 export function createMattermostModelPickerInteractionHandler(
   monitor: MattermostMonitorContext,
 ): MattermostModelPickerInteractionHandler {
-  const { account, cfg, core, pairing, resources, runtime } = monitor;
+  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
+  const { account, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo, updateModelPickerPost } = resources;
 
   return async (params) => {
+    const cfg = readConfig();
     const pickerState = parseMattermostModelPickerContext(params.context);
     if (!pickerState) {
       return null;
@@ -53,14 +56,17 @@ export function createMattermostModelPickerInteractionHandler(
       return { ephemeral_text: "Only the person who opened this picker can use it." };
     }
     const channelInfo = await resolveChannelInfo(params.payload.channel_id);
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId: params.payload.channel_id,
-      senderId: params.payload.user_id,
-      postId: params.post.id || params.payload.post_id,
-      threadRootId: params.post.root_id,
-      channelInfo,
-      dropLabel: "model picker event",
-    });
+    const eventPlan = await buildMattermostEventPlan(
+      { ...monitor, cfg },
+      {
+        channelId: params.payload.channel_id,
+        senderId: params.payload.user_id,
+        postId: params.post.id || params.payload.post_id,
+        threadRootId: params.post.root_id,
+        channelInfo,
+        dropLabel: "model picker event",
+      },
+    );
     if (!eventPlan) {
       return {
         ephemeral_text: "Temporary error: unable to determine channel type. Please try again.",

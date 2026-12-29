@@ -1,3 +1,4 @@
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMattermostMonitorInboundAccess } from "./monitor-auth.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
@@ -7,9 +8,11 @@ import type { MattermostEventPayload } from "./monitor-websocket.js";
 type MattermostReaction = { user_id?: string; post_id?: string; emoji_name?: string };
 
 export function createMattermostReactionHandler(monitor: MattermostMonitorContext) {
-  const { account, botUserId, cfg, core, groupPolicy, pairing, resources } = monitor;
+  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
+  const { account, botUserId, core, groupPolicy, pairing, resources } = monitor;
   const { resolveUserInfo } = resources;
   return async (payload: MattermostEventPayload) => {
+    const cfg = readConfig();
     const reactionData = payload.data?.reaction;
     if (!reactionData) {
       return;
@@ -43,17 +46,20 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
       return;
     }
     const reactedPost = await monitor.resources.resolvePostInfo(postId);
-    const eventPlan = await buildMattermostEventPlan(monitor, {
-      channelId,
-      senderId: userId,
-      ...(reactedPost
-        ? {
-            postId: reactedPost.id,
-            threadRootId: normalizeOptionalString(reactedPost.root_id),
-          }
-        : {}),
-      dropLabel: "reaction",
-    });
+    const eventPlan = await buildMattermostEventPlan(
+      { ...monitor, cfg },
+      {
+        channelId,
+        senderId: userId,
+        ...(reactedPost
+          ? {
+              postId: reactedPost.id,
+              threadRootId: normalizeOptionalString(reactedPost.root_id),
+            }
+          : {}),
+        dropLabel: "reaction",
+      },
+    );
     if (!eventPlan) {
       return;
     }

@@ -174,6 +174,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     core,
     runtime,
     cfg,
+    readConfig,
     account,
     client,
     pairing,
@@ -196,6 +197,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     await registerMattermostMonitorSlashCommands({
       client,
       cfg,
+      readConfig,
       runtime,
       account,
       baseUrl,

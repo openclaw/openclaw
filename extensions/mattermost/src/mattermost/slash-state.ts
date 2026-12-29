@@ -128,6 +128,7 @@ export function activateSlashCommands(params: {
   triggerMap?: Map<string, string>;
   api: {
     cfg: import("./runtime-api.js").OpenClawConfig;
+    readConfig?: () => import("./runtime-api.js").OpenClawConfig;
     runtime: import("./runtime-api.js").RuntimeEnv;
   };
   log?: (msg: string) => void;
@@ -138,6 +139,7 @@ export function activateSlashCommands(params: {
   const handler = createSlashCommandHttpHandler({
     account,
     cfg: api.cfg,
+    readConfig: api.readConfig,
     runtime: api.runtime,
     registeredCommands,
     triggerMap,

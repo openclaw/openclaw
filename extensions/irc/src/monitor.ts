@@ -17,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   GROUP_POLICY_BLOCKED_LABEL,
   resolveAllowlistProviderRuntimeGroupPolicy,
@@ -86,9 +87,10 @@ export async function monitorIrcProvider(
   opts: IrcMonitorOptions,
 ): Promise<{ stop: () => Promise<void> }> {
   const core = getIrcRuntime();
-  const cfg = opts.config ?? (core.config.current() as CoreConfig);
+  const startupCfg = opts.config ?? (core.config.current() as CoreConfig);
+  const readConfig = createRuntimeConfigReader(startupCfg);
   const account = resolveIrcAccount({
-    cfg,
+    cfg: startupCfg,
     accountId: opts.accountId,
   });
 
@@ -127,6 +129,7 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
+      const cfg = readConfig();
       const activeClient = client;
       if (!activeClient || stopped || abortSignal.aborted) {
         return {

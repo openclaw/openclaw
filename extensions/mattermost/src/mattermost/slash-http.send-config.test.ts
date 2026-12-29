@@ -4,6 +4,7 @@ import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/cha
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import type * as RuntimeConfigSnapshot from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { createMockIncomingRequest, createMockServerResponse } from "openclaw/plugin-sdk/test-env";
@@ -171,6 +172,8 @@ let deliverMattermostReplyPayload: typeof import("./reply-delivery.js").deliverM
 let sendMattermostTyping: typeof import("./client.js").sendMattermostTyping;
 
 let createSlashCommandHttpHandler: typeof import("./slash-http.js").createSlashCommandHttpHandler;
+let clearRuntimeConfigSnapshot: typeof RuntimeConfigSnapshot.clearRuntimeConfigSnapshot;
+let setRuntimeConfigSnapshot: typeof RuntimeConfigSnapshot.setRuntimeConfigSnapshot;
 let clearMattermostSlashCommandValidationCacheForAccount: typeof import("./slash-http.js").clearMattermostSlashCommandValidationCacheForAccount;
 
 function createRequest(body = "token=valid-token"): IncomingMessage {
@@ -245,8 +248,39 @@ function expectRecorded(fields: Record<string, unknown>) {
 }
 
 describe("slash-http cfg threading", () => {
+  it("routes a registered command with the newly published DM scope and agent binding", async () => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+      bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+    };
+    setRuntimeConfigSnapshot(config, config);
+    const handler = createHandler(config);
+    const current: OpenClawConfig = {
+      ...config,
+      session: { dmScope: "per-channel-peer" },
+      bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+    };
+    setRuntimeConfigSnapshot(current, current);
+    mockState.resolveMattermostModelPickerEntry.mockReturnValueOnce(null);
+    mockState.resolveAgentRoute.mockImplementationOnce(resolveAgentRoute);
+    mockState.fetchMattermostChannel.mockResolvedValueOnce({ id: "chan-1", type: "D" });
+    await expectProcessing(handler);
+    expect(mockState.dispatchInbound).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cfg: current,
+        route: expect.objectContaining({
+          agentId: "helper",
+          sessionKey: "agent:helper:mattermost:direct:user-1",
+        }),
+      }),
+    );
+  });
+
   beforeAll(async () => {
     vi.resetModules();
+    ({ clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } =
+      await import("openclaw/plugin-sdk/runtime-config-snapshot"));
     ({ createSlashCommandHttpHandler, clearMattermostSlashCommandValidationCacheForAccount } =
       await import("./slash-http.js"));
     ({ deliverMattermostReplyPayload } = await import("./reply-delivery.js"));

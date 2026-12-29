@@ -1,5 +1,6 @@
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { parseMattermostQuestionContext } from "../normalize.js";
 import {
   createMattermostInteractionHandler,
@@ -23,9 +24,11 @@ export function registerMattermostInteractions(params: {
   handleModelPickerInteraction: MattermostModelPickerInteractionHandler;
 }): () => void {
   const { monitor } = params;
-  const { account, cfg, client, core, pairing, resources, runtime } = monitor;
+  const readConfig = monitor.readConfig ?? createRuntimeConfigReader(monitor.cfg);
+  const { account, client, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo } = resources;
   const authorizeClick = async (
+    eventMonitor: MattermostMonitorContext,
     channelId: string,
     senderId: string,
     senderName: string,
@@ -33,14 +36,14 @@ export function registerMattermostInteractions(params: {
   ) =>
     await authorizeMattermostCommandInvocation({
       account,
-      cfg,
+      cfg: eventMonitor.cfg,
       senderId,
       senderName,
       channelId,
       channelInfo: await resolveChannelInfo(channelId),
       readStoreAllowFrom: pairing.readAllowFromStore,
       allowTextCommands: core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: eventMonitor.cfg,
         surface: "mattermost",
       }),
       hasControlCommand: false,
@@ -54,15 +57,17 @@ export function registerMattermostInteractions(params: {
       client,
       accountId: account.accountId,
       allowedSourceIps: params.allowedSourceIps,
-      trustedProxies: cfg.gateway?.trustedProxies,
-      allowRealIpFallback: cfg.gateway?.allowRealIpFallback === true,
+      trustedProxies: monitor.cfg.gateway?.trustedProxies,
+      allowRealIpFallback: monitor.cfg.gateway?.allowRealIpFallback === true,
       handleInteraction: async (interaction) => {
+        const cfg = readConfig();
         const selection = parseMattermostQuestionContext(interaction.context);
         if (!selection) {
           return await params.handleModelPickerInteraction(interaction);
         }
         const decide = () =>
           authorizeClick(
+            { ...monitor, cfg },
             interaction.payload.channel_id,
             interaction.payload.user_id,
             interaction.userName,
@@ -109,7 +114,8 @@ export function registerMattermostInteractions(params: {
         return response;
       },
       authorizeButtonClick: async ({ payload, post, actionId }) => {
-        const eventPlan = await buildMattermostEventPlan(monitor, {
+        const eventMonitor = { ...monitor, cfg: readConfig() };
+        const eventPlan = await buildMattermostEventPlan(eventMonitor, {
           channelId: payload.channel_id,
           senderId: payload.user_id,
           postId: post.id || payload.post_id,
@@ -121,6 +127,7 @@ export function registerMattermostInteractions(params: {
           actionId,
         });
         const decision = await authorizeClick(
+          eventMonitor,
           payload.channel_id,
           payload.user_id,
           payload.user_name ?? "",
