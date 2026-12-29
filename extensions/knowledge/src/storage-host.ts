@@ -82,13 +82,34 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createRelationship"]>; actor: string },
   ) => s.createRelationship(input.value, a, input.actor),
-  planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
-    s.planConversations(input, a),
+  planConversations: (
+    s: Storage,
+    a: Access,
+    input: In<Storage["planConversations"]> & { requiredAfter?: number },
+  ) => s.planConversations(input, a),
   finishConversation: (
     s: Storage,
     a: Access,
-    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
-  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+    window: {
+      input: In<Storage["finishConversation"]>;
+      listedAt?: number;
+      recoverOnly: boolean;
+      truncatedCount?: number;
+      partialBefore?: number;
+      coveredFrom?: number;
+    },
+  ) =>
+    budgeted(
+      s.finishConversation(
+        window.input,
+        a,
+        window.listedAt,
+        window.recoverOnly,
+        window.truncatedCount,
+        window.partialBefore,
+        window.coveredFrom,
+      ),
+    ),
   remember: (
     s: Storage,
     a: Access,
@@ -228,11 +249,8 @@ export const operations = {
       }
       return result;
     }),
-  memoryCandidates: (
-    s: Storage,
-    a: Access,
-    input: { kind: "trigger" | "project"; limit: number },
-  ) => s.memoryCandidates(input, a),
+  memoryCandidates: (s: Storage, a: Access, input: In<Storage["memoryCandidates"]>) =>
+    s.memoryCandidates(input, a),
   memoryIndex: (s: Storage, a: Access, input: In<Storage["memoryIndex"]>) =>
     s.memoryIndex(input, a),
   gateIndex: (s: Storage, a: Access) => s.gateIndex(a),

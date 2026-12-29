@@ -24,6 +24,7 @@ import {
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
+  canStartKeptHistory,
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
   resolveIdleCompactionSource,
@@ -98,6 +99,7 @@ const unselectedCheckpoint = {
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
   onSummaryReady?: () => void;
+  precomputed?: PromptCacheIdleCompaction;
   itemId?: string;
 };
 type CompactionWorkOutcome =
@@ -195,13 +197,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     await this.abort();
     const abortController = new AbortController();
     this.compactionAbortController = abortController;
-    const { itemId = generateSessionEntryId(), ...requestConstraints } = constraints ?? {};
+    const {
+      itemId = generateSessionEntryId(),
+      precomputed,
+      ...requestConstraints
+    } = constraints ?? {};
     this.emit({ type: "compaction_start", reason: "manual", itemId });
 
     try {
       let outcome: CompactionWorkOutcome;
       try {
-        outcome = await this.runCompactionWork({
+        const work: CompactionWorkOptions = {
           itemId,
           customInstructions,
           mode: "manual",
@@ -209,7 +215,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           ...requestConstraints,
           settings: this.settingsManager.getCompactionSettings(),
           signal: abortController.signal,
-        });
+        };
+        outcome =
+          (precomputed && (await this.commitPrecomputed(work, precomputed))) ??
+          (await this.runCompactionWork(work));
       } catch (error) {
         const message = compactionErrorMessage(error, "Compaction failed");
         const aborted =
@@ -387,6 +396,30 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController?.abort();
   }
 
+  /** Resolves to undefined when the summary was not written and an ordinary one must replace it. */
+  private async commitPrecomputed(
+    work: CompactionWorkOptions,
+    precomputed: PromptCacheIdleCompaction,
+  ): Promise<CompactionWorkOutcome | undefined> {
+    const isFinal = () => work.signal.aborted || precomputed.applicationAttempted === true;
+    try {
+      const outcome = await this.runCompactionWork({
+        ...work,
+        precomputed,
+        // The budget under which the summary's own cut was chosen, so unchanged settings agree.
+        requestBudget: work.requestBudget ?? this.modelWindowRequestBudget(),
+        tokensBefore: estimateContextTokens(this.agent.state.messages).tokens,
+      });
+      return outcome.status === "completed" || isFinal() ? outcome : undefined;
+    } catch (error) {
+      if (isFinal()) {
+        throw error;
+      }
+      log.info(`Prepared summary not applied: ${formatErrorMessage(error)}`);
+      return undefined;
+    }
+  }
+
   private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {
     const billed: Record<string, unknown>[] = [];
     try {
@@ -440,6 +473,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
+    if (options.mode === "manual" && options.precomputed) {
+      const { firstKeptEntryId: savedId } = options.precomputed.result;
+      const savedCut = pathEntries.findIndex((entry) => entry.id === savedId);
+      const currentCut = pathEntries.findIndex(
+        (entry) => entry.id === preparation.firstKeptEntryId,
+      );
+      if (
+        pathEntries.slice(Math.max(0, currentCut), Math.max(0, savedCut)).some(canStartKeptHistory)
+      ) {
+        throw new Error(
+          "The prepared summary keeps less recent history than the current settings.",
+        );
+      }
+    }
     const windowBudget =
       preparation.summaryTokenBudget === undefined ? this.modelWindowRequestBudget() : undefined;
     if (windowBudget) {
