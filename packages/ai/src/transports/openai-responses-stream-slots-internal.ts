@@ -275,18 +275,17 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     const indexed = after[index];
     const sameKind = part.refusal === indexed?.refusal;
     const exact = sameKind && indexed?.text === part.text && part.text.length > 0;
-    if (
-      embedded !== undefined &&
-      exact &&
-      sourceOffset + embedded !== target &&
-      uniquePosition(raw, part.text) === sourceOffset
-    ) {
+    if (embedded !== undefined && exact && sourceOffset + embedded !== target && raw !== final) {
       embedded = undefined;
     }
     const position = {
       part,
       base: sourceOffset,
       exact,
+      shortened:
+        sameKind && indexed?.text && part.text.startsWith(indexed.text)
+          ? { at: target, length: indexed.text.length }
+          : undefined,
       at: sameKind && part.text && indexed?.text.startsWith(part.text) ? target : undefined,
       sourceEnd: raw.length,
       to: final.length,
@@ -389,6 +388,15 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     if (suffix) {
       const offset = to - source.length + start;
       return fits(offset) ? offset : undefined;
+    }
+    const { shortened } = position;
+    if (
+      shortened &&
+      shortened.at >= from &&
+      shortened.at + shortened.length <= to &&
+      inside + fragment.length <= shortened.length
+    ) {
+      return shortened.at + inside;
     }
     return undefined;
   };
@@ -674,6 +682,26 @@ export function createResponsesOutputTracker(
       update?: SnapshotPart,
     ) {
       if (!options?.requestObservation || snapshot?.confirmed) {
+        return;
+      }
+      if (update?.revision && update.text === "" && sameIdentity(item.id, update.itemId)) {
+        const entries = byItem.get(item);
+        if (!entries) {
+          return;
+        }
+        const kept = entries.filter((entry) => {
+          if (entry.part?.index !== update.index) {
+            return true;
+          }
+          candidates?.delete(entry);
+          return false;
+        });
+        if (kept.length !== entries.length) {
+          byItem.set(item, kept);
+          if (snapshot && !candidates?.has(snapshot)) {
+            snapshot = candidates?.values().next().value;
+          }
+        }
         return;
       }
       for (const part of update ? [update] : content.map(sourcePart)) {

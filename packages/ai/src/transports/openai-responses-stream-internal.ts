@@ -84,12 +84,12 @@ function isMessagePart(
   );
 }
 
-function snapshotText(part: unknown): string {
+function snapshotText(part: unknown): string | undefined {
   if (!isMessagePart(part)) {
-    return "";
+    return undefined;
   }
   const text = part.type === "refusal" ? part.refusal : part.text;
-  return typeof text === "string" ? text : "";
+  return typeof text === "string" ? text : undefined;
 }
 
 function seededReasoning(part: unknown): string | undefined {
@@ -455,6 +455,9 @@ export async function processResponsesStream<TApi extends Api>(
               : event.type === "response.refusal.done"
                 ? event.refusal
                 : event.text;
+          if (typeof text !== "string") {
+            continue;
+          }
           outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], {
             itemId,
             revision: true,
@@ -562,7 +565,7 @@ export async function processResponsesStream<TApi extends Api>(
           outputs.observeTextSnapshot(slot.item, slot.item.content, {
             itemId,
             index: event.content_index ?? slot.item.content.length,
-            text: snapshotText(event.part),
+            text: snapshotText(event.part) ?? "",
             refusal: isRefusalPart(event.part),
           });
           slot.item.content.push(event.part);
