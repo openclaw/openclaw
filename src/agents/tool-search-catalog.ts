@@ -731,13 +731,15 @@ export function applyToolCatalogCompaction(
         : undefined;
       const direct = new Set<string>();
       const eligible = marked.filter((tool) => {
-        if (!catalogsTool(tool) || isDirectVisible(tool)) {
+        if (catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name))) {
+          return false;
+        }
+        if (!catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name)) {
           direct.add(tool.name);
           return true;
         }
         return (
           unique.has(tool.name) &&
-          !catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) &&
           isAgentToolExecutionAvailable(tool) &&
           (!allowed || toolPolicyNames(tool).some(allowed))
         );

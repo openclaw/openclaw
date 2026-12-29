@@ -73,7 +73,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   let readToolPin: (() => readonly SessionToolDefinition[] | undefined) | undefined;
   let readReservations: ((tools: AnyAgentTool[]) => Set<string> | undefined) | undefined;
   let readBindings:
-    | (() => { bindings?: ReadonlyMap<string, string | undefined>; requesterChanged: boolean })
+    | (() => {
+        bindings?: ReadonlyMap<string, string | undefined>;
+        requesterChanged: boolean;
+        pin?: { unresolvedToolNames?: readonly string[] };
+      })
     | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
   const search = input.preparedToolBase.toolSearchConfig;
@@ -89,6 +93,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       // A saved listing is complete. The initial preferred MCP subset is not.
       catalogRef.hasSessionToolListing = definitions !== undefined;
     }
+    const snapshot =
+      catalogRef?.current && (definitions || deferredBySelector) ? readBindings?.() : undefined;
     let names: Set<string> | undefined;
     legacyRefusalAliases = readReservations?.(tools);
     let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
@@ -104,9 +110,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       }
       if (
         deferredBySelector &&
-        (!definitions ||
-          search.include ||
-          getPluginToolMeta(match)?.alwaysLoadedRank === undefined) &&
+        (!definitions || search.include || snapshot?.pin?.unresolvedToolNames?.includes(name)) &&
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
@@ -122,7 +126,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       let mcpNames: Set<string> | undefined;
       const identities = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
       available = indexSessionTools(tools);
-      for (const [name, identity] of readBindings?.().bindings ?? []) {
+      for (const [name, identity] of snapshot?.bindings ?? []) {
         if (identity && available.has(identity) && !legacyRefusalAliases?.has(name)) {
           identities.set(name, identity);
         }
@@ -141,14 +145,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           placeVerified(name, mcpIdentity);
         }
       }
-    } else if (catalogRef?.current && deferredBySelector) {
-      const saved = readBindings?.();
-      if (saved?.bindings) {
-        names = new Set();
-        for (const [name, identity] of saved.bindings) {
-          if (identity && !(saved.requesterChanged && legacyRefusalAliases?.has(name))) {
-            placeVerified(name, identity);
-          }
+    } else if (snapshot?.bindings) {
+      names = new Set();
+      for (const [name, identity] of snapshot.bindings) {
+        if (identity && !(snapshot.requesterChanged && legacyRefusalAliases?.has(name))) {
+          placeVerified(name, identity);
         }
       }
     }
@@ -175,8 +176,13 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       !search.include &&
       !input.preparedToolBase.codeModeControlsEnabledForRun
     ) {
-      catalogRef.clientToolNames = clientTools?.length
-        ? new Set(clientTools.map((tool) => normalizeToolPolicyName(tool.function.name)))
+      catalogRef.directClientToolNames = clientTools?.length
+        ? new Set(
+            clientTools
+              .map((tool) => tool.function.name)
+              .filter((name) => !deferredBySelector?.({ source: "client", name }))
+              .map(normalizeToolPolicyName),
+          )
         : undefined;
     }
     if (refreshListing && readToolPin) {
@@ -530,7 +536,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           next = first;
         }
         catalogRef.sessionPinnedToolNames = next;
-        if (!catalogChanged && next) {
+        if (
+          !catalogChanged &&
+          next &&
+          (next.size || previous || catalogRef.hasSessionToolListing)
+        ) {
           const pinnedMcp = selectDirectMcpToolNames(tools, next, toolSearchConfig);
           catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
