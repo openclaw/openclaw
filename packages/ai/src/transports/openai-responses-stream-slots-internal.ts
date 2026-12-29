@@ -112,7 +112,7 @@ type TextVisibility = Map<Snapshot, "visible" | "ambiguous" | "hidden">;
 
 type SnapshotHistory = {
   entries: Snapshot[];
-  cleared?: Set<number>;
+  clearedBefore?: Map<number, number>;
   addedParts?: Map<number, SnapshotPart>;
   interleaved?: { length: number; parts: Map<number, SnapshotPart> };
 };
@@ -123,9 +123,10 @@ function sourceParts(content: readonly unknown[], history?: SnapshotHistory) {
     const initial = history?.addedParts?.get(arrival);
     const index = initial?.index ?? arrival;
     const prior = parts.get(index);
-    const next = history?.cleared?.has(index)
-      ? sourcePart(undefined, index)
-      : (history?.interleaved?.parts.get(index) ?? sourcePart(part, index));
+    const next =
+      arrival < (history?.clearedBefore?.get(index) ?? 0)
+        ? sourcePart(undefined, index)
+        : (history?.interleaved?.parts.get(index) ?? sourcePart(part, index));
     if (
       prior?.text &&
       prior.refusal === next.refusal &&
@@ -318,7 +319,11 @@ function textGap(source: string, destination: string, sourceStart: number, from:
   };
 }
 
-function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
+function alignTextParts(
+  input: SnapshotPart[],
+  after: SnapshotPart[],
+  unclaimedParts?: Set<number>,
+) {
   const runs = contiguousTextParts(after);
   const kinds = new Set(runs.filter((run) => run.text.length > 0).map((run) => run.refusal));
   const before = input.every((part) => kinds.has(part.refusal))
@@ -497,12 +502,21 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
   let previousSourceEnd = 0;
   let previousTargetEnd = 0;
   let gap: ReturnType<typeof textGap> | undefined;
-  const gaps = positions.map(({ part, base, at, sourceEnd, to }) => {
+  const gaps = positions.map(({ part, base, at, sourceEnd, to, indexedEnd }, index) => {
     if (at !== undefined) {
       previousSourceEnd = base + part.text.length;
       previousTargetEnd = at + part.text.length;
       gap = undefined;
       return undefined;
+    }
+    const indexed = after[index];
+    if (
+      unclaimedParts &&
+      indexed &&
+      indexedEnd - indexed.text.length >= previousTargetEnd &&
+      indexedEnd <= to
+    ) {
+      unclaimedParts.add(index);
     }
     gap ??= textGap(
       raw.slice(previousSourceEnd, sourceEnd),
@@ -628,6 +642,7 @@ function alignTextSnapshots(
   }
   let terminal: ReturnType<typeof alignTextParts> | undefined;
   const singleFrame = parts.length === 1 && entries.every((entry) => entry.compactable);
+  const unclaimedParts = new Set<number>();
   return (seed: SnapshotPart, fragment: string, inside: number) => {
     let source = seed.revision ? seed : original.get(seed.index);
     const slot = slots.get(seed.index);
@@ -660,10 +675,7 @@ function alignTextSnapshots(
     }
     const indexed = parts[seed.index];
     const retained = indexed?.refusal === seed.refusal && indexed.text.includes(fragment);
-    if (!projected && retained) {
-      return indexed;
-    }
-    terminal ??= alignTextParts(ordered, parts);
+    terminal ??= alignTextParts(ordered, parts, unclaimedParts);
     const match = terminal(slot, fragment, at);
     if (
       match === undefined &&
@@ -676,9 +688,8 @@ function alignTextSnapshots(
     if (
       match === undefined &&
       retained &&
-      seed.revision &&
-      source === seed &&
-      !original.get(seed.index)?.text
+      unclaimedParts.has(slot) &&
+      (!projected || (seed.revision && source === seed && !original.get(seed.index)?.text))
     ) {
       return indexed;
     }
@@ -956,7 +967,8 @@ export function createResponsesOutputTracker(
         if (!history) {
           return;
         }
-        (history.cleared ??= new Set()).add(update.index);
+        (history.clearedBefore ??= new Map()).set(update.index, content.length);
+        history.interleaved?.parts.delete(update.index);
         history.entries = history.entries.filter((entry) => {
           if (entry.part?.index !== update.index) {
             return true;

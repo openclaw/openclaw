@@ -1158,10 +1158,16 @@ it.each(
         partFrames.flatMap((second) => {
           const histories = added.length ? ["original"] : ["original", "empty", "reversed"];
           if (!added.length && first === "content_part.added" && second === first) {
-            histories.push("interleaved", "populated", "readded");
+            histories.push(
+              "interleaved",
+              "populated",
+              "readded",
+              "readded cleared",
+              "readded cleared projected",
+            );
           }
           if (!added.length) {
-            histories.push("repeated", "repeated done");
+            histories.push("repeated", "repeated done", "competing", "competing projected");
             if (first !== "content_part.added" && second !== "content_part.added") {
               histories.push("omitted", "null");
             }
@@ -1176,20 +1182,26 @@ it.each(
   async ({ boundary, added, first, second, history }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const projected = history.endsWith("projected");
+    const competing = history.startsWith("competing");
+    const cleared = history.startsWith("readded cleared");
+    const { model, source, stream, requestObservation, projectSnapshotText } =
+      await observeInterruptedResponses(projected ? "Status: " : undefined);
     const block = (text: string) => ({ type: "output_text", text, annotations: [] });
     const interleaved = history === "interleaved";
     const liveText = "A answer, B answer";
     const repeated = history.startsWith("repeated");
     const populated = history === "populated";
-    const readded = history === "readded";
+    const readded = history.startsWith("readded");
     const item = {
       id: "text",
       type: "message",
       role: "assistant",
-      content: repeated
-        ? [block("Status: ready / ready."), block("footer")]
-        : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
+      content: competing
+        ? [block("Status: ready")]
+        : repeated
+          ? [block("Status: ready / ready."), block("footer")]
+          : [...(interleaved ? [block(liveText)] : []), block("answer"), ...added.map(block)],
     };
     const thought = {
       id: "reason",
@@ -1213,10 +1225,20 @@ it.each(
                     : populated
                       ? [block("old answer x"), block("answer"), block("end")]
                       : readded
-                        ? [block("draft answer")]
+                        ? [block(cleared ? "draft" : "draft answer")]
                         : [],
               },
       };
+      if (cleared) {
+        clock.mockReturnValue(start + 30);
+        yield {
+          type: "response.output_text.done",
+          output_index: 0,
+          item_id: "text",
+          content_index: 0,
+          text: "",
+        };
+      }
       if (readded) {
         clock.mockReturnValue(start + 40);
         yield {
@@ -1227,17 +1249,31 @@ it.each(
           part: block("answer"),
         };
       }
+      if (cleared) {
+        clock.mockReturnValue(start + 50);
+        yield {
+          type: "response.output_text.done",
+          output_index: 0,
+          item_id: "text",
+          content_index: 0,
+          text: "answer",
+        };
+      }
       const order = populated || readded ? [] : history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
-        const text = repeated
+        const text = competing
           ? index === 0
             ? "ready"
-            : "footer"
-          : index === 1
-            ? "answer"
-            : history === "empty" || interleaved
-              ? ""
-              : "discard";
+            : "Status: ready"
+          : repeated
+            ? index === 0
+              ? "ready"
+              : "footer"
+            : index === 1
+              ? "answer"
+              : history === "empty" || interleaved
+                ? ""
+                : "discard";
         clock.mockReturnValue(start + 20 + arrival * 20);
         const frame = index === 0 ? first : second;
         yield {
@@ -1294,6 +1330,7 @@ it.each(
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
     const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
       requestObservation,
+      projectSnapshotText,
     });
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
@@ -1314,9 +1351,13 @@ it.each(
     expect((await stream.result()).content).toMatchObject([
       {
         type: "text",
-        text: repeated
-          ? "Status: ready / ready.footer"
-          : (interleaved ? liveText : "") + "answer" + added.join(""),
+        text: competing
+          ? projected
+            ? "ready"
+            : "Status: ready"
+          : repeated
+            ? "Status: ready / ready.footer"
+            : (interleaved ? liveText : "") + "answer" + added.join(""),
       },
       { type: "thinking", thinking: "live" },
     ]);
@@ -1390,7 +1431,7 @@ it.each(
   },
 );
 
-async function observeInterruptedResponses() {
+async function observeInterruptedResponses(remove?: string) {
   const model = makeProviderModelFixture({
     provider: "synthetic",
     baseUrl: "https://example.test/v1",
@@ -1399,11 +1440,14 @@ async function observeInterruptedResponses() {
   });
   const source = createAssistantMessageEventStream();
   let options: Parameters<StreamFn>[2];
+  const produce: StreamFn = (_model, _context, request) => {
+    options = request;
+    return source;
+  };
   const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    (_model, _context, request) => {
-      options = request;
-      return source;
-    },
+    remove
+      ? wrapStreamFnTextTransforms({ streamFn: produce, output: [{ from: remove, to: "" }] })
+      : produce,
     {
       runId: "preview",
       provider: model.provider,
@@ -1414,7 +1458,13 @@ async function observeInterruptedResponses() {
     },
   );
   const stream = await invoke(model, { messages: [] });
-  return { model, source, stream, requestObservation: providerRequestObservation.get(options) };
+  return {
+    model,
+    source,
+    stream,
+    requestObservation: providerRequestObservation.get(options),
+    projectSnapshotText: providerSnapshotText.get(options),
+  };
 }
 
 it.each(
