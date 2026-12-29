@@ -1,7 +1,6 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { UserModelAccount } from "@openclaw/gateway-protocol";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.ts";
 import type {
   CyberAccessProgram,
   GatewayAgentRow,
@@ -155,7 +154,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.notify();
           }
         },
-        onError: (error) => {
+        onError: () => {
           if (this.ownsMetadata()) {
             if (
               !this.metadataState.retired &&
@@ -175,11 +174,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               }
             }
             this.restoringPreference = false;
-            this.updateMetadataState({
-              ...this.metadataState,
-              status: "error",
-              startupPending: isRetryableGatewayStartupUnavailableError(error),
-            });
+            this.updateMetadataState({ ...this.metadataState, status: "error" });
           }
         },
       },
@@ -187,10 +182,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private configuredDefaults = false;
-
-  get startupPending(): boolean {
-    return this.metadataState.startupPending === true;
-  }
 
   private get catalog(): ModelCatalogEntry[] {
     return this.metadataState.catalog;
@@ -264,7 +255,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ...this.metadataState,
       catalog: result.models,
       displayOnly,
-      startupPending: false,
       ...resolveModelCatalogState(result),
     };
   }

@@ -1137,6 +1137,11 @@ span.new-session-page__select {
     flex: 1;
     text-align: start;
   }
+
+  .new-session-page__composer .chat-controls__effort-picker--reserved {
+    display: block;
+    visibility: hidden;
+  }
 }
 
 .new-session-page__composer .chat-controls__effort-value {

@@ -106,6 +106,45 @@ suite.define(() => {
     },
   );
 
+  it.each([820, 1280])(
+    "holds the Effort slot while the model catalog is unavailable at %s px",
+    async (width) => {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, {
+            methodResponses: {
+              "models.list": { __mockError: unavailableError("metadata request timed out") },
+            },
+          });
+          await page.goto(`${suite.server.baseUrl}new`);
+          const composer = page.locator(".new-session-page__composer");
+          const model = composer.locator('[data-chat-model-select="true"]');
+          await expect
+            .poll(() => model.getByText("Models unavailable", { exact: true }).isVisible())
+            .toBe(true);
+          await page.evaluate(() => document.fonts.ready);
+          const rightEdge = async () => {
+            const box = await model.boundingBox();
+            return Math.round((box?.x ?? 0) + (box?.width ?? 0));
+          };
+          const before = await rightEdge();
+          await gateway.setMethodResponse("models.list", {
+            commands: [],
+            models: NEW_SESSION_MODEL_CATALOG,
+          });
+          await gateway.emitGatewayEvent("chat.metadata.changed", {});
+          await pollVisible(
+            composer.locator(
+              ".chat-controls__effort-picker:not(.chat-controls__effort-picker--reserved)",
+            ),
+          ).toBe(true);
+          expect(await rightEdge()).toBe(before);
+        },
+      );
+    },
+  );
+
   it.each([400, 820, 1280])(
     "keeps the Effort value in place in the open picker at %s px",
     async (width) => {
@@ -348,16 +387,12 @@ suite.define(() => {
         const modelSelect = page.locator(
           '.new-session-page__composer [data-chat-model-select="true"]',
         );
-        const controls = page.locator(".new-session-page__composer .chat-controls__model-settings");
-        if (startup) {
-          await pollCount(controls).toBe(0);
-        } else {
-          await expect
-            .poll(() => modelSelect.getByText("Models unavailable", { exact: true }).isVisible())
-            .toBe(true);
-        }
+        await expect
+          .poll(() => modelSelect.getByText("Models unavailable", { exact: true }).isVisible())
+          .toBe(true);
         expect(await page.locator("[data-chat-model-option]").count()).toBe(0);
         if (startup) {
+          await pollCount(page.getByText("Models unavailable", { exact: true })).toBeGreaterThan(0);
           expect(await gateway.getRequests("models.list")).toHaveLength(1);
         }
         await gateway.setMethodResponse("models.list", { commands: [], models });

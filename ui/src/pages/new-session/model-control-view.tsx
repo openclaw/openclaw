@@ -1,4 +1,4 @@
-import { createMemo, Errored, Loading, type Element, Show } from "solid-js";
+import { createMemo, Errored, Loading, type Element } from "solid-js";
 import type { ModelCatalogResult } from "../../api/types.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import { ChatModelControls } from "../chat/components/chat-model-controls.tsx";
@@ -93,22 +93,16 @@ export function NewSessionModelControlView(props: {
         (modelCatalogState.status === "idle" || modelCatalogState.status === "loading"))
     );
   });
-  const startupPending = createMemo(() => {
-    updates().revision();
-    return controls().connected && control().startupPending;
-  });
   return (
-    <Show when={!startupPending()}>
-      <ChatModelControls
-        {...controls()}
-        showEffort={props.showEffort}
-        initialDefaultsPending={Boolean(initialDefaultsPending())}
-        renderModelCatalogStatus={(render) => (
-          <ModelCatalogStatus read={metadata} identity={read()}>
-            {render}
-          </ModelCatalogStatus>
-        )}
-      />
-    </Show>
+    <ChatModelControls
+      {...controls()}
+      showEffort={props.showEffort}
+      initialDefaultsPending={Boolean(initialDefaultsPending())}
+      renderModelCatalogStatus={(render) => (
+        <ModelCatalogStatus read={metadata} identity={read()}>
+          {render}
+        </ModelCatalogStatus>
+      )}
+    />
   );
 }
