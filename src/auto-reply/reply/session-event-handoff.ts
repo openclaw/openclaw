@@ -1132,7 +1132,14 @@ export function enqueueSessionEventForHost(
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
             const binding = preparedBinding ?? target;
-            if (outcome === "completed" && delivery.shownInSession && binding) {
+            if (
+              outcome === "completed" &&
+              delivery.shownInSession &&
+              !options.scheduledAutomation &&
+              binding
+            ) {
+              const participation = operatorAuthority?.participationCeiling;
+              const mediaCeiling = participation ? "guarded" : permissionCeiling;
               attachReplyMedia = (payloads) =>
                 attachSessionEventReplyMedia({
                   cfg,
@@ -1143,12 +1150,16 @@ export function enqueueSessionEventForHost(
                   runId,
                   payloads,
                   requester: ctx,
-                  permissionMode: permissionCeiling
-                    ? intersectSessionPermissionModes(
-                        settings?.permissionMode ?? "full",
-                        permissionCeiling,
-                      )
-                    : settings?.permissionMode,
+                  permissions: {
+                    permissionMode: mediaCeiling
+                      ? intersectSessionPermissionModes(
+                          settings?.permissionMode ?? "full",
+                          mediaCeiling,
+                        )
+                      : settings?.permissionMode,
+                    ...(participation && { sessionRoot: participation.source.root }),
+                  },
+                  warn: (message) => log.warn(message, { occurrenceId }),
                   signal,
                   assertCurrent: assertEffectCurrent,
                 });

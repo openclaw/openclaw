@@ -63,7 +63,7 @@ export type WebchatReplyMediaRequesterContext = Pick<
 > & { workerPermissions?: Pick<SessionEntry, "permissionMode"> };
 
 type WebchatReplyMediaScope = {
-  workerPermissions?: Pick<SessionEntry, "permissionMode">;
+  workerPermissions?: Pick<SessionEntry, "permissionMode" | "sessionRoot">;
   cfg: OpenClawConfig;
   agentId: string;
   sessionEntry: SessionEntry | undefined;
@@ -90,8 +90,8 @@ function webchatReplyMediaAuthority(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
-  const entry = scope.sessionEntry;
-  const workspace = resolveWebchatReplyWorkspace(scope, placement);
+  const entry = scope.sessionEntry && { ...scope.sessionEntry, ...scope.workerPermissions };
+  const workspace = resolveWebchatReplyWorkspace({ ...scope, sessionEntry: entry }, placement);
   return {
     workspace,
     key: JSON.stringify([

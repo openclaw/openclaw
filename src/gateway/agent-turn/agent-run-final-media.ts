@@ -36,8 +36,12 @@ import {
 export async function finalizeAgentRunMedia(
   params: Omit<
     Parameters<typeof createAssistantCommentaryMediaCustody>[0],
-    "logGateway" | "prepareAssistantTranscriptMessage"
+    "logGateway" | "prepareAssistantTranscriptMessage" | "workerPermissions"
   > & {
+    workerPermissions?: Parameters<
+      typeof captureWebchatReplyMediaAuthority
+    >[0]["workerPermissions"];
+    logGateway: Parameters<typeof prepareWebchatReplyMediaForDisplay>[0]["logGateway"];
     options: Parameters<typeof selectSourceDeliverablePayloads>[1];
   },
   reply: NonNullable<
@@ -186,6 +190,7 @@ export async function finalizeAgentRunMedia(
           storePath: scope.storePath,
           inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
           abortSignal: params.abortSignal,
+          logGateway: params.logGateway,
           includeSensitiveMedia: false,
           includeSensitiveDisplay: false,
         });

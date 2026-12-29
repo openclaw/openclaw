@@ -13,11 +13,12 @@ export async function attachSessionEventReplyMedia(params: {
   runId: string;
   payloads: ReplyPayload[];
   requester: MsgContext;
-  permissionMode: SessionEntry["permissionMode"];
+  permissions: Pick<SessionEntry, "permissionMode" | "sessionRoot">;
+  warn: (message: string) => void;
   signal: AbortSignal;
   assertCurrent: () => void;
 }): Promise<void> {
-  const { agentId, binding, cfg, permissionMode, runId, sessionKey, storePath } = params;
+  const { agentId, binding, cfg, permissions, runId, sessionKey, storePath } = params;
   if (!params.payloads.length || isIncognitoSessionKey(sessionKey)) {
     return;
   }
@@ -36,7 +37,8 @@ export async function attachSessionEventReplyMedia(params: {
       session: { agentId, cfg, sessionKey, storePath, sessionLoadOptions: { agentId } },
       requesterContext: params.requester,
       accountId: params.requester.AccountId,
-      workerPermissions: permissionMode && { permissionMode },
+      workerPermissions: permissions.permissionMode && permissions,
+      logGateway: { warn: params.warn },
       getRunId: () => runId,
       isCurrent: () => {
         params.assertCurrent();
