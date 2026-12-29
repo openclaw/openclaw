@@ -333,7 +333,11 @@ it.each([
         "cannot target another thread",
       );
       expect(dispatched).not.toHaveBeenCalled();
-      await expect(execute(tool, origin)).resolves.toMatchObject({ details: { ok: true } });
+      expect(tool.parameters).toHaveProperty("properties.final");
+      const result = await execute(tool, origin, { final: true });
+      expect(result.details).toMatchObject({ ok: true, added: "👍" });
+      expect(result.details).not.toHaveProperty("messageDelivery.sourceReplyDelivered");
+      expect(dispatched.mock.calls[0]?.[0].params.params).not.toHaveProperty("final");
       expect(dispatched).toHaveBeenCalledOnce();
       return;
     }
