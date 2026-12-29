@@ -734,7 +734,7 @@ extension OpenClawChatView {
                 .scrollDismissesKeyboard(.interactively)
                 #endif
                 #if os(iOS)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.top } action: { _, _ in
+                .onScrollGeometryChange(for: EdgeInsets.self) { $0.contentInsets } action: { _, _ in
                     self.scroll.readingPosition.safeAreaChanged()
                 }
                 #endif
