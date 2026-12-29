@@ -277,7 +277,7 @@ it.each(callers)(
   async (caller) => {
     await withChat(async (chat) => {
       const userId = await (await chat.reopen()).appendMessageAsync(user);
-      await chat.editUserMessage(userId, user);
+      await chat.editUserMessage(userId!, user);
       const sessionManager = await chat.open(window);
       const failed = failedReply(caller);
       await sessionManager.appendMessageAsync(failed);
