@@ -431,6 +431,7 @@ vi.mock("./helpers.js", async (importOriginal) => ({
 vi.mock("../../channels/plugins/index.js", () => ({
   getChannelPlugin: getChannelPluginMock,
   getLoadedChannelPlugin: getChannelPluginMock,
+  listChannelPlugins: () => [],
   normalizeChannelId: normalizeAnyChannelId,
 }));
 

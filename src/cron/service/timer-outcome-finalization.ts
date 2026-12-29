@@ -1,7 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { raceWithTimeout } from "@openclaw/retry";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
-import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  hasStorageWorkerMemoryFailure,
+} from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
@@ -12,6 +15,7 @@ import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
 import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
+import { decideFailureAlertTargets } from "./failure-alerts.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { createRenewalNoticeMissHandler } from "./notification-dispatch.js";
@@ -45,7 +49,11 @@ async function retryContendedFinalization<T>(
     try {
       return await write();
     } catch (error) {
-      if (classifyGatewayStorageFailure(error) === undefined || !canRetry()) {
+      if (
+        classifyGatewayStorageFailure(error) === undefined ||
+        hasStorageWorkerMemoryFailure(error) ||
+        !canRetry()
+      ) {
         throw error;
       }
       await delay(250);
@@ -193,13 +201,27 @@ export async function finalizeCompletedCronRunOutcomes(
         await ensureLoaded(state);
       }
       const observedRevision = getCronJobsStoreRevision(storeKey);
+      const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
       const input = {
         storeKey,
         snapshot: {
           nowMs: state.deps.nowMs(),
-          defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+          defaultAgentId,
           cronConfig: state.deps.cronConfig,
           userTimezone: state.deps.resolveUserTimezone?.(),
+          failureAlertTargetMatches: decideFailureAlertTargets(
+            { cronConfig: state.deps.cronConfig, defaultAgentId },
+            outcomes.flatMap((outcome) => {
+              const current = state.store?.jobs.find((job) => job.id === outcome.jobId);
+              return [outcome.job, ...(current && current !== outcome.job ? [current] : [])].map(
+                (job) => ({
+                  job,
+                  resolvedPrimary: outcome.delivery?.resolved,
+                  primaryWebhookReportsRun: outcome.triggerEval?.fired !== false,
+                }),
+              );
+            }),
+          ),
           outcomes: outcomes.map(
             ({
               activeJobMarker,

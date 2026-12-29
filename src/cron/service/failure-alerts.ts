@@ -70,6 +70,7 @@ import {
   cronNotificationJob,
   type CronNotificationIntent,
   type CronSessionNotice,
+  type FailureAlertTargetMatches,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
@@ -118,7 +119,25 @@ function matchFailureAlertTarget(
   primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
   to: string | undefined,
   threadId: string | number | undefined,
+  decided: FailureAlertTargetMatches | undefined,
 ) {
+  const key = JSON.stringify([channel, primary.to, primary.threadId, to, threadId]);
+  if (decided && Object.hasOwn(decided, key)) {
+    return decided[key] ?? undefined;
+  }
+  const match = decideFailureAlertTarget(channel, primary, to, threadId);
+  if (decided) {
+    decided[key] = match ?? null;
+  }
+  return match;
+}
+
+function decideFailureAlertTarget(
+  channel: CronMessageChannel,
+  primary: Pick<ResolvedFailureAlert, "to" | "threadId">,
+  to: string | undefined,
+  threadId: string | number | undefined,
+): "conversation" | "recipient" | undefined {
   if (to === primary.to && threadId === primary.threadId) {
     return "conversation";
   }
@@ -201,6 +220,26 @@ function withoutUnroutableWebhook<T extends { mode?: string; to?: string; accoun
   return routable;
 }
 
+export function decideFailureAlertTargets(
+  deps: Parameters<typeof resolveFailureAlert>[0]["deps"],
+  runs: readonly {
+    job: Parameters<typeof resolveFailureAlert>[1];
+    resolvedPrimary?: CronDeliveryTrace["resolved"];
+    primaryWebhookReportsRun?: boolean;
+  }[],
+): FailureAlertTargetMatches {
+  const failureAlertTargetMatches: FailureAlertTargetMatches = {};
+  for (const run of runs) {
+    resolveFailureAlert(
+      { deps, failureAlertTargetMatches },
+      run.job,
+      run.resolvedPrimary,
+      run.primaryWebhookReportsRun,
+    );
+  }
+  return failureAlertTargetMatches;
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -208,6 +247,7 @@ export function resolveFailureAlert(
       "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId"
     >;
     preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
+    failureAlertTargetMatches?: FailureAlertTargetMatches;
   },
   job: Pick<CronJob, "delivery" | "failureAlert"> &
     Partial<
@@ -322,7 +362,13 @@ export function resolveFailureAlert(
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
-    ? matchFailureAlertTarget(channel, primaryAnnounceRoute, to, explicitThread)
+    ? matchFailureAlertTarget(
+        channel,
+        primaryAnnounceRoute,
+        to,
+        explicitThread,
+        state.failureAlertTargetMatches,
+      )
     : undefined;
   const accountId =
     normalizeOptionalString(route?.accountId) ??

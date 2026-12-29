@@ -189,3 +189,53 @@ it.each([
     }
   });
 });
+
+it("fails finalization once when the storage worker runs out of memory", async () => {
+  await withOpenClawTestState({ label: "cron-finalization-worker-memory" }, async (fixture) => {
+    const now = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({
+      id: "worker-memory-finalization",
+      nowMs: now - 2000,
+      nextRunAtMs: now - 1000,
+    });
+    job.payload = { kind: "command", argv: ["echo", "synthetic"] };
+    const runner = vi.fn(async () => ({ status: "ok" as const }));
+    const state = createCronRegressionState({
+      storePath,
+      nowMs: () => now,
+      defaultAgentId: "main",
+      isAgentAvailable: () => true,
+      runCommandJob: runner,
+      runIsolatedAgentJob: runner,
+    });
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    await list(state);
+    const execute = workerStore.executeOpenClawStateWorker;
+    const error = wrapSqliteWorkerError(
+      "SQLite worker stopped before its result was received",
+      "outcome-unknown",
+      Object.assign(new Error("Worker terminated due to reaching memory limit"), {
+        code: "ERR_WORKER_OUT_OF_MEMORY",
+      }),
+    );
+    let attempts = 0;
+    const mutation = vi
+      .spyOn(workerStore, "executeOpenClawStateWorker")
+      .mockImplementation((context, command) => {
+        if (command.type === "cron.finalizeRuns") {
+          attempts += 1;
+          return Promise.reject(error);
+        }
+        return execute(context, command);
+      });
+    try {
+      await expect(run(state, job.id, "due")).rejects.toBe(error);
+      expect(attempts).toBe(1);
+    } finally {
+      mutation.mockRestore();
+      stop(state);
+      await state.op;
+    }
+  });
+});
