@@ -14,6 +14,7 @@ import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { collectExplicitAllowlist } from "./tool-policy.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -222,6 +223,63 @@ describe("resolveRequesterToolPolicies", () => {
       });
     },
   );
+
+  it("limits a script without a scheduled policy to its owner's tools", () => {
+    const owner = { messageProvider: "webchat", senderId: "bob" };
+    const resolve = (scheduledOwnerSender?: typeof owner) =>
+      resolveRequesterToolPolicies({
+        config: {
+          session: { store: storePath },
+          tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } },
+        },
+        sessionKey: requester,
+        scheduledOwnerSender,
+      }).senderPolicy;
+    expect(resolve(owner)).toEqual({ deny: ["exec"] });
+    expect(resolve()).toBeUndefined();
+  });
+
+  it("keeps an owner's optional tool opt-in out of a combined scheduled limit", () => {
+    const result = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: { toolsBySender: { "id:bob": { alsoAllow: ["group:fs"] } } },
+        channels: {
+          telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+        },
+      },
+      sessionKey: "agent:main:telegram:group:dev",
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "telegram", senderId: "bob" },
+    });
+    expect(result.senderPolicy).toEqual({ deny: ["exec"] });
+    const withDeny = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: {
+          toolsBySender: { "id:bob": { alsoAllow: ["group:fs"], deny: ["process"] } },
+        },
+        channels: {
+          telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+        },
+      },
+      sessionKey: "agent:main:telegram:group:dev",
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "telegram", senderId: "bob" },
+    });
+    expect(withDeny.senderPolicy).toEqual({ deny: ["process", "exec"] });
+    expect(collectExplicitAllowlist([withDeny.senderPolicy])).toEqual([]);
+    const wildcard = resolveRequesterToolPolicies({
+      config: {
+        session: { store: storePath },
+        tools: { toolsBySender: { "id:bob": { allow: ["*"], deny: ["process"] } } },
+      },
+      sessionKey: requester,
+      senderPolicyMode: "never",
+      scheduledOwnerSender: { messageProvider: "webchat", senderId: "bob" },
+    });
+    expect(wildcard.senderPolicy).toEqual({ deny: ["process"] });
+  });
 
   it("classifies sender/channel restriction provenance", () => {
     const policy = { allow: ["read", "sessions_spawn"] };

@@ -65,6 +65,7 @@ import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
+import { resolveCronOwnerSender } from "./scheduled-owner-sender.js";
 import {
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
@@ -145,6 +146,7 @@ type PrepareTriggerRuntime = (params: {
   agentId?: string;
   toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
+  ownerSender?: ScheduledToolPolicyContext["ownerSender"];
   callerOrigin?: CronScheduledToolCallerOrigin;
   execTarget?: CronToolsAllowExecTarget;
   signal?: AbortSignal;
@@ -263,6 +265,9 @@ async function prepareTriggerRuntime(
       ) => {
         let profile = capabilityProfiles.get(admitted);
         if (!profile) {
+          const sender = readScheduledScriptSenderBit(admitted);
+          const ownerSender =
+            sender && sender.senderIsOwner !== false ? undefined : params.ownerSender;
           profile = prepareConversationCapabilityProfile({
             ...authority,
             operatorAuthority: authority?.pluginExecutionAuthority,
@@ -276,7 +281,11 @@ async function prepareTriggerRuntime(
             sandboxToolPolicy: sandbox?.enabled ? sandbox.tools : undefined,
             runtimeToolAllowlist,
             inheritRuntimeToolAllowlist: Boolean(runtimeToolAllowlist),
-            scheduledToolPolicy,
+            scheduledToolPolicy:
+              ownerSender && scheduledToolPolicy
+                ? { ...scheduledToolPolicy, ownerSender }
+                : scheduledToolPolicy,
+            scheduledOwnerSender: ownerSender,
           });
           capabilityProfiles.set(admitted, profile);
         }
@@ -388,6 +397,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     const toolsAllowKey = JSON.stringify([
       request.toolsAllow ?? null,
       request.scheduledToolPolicy ?? null,
+      request.ownerSender ?? null,
       request.callerOrigin ?? null,
       request.execTarget ?? null,
     ]);
@@ -522,6 +532,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
               scheduledToolPolicy: job.scheduledToolPolicy,
               owner: job.owner,
             }),
+        ownerSender: resolveCronOwnerSender(
+          deps.config ? selectLiveRuntimeConfig(deps.config) : readRuntimeConfig(),
+          job,
+        ),
         execTarget: job.toolsAllowExecTarget,
         callerOrigin: activation ? undefined : job.toolsAllowProvenance?.callerOrigin,
       };
