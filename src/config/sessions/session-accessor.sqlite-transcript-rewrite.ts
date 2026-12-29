@@ -19,10 +19,15 @@ import {
   touchTranscriptMutationInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { rewriteSessionActorContextStats } from "./session-actor-context-metadata.js";
-import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.js";
+import {
+  readSessionActorTransactionState,
+  writableSessionActorMap,
+  retainSessionActorDeferredRewrite,
+} from "./session-actor-transaction.js";
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -30,6 +35,7 @@ import {
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
+  isRecordingConfirmation,
   transcriptRewritePreservesAdmission,
   transcriptRewritePreservesProjection,
 } from "./session-transcript-rewrite-effects.js";
@@ -69,15 +75,26 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         : prepareTranscriptPayload(database.db, eventJson),
     };
   });
+  const current =
+    options.projectionCurrent ||
+    !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId);
   const projectionUnchanged =
-    (options.projectionCurrent ||
-      !sessionTranscriptIndexNeedsReconcile(database.db, resolved.sessionId)) &&
+    current &&
     rewrites.every((row) =>
       transcriptRewritePreservesProjection(row.expectedEventJson, row.eventJson),
     );
+  const single = rewrites.length === 1 ? rewrites[0] : undefined;
+  const confirmation =
+    current &&
+    !projectionUnchanged &&
+    single?.payload &&
+    isRecordingConfirmation(single.expectedEventJson, single.eventJson)
+      ? single
+      : undefined;
+  const projectionReady = projectionUnchanged || confirmation !== undefined;
   const rebuildSynchronously =
     !options.legacyTextStorage &&
-    !projectionUnchanged &&
+    !projectionReady &&
     shouldRebuildSessionTranscriptIndexSynchronously(database.db, resolved.sessionId);
   const admissionUnchanged = rewrites.every((row) =>
     transcriptRewritePreservesAdmission(row.expectedEventJson, row.eventJson),
@@ -155,6 +172,38 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
       }
+      if (confirmation) {
+        const { seq, eventJson, payload } = confirmation;
+        const updated = executeSqliteQuerySync(
+          database.db,
+          db
+            .updateTable("session_transcript_active_events")
+            .set({ context_eligible: 1 })
+            .where("session_id", "=", resolved.sessionId)
+            .where("event_seq", "=", seq),
+        );
+        const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
+        if (updated.numAffectedRows === 1n && payload) {
+          createSessionTranscriptActiveFactsInserter(
+            database.db,
+            resolved.sessionId,
+          )([{ eventSeq: seq, contextEligible: 1, facts: { serializedBytes, payload } }]);
+        }
+        const transcript = readSessionActorTransactionState(database, resolved)?.transcript;
+        if (transcript) {
+          const active = transcript.active.get(seq);
+          if (active) {
+            transcript.active = writableSessionActorMap(transcript.active);
+            transcript.active.set(seq, { ...active, context_eligible: 1 });
+          }
+          transcript.contextMetadata = undefined;
+          transcript.payloads = writableSessionActorMap(transcript.payloads);
+          transcript.payloads.set(seq, {
+            event: JSON.parse(eventJson),
+            serializedBytes,
+          });
+        }
+      }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       if (admissionUnchanged && !options.legacyTextStorage) {
         // Metadata edits keep the generation but can change the byte count of any earlier page.
@@ -199,7 +248,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       ) {
         priorWorkspace.commit(generation);
       }
-      if (!projectionUnchanged) {
+      if (!projectionReady) {
         if (options.legacyTextStorage) {
           markSessionTranscriptIndexDirtyInTransaction(database.db, resolved.sessionId);
         } else {
@@ -210,7 +259,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         previousGeneration && generation ? { previousGeneration, firstChangedSeq } : undefined;
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
-          projectionReady: projectionUnchanged || rebuildSynchronously,
+          projectionReady: projectionReady || rebuildSynchronously,
           forwardSearchAppend: projectionUnchanged && admissionUnchanged,
           unchangedPrefix,
           destructiveRewrite: generation !== undefined,

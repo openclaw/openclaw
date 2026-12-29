@@ -13,10 +13,13 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
+import { readActiveTranscriptEntryAnchor } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getSessionControllerWorkCount } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { confirmPersistedRecording } from "../../sessions/user-turn-transcript-updates.js";
+import { preparePersistedUserTurnMessageForTranscriptWrite } from "../../sessions/user-turn-transcript.metadata.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { pendingChatSendDedupeKey } from "../server-shared.js";
@@ -84,6 +87,46 @@ async function createRebuildingFixture() {
     },
   };
 }
+
+it("admits a guarded follow-up immediately after confirming a recording in a large chat", async () => {
+  await using fixture = await createRebuildingFixture();
+  const { scope } = fixture;
+  await appendTranscriptMessage(scope, {
+    eventId: "long",
+    message: { role: "user", content: "x".repeat(4 * 1024 * 1024), timestamp: 3 },
+  });
+  const message = preparePersistedUserTurnMessageForTranscriptWrite(
+    {
+      role: "user",
+      content: "",
+      timestamp: 4,
+      __openclaw: { chatSendRuntime: { recordingRevision: "revision" } },
+    },
+    scope,
+  );
+  expect(message?.excludeFromContext).toBe(true);
+  await appendTranscriptMessage(scope, { eventId: "clip", message });
+  await waitForSessionTranscriptIndexReconcile(fixture.databaseOptions);
+  const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "clip" });
+  if (!anchor) {
+    throw new Error("Missing recording anchor");
+  }
+  const admission = { ...anchor, logicalTurnId: "clip", role: "user" as const };
+  const state = () =>
+    openOpenClawAgentDatabase(fixture.databaseOptions)
+      .db.prepare(
+        "SELECT needs_rebuild, context_eligible FROM session_transcript_index_state JOIN session_transcript_active_events USING (session_id) WHERE session_id = ? AND event_seq = ?",
+      )
+      .get(scope.sessionId, anchor.rawSeq);
+  expect(await confirmPersistedRecording(admission, "other")).toBeUndefined();
+  expect(state()).toMatchObject({ needs_rebuild: 0, context_eligible: 0 });
+  expect(await confirmPersistedRecording(admission, "revision")).toBeDefined();
+  expect(state()).toMatchObject({ needs_rebuild: 0, context_eligible: 1 });
+  fixture.params.expectedLeafEntryId = "clip";
+  expect((await fixture.send()).mock.calls[0]?.[0]).toBe(true);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+});
 
 function expectRebuildingResponse(respond: ReturnType<typeof vi.fn<RespondFn>>) {
   expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, {
