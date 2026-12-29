@@ -177,12 +177,15 @@ describe("ci workflow guards", () => {
       preparedWorkspace,
       "src/infra/sqlite-capabilities.test.ts",
     ];
-    const runner = "blacksmith-8vcpu-ubuntu-2404";
+    const defaultRunner = "blacksmith-8vcpu-ubuntu-2404";
     function shard(
       name: string,
       predictedSeconds: number,
       memoryGiB = 0,
-      includePatterns?: string[],
+      {
+        runner = defaultRunner,
+        includePatterns,
+      }: { runner?: string; includePatterns?: string[] } = {},
     ): CompactNodeTestShard {
       return {
         checkName: name,
@@ -202,15 +205,16 @@ describe("ci workflow guards", () => {
         ],
       };
     }
-    const compilerOnly = shard("compiler-only", 23, 0, compilerTargets);
+    const compilerOnly = shard("compiler-only", 23, 0, { includePatterns: compilerTargets });
     // The first eligible job must win even when the compiler-only row ranks higher.
     // Put the overflow row first so selection by input order fails at both limits.
     const eligible = [
-      ...Array.from({ length: 17 }, (_, i) => shard(`memory-${i + 1}`, i + 1, 12)),
+      ...Array.from({ length: 16 }, (_, i) => shard(`memory-${i + 1}`, i + 1, 12)),
+      shard("wide", 17, 0, { runner: "blacksmith-32vcpu-ubuntu-2404" }),
       shard("checks-node-compact-large-5", 19),
       shard("memory-28", 20, 28),
       shard("checks-node-compact-large-9", 18),
-      shard("compiler-and-memory", 21, 12, compilerTargets),
+      shard("compiler-and-memory", 21, 12, { includePatterns: compilerTargets }),
     ];
     let inventory: CompactNodeTestShard[] | undefined;
 
@@ -277,7 +281,7 @@ describe("ci workflow guards", () => {
           // packs it. The controls spend the allowance before these zero-time rows.
           nodeTestShards: [
             compilerOnly,
-            shard("prepared", 22, 28, [preparedWorkspace]),
+            shard("prepared", 22, 28, { includePatterns: [preparedWorkspace] }),
             ...eligible,
             ...inventory.map((job) => ({ ...job, predictedSeconds: 0 })),
           ],
@@ -318,7 +322,9 @@ describe("ci workflow guards", () => {
             rows.find((row: { check_name: string }) => row.check_name === name),
             name,
           );
-        expect(byName(compilerOnly.checkName).runner, compilerTargets.join(", ")).toBe(runner);
+        expect(byName(compilerOnly.checkName).runner, compilerTargets.join(", ")).toBe(
+          defaultRunner,
+        );
         expect(inventory.flatMap((job) => files(byName(job.checkName)))).toEqual(
           expect.arrayContaining(ordinaryEventTargets),
         );
@@ -332,12 +338,13 @@ describe("ci workflow guards", () => {
         expect(boatRows.map(checkName)).toEqual(
           expected.slice(0, limit).map((job) => job.checkName),
         );
-        expect(byName("memory-1").runner).toBe(runner);
+        expect(byName("memory-1").runner).toBe(defaultRunner);
         expect(byName("compiler-and-memory")).toMatchObject({
           runner: "boat-large",
           cpu_budget: 2,
         });
         if (limit === 20) {
+          expect(byName("wide")).toMatchObject({ runner: "boat-xlarge", cpu_budget: 4 });
           expect(byName("memory-28")).toMatchObject({ runner: "boat-xlarge", cpu_budget: 2 });
           for (const name of ["checks-node-compact-large-5", "checks-node-compact-large-9"]) {
             expect(byName(name)).toMatchObject({ runner: "boat-large", cpu_budget: 4 });
@@ -374,7 +381,7 @@ describe("ci workflow guards", () => {
         const job = workflow.jobs["checks-node-core-test-nondist-shard"];
         for (const row of rows) {
           const context = {
-            ...planningContext("pull_request", admitted.outputs),
+            ...planningContext(eventName, admitted.outputs),
             headRepository: "openclaw/openclaw",
             matrix: row,
           };
@@ -384,12 +391,14 @@ describe("ci workflow guards", () => {
           expect(evaluateWorkflowExpression(job["runs-on"], { ...context, runAttempt: 2 })).toBe(
             "ubuntu-24.04",
           );
-          expect(
-            evaluateWorkflowExpression(job["runs-on"], {
-              ...context,
-              headRepository: "fork/openclaw",
-            }),
-          ).toBe("ubuntu-24.04");
+          if (eventName === "pull_request") {
+            expect(
+              evaluateWorkflowExpression(job["runs-on"], {
+                ...context,
+                headRepository: "fork/openclaw",
+              }),
+            ).toBe("ubuntu-24.04");
+          }
           expect(
             evaluateWorkflowExpression(job["runs-on"], {
               ...context,
