@@ -973,6 +973,18 @@ void it("returns only output no acknowledged poll returned on the first poll aft
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });
     assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    acknowledgeInternalToolResult(restored);
+    await fs.appendFile(record!.logPath, "direct only\n");
+    const direct = await tool.execute("direct", { action: "poll", sessionId: id });
+    assert.match(JSON.stringify(direct.content), /direct only/);
+    await fs.appendFile(record!.logPath, "after direct\n");
+    acknowledgeInternalToolResult(await poll("after-direct"));
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const replayed = JSON.stringify((await poll("replayed")).content);
+    assert.match(replayed, /direct only\\nafter direct/);
+    assert.doesNotMatch(replayed, /while down/);
   });
 });
 

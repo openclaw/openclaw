@@ -62,10 +62,12 @@ type NotifyOnExitRemoval = () => boolean;
 
 type PollOutput = { output: string; outputDropped: boolean };
 
+export type DurableReadMark = { readonly from: number; commit: () => void };
+
 type PendingPollDelivery = PollOutput & {
   scope: object;
   recovery?: PendingStreams | PollOutput;
-  markRead?: () => void;
+  markRead?: DurableReadMark;
 };
 
 export interface ProcessSession {
@@ -88,7 +90,7 @@ export interface ProcessSession {
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
-    markRead?: () => () => void;
+    markRead?: (covering?: DurableReadMark) => DurableReadMark;
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
@@ -656,7 +658,11 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (delivery && typeof session.pendingOutput === "string") {
       delivery.recovery = undefined;
     }
-    return { ...drainSession(session), acknowledge() {} };
+    const drained = drainSession(session);
+    if (drained.output.length > 0 || drained.outputDropped) {
+      session.durable?.markRead?.();
+    }
+    return { ...drained, acknowledge() {} };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -668,7 +674,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       delivery.recovery = undefined;
       drainSession(session);
       session.truncated ||= recovery.outputDropped;
-      delivery = { ...recovery, scope, markRead: session.durable?.markRead?.() };
+      delivery = { ...recovery, scope, markRead: session.durable?.markRead?.(delivery.markRead) };
       session.pendingPollDelivery = delivery;
     }
   } else {
@@ -676,7 +682,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     const markRead = session.durable?.markRead?.();
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
-      markRead?.();
+      markRead?.commit();
       return { ...drained, acknowledge() {} };
     }
     delivery = {
@@ -695,7 +701,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       if (session.pendingPollDelivery === receipt) {
         receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
-        receipt.markRead?.();
+        receipt.markRead?.commit();
       }
     },
   };

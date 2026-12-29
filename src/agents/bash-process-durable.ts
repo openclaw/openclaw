@@ -623,7 +623,8 @@ function bind(
     terminal = false,
     stopReason: TerminationReason | undefined;
   let cgroupDirectory: string | undefined;
-  let savedReadOffset = record.readOffset ?? 0;
+  let drainedTo = record.readOffset ?? 0;
+  let savedRead = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
   let survivors: ReleasedProcess[] = [];
   const decoder = new StringDecoder("utf8"),
     sanitize = createStreamingBinaryOutputSanitizer();
@@ -699,7 +700,12 @@ function bind(
       record.endedAt = endedAt;
     }
     session.endedAt = record.endedAt;
-    appendOutput(session, "stdout", sanitize(decoder.end()), (record.readOffset ?? 0) > offset);
+    appendOutput(
+      session,
+      "stdout",
+      sanitize(decoder.end()),
+      record.readFlushed === true && record.readOffset === offset,
+    );
     terminal = true;
     session.cleanupUncertain = false;
     stopMemoryWatch();
@@ -837,20 +843,30 @@ function bind(
       stopMemoryWatch();
       return pending;
     },
-    markRead: () => {
-      const readTo = terminal ? offset + 1 : offset;
-      return () =>
-        void enqueue(async () => {
-          if (removal || evictedBeforeNotification) {
-            return;
-          }
-          const readOffset = Math.max(record.readOffset ?? 0, readTo);
-          record.readOffset = readOffset;
-          if (readOffset > savedReadOffset) {
-            await persistence.upsert(record);
-            savedReadOffset = readOffset;
-          }
-        }).catch(warn);
+    markRead: (covering) => {
+      const from = covering?.from ?? drainedTo,
+        to = offset,
+        flushed = terminal;
+      drainedTo = offset;
+      return {
+        from,
+        commit: () =>
+          void enqueue(async () => {
+            if (removal || evictedBeforeNotification) {
+              return;
+            }
+            const readOffset = record.readOffset ?? 0;
+            if (from <= readOffset && (to > readOffset || (to === readOffset && flushed))) {
+              record.readOffset = to;
+              record.readFlushed = flushed || undefined;
+            }
+            const read = `${record.readOffset ?? 0}:${record.readFlushed === true}`;
+            if (read !== savedRead) {
+              await persistence.upsert(record);
+              savedRead = read;
+            }
+          }).catch(warn),
+      };
     },
   };
   const activity = {
