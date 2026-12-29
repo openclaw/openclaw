@@ -189,13 +189,13 @@ function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
   configPath: string | undefined,
-  // The config a shell gets from the state selectors alone, including any
-  // OPENCLAW_CONFIG_PATH the state directory's .env selects. Only omit the
-  // config selector when that already names the service's file.
   defaultConfigPath = resolveConfigPath(
     resolveStartupEnv({
       ...(env.HOME ? { HOME: env.HOME } : {}),
       ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
+      ...(process.env.OPENCLAW_CONFIG_PATH
+        ? { OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH }
+        : {}),
       OPENCLAW_STATE_DIR: stateDir,
     }),
     stateDir,
@@ -224,8 +224,6 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
   const selector = env.OPENCLAW_CONFIG_PATH?.trim();
-  // Only "~" and "~/..." are home-relative; a literal "~node.json" is a
-  // relative file name resolved from the working directory.
   return selector && !path.isAbsolute(selector) && !/^~(?:[/\\]|$)/u.test(selector)
     ? selector
     : undefined;
@@ -238,9 +236,6 @@ function resolveServiceConfigPath(
     GatewayServiceCommandConfig,
     "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
-  // null: a relative config whose working directory cannot be resolved
-  // (for example it is temporarily missing), so its file is unconfirmed
-  // but a reinstall must not silently drop it.
 ): string | undefined | null {
   const startupEnv = resolveStartupEnv(serviceEnv);
   const relative = relativeConfigPath(startupEnv);
@@ -294,9 +289,6 @@ function checkNodeServiceConfig(
       : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
   };
   if (serviceConfig === null) {
-    // The working directory cannot be confirmed (for example it is
-    // temporarily missing), but a shell that already names the file the
-    // relative path resolves to from that directory keeps the config.
     const relative = relativeConfigPath(resolveStartupEnv(serviceEnv));
     if (
       relative &&
@@ -308,7 +300,7 @@ function checkNodeServiceConfig(
     return {
       message: `The node service reads its config from a relative OPENCLAW_CONFIG_PATH, but its working directory ${managed.workingDirectory} could not be confirmed. The service was not changed.`,
       hints: [
-        "Verify the config file the service reads, then run the command again with OPENCLAW_CONFIG_PATH set to that verified absolute path.",
+        `Verify the config file the service reads, then run the command again with OPENCLAW_CONFIG_PATH set to that verified absolute path. If the verified file is not ${relative && managed.workingDirectory ? path.resolve(managed.workingDirectory, relative) : "the file that path resolves to from the configured working directory"}, restore access to the configured working directory ${managed.workingDirectory} before retrying, or the retry will refuse again.`,
       ],
     };
   }
@@ -612,14 +604,13 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail(
       `The node service uses the pairing in ${serviceState}, but this shell uses ${shellState}. The service was not changed.`,
       [
-        ...(keep.length
-          ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
-          : []),
-        ...(!serviceConfig
-          ? [
-              "The service's OPENCLAW_CONFIG_PATH is relative and the directory it is resolved from could not be confirmed, so verify the config file the service reads, then reinstall with OPENCLAW_CONFIG_PATH set to that verified absolute path along with the state settings above.",
-            ]
-          : []),
+        ...(serviceConfig
+          ? keep.length
+            ? [`To keep the current pairing, reinstall the node with ${keep.join(" and ")}.`]
+            : []
+          : [
+              `To keep the current pairing, first verify the config file the service reads${serviceConfig === null && existingManagedCommand.workingDirectory ? `; if it is not under the configured working directory ${existingManagedCommand.workingDirectory}, restore access to that directory before retrying, or the retry will refuse again` : ""}, then reinstall the node with ${[...keep, "OPENCLAW_CONFIG_PATH set to that verified absolute path"].join(" and ")}. Do not reinstall with the state settings alone, or the service's relative OPENCLAW_CONFIG_PATH would be dropped.`,
+            ]),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
       ],
     );

@@ -488,17 +488,20 @@ describe("runNodeDaemonInstall", () => {
       const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
         "\n",
       );
-      expect(output).toContain(
-        `To keep the current pairing, reinstall the node with OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`,
-      );
       expect(output).not.toContain(path.resolve("node.json"));
       if (namesConfig && workingDirectory) {
+        expect(output).toContain(
+          `To keep the current pairing, reinstall the node with OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`,
+        );
         expect(output).toContain(
           `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(realpathSync(workingDirectory), "node.json"))} set`,
         );
       } else {
         expect(output).not.toContain("OPENCLAW_CONFIG_PATH=");
-        expect(output).toContain("set to that verified absolute path");
+        expect(output).toContain(
+          `first verify the config file the service reads, then reinstall the node with OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set and OPENCLAW_CONFIG_PATH set to that verified absolute path`,
+        );
+        expect(output).toContain("Do not reinstall with the state settings alone");
       }
     },
   );
@@ -563,6 +566,31 @@ describe("runNodeDaemonInstall", () => {
       }
     },
   );
+
+  it("names the verified config in the pairing tip when the shell exports a competing config", async () => {
+    const stateDir = launcherDirs.make("openclaw-node-state-");
+    const serviceConfig = path.join(realpathSync(stateDir), "openclaw.json");
+    writeFileSync(path.join(stateDir, ".env"), `OPENCLAW_CONFIG_PATH=${serviceConfig}\n`);
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/other.json");
+    const definition = {
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: "./openclaw.json" },
+      workingDirectory: stateDir,
+    };
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      ...definition,
+      managedDefinition: definition,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
+      "\n",
+    );
+    expect(output).toContain(`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`);
+    expect(output).toContain(`OPENCLAW_CONFIG_PATH=${quoteCliArg(serviceConfig)} set`);
+  });
 
   it.each([true, false])(
     "treats a relative config under a saved wrapper as unverified in the pairing tip (saved: %s)",
@@ -706,6 +734,9 @@ describe("runNodeDaemonInstall", () => {
     );
     expect(output).toContain("The service was not changed.");
     expect(output).toContain("set to that verified absolute path");
+    expect(output).toContain(
+      `restore access to the configured working directory ${workingDirectory} before retrying`,
+    );
   });
 
   it("names the service-only settings a fresh install would drop", async () => {
