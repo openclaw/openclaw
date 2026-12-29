@@ -698,6 +698,52 @@ it.each(
   },
 );
 
+it.each(["sync", "async", "keep results"] as const)(
+  "never drops a pending result before an unloaded question ($0)",
+  async (mode) => {
+    const { dir, scope, openWindow } = await createSessionScope(`question-gap-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(buildAssistantMessage("Reply")),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(makeUserMessage("Second", 2)),
+      await seed.appendMessageAsync(buildAssistantMessage("remove")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      mode === "keep results"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
 it.each(
   (["reply", "result"] as const).flatMap((matched) =>
     (["sync", "async"] as const).map((mode) => ({ matched, mode })),

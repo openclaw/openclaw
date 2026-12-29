@@ -39,10 +39,7 @@ import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
 import { SessionManagerPersistence } from "./session-manager-persistence.js";
 import type { SessionEntry } from "./session-manager-types.js";
-import {
-  keepPendingResults,
-  type SessionManagerPersistenceTarget,
-} from "./session-manager-view-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import {
   runSessionPersistenceAsync,
@@ -186,7 +183,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       return 0;
     }
     const target = this.persistenceTarget;
-    const readSeq = (owner: SessionManagerPersistenceTarget, eventId: string) =>
+    const readSeq = (owner: NonNullable<typeof target>, eventId: string) =>
       sessionPersistenceStep(
         () =>
           readTranscriptIdentityByEventId(
@@ -203,25 +200,27 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
     const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     if (this.boundedContextIncomplete && scanStart === 0 && target) {
-      const oldest = activeBranch.find((entry) => !isPendingResultEntry(entry)) ?? candidate;
-      let nextSeq = (oldest && (yield* readSeq(target, oldest.id))) ?? persistedSuffixStartSeq;
-      while (nextSeq !== undefined) {
-        const beforeSeq = nextSeq;
-        const previous = yield* sessionPersistenceStep(
-          () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
-          worker
-            ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
-            : undefined,
-        );
-        // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
-        const previousEntry = previous as SessionEntry | undefined;
-        const pendingResult = previousEntry && isPendingResultEntry(previousEntry);
-        if (previousEntry && !pendingResult && predicate(previousEntry)) {
-          throw new RangeError(
-            "Bounded transcript cleanup cannot cross the hydrated removal window",
+      const oldest = activeBranch.find((entry) => !isPendingResultEntry(entry));
+      for (const start of [candidate, oldest]) {
+        let nextSeq = (start && (yield* readSeq(target, start.id))) ?? persistedSuffixStartSeq;
+        while (nextSeq !== undefined) {
+          const beforeSeq = nextSeq;
+          const previous = yield* sessionPersistenceStep(
+            () => readPreviousIndexedTranscriptEventSync(target, beforeSeq)?.event,
+            worker
+              ? async () => (await worker.read({ operation: "previous", beforeSeq })).previous
+              : undefined,
           );
+          // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
+          const previousEntry = previous as SessionEntry | undefined;
+          const pendingResult = previousEntry && isPendingResultEntry(previousEntry);
+          if (previousEntry && !pendingResult && predicate(previousEntry)) {
+            throw new RangeError(
+              "Bounded transcript cleanup cannot cross the hydrated removal window",
+            );
+          }
+          nextSeq = pendingResult ? yield* readSeq(target, previousEntry.id) : undefined;
         }
-        nextSeq = pendingResult ? yield* readSeq(target, previousEntry.id) : undefined;
       }
     }
     this.ownTranscriptEntries([
