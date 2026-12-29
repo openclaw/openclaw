@@ -3,6 +3,7 @@ import {
   type assembleHarnessContextEngine,
   estimateRenderedLlmBoundaryTokenPressure,
   isTranscriptOnlyOpenClawAssistantMessage,
+  resolveAssistantMessagePhase,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -99,7 +100,7 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
 }
 
 function isFinishedTurn(message: Extract<AgentMessage, { role: "assistant" }>) {
-  const phase = Reflect.get(message, "phase");
+  const phase = resolveAssistantMessagePhase(message);
   return (
     message.stopReason === "stop" &&
     !message.errorMessage &&
@@ -147,7 +148,7 @@ export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessa
         }
         candidates.clear();
       }
-    } else {
+    } else if (message.role !== "custom") {
       pending.clear();
       candidates.clear();
     }

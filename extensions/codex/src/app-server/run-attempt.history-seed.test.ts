@@ -567,12 +567,14 @@ it("fails a resume whose missed turns fit in no form instead of dropping them", 
 });
 
 it.each([
-  ["read", true],
-  ["bash", true],
-  ["bash", false],
+  ["read", "finished"],
+  ["bash", "finished"],
+  ["bash", "unfinished"],
+  ["read", "commentary"],
+  ["read", "durable note"],
 ] as const)(
-  "resumes after an oversized missed %s only with an answer (answered: %s)",
-  async (name, answered) => {
+  "resumes after an oversized missed %s only when the turn finishes (%s)",
+  async (name, scenario) => {
     const { params, transcript } = hostSeedParams();
     const harness = selectedHarness();
     await runTurn(params, harness, "codex-first");
@@ -599,6 +601,15 @@ it.each([
         stopReason: "toolUse",
       });
       await transcript.appendMessageAsync(other("OFF_THREAD_PROGRESS", offset + 2));
+      if (scenario === "durable note") {
+        await transcript.appendCustomMessageEntryAsync(
+          "openclaw.system-note",
+          "DURABLE_NOTE",
+          false,
+          undefined,
+          later + offset + 2.5,
+        );
+      }
       await transcript.appendMessageAsync({
         role: "toolResult",
         toolCallId: id,
@@ -609,7 +620,20 @@ it.each([
       });
     };
     await appendLookup("lookup", result, 0);
-    if (answered) {
+    const finished = scenario === "finished" || scenario === "durable note";
+    if (scenario === "commentary") {
+      await transcript.appendMessageAsync({
+        ...other("", 4),
+        content: [
+          {
+            type: "text",
+            text: "Checking the report.",
+            textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+          },
+        ],
+      });
+    }
+    if (finished) {
       await transcript.appendMessageAsync(other("OFF_THREAD_ANSWER", 4));
       if (name === "bash") {
         await appendLookup("pending", pending, 5);
@@ -619,7 +643,7 @@ it.each([
     params.prompt = "What did you find?";
     const offset = harness.requests.length;
     const resume = runTurn(params, harness, "codex-resume");
-    if (!answered) {
+    if (!finished) {
       await expect(resume).rejects.toThrow("exceed their rendered allowance");
       expect(harness.requests.slice(offset).some(({ method }) => method === "turn/start")).toBe(
         false,
@@ -633,6 +657,9 @@ it.each([
         isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
       ),
     );
+    if (scenario === "durable note") {
+      expect(replay).toContain("DURABLE_NOTE");
+    }
     if (name === "bash") {
       expect(replay).toContain(pending);
     }
