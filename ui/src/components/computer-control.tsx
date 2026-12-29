@@ -8,8 +8,8 @@ import { useGatewayPage } from "../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { observeState } from "../lib/reactive/observe-state.ts";
 import "./modal-dialog.tsx";
+import { LazyWizardStepControls } from "./lazy-wizard-step-controls.tsx";
 import { SettingsSection } from "./solid/settings-ui.tsx";
-import { WizardStepControls } from "./wizard-step-controls.tsx";
 import "../styles/computer-control.css";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -171,7 +171,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
               <Show when={step.title}>
                 <strong>{step.title}</strong>
               </Show>
-              <WizardStepControls
+              <LazyWizardStepControls
                 step={step}
                 value={value() ?? step.initialValue}
                 busy={Boolean(current()?.busy)}
