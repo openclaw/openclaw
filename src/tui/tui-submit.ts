@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isBangCommandInput } from "../shared/bash-command-input.js";
+import { isShellBracketTest } from "./tui-bracket-test.js";
 import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type {
   TuiChatSubmitAdmission,
@@ -17,7 +18,7 @@ export function isLocalShellInput(text: string): boolean {
   return (
     text.startsWith("!") &&
     text.trimEnd() !== "!" &&
-    (isBangCommandInput(text) || /^!!\s+\S/.test(text))
+    (isBangCommandInput(text) || isShellBracketTest(text.slice(1)) || /^!!\s+\S/.test(text))
   );
 }
 
