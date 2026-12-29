@@ -30,6 +30,10 @@ final class OnboardingDesktopSetup {
             let outcome: String
         }
 
+        var waitingForDesktop: Bool {
+            self.selection == "on" && self.approval == "valid" && self.target == "none"
+        }
+
         var canOffer: Bool {
             self.platform == "darwin" && !self.hostName.isEmpty && self.selection == "unset" &&
                 self.approval != "valid" && ["interactive", "none"].contains(self.target) &&
@@ -215,7 +219,8 @@ final class OnboardingDesktopSetup {
 
     var needsRefresh: Bool {
         self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed) ||
-            (self.outcome == "saved" && self.terminalReceipt == "saved") || self.turnOffFailed
+            (self.outcome == "saved" && (self.terminalReceipt == "saved" || self.desktop?.waitingForDesktop == true)) ||
+            self.turnOffFailed
     }
 
     func refresh() async {
@@ -385,10 +390,18 @@ struct OnboardingDesktopSetupView: View {
             } else {
                 Text("Desktop control has not been verified.")
             }
-            if self.model.desktop?.availability != "available" {
+            if self.model.desktop?.waitingForDesktop == true {
                 Text("Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.")
+            } else if let desktop = self.model.desktop, desktop.selection == "on", desktop.approval == "valid",
+                      desktop.target == "interactive", desktop.availability != "unavailable"
+            {
+                if desktop.availability == "unknown" {
+                    Text("The Gateway checks desktop availability when an agent connects.")
+                }
+                Text("Ask an agent with vision and the computer tool to use this desktop.")
+            } else {
+                Text("Check the current desktop status in Settings → Gateway → Computer Control.")
             }
-            Text("Ask an agent with vision and the computer tool to use this desktop.")
         case "off" where self.model.offConfirmed:
             Text("Gateway computer control is off. macOS permissions are unchanged.")
         case "off" where self.model.desktop?.approval == "unknown":

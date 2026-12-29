@@ -577,6 +577,7 @@ await runWithFailedTrailer("macos-native", async () => {
                 "onboarding-desktop-consent",
                 "onboarding-desktop-saved",
                 "onboarding-desktop-saved-reload",
+                "onboarding-desktop-saved-idle",
                 "onboarding-desktop-off",
                 "onboarding-desktop-off-interrupted",
                 "onboarding-desktop-off-failed",

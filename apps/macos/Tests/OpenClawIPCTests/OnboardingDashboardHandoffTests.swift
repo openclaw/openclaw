@@ -22,6 +22,7 @@ private actor DesktopWizardFixture {
     private var selection = "unset"
     private var followUpFailed = false
     private var readAfterOff = false
+    private var savedReads = 0
     private var interruptedReads: Int?
 
     private func failure(_ receipt: String) -> String {
@@ -45,10 +46,12 @@ private actor DesktopWizardFixture {
             if self.selection == "cleared" { return #"{"desktop":{}}"# }
             var visible = self.selection
             if self.selection == "on" {
+                self.savedReads += 1
                 switch scenario {
                 case "cancel-stale", "continue-stale", "inline-off-error": visible = "unset"
                 case "follow-up-cancel", "follow-up-error", "cancel-unavailable": return #"{"desktop":{}}"#
                 case "newer-off": visible = "off"
+                case "refresh-off" where self.savedReads > 1: visible = "off"
                 default: break
                 }
             }
@@ -62,14 +65,16 @@ private actor DesktopWizardFixture {
             var actions = visible == "on" ? #"["test","repair","off"]"# : #"["setup"]"#
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
             let pending = visible == "off" && scenario == "off-manual"
-            let delayed = scenario == "saved-reload" && visible == "on"
+            let delayed = scenario == "saved-reload" && visible == "on" && self.savedReads < 3
             let target = pending ? "manual" : (visible == "on" && !delayed ? "interactive" : "none")
-            let availability = delayed ? "unknown" : (pending ? "available" : "unavailable")
+            let availability = visible == "on" ? "unknown" : (pending ? "available" : "unavailable")
             var lastTest = "null"
             if scenario == "model-failed", self.followUpFailed, visible == "on" {
                 lastTest = #"{"outcome":"failed","atMs":42}"#
             }
-            if delayed { lastTest = #"{"outcome":"passed"}"# }
+            if visible == "on", ["saved-idle", "saved-reload", "refresh-off"].contains(scenario) {
+                lastTest = #"{"outcome":"passed","atMs":42}"#
+            }
             var approval = visible == "on" ? "valid" : "missing"
             if visible == "off", scenario == "off-unknown" { approval = "unknown" }
             if let reads = self.interruptedReads {
@@ -413,6 +418,7 @@ struct OnboardingDashboardHandoffTests {
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
         "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
         "follow-up-cancel", "follow-up-error", "model-failed", "saved-reload",
+        "saved-idle", "refresh-off",
         "throw-start", "throw-unchanged", "throw-missing", "throw-off", "throw-cleared", "throw-unknown",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
@@ -447,7 +453,8 @@ struct OnboardingDashboardHandoffTests {
     {
         let directory = ProcessInfo.processInfo.environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"]
         let savedReload = name == "onboarding-desktop-saved-reload"
-        guard recovery != nil || directory != nil || savedReload else { return }
+        let savedIdle = name == "onboarding-desktop-saved-idle"
+        guard recovery != nil || directory != nil || savedReload || savedIdle else { return }
         _ = AppKitTestSupport.application
         let hosting = NSHostingView(rootView: OnboardingDesktopSetupView(model: setup, complete: {})
             .frame(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight)
@@ -464,16 +471,19 @@ struct OnboardingDashboardHandoffTests {
             window.close()
         }
         hosting.layoutSubtreeIfNeeded()
-        if recovery != nil || savedReload {
+        if recovery != nil || savedReload || savedIdle {
             let elements = try await AppKitTestSupport.accessibilityElements(in: hosting)
             let labels = elements.flatMap { element -> [String] in
                 let value: Any? = element.accessibilityValue?()
                 return [AppKitTestSupport.accessibilityName(of: element), value as? String].compactMap { $0 }
             }
-            if savedReload {
+            if savedReload || savedIdle {
                 #expect(labels.contains("Gateway computer access was saved."))
                 #expect(labels.contains("The desktop test passed."))
-                #expect(labels.contains { $0.contains("restart the Gateway") })
+                let restart = labels.contains { $0.contains("restart the Gateway") }
+                #expect(restart == savedReload)
+                let onDemand = labels.contains { $0.contains("checks desktop availability") }
+                #expect(onDemand == savedIdle)
                 #expect(labels.contains("Refresh Computer Control"))
                 #expect(labels.contains("Turn off Gateway computer control"))
                 #expect(labels.contains("Continue"))
@@ -701,14 +711,33 @@ struct OnboardingDashboardHandoffTests {
                         #expect(setup.canTurnOff)
                         expectedMethods += try await self.checkThrownTurnOff(setup, scenario: scenario)
                     }
-                    if !["newer-off", "throw-off", "throw-cleared"].contains(scenario) {
+                    if scenario == "refresh-off" {
+                        #expect(setup.outcome == "saved")
+                        #expect(setup.needsRefresh)
+                        await setup.refresh()
+                        expectedMethods.append("computer.status")
+                        #expect(!setup.needsRefresh)
+                    }
+                    if !["newer-off", "refresh-off", "throw-off", "throw-cleared"].contains(scenario) {
                         #expect(setup.operationFailed == (scenario == "inline-off-error"))
                         #expect(setup.outcome == "saved")
                         #expect(setup.canTurnOff)
-                        if scenario == "saved-reload" {
+                        if scenario == "saved-reload" || scenario == "saved-idle" {
                             #expect(setup.desktop?.lastTest?.outcome == "passed")
+                            #expect(setup.desktop?.availability == "unknown")
                             #expect(setup.needsRefresh)
-                            try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-reload")
+                            if scenario == "saved-reload" {
+                                #expect(setup.desktop?.target == "none")
+                                try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-reload")
+                                await setup.refresh()
+                                #expect(setup.needsRefresh)
+                                await setup.refresh()
+                                expectedMethods += ["computer.status", "computer.status"]
+                                #expect(!setup.needsRefresh)
+                            } else {
+                                try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-idle")
+                            }
+                            #expect(setup.desktop?.target == "interactive")
                         } else {
                             #expect(setup.desktop?.lastTest == nil)
                         }
