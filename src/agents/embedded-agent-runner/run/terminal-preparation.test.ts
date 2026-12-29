@@ -660,9 +660,8 @@ describe("prepareEmbeddedRunTerminal", () => {
           expect.objectContaining({ text: "Waiting.", isCommentary: true }),
           expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
         ]);
-        expect(prepared.payloadsForVisibleCompletion).toEqual([
-          expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
-        ]);
+        // Presentation retains narration; channel delivery owns whether it is shown.
+        expect(prepared.payloadsForVisibleCompletion).toEqual(prepared.payloadsWithToolMedia);
       },
     );
     it.each(["current", "carried", "foreign"] as const)(

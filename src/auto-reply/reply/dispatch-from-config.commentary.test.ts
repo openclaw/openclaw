@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { mergeAttemptToolMediaPayloads } from "../../agents/embedded-agent-runner/run/tool-media-payloads.js";
 import type { GetReplyOptions } from "../types.js";
 import * as fixture from "./dispatch-from-config.shared.test-harness.js";
 import * as dispatch from "./dispatch-from-config.test-support.js";
@@ -93,4 +94,32 @@ it.each([
   await callbacks?.onToolResult?.({ text: "Late tool summary" });
   await dispatcher.waitForIdle();
   expect(visible.slice(-2)).toEqual(["preview:Done.", "final:Done."]);
+});
+
+it("delivers the selected attachment while channel commentary is disabled", async () => {
+  dispatch.installThreadingTestPlugin({ id: "signal" });
+  const selected = "https://example.test/selected.png";
+  const dispatcher = fixture.createDispatcher();
+  await dispatch.dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "signal",
+      Surface: "signal",
+      SessionKey: "agent:main:signal:direct:U1",
+    }),
+    cfg: fixture.emptyConfig,
+    dispatcher,
+    replyOptions: { commentaryPayloadsEnabled: false },
+    replyResolver: async () =>
+      mergeAttemptToolMediaPayloads({
+        payloads: [{ text: `Waiting.\n![chosen](${selected})`, isCommentary: true }],
+        toolMediaUrls: [selected, "https://example.test/unused.png"],
+        allowImplicitToolMedia: false,
+      }) ?? [],
+  });
+  expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
+  );
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalledWith(
+    expect.objectContaining({ isCommentary: true }),
+  );
 });
