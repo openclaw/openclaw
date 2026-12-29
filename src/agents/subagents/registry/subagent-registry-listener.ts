@@ -185,6 +185,10 @@ export function createSubagentRegistryListener(config: {
         };
         if (phase === "start") {
           if (startedAt) {
+            const pendingStart = uncertainStarts.get(owner);
+            if (pendingStart) {
+              pendingStart.startedAt = startedAt;
+            }
             let attempt: { previous?: number; startedAt: number } | undefined;
             await mutateSubagentRuns(
               [runId],
@@ -308,7 +312,9 @@ export function createSubagentRegistryListener(config: {
         }
         const attempt = uncertainStarts.get(owner);
         const observedStart =
-          attempt && attempt.previous === observed.execution.startedAt
+          attempt &&
+          attempt.previous !== undefined &&
+          attempt.previous === observed.execution.startedAt
             ? attempt.startedAt
             : observed.execution.startedAt;
         if (startedAt !== undefined && observedStart !== undefined && observedStart !== startedAt) {
