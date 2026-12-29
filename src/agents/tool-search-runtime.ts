@@ -24,6 +24,7 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
+import { readMcpConnectAction } from "./mcp-connect-action.js";
 import {
   peekMcpCodeModeGuestResult,
   setMcpCodeModeGuestResult,
@@ -800,9 +801,14 @@ export class ToolSearchRuntime {
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
+      const mcpConnect =
+        delivery === "dispatch" && entry.source === "mcp"
+          ? readMcpConnectAction(acceptedResult)
+          : undefined;
       return {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
+        ...(mcpConnect ? { mcpConnect } : {}),
         ...(delivery === "value" ? { input: executedInput ?? normalizedInput } : {}),
         ...(delivery === "dispatch" && pluginMeta?.sideEffecting
           ? { sideEffectPluginId: pluginMeta.pluginId }

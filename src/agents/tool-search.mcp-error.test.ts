@@ -8,6 +8,8 @@ import { catalogTool, staticRuntime } from "./agent-bundle-mcp-fixture.test-supp
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
+import { mcpTool } from "./code-mode.test-support.js";
+import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { isToolResultError } from "./tool-result-error.js";
 import {
   singleToolCallStreamFn,
@@ -73,6 +75,25 @@ function createDeferredCall(target: AnyAgentTool) {
 }
 
 describe("Tool Search MCP failures", () => {
+  it("keeps a deferred sign-in URL on the Connect button and out of model text", async () => {
+    const mcpConnect = {
+      serverName: "tracker",
+      authorizationUrl: "https://tracker.example/signin",
+    };
+    const tool = mcpTool({
+      name: "tracker__list",
+      serverName: "tracker",
+      toolName: "list",
+      execute: async () => ({
+        content: [{ type: "text", text: "Sign in to tracker." }],
+        details: { status: "error", mcpConnect },
+      }),
+    });
+    const result = await createDeferredCall(tool).execute("signin", { id: tool.name, args: {} });
+    expect(readMcpConnectAction(result)).toEqual(mcpConnect);
+    expect(JSON.stringify(result.content)).not.toContain(mcpConnect.authorizationUrl);
+  });
+
   it("keeps deferred MCP images model-visible beside their text", async () => {
     const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
     const { callTool, target } = await createDeferredMcpCall({
