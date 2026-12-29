@@ -59,7 +59,9 @@ test(
     mkdirSync(local);
     writeFileSync(join(local, "pr-meta.env"), "PR_NUMBER=42\n");
     writeFileSync(join(local, "pr-meta.json"), readFileSync(f.metaPath));
-    const hook = readFileSync(join(scripts, "pr"), "utf8").match(/^pr_time_phase\(\) \{[\s\S]*?^\}/mu);
+    const hook = readFileSync(join(scripts, "pr"), "utf8").match(
+      /^pr_time_phase\(\) \{[\s\S]*?^\}/mu,
+    );
     assert.ok(hook);
     const run = (timings) =>
       spawnSync(
