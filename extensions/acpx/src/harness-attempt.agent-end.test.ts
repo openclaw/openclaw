@@ -1908,6 +1908,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     {
       name: "anonymous reply chunks interleaved with usage and thinking updates",
       agent: "antigravity",
+      advertisesAntigravity: true,
       events: [
         chunk("Fir"),
         usage,
@@ -1954,9 +1955,13 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     );
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
+    const runtime = makeRuntime();
+    if ("advertisesAntigravity" in scenario) {
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(scenario.advertisesAntigravity);
+    }
     const result = await runAttempt(
       makeInput({ onAgentEvent, onPartialReply }),
-      makeRuntime(),
+      runtime,
       ["fixture"],
       "agent" in scenario ? scenario.agent : "fixture",
     );
