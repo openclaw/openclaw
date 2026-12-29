@@ -965,6 +965,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   beforeEach(async () => {
     commandPaths = createCommandSessionPaths(commandDirectories.make());
     vi.clearAllMocks();
+    state.assertLifecycleCurrentMock.mockReset();
     state.acpResolveSessionMock.mockReturnValue(null);
     state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpExplicitTurnPolicyErrorMock.mockReturnValue(null);
@@ -1935,7 +1936,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           if (mode === "restart abort") {
             controller.abort(createAgentRunRestartAbortError());
           } else {
-            state.assertLifecycleCurrentMock.mockImplementationOnce(() => {
+            state.assertLifecycleCurrentMock.mockImplementation(() => {
               throw new Error(error);
             });
           }
