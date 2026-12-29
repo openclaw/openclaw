@@ -14,6 +14,7 @@ import {
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { logWarn } from "../logger.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
@@ -617,6 +618,27 @@ describe("node host invoke", () => {
       expect(payload.allowAlwaysCoverage?.patterns?.[0]?.pattern).toBe(
         fs.realpathSync("/bin/echo"),
       );
+    },
+  );
+
+  it.each([true, false])(
+    "reports prepared PowerShell file coverage with NoProfile=%s",
+    async (noProfile) => {
+      const cwd = fs.realpathSync(tempDirs.make("node-powershell-"));
+      const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+      fs.writeFileSync(receiver, "", { mode: 0o755 });
+      fs.writeFileSync(path.join(cwd, "report.ps1"), "");
+      const command = [receiver, ...(noProfile ? ["-NoProfile"] : []), "-File", "report.ps1", ""];
+      const { result } = await invokeCommand("system.run.prepare", { command, cwd });
+      expect(JSON.parse(result?.payloadJSON ?? "{}")).toMatchObject({
+        plan: { argv: command, cwd },
+        allowAlwaysCoverage: {
+          complete: noProfile,
+          patterns: [
+            { pattern: receiver, argPattern: buildCwdBoundHashedArgPattern(command, cwd) },
+          ],
+        },
+      });
     },
   );
 

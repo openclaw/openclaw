@@ -26,6 +26,7 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
 export function hasDurableExecApproval(params: {
@@ -175,7 +176,6 @@ export async function resolveAllowAlwaysPatternCoverage(
   >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
-    const shellWrapper = isShellWrapperInvocation(segment.argv);
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
       segments: [segment],
       cwd: params.cwd,
@@ -186,7 +186,10 @@ export async function resolveAllowAlwaysPatternCoverage(
     if (segmentPatterns.length === 0) {
       continue;
     }
-    if (!shellWrapper) {
+    if (
+      !isShellWrapperInvocation(segment.argv) ||
+      resolvePowerShellFileOperand(segment.argv, params.platform)?.noProfile
+    ) {
       representedSegmentCount += 1;
     }
     for (const pattern of segmentPatterns) {

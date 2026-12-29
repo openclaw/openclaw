@@ -47,6 +47,7 @@ import {
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
+import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
@@ -123,10 +124,12 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   strictInlineEval?: boolean;
 }) {
   const cwd = params.cwd ?? undefined;
-  const shellWrapper = extractShellWrapperCommand(params.argv, params.rawCommand);
+  const shellWrapper = requiresFullPowerShellArgv(params.argv)
+    ? undefined
+    : extractShellWrapperCommand(params.argv, params.rawCommand);
   let segments: ExecCommandSegment[];
   let complete = true;
-  if (shellWrapper.isWrapper) {
+  if (shellWrapper?.isWrapper) {
     if (!shellWrapper.command) {
       return { complete: false, patterns: [] };
     }

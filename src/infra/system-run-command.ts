@@ -32,7 +32,7 @@ type ResolvedSystemRunCommand =
       details?: Record<string, unknown>;
     };
 
-function requiresFullPowerShellArgv(argv: string[]): boolean {
+export function requiresFullPowerShellArgv(argv: string[]): boolean {
   const invocation = resolvePowerShellInvocation(unwrapShellWrapperArgv(argv));
   return invocation !== undefined && invocation.kind !== "inline";
 }
