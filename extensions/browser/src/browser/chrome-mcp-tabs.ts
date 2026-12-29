@@ -163,30 +163,8 @@ export async function openChromeMcpTab(
       ? `about:blank#openclaw-${randomUUID()}`
       : undefined;
     const initialUrl = markerUrl ?? "about:blank";
-    options.signal?.throwIfAborted();
-    const result = await operation.callTool(
-      "new_page",
-      {
-        url: initialUrl,
-        timeout: newPageTimeoutMs,
-      },
-      {
-        timeoutMs: withinTabBudget(
-          Math.max(
-            resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
-            resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
-          ),
-        ),
-      },
-    );
-    const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
-      authoritative: false,
-    });
-    const created = createdPages.find(({ page }) => page.selected) ?? createdPages.at(-1);
-    if (!created) {
-      throw new Error("Chrome MCP did not return the created page.");
-    }
     let capturedNativeTargetId: string | undefined;
+    let created: ReturnType<typeof registerChromeMcpTargets>[number] | undefined;
     const closeUntrackedPage = async () => {
       let directCloseError: unknown;
       if (normalizedProfileOptions.browserUrl && markerUrl) {
@@ -208,16 +186,21 @@ export async function openChromeMcpTab(
               undefined,
               options.cdpPolicy,
             );
-            const routing = getChromeMcpRoutingState(session);
-            routing.targetIdByPageId.delete(created.page.id);
-            routing.snapshotsByTarget.delete(created.targetId);
+            if (created) {
+              const routing = getChromeMcpRoutingState(session);
+              routing.targetIdByPageId.delete(created.page.id);
+              routing.snapshotsByTarget.delete(created.targetId);
+            }
             return;
           }
         } catch (error) {
           directCloseError = error;
         }
       }
-      if (!canUseMcpCompensation) {
+      if (!created && directCloseError === undefined) {
+        return;
+      }
+      if (!created || !canUseMcpCompensation) {
         throw directCloseError instanceof Error
           ? directCloseError
           : new Error("Could not resolve the created Chrome MCP target", {
@@ -233,7 +216,30 @@ export async function openChromeMcpTab(
       routing.targetIdByPageId.delete(created.page.id);
       routing.snapshotsByTarget.delete(created.targetId);
     };
+    options.signal?.throwIfAborted();
     try {
+      const result = await operation.callTool(
+        "new_page",
+        {
+          url: initialUrl,
+          timeout: newPageTimeoutMs,
+        },
+        {
+          timeoutMs: withinTabBudget(
+            Math.max(
+              resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
+              resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
+            ),
+          ),
+        },
+      );
+      const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
+        authoritative: false,
+      });
+      created = createdPages.find(({ page }) => page.selected) ?? createdPages.at(-1);
+      if (!created) {
+        throw new Error("Chrome MCP did not return the created page.");
+      }
       options.signal?.throwIfAborted();
       const captured = await captureChromeMcpTabOwnership({
         profileName,

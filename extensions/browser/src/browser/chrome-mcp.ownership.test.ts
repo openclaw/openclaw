@@ -59,7 +59,9 @@ type FakePage = {
 const existingPage = { id: 1, nativeTargetId: "NATIVE-EXISTING", url: "about:blank" };
 const cdpProfile = { cdpUrl: "http://127.0.0.1:9222" };
 
-function createMarkerSession(options: { existingPage?: boolean; navigateError?: Error } = {}) {
+function createMarkerSession(
+  options: { existingPage?: boolean; navigateError?: Error; createError?: Error } = {},
+) {
   const pages: FakePage[] = options.existingPage === false ? [] : [{ ...existingPage }];
   const events: string[] = [];
   const readUrl = (value: unknown) => (typeof value === "string" ? value : "");
@@ -73,6 +75,9 @@ function createMarkerSession(options: { existingPage?: boolean; navigateError?: 
       };
       pages.push(page);
       events.push(`new:${url}`);
+      if (options.createError) {
+        throw options.createError;
+      }
       return pagesResult([{ id: page.id, url: page.url, selected: true }]);
     }
     if (call.name === "navigate_page") {
@@ -217,6 +222,30 @@ describe("Chrome MCP durable tab ownership", () => {
       expect(events.at(-1)).toMatch(/^close:about:blank#openclaw-/);
     }
   });
+
+  it.each([false, true])(
+    "closes only a unique marker when the creation receipt is lost (duplicate: %s)",
+    async (duplicate) => {
+      const createError = new Error("new_page transport timeout");
+      const { pages } = createMarkerSession({ createError });
+      mockMarkerLookup(pages);
+      if (duplicate) {
+        fetchJsonMock.mockImplementationOnce(() => [
+          { id: "NATIVE-2", url: pages[1]?.url },
+          { id: "UNRELATED", url: pages[1]?.url },
+        ]);
+      }
+      mockNativeClose(pages);
+      await expect(
+        openChromeMcpTab("chrome-live", "about:blank", cdpProfile, { cdpPolicy: {} }),
+      ).rejects.toBe(createError);
+      if (duplicate) {
+        expect(fetchOkMock).not.toHaveBeenCalled();
+      } else {
+        expect(pages).toEqual([existingPage]);
+      }
+    },
+  );
 
   it("rejects an empty auto-connected browser before creating a page", async () => {
     const { callTool, pages } = createMarkerSession({ existingPage: false });
