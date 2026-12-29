@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import { overwriteFileHandle } from "@openclaw/fs-safe/advanced";
+import { overwriteFileHandle, readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import type { Command } from "commander";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
@@ -226,13 +226,15 @@ type OcPathWriteFailure = {
 
 const SYNC_UNSUPPORTED_CODES = new Set(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"]);
 
-async function syncOcPathFile(handle: FileHandle): Promise<void> {
+async function syncOcPathFile(handle: FileHandle): Promise<boolean> {
   try {
     await handle.sync();
+    return true;
   } catch (error) {
     if (!SYNC_UNSUPPORTED_CODES.has(extractErrorCode(error) ?? "")) {
       throw error;
     }
+    return false;
   }
 }
 
@@ -250,15 +252,14 @@ async function checkOcPathFileCanGrow(handle: FileHandle, nextSize: number): Pro
 
 async function restoreOcPathFile(handle: FileHandle, original: Buffer): Promise<boolean> {
   const holdsOriginal = async () => {
-    const length = original.length + 1;
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, 0);
+    const buffer = Buffer.alloc(original.length + 1);
+    const bytesRead = await readFileWindowFully(handle, buffer, 0);
     return buffer.subarray(0, bytesRead).equals(original);
   };
   if (!(await holdsOriginal())) {
     await overwriteFileHandle(handle, original);
   }
-  await syncOcPathFile(handle);
-  return holdsOriginal();
+  return (await syncOcPathFile(handle)) && holdsOriginal();
 }
 
 async function overwriteOcPathFile(
