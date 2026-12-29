@@ -1510,7 +1510,7 @@ class ChatController internal constructor(
         return@with false
       }
       val lifecycleSessionId = expectedSessionId?.trim()?.takeIf { it.isNotEmpty() }
-      if ((archived != null || snoozedUntil != null || clearSnooze) && lifecycleSessionId == null) {
+      if ((archived != null || sidebarRoot != null || snoozedUntil != null || clearSnooze) && lifecycleSessionId == null) {
         updateErrorText("Session lifecycle action requires a durable session identity.")
         return@with false
       }
@@ -7511,7 +7511,6 @@ class ChatController internal constructor(
 
   private fun eventSessionObject(payload: JsonObject): JsonObject? =
     payload["session"].asObjectOrNull()?.let { session ->
-      // The nested row omits a cleared placement; only the event itself carries the null.
       JsonObject(session + payload.filterKeys { it == "category" || it == "sidebarParentKey" })
     }
       ?: payload.takeIf {
@@ -8995,7 +8994,6 @@ class ChatController internal constructor(
       hasActiveRunMetadata = "hasActiveRun" in obj || "activeRunIds" in obj,
       hasActiveRunIdsMetadata = "activeRunIds" in obj,
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
-      // A parent this account cannot see leaves the row at the top level.
       sidebarRoot = if (obj["sidebarParentHidden"].asBooleanOrNull() == true) true else obj["sidebarRoot"].asBooleanOrNull(),
       sidebarParentKey = obj.nonBlankString("sidebarParentKey"),
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),

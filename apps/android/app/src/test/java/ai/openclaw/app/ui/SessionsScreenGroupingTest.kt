@@ -270,11 +270,22 @@ class SessionsScreenGroupingTest {
 
   @Test
   fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", hasSidebarParent = true)
+    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display", placedSessionId = "session-a")
     val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
 
     assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
     assertEquals(sparse, sessionActionTargetFromSavedState(sparse.toSavedState()))
+    assertEquals(9, sparse.toSavedState().size)
+  }
+
+  @Test
+  fun groupingMovesOnlyPlacedChatsToTheTopLevel() {
+    val chat = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat")
+    val loose = chat.toActionTarget(null).groupPatch("Work")
+    val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").toActionTarget(null).groupPatch("Work")
+
+    assertEquals(listOf("Work", null, null), listOf(loose.category, loose.sidebarRoot, loose.expectedSessionId))
+    assertEquals(listOf("Work", true, "session-chat"), listOf(placed.category, placed.sidebarRoot, placed.expectedSessionId))
   }
 
   @Test
@@ -412,7 +423,6 @@ class SessionsScreenGroupingTest {
     val placed = chat.copy(sidebarParentKey = project.key)
     assertEquals(project.key, parentOf(placed))
     assertNull(parentOf(placed.copy(sidebarRoot = true)))
-    // A placement outside the loaded rows does not fall back to the creation link.
     assertNull(parentOf(placed.copy(createdVia = null, sidebarParentKey = "agent:ops:dashboard:unloaded")))
   }
 

@@ -518,7 +518,6 @@ data class ChatSessionEntry(
   val parentSessionKey: String? = null,
   /** The Gateway keeps this row at the top level of navigation despite its parent link. */
   val sidebarRoot: Boolean? = null,
-  /** Where someone filed this row in navigation; it outranks the creation links. */
   val sidebarParentKey: String? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
@@ -566,7 +565,6 @@ internal data class ChatSessionPatch(
   val clearLabel: Boolean = false,
   val category: String? = null,
   val clearCategory: Boolean = false,
-  /** The Gateway refuses to group a row that is still filed under a parent. */
   val sidebarRoot: Boolean? = null,
   /** Handset-clock wake time; the controller converts it with the connection's Gateway clock sample. */
   val snoozedUntil: Long? = null,

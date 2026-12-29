@@ -486,14 +486,7 @@ internal fun SessionsScreen(
         // Remember the name so the group survives locally even if the patch later empties it.
         viewModel.addChatSessionGroup(value)
         coroutineScope.launch {
-          viewModel.patchChatSession(
-            ChatSessionPatch(
-              key = session.key,
-              ownerAgentId = session.ownerAgentId,
-              category = value.trim(),
-              sidebarRoot = true.takeIf { session.hasSidebarParent },
-            ),
-          )
+          viewModel.patchChatSession(session.groupPatch(value.trim()))
         }
       },
     )
@@ -868,14 +861,7 @@ private fun SessionRow(
             SessionMenuItem(category) {
               dismissMenu()
               coroutineScope.launch {
-                viewModel.patchChatSession(
-                  ChatSessionPatch(
-                    key = session.key,
-                    ownerAgentId = session.ownerAgentId,
-                    category = category,
-                    sidebarRoot = true.takeIf { session.sidebarParentKey != null },
-                  ),
-                )
+                viewModel.patchChatSession(session.toActionTarget(null).groupPatch(category))
               }
             }
           }
@@ -1501,11 +1487,20 @@ internal data class SessionActionTarget(
   val ownerAgentId: String?,
   val label: String?,
   val displayName: String?,
-  val hasSidebarParent: Boolean = false,
+  val placedSessionId: String? = null,
 ) {
   val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
 
   fun matchesGateway(activeGatewayStableId: String?): Boolean = gatewayStableId == activeGatewayStableId
+
+  fun groupPatch(category: String) =
+    ChatSessionPatch(
+      key = key,
+      ownerAgentId = ownerAgentId,
+      category = category,
+      sidebarRoot = placedSessionId?.let { true },
+      expectedSessionId = placedSessionId,
+    )
 }
 
 private data class SessionGroupActionTarget(
@@ -1521,7 +1516,7 @@ private val SessionGroupActionTargetSaver =
     },
   )
 
-private const val SESSION_ACTION_TARGET_STATE_FIELDS = 10
+private const val SESSION_ACTION_TARGET_STATE_FIELDS = 9
 
 private val SessionActionTargetSaver =
   Saver<SessionActionTarget?, ArrayList<String>>(
@@ -1540,18 +1535,17 @@ internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
     label.orEmpty(),
     if (displayName == null) "0" else "1",
     displayName.orEmpty(),
-    if (hasSidebarParent) "1" else "0",
-  )
+  ).apply { placedSessionId?.let(::add) }
 
 internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
-  if (values.size != SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
+  if (values.size < SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
   return SessionActionTarget(
     gatewayStableId = values[1].takeIf { values[0] == "1" },
     key = values[2],
     ownerAgentId = values[4].takeIf { values[3] == "1" },
     label = values[6].takeIf { values[5] == "1" },
     displayName = values[8].takeIf { values[7] == "1" },
-    hasSidebarParent = values[9] == "1",
+    placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS),
   )
 }
 
@@ -1562,7 +1556,7 @@ internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionA
     ownerAgentId = ownerAgentId,
     label = label,
     displayName = displayName,
-    hasSidebarParent = sidebarParentKey != null,
+    placedSessionId = sessionId.takeIf { sidebarParentKey != null },
   )
 
 internal fun groupSessionEntries(
