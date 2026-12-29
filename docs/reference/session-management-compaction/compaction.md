@@ -41,7 +41,7 @@ Compaction never separates a tool call from its `toolResult`. If the cut would l
 
    Compaction cannot help when one request is larger than the provider's whole token limit, such as a Groq HTTP 413 that states `Limit <n>, Requested <m>`. OpenClaw shows both numbers instead of retrying. Start a fresh chat with `/new` or `/reset`. If it happens on the first turn, use another model or provider.
 
-4. **On `/compact`**, with optional focus text. Without focus text, OpenClaw uses a [background summary](/reference/prompt-caching#summary-before-the-limit) that is ready or being written, or writes one from the prompt cache. With focus text, or when the cache has expired, it sends the history again.
+4. **On `/compact`**, with optional focus text. Without focus text, OpenClaw first uses a [background summary](/reference/prompt-caching#summary-before-the-limit) that is ready or being written, even after the cache expired. If there is none, it writes one from the prompt cache. With focus text, or when neither works, it sends the history again.
 
 5. **After a long idle period**, for eligible sessions. See [Idle summary](/reference/prompt-caching#idle-summary).
 
