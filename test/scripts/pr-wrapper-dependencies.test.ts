@@ -1103,7 +1103,7 @@ closeSync(fd);
         });
       };
 
-      const materialize = (revision: string, install: boolean) => {
+      const materialize = (revision: string, installScope?: string) => {
         const anchor = realpathSync(
           mkdtempSync(join(fixture.root, `openclaw-pr-anchor-v3.${process.pid}.`)),
         );
@@ -1151,9 +1151,9 @@ closeSync(fd);
             .split("\n")
             .filter((line) => line.startsWith("Installing frozen scripts/pr dependencies for ")),
         ).toEqual(
-          install
+          installScope
             ? [
-                `Installing frozen scripts/pr dependencies for ${revision} (key scope: audited-inputs).`,
+                `Installing frozen scripts/pr dependencies for ${revision} (key scope: ${installScope}).`,
               ]
             : [],
         );
@@ -1161,7 +1161,7 @@ closeSync(fd);
         return anchor;
       };
       const firstRevision = fixture.gitText(["rev-parse", "HEAD"]);
-      const first = materialize(firstRevision, true);
+      const first = materialize(firstRevision, "audited-inputs");
       const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
       const entries = prCacheEntries(cache);
       expect(entries).toHaveLength(1);
@@ -1182,7 +1182,7 @@ closeSync(fd);
           fixture.gitText(["rev-parse", `${firstRevision}:${name}`]),
         );
       }
-      const second = materialize(secondRevision, false);
+      const second = materialize(secondRevision);
       expect(prCacheEntries(cache)).toEqual(entries);
       expect(jsonLines(fixture.calls)).toHaveLength(1);
       expect(readScript(guard.calls)).toContain("install-child --version\n");
@@ -1212,14 +1212,23 @@ closeSync(fd);
         expect(result.status, result.stderr).toBe(0);
         expect(existsSync(anchor)).toBe(false);
       };
+      // Without a local-only blob reader the original digest can still share, but a
+      // manifest edit must isolate every subsequent tree.
+      const canReadLocalBlobs =
+        runCommand(guard.selected, ["--no-lazy-fetch", "--version"], guard.env).status === 0;
+      const fallback = "full-tree, audit-inputs-changed";
+      const installCount = canReadLocalBlobs ? 2 : 3;
       const manifest = JSON.parse(fixture.gitText(["show", "HEAD:package.json"]));
       manifest.scripts.test = "node --test updated.test.mjs";
       const changed = materialize(
         publish("package.json", `${JSON.stringify(manifest, null, 2)}\n`),
-        true,
+        canReadLocalBlobs ? "audited-inputs" : fallback,
       );
-      const next = materialize(publish(sourceOnly, "another source change\n"), false);
-      expect(prCacheEntries(cache)).toHaveLength(2);
+      const next = materialize(
+        publish(sourceOnly, "another source change\n"),
+        canReadLocalBlobs ? undefined : fallback,
+      );
+      expect(prCacheEntries(cache)).toHaveLength(installCount);
       expect(consumers()).toEqual([first, second].toSorted());
       retire(changed);
       retire(next);
@@ -1246,7 +1255,7 @@ closeSync(fd);
       expect(readPrCacheState(installation).settled).toBe(true);
       sweep();
       expect(existsSync(installation)).toBe(false);
-      expect(jsonLines(fixture.calls)).toHaveLength(2);
+      expect(jsonLines(fixture.calls)).toHaveLength(installCount);
     },
   );
 
