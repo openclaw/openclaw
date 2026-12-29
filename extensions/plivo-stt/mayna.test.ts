@@ -266,6 +266,34 @@ describe("Mayna realtime credentials", () => {
   });
 });
 
+describe("Mayna realtime turns", () => {
+  it("ignores the lone punctuation Mayna sends after a turn has ended", () => {
+    const createSession = vi.fn();
+    const onPartial = vi.fn();
+    const onSpeechStart = vi.fn();
+    const onTranscript = vi.fn();
+    buildMaynaRealtimeTranscriptionProvider({
+      createRealtimeTranscriptionWebSocketSession: createSession,
+    }).createSession({ cfg: {}, providerConfig: {}, onPartial, onSpeechStart, onTranscript });
+    const session = createSession.mock.calls[0]?.[0] as {
+      onMessage: (event: unknown, transport: unknown) => void;
+    };
+    const results = (transcript: string, flags: object) =>
+      session.onMessage(
+        { type: "Results", channel: { alternatives: [{ transcript }] }, ...flags },
+        {},
+      );
+
+    results("Yes, that's right", { is_final: true, speech_final: true });
+    results(".", { is_final: true });
+    session.onMessage({ type: "UtteranceEnd", last_word_end: 1.8 }, {});
+
+    expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Yes, that's right");
+    expect(onSpeechStart).toHaveBeenCalledOnce();
+    expect(onPartial).not.toHaveBeenCalled();
+  });
+});
+
 describe("Plivo STT manifest", () => {
   it("offers only the token as an API key", () => {
     expect(manifest.setup.providers[0]?.envVars).toEqual(["PLIVO_AUTH_TOKEN"]);

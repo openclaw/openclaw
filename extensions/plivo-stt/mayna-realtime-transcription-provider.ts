@@ -229,7 +229,12 @@ export function buildMaynaRealtimeTranscriptionProvider({
       ) => {
         switch (event.type) {
           case "Results": {
-            const text = normalizeOptionalString(event.channel?.alternatives?.[0]?.transcript);
+            const transcript = event.channel?.alternatives?.[0]?.transcript;
+            // Mayna can send a final "." about a second after a turn ends. Passing it on would
+            // start a new turn and drop the reply to the real one.
+            const text = /[\p{L}\p{N}]/u.test(transcript ?? "")
+              ? normalizeOptionalString(transcript)
+              : undefined;
             if (text && !speechStarted) {
               speechStarted = true;
               config.onSpeechStart?.();
