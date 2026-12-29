@@ -458,6 +458,7 @@ function hasAmbiguousTokenSeparator(
         .every(
           (redirect) =>
             redirect.type === "file_redirect" &&
+            ["<", ">", ">>"].includes(redirect.firstChild?.type ?? "") &&
             redirect.childrenForFieldName("destination").length === 1,
         )
     ) {

@@ -338,7 +338,7 @@ describe("command explainer tree-sitter runtime", () => {
     const stdin = await explainShellCommand("python3 -I - <<'EOF'\nprint(1)\nEOF");
     expectCommand(stdin.topLevelCommands, ["python3", "-I", "-"]);
     expect(stdin.risks.map((risk) => risk.kind)).toEqual(["heredoc"]);
-    for (const tail of ["file", ">out file"]) {
+    for (const tail of ["file", ">out file", ">&- file"]) {
       await expectSourceRisk(`cat - <<EOF ${tail}\nhello\nEOF`, {
         kind: "ambiguous-token-separator",
       });
