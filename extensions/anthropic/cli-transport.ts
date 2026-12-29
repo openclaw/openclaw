@@ -11,11 +11,13 @@ import {
 
 const MAX_LINE_CHARS = 72 * 1024 * 1024;
 const CLOSE_GRACE_MS = 500;
+const DISCOVERY_EXIT_GRACE_MS = 8_000;
 const KILL_GRACE_MS = 1_000;
 const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
+  finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
@@ -318,6 +320,13 @@ export async function createClaudeCliTransport({
   void reading.catch(fail);
   return {
     close,
+    finishDiscovery() {
+      if (child.jobKillOnClose && !closed && !hasExited) {
+        child.stdin?.end();
+        return raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
+      }
+      return undefined;
+    },
     async drainReplyUsage(emit) {
       const result = createDeferred<unknown>();
       afterReply = async (frame) => {

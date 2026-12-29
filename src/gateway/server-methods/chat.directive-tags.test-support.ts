@@ -47,6 +47,18 @@ export const handedOffDashboardSession = {
   spawnDepth: 1,
 } as const;
 
+export const independentDashboardSession = {
+  createdVia: "spawn",
+  createdIndependently: true,
+  $creatorSession: {
+    sessionKey: "agent:main:main",
+    sessionId: "creator-session",
+    requesterSenderIsOwner: true,
+    spawnDepth: 1,
+  },
+  spawnDepth: 0,
+} as const;
+
 export const lazyChatCronAuthorityCases = [
   [NAMES.CONTROL_UI, MODES.WEBCHAT, "web", "operator.admin", true],
   [NAMES.CLI, MODES.CLI, "darwin", "operator.admin", true],

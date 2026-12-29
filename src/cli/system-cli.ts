@@ -95,7 +95,12 @@ export function registerSystemCli(program: Command) {
           sessionKey ? { mode, text, sessionKey } : { mode, text },
           { expectFinal: false },
         );
-        if (typeof result === "object" && result !== null && "ok" in result && !result.ok) {
+        if (typeof result?.ok !== "boolean") {
+          throwExpectedCliError(
+            "The Gateway returned an invalid wake response. The event may already be queued. Check the target session before retrying.",
+          );
+        }
+        if (!result.ok) {
           const reason =
             "reason" in result && typeof result.reason === "string"
               ? result.reason

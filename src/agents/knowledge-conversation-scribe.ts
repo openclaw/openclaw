@@ -16,12 +16,22 @@ type ConversationWindow = {
   nextOffset?: number;
   complete?: boolean;
   exhausted?: boolean;
+  exhaustedOffset?: number;
+  truncatedCount?: number;
   released?: boolean;
   hasMessages?: boolean;
 };
 
+type TruncatedPublication = { listedAt?: number; truncatedCount: number };
+
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
+}
+
+function previousIsoDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const previous = new Date(Date.UTC(year!, month! - 1, day! - 1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, "0")}-${String(previous.getUTCDate()).padStart(2, "0")}`;
 }
 
 function outstanding(window: ConversationWindow) {
@@ -31,10 +41,12 @@ function outstanding(window: ConversationWindow) {
 export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
+  private readonly carryover = new Set<string>();
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
   private refreshed = 0;
+  private truncated = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -60,6 +72,7 @@ export class ConversationScribeWork {
     readonly batch: number,
     private readonly activeOnly: boolean,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
+    private readonly isCarryover?: (row: Record<string, unknown>) => boolean,
   ) {}
 
   static fromPrompt(
@@ -67,6 +80,7 @@ export class ConversationScribeWork {
     prompt: string,
     timezone?: string,
     now = Date.now(),
+    startedAtMs?: number,
   ): ConversationScribeWork | undefined {
     if (!prompt.includes("knowledge_plan_conversations")) {
       return undefined;
@@ -89,6 +103,26 @@ export class ConversationScribeWork {
         })
       : undefined;
     const today = day?.format(now);
+    const scheduled = /^Scheduled run of the Knowledge scribe /m.test(prompt);
+    const yesterday = today ? previousIsoDate(today) : undefined;
+    const startedDay =
+      day && typeof startedAtMs === "number" && Number.isFinite(startedAtMs)
+        ? day.format(startedAtMs)
+        : undefined;
+    const floorDay = startedDay && today && startedDay <= today ? startedDay : undefined;
+    const earliestDay = today
+      ? scheduled
+        ? floorDay && floorDay > yesterday!
+          ? floorDay
+          : yesterday!
+        : today
+      : undefined;
+    const carryoverAllowed =
+      scheduled &&
+      day !== undefined &&
+      today !== undefined &&
+      earliestDay !== undefined &&
+      earliestDay < today;
     return new ConversationScribeWork(
       sessionKey,
       Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
@@ -103,10 +137,18 @@ export class ConversationScribeWork {
         if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
           return false;
         }
-        return earliest !== undefined
-          ? row.updatedAt >= earliest
-          : day?.format(row.updatedAt) === today;
+        if (earliest !== undefined) {
+          return row.updatedAt >= earliest;
+        }
+        const rowDay = day!.format(row.updatedAt);
+        return scheduled ? earliestDay !== undefined && rowDay >= earliestDay : rowDay === today;
       },
+      carryoverAllowed
+        ? (row) =>
+            typeof row.updatedAt === "number" &&
+            Number.isFinite(row.updatedAt) &&
+            day.format(row.updatedAt) < today
+        : undefined,
     );
   }
 
@@ -177,6 +219,11 @@ export class ConversationScribeWork {
           if (inventoryPage) {
             this.seen.set(row.key, true);
           }
+          if (this.isCarryover?.(row)) {
+            this.carryover.add(row.key);
+          } else {
+            this.carryover.delete(row.key);
+          }
           this.listed.set(row.key, activity);
         }
       }
@@ -193,6 +240,7 @@ export class ConversationScribeWork {
           if (!this.seen.get(key)) {
             this.invalidatePlan();
             this.listed.delete(key);
+            this.carryover.delete(key);
             this.created.delete(key);
           }
         }
@@ -283,11 +331,15 @@ export class ConversationScribeWork {
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
+      const exhaustedAtOffset =
+        !reset && typeof data.offset === "number" && data.offset === window.exhaustedOffset;
+      window.exhaustedOffset = undefined;
       if (reset || data.offset === 0) {
         window.complete = false;
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+        window.truncatedCount = undefined;
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -295,12 +347,16 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      let truncated = false;
       if (
         data.contentTruncated === true ||
         (data.truncated === true && data.contentTruncated !== false)
       ) {
-        window.state = "incomplete";
-        return;
+        if (!exhaustedAtOffset) {
+          window.state = "incomplete";
+          return;
+        }
+        truncated = true;
       }
       const read = conversationReadActivity.get(data);
       const activity = read?.activity;
@@ -336,6 +392,9 @@ export class ConversationScribeWork {
       } else {
         return;
       }
+      if (truncated) {
+        window.truncatedCount = (window.truncatedCount ?? 0) + 1;
+      }
       window.hasMessages ||= data.messages.length > 0;
       if (window.complete && !window.hasMessages) {
         window.state = "empty";
@@ -365,6 +424,9 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+          if (window.truncatedCount) {
+            this.truncated += window.truncatedCount;
+          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -393,9 +455,8 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
-    if (this.batch && window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
-      window.exhausted = true;
-      window.state = "incomplete";
+    if (window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
+      window.exhaustedOffset = offset;
     }
   }
 
@@ -500,6 +561,25 @@ export class ConversationScribeWork {
     };
   }
 
+  carryoverSources(): { sessionKey: string; updatedAt: number }[] {
+    const sources: { sessionKey: string; updatedAt: number }[] = [];
+    for (const sessionKey of this.carryover) {
+      if (sessionKey.length === 0 || sessionKey.length > 512 || !/^\S+$/.test(sessionKey)) {
+        continue;
+      }
+      const updatedAt = this.listed.get(sessionKey);
+      if (!validActivity(updatedAt)) {
+        continue;
+      }
+      const window = this.windows.get(sessionKey);
+      if (window && window.updatedAt === updatedAt) {
+        continue;
+      }
+      sources.push({ sessionKey, updatedAt });
+    }
+    return sources;
+  }
+
   isListedAt(key: string, updatedAt: number): boolean {
     return (
       this.listed.has(key) &&
@@ -507,7 +587,10 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(
+    key: string,
+    through: number,
+  ): number | "covered" | TruncatedPublication | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -527,7 +610,12 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    return window.updatedAt;
+    return window.truncatedCount
+      ? {
+          ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
+          truncatedCount: window.truncatedCount,
+        }
+      : window.updatedAt;
   }
 
   get trackingBatch() {
@@ -580,7 +668,8 @@ export class ConversationScribeWork {
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
-    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
+    const truncated = this.truncated ? `, ${this.truncated} truncated` : "";
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${truncated}${scope}`;
     const progress = learningProgress.getStore();
     if (progress) {
       Object.assign(progress, {
@@ -658,9 +747,10 @@ export class ConversationScribeWork {
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
-    const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
+    const retry =
+      (this.batch || !allowIncomplete) && incomplete.find(([, window]) => !window.exhausted);
     if (!hint && retry) {
-      hint = `Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+      hint = `Some planned histories are incomplete. Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =
@@ -713,6 +803,7 @@ export function createConversationScribeToolBindings(
       work.observe("sessions_list", { details }, false);
       return true;
     },
+    knowledge_conversation_carryover: () => getWork()?.carryoverSources() ?? [],
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number) =>
