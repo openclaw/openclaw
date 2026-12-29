@@ -64,6 +64,10 @@ struct ChatLaunchRestoreTests {
             app.setScenePhase(.active)
             chat.reportChatLoadFailure(URLError(.badServerResponse))
             #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == .unavailable)
+            app.apply(.attemptStarted, to: .operator, route: nil)
+            let recovery = try #require(chat.handleTransportEvent(.seqGap))
+            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == nil)
+            await recovery.value
             app.setScenePhase(.background)
         }
     }
