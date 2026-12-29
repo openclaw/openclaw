@@ -539,3 +539,26 @@ it("does not make an accepted quote direct on redelivery", async () => {
   const retry = await download();
   await expect(attempt("ingress-attempt-2", [retry.fact]).stage()).rejects.toThrow(/conflict/);
 });
+
+it("preserves an exact quoted URL next to a verified file on legacy redelivery", async () => {
+  const direct = await download("abcd", false);
+  const quoted = {
+    url: "https://example.invalid/old.jpg",
+    kind: "image" as const,
+    contentType: "image/jpeg",
+  };
+  await failFirstAppend([direct.fact, quoted]);
+  const retryQuote = { ...quoted, source: "quote" as const };
+  await expect(
+    attempt("changed", [
+      direct.fact,
+      { ...retryQuote, url: "https://example.invalid/other.jpg" },
+    ]).stage(),
+  ).rejects.toThrow("idempotency key conflicts");
+  const retry = await answer([direct.fact, retryQuote]);
+  expect((await retry.recorder.resolveMessage())["__openclaw"]?.media).toContainEqual(
+    expect.objectContaining(retryQuote),
+  );
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});

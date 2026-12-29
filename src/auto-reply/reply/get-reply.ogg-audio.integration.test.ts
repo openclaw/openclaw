@@ -548,3 +548,37 @@ it("keeps a restored queued Chat upload transcript-only alongside a fresh note",
     ).toEqual([false, true]);
   });
 });
+
+it("keeps sandbox-staged Ogg transcript-only when the Gateway copy still exists", async () => {
+  await withOpenClawTestState({ label: "sandbox-ogg" }, async (state) => {
+    const dir = path.join(state.stateDir, "media", "inbound");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "note.ogg"), voiceNote);
+    const note = {
+      role: "user" as const,
+      content: "spoken words",
+      timestamp: 1,
+      __openclaw: {
+        media: [
+          {
+            path: path.join(state.workspaceDir, "media", "note.ogg"),
+            workspaceDir: state.workspaceDir,
+            url: "media://inbound/note.ogg",
+            kind: "audio",
+            contentType: "audio/ogg",
+            transcribed: true,
+          },
+        ],
+      },
+    };
+    const result = await materializeProviderContext({
+      context: { messages: [note] },
+      workspaceDir: state.workspaceDir,
+      supportsNativeAudio: true,
+      sendOggVoiceNotes: true,
+      admittedInputs: [{ runtimeMessage: note, transcriptMessage: note }],
+    });
+    expect(JSON.stringify(result.messages)).toContain("spoken words");
+    expect(JSON.stringify(result.messages)).not.toContain(voiceNote.toString("base64"));
+  });
+});

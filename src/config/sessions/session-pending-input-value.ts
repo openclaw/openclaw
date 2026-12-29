@@ -35,11 +35,14 @@ export function parseSessionPendingInputMessage(
         continue;
       }
       const fact = asOptionalRecord(media[index]);
-      if (!fact || typeof fact.path !== "string") {
+      if (!fact || ("path" in location && typeof fact.path !== "string")) {
         throw new Error("Pending input media is missing before redelivery");
       }
       if (location.source === "quote") {
         fact.source = "quote";
+      }
+      if (!("path" in location)) {
+        continue;
       }
       fact.path = location.path;
       if (location.url === undefined) {

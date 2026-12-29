@@ -15,6 +15,7 @@ import {
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
+import { buildInboundMediaUriFromPath } from "../../../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
@@ -669,11 +670,21 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
-function voiceNoteUri(fact: MediaFact) {
-  if (fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+async function voiceNoteUri(fact: MediaFact, options: PromptMediaOptions) {
+  if (fact.source || options.sandbox || normalizeMimeType(fact.contentType) !== "audio/ogg") {
     return undefined;
   }
-  return [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  if (!uri || !fact.path || fact.path === uri || buildInboundMediaUriFromPath(fact.path) === uri) {
+    return uri;
+  }
+  // Only a verified Gateway staging copy can retain access to the original.
+  if (!fact.workspaceDir || path.dirname(fact.workspaceDir) !== getMediaDir()) {
+    return undefined;
+  }
+  const { identifyInboundMedia } = await import("../../../media/inbound-media-identity.js");
+  const verified = await identifyInboundMedia([fact], options.workspaceDir);
+  return verified?.locations[0] ? uri : undefined;
 }
 
 async function loadOggVoiceNote(
@@ -681,7 +692,7 @@ async function loadOggVoiceNote(
   options: PromptMediaOptions,
   budget: { remaining: number },
 ): Promise<ModelInputContent[]> {
-  const uri = voiceNoteUri(fact);
+  const uri = await voiceNoteUri(fact, options);
   if (!uri) {
     return [];
   }

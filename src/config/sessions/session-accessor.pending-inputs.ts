@@ -539,41 +539,11 @@ async function stagePreparedPendingInput(
     ) {
       let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
       // Earlier receipts may use exact host paths, omit quote provenance, or both.
-      const { locations, identities, legacyIdentities } = options.sourceMedia;
+      const { legacyIdentities } = options.sourceMedia;
       if (!fresh && sourceHash !== existing?.request_hash && legacyIdentities) {
         const mixed = sourceTurnMediaRequestHash(message, legacyIdentities);
         if (mixed === existing?.request_hash) {
           sourceHash = mixed;
-        }
-      }
-      if (
-        cancelledSourceTurn &&
-        sourceHash !== cancelledSourceTurn.request_hash &&
-        locations.some((location) => location?.source === "quote")
-      ) {
-        const withoutQuote = (value: unknown, index: number) => {
-          const item = asOptionalRecord(value);
-          if (!item || locations[index]?.source !== "quote") {
-            return value;
-          }
-          const field = "exact" in item ? "exact" : "metadata";
-          const fact = asOptionalRecord(item[field]);
-          if (fact?.source !== "quote") {
-            return value;
-          }
-          const legacy = { ...fact };
-          delete legacy.source;
-          return { ...item, [field]: legacy };
-        };
-        for (const shape of [identities, legacyIdentities]) {
-          if (
-            shape &&
-            sourceTurnMediaRequestHash(message, shape.map(withoutQuote)) ===
-              cancelledSourceTurn.request_hash
-          ) {
-            sourceHash = cancelledSourceTurn.request_hash;
-            break;
-          }
         }
       }
       if (
@@ -600,6 +570,57 @@ async function stagePreparedPendingInput(
         if (cancelledSourceTurn) {
           redeliveredMedia = options.sourceMedia.locations;
         }
+      }
+    }
+    const meta = message["__openclaw"];
+    const media = meta?.media;
+    if (
+      cancelledSourceTurn &&
+      !options.requestFingerprint &&
+      requestHash !== cancelledSourceTurn.request_hash &&
+      Array.isArray(media) &&
+      (meta?.mediaSourceRecorded === true || media.some((fact) => fact.source === "quote"))
+    ) {
+      // Compare the released receipt shape, without granting provenance to a recovered upload.
+      const metadata = { ...meta };
+      delete metadata.mediaSourceRecorded;
+      const legacyMessage = { ...message, __openclaw: metadata };
+      const withoutQuote = (value: unknown) => {
+        const fact = asOptionalRecord(value);
+        if (fact?.source !== "quote") {
+          return value;
+        }
+        const copy = { ...fact };
+        delete copy.source;
+        return copy;
+      };
+      const legacyIdentity = (value: unknown) => {
+        const item = asOptionalRecord(value);
+        if (!item) {
+          return value;
+        }
+        const field = "exact" in item ? "exact" : "metadata";
+        return { ...item, [field]: withoutQuote(item[field]) };
+      };
+      const source = options.sourceMedia;
+      const shapes = source ? [source.identities, source.legacyIdentities] : [media];
+      for (const shape of shapes) {
+        if (
+          !shape ||
+          sourceTurnMediaRequestHash(
+            legacyMessage,
+            shape.map(source ? legacyIdentity : withoutQuote),
+          ) !== cancelledSourceTurn.request_hash
+        ) {
+          continue;
+        }
+        requestHash = cancelledSourceTurn.request_hash;
+        redeliveredMedia = media.map(
+          (fact, index) =>
+            source?.locations[index] ??
+            (fact.source === "quote" ? { source: "quote" as const } : undefined),
+        );
+        break;
       }
     }
     const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
