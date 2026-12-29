@@ -32,6 +32,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   dispatchChatSlashCommand,
+  localSlashCommandKeepsDraftInput,
   requireChatSessionAction,
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
@@ -70,6 +71,7 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
+import { canJoinSessionTurn } from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -172,8 +174,17 @@ async function submitChat(
     !intent && !widgetPrompt && isChatStopCommand(rawMessage)
       ? []
       : snapshotChatAttachments(draftAttachments ?? []);
-  const helpCommand = !widgetPrompt && rawParsedCommand?.command.key === "help";
-  const draft = foldPastedTextAttachments(rawMessage, helpCommand ? [] : attachmentsToSend);
+  const forwardsInlineHelp =
+    rawParsedCommand?.command.key === "help" &&
+    (parseSlashCommand(rawMessage.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
+  const keepsDraftInput =
+    !widgetPrompt &&
+    rawParsedCommand != null &&
+    !forwardsInlineHelp &&
+    (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
+      (rawParsedCommand.command.key === "model" && rawParsedCommand.args === "") ||
+      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
+  const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
@@ -208,7 +219,7 @@ async function submitChat(
           attachmentsToSend,
           previousMentions,
           previousReplyTarget,
-          helpCommand ? "draft" : retainAttachments,
+          keepsDraftInput ? "draft" : retainAttachments,
           sentReplyTarget,
         )
       : {};
@@ -337,15 +348,24 @@ async function submitChat(
       }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
-      const submitKey = chatSubmitKey(host, "local", message, []);
+      const images = deliveredAttachments.filter((item) => item.mimeType.startsWith("image/"));
+      const submitKey = chatSubmitKey(host, "local", message, images);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
+        if (images.length) {
+          const sent = await host.openSessionCompanion?.(question, images);
+          if (!sent || !submitGuardOptions.isCurrent()) {
+            return;
+          }
+        }
         const recovery = captureChatCommandComposerRecovery(
           host,
           submitGuardOptions.scope,
-          clearComposer("all"),
+          clearComposer(
+            images.length ? { sentIds: new Set(images.map((image) => image.id)) } : "all",
+          ),
         );
-        const opened = await host.openSessionCompanion?.(question);
+        const opened = images.length > 0 || (await host.openSessionCompanion?.(question));
         settleChatCommandComposer(
           host,
           recovery,
@@ -396,6 +416,7 @@ async function submitChat(
     }
     const localCommand =
       parsed?.command.executeLocal &&
+      !forwardsInlineHelp &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;
@@ -490,6 +511,7 @@ async function submitChat(
       const waitsForPicker = key === "redirect";
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
+      const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -507,6 +529,9 @@ async function submitChat(
         ) {
           return;
         }
+        if (opensChatWithMessage && rejectOversizedAttachments()) {
+          return;
+        }
         const recoveryScope = submittedStoredScope;
         recordHistory();
         const recoveryComposer = exportsSession
@@ -520,7 +545,7 @@ async function submitChat(
           host,
           key,
           parsed.args,
-          isRunCommand ? deliveredAttachments : undefined,
+          isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
         if (
@@ -568,7 +593,11 @@ async function submitChat(
     ? inlineEdit
       ? inlineEdit.source.workContext
       : attachedContext
-        ? { ...(ambientContext?.selection ? ambientContext : undefined), ...attachedContext }
+        ? {
+            ...(ambientContext?.selection ? ambientContext : undefined),
+            ...attachedContext,
+            title: attachedContext.title,
+          }
         : ambientContext
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
@@ -597,7 +626,7 @@ async function submitChat(
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
-    if (host.chatLoading && connectionBound) {
+    if (host.chatLoading && connectionBound && (host.connected || !inlineEdit)) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
       }
@@ -642,7 +671,10 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
+    const allowActiveRunSend =
+      !intent &&
+      followUpMode !== "queue" &&
+      (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
     const inheritedSteer =
       followUpMode === "steer" &&
       !opts.followUpMode &&

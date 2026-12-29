@@ -12,8 +12,11 @@ read_when:
 
 Attributes marked "optional" are missing when unknown. Content attributes appear only with `diagnostics.otel.captureContent: true`; see [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture). With that setting, run-scoped spans also carry the [session ID](/gateway/opentelemetry/privacy-and-trace-context#session-identity).
 
+When a span references a local parent the exporter cannot find, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
+
 ### Gateway spans
 
+- HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
@@ -53,6 +56,10 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 ### Agent and model spans
 
+For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+
+- `openclaw.session_observer.run`
+  - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`

@@ -272,7 +272,13 @@ export function projectSubagentCompletions(
         const runId = item.runId ?? soleActiveRunId;
         if (runId === continuation.runId) {
           if (!continuation.live) {
-            projected.push(projectedContinuationBoundary(continuation.key, continuation.timestamp));
+            projected.push(
+              projectedContinuationBoundary(
+                continuation.key,
+                continuation.timestamp,
+                continuation.source,
+              ),
+            );
             continuation.live = true;
           }
           if (!item.runId) {

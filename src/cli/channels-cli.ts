@@ -240,7 +240,11 @@ export async function registerChannelsCli(
     .command("capabilities")
     .description("Show provider capabilities (intents/scopes + supported features)")
     .option("--agent <id>", "Agent owner for channel discovery")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])})`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])})`,
+      parseChannelSelector,
+    )
     .option("--account <id>", "Account id (only with --channel)", parseAccountSelector)
     .option("--target <dest>", "Channel target for permission audit (Discord channel:<id>)")
     .option("--timeout <ms>", "Timeout in ms", "10000")
@@ -289,7 +293,11 @@ export async function registerChannelsCli(
   channels
     .command("logs")
     .description("Show recent channel logs from the gateway log file")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])}; default: all)`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])}; default: all)`,
+      parseChannelSelector,
+    )
     .option("--lines <n>", "Number of lines (default: 200)", "200")
     .option("--json", "Output JSON", false)
     .action(async (opts) => {

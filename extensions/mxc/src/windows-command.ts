@@ -6,6 +6,25 @@ function resolveCmdShell(): string {
   return process.env.ComSpec?.trim() || "cmd.exe";
 }
 
+export function buildNativeCommandLine(argv: readonly string[]): string {
+  const [executable, ...args] = argv;
+  if (!executable || executable.includes('"') || argv.some((value) => value.includes("\0"))) {
+    throw new Error("MXC requires a valid executable name and arguments without NUL.");
+  }
+  const parts = [`"${executable}"`];
+  for (const arg of args) {
+    const escaped = arg.replace(/\\+|"/gu, (run, offset: number) => {
+      if (run === '"') {
+        return '\\"';
+      }
+      const next = arg[offset + run.length];
+      return next === undefined || next === '"' ? run.repeat(2) : run;
+    });
+    parts.push(`"${escaped}"`);
+  }
+  return parts.join(" ");
+}
+
 export function buildCommandLine(commandScript: string, args: readonly string[]): string {
   const shell = resolveCmdShell();
   if (args.length === 0) {

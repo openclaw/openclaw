@@ -16,15 +16,18 @@ afterEach(() => {
 });
 
 it.each([
-  ["reconnecting", false, true, "Your message needs review", "Edited title"],
-  ["connected", false, false, "Couldn’t send your message.", "Generated title"],
-  ["connected", true, true, "Your message needs review", "Display title"],
-  ["connected", true, false, "Couldn’t complete your command.", "Conversation"],
-] as const)("reviews %s command=%s held=%s: %s", (phase, command, held, title, conversation) => {
+  ["reconnecting", false, true, 1, "Your message needs review", "Edited title"],
+  ["connected", false, false, 1, "Couldn’t send your message.", "Generated title"],
+  ["connected", true, true, 1, "Your message needs review", "Display title"],
+  ["connected", true, false, 1, "Couldn’t complete your command.", "Conversation"],
+  ["connected", false, true, 3, "3 of your messages need review", "Display title"],
+  ["connected", false, false, 2, "Couldn’t send 2 messages.", "Generated title"],
+  ["connected", true, false, 2, "Couldn’t complete 2 commands.", "Conversation"],
+] as const)("reviews %s %s %s ×%s: %s", (phase, command, held, count, title, conversation) => {
   const request = vi.fn(async () => ({}));
   const harness = createGatewayHarness(client(request));
   harness.update({ phase });
-  const entry: Extract<SidebarInboxEntry, { type: "outbox" }> = {
+  const head: Extract<SidebarInboxEntry, { type: "outbox" }> = {
     type: "outbox",
     category: "system",
     id: "pending-1",
@@ -36,6 +39,16 @@ it.each([
     requiresAction: true,
     dismissal: { kind: "outbox", signature: "pending-1" },
   };
+  const members = Array.from({ length: count }, (_, index) =>
+    index === 0
+      ? head
+      : {
+          ...head,
+          id: `pending-${index + 1}`,
+          dismissal: { kind: "outbox" as const, signature: `pending-${index + 1}` },
+        },
+  );
+  const entry = count > 1 ? { ...head, members } : head;
   let entries: readonly SidebarInboxEntry[] = [entry];
   const navigate = vi.fn();
   const sessions = createSessionsHarness("writer", [entry.sessionKey]);
@@ -92,7 +105,9 @@ it.each([
     search: "?__openclawComposerFocus=1",
   });
   expect(request).not.toHaveBeenCalled();
-  expect(context.sidebarAttention.dismiss).toHaveBeenCalledExactlyOnceWith(entry.dismissal);
+  expect(vi.mocked(context.sidebarAttention.dismiss).mock.calls).toEqual(
+    members.map((member) => [member.dismissal]),
+  );
   expect(entries).toEqual([entry]);
   entries = [];
   link.click();

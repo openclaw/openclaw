@@ -73,10 +73,13 @@ type ExitWakeFacts = {
 };
 
 export function hasExitWake(session: ExitWakeFacts): boolean {
+  return session.notifyOnExitEmptySuccess === true && canWakeOnExit(session);
+}
+
+export function canWakeOnExit(session: ExitWakeFacts): boolean {
   return (
     session.resumesYieldedRun !== false &&
     session.notifyOnExit === true &&
-    session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&
     (session.exitWakeAfterYield === true
       ? session.processActivity?.deadlineAtMs !== undefined ||
@@ -92,9 +95,12 @@ export function describeExitWake(session: ExitWakeFacts): string | undefined {
   if (session.exitWakeAfterYield) {
     return "This run resumes with its result when it exits, silent success included, if you call sessions_yield. If only waiting remains, call sessions_yield";
   }
-  return session.parentAwaitsReply?.()
-    ? "Its exit wakes this conversation with the result, silent success included. Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield"
-    : "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn";
+  if (session.parentAwaitsReply) {
+    return session.parentAwaitsReply()
+      ? "Its exit wakes this conversation with the result, silent success included. Your parent receives this turn's reply as your final result, so if only waiting remains, call sessions_yield"
+      : "Its exit wakes this conversation with the result, silent success included. If only waiting remains, call sessions_yield with a short acknowledgment";
+  }
+  return "Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn";
 }
 
 export function buildBackgroundExecFollowUp(

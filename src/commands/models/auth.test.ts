@@ -1055,12 +1055,15 @@ it.each<{
   ) => Promise<unknown>;
   error: string;
   agent?: string;
+  setup?: () => void;
 }>([
   {
-    name: "line-wrapped API key used as a token",
+    name: "line-wrapped API key used as a token keeps the agent in the paste-api-key remedy",
     input: "sk-openai-\nchat-api-key-value\n",
     command: modelsAuthPasteTokenCommand,
-    error: "paste-api-key --provider openai",
+    error: "paste-api-key --provider openai --agent coder",
+    agent: "coder",
+    setup: useCoderAgentConfig,
   },
   {
     name: "malformed UTF-8 token",
@@ -1113,16 +1116,20 @@ it.each<{
     error: "is not a usable agent id. Run",
     agent: "ops research",
   },
-])("rejects piped $name before prompting or writing", async ({ input, command, error, agent }) => {
-  pipeInput(input);
-  await expect(command({ provider: "openai", agent }, runtime)).rejects.toThrow(error);
-  expectNoCalls(
-    mocks.clackSelect,
-    mocks.clackPassword,
-    mocks.upsertAuthProfileWithLock,
-    mocks.updateConfig,
-  );
-});
+])(
+  "rejects piped $name before prompting or writing",
+  async ({ input, command, error, agent, setup }) => {
+    setup?.();
+    pipeInput(input);
+    await expect(command({ provider: "openai", agent }, runtime)).rejects.toThrow(error);
+    expectNoCalls(
+      mocks.clackSelect,
+      mocks.clackPassword,
+      mocks.upsertAuthProfileWithLock,
+      mocks.updateConfig,
+    );
+  },
+);
 
 it("writes pasted API keys to the requested agent store", async () => {
   useCoderAgentConfig();
@@ -1148,12 +1155,13 @@ it("writes pasted API keys to the requested agent store", async () => {
 });
 
 it("rejects token material pasted into the OpenAI Codex API-key command", async () => {
+  useCoderAgentConfig();
   const jwtLikeToken = ["eyJhbGciOiJub25l", "eyJzdWIiOiJjb2RleCJ9", "signature123456"].join(".");
   mocks.clackPassword.mockResolvedValue(jwtLikeToken);
 
-  await expect(modelsAuthPasteApiKeyCommand({ provider: "openai" }, runtime)).rejects.toThrow(
-    "paste-token --provider openai",
-  );
+  await expect(
+    modelsAuthPasteApiKeyCommand({ provider: "openai", agent: "coder" }, runtime),
+  ).rejects.toThrow("paste-token --provider openai --agent coder");
 
   expectNoCalls(mocks.upsertAuthProfileWithLock, mocks.updateConfig);
 });
@@ -1206,4 +1214,18 @@ it("keeps the requested agent store when interactive auth add falls back to past
     credential: { type: "token", provider: "openai", token: "openai-token" },
     agentDir: "/tmp/openclaw/agents/coder",
   });
+});
+
+it("leaves the free start to setup, which also selects its model", async () => {
+  useProvider("openrouter", "OpenRouter", [
+    { id: "free", label: "OpenRouter free models", kind: "oauth", run: runProviderAuth },
+    { id: "oauth", label: "OpenRouter OAuth", kind: "oauth", run: runProviderAuth },
+  ]);
+  await expect(loginCommand({ provider: "openrouter", method: "free" })).rejects.toThrow(
+    "openclaw onboard --auth-choice openrouter-free",
+  );
+  expectNoCalls(runProviderAuth);
+
+  await loginCommand({ provider: "openrouter" });
+  expect(runProviderAuth).toHaveBeenCalledOnce();
 });

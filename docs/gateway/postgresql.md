@@ -476,7 +476,7 @@ Startup, update and legacy copies don’t count. [Review legacy copies](/cli/bac
 
 ### Timeouts and durability
 
-These limits are fixed and override role, database and DSN settings:
+Fixed limits override role, database and DSN settings:
 
 | Limit                                                                   | Value      |
 | ----------------------------------------------------------------------- | ---------- |
@@ -484,8 +484,10 @@ These limits are fixed and override role, database and DSN settings:
 | `lock_timeout`                                                          | 60 seconds |
 | `statement_timeout`                                                     | 90 seconds |
 | `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
+| Supported `tcp_keepalives_idle`/`_interval`/`_count`                    | 60s/30s/4  |
+| Extra wait for a statement still running                                | 5 minutes  |
 
-After timeouts, check load, locks, network and storage before retrying.
+After timeouts, check load, locks, network and storage.
 
 Manual cleanup respects `synchronous_commit`. Automatic retirement preserves `remote_apply`, otherwise uses `on`. If confirmation stalls, restore replication and rerun `openclaw doctor --fix`. Using `off` risks losing recent writes.
 
@@ -563,7 +565,7 @@ These are exact error strings or stable prefixes:
 
 ### Outcome unknown after a connection loss
 
-The write may or may not have been saved, and OpenClaw does not repeat it. Check the result in the feature you used before you try again. Repeating it blindly can send a message or make a charge twice. If a store stays unavailable, restart the Gateway.
+The write may or may not have been saved, and OpenClaw does not repeat it. Check the result before retrying; repeating it blindly can send a message or make a charge twice. If a store stays unavailable, restart the Gateway.
 
 ### Slow queries
 

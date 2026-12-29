@@ -1,3 +1,4 @@
+import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
@@ -179,7 +180,8 @@ export async function prepareFollowupRunOperatorAuthority(
   if (!state || state.adopted || !run.operatorAuthority) {
     return;
   }
-  const restoresSource = state.enqueued || recoveredWrite;
+  const restoresSource =
+    state.enqueued || run.controllerInput?.injectionWithdrawn || recoveredWrite;
   const { roleOnly, authPolicy } = run.operatorAuthority;
   const checksSignIn = roleOnly
     ? inputProvenance?.kind === "internal_system" &&
@@ -307,7 +309,10 @@ export async function admitFollowupRunLifecycle(
   try {
     await admission;
   } catch (error) {
-    state.failure = error;
+    const signal = run.controllerInput?.claim?.operation?.abortSignal;
+    if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
+      state.failure = error;
+    }
     throw error;
   } finally {
     state.adopting = undefined;

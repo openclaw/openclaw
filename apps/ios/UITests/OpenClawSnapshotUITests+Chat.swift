@@ -923,15 +923,20 @@ extension OpenClawSnapshotUITests {
         input.tap()
         input.typeText("Keep this follow-up draft")
         self.attachScreenshot(named: "text-draft-during-active-response")
-        // One primary button. This fixture has no outbox, so the draft waits for the reply and the
-        // button stays Stop; Send never appears beside it.
-        XCTAssertTrue(stop.exists, "Drafting must keep the current response stoppable")
-        XCTAssertFalse(send.exists, "Stop and Send must never show together")
-        self.assertMinimumTouchTarget(stop)
+        // One primary button. This fixture has no outbox, so the draft cannot go out during the reply:
+        // Send shows disabled, and a tap never stops the reply.
+        XCTAssertTrue(send.waitForExistence(timeout: 8))
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(stop.exists, "Stop and Send must never show together")
+        self.assertMinimumTouchTarget(send)
 
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Keep this follow-up draft".count))
+        XCTAssertTrue(stop.waitForExistence(timeout: 8), "Clearing the draft must bring back Stop")
+        self.waitForEnabled(stop)
         stop.tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 8))
-        XCTAssertEqual(input.value as? String, "Keep this follow-up draft")
+        input.tap()
+        input.typeText("Keep this follow-up draft")
         self.waitForEnabled(send)
         send.tap()
         XCTAssertTrue(app.staticTexts["Keep this follow-up draft"].waitForExistence(timeout: 8))

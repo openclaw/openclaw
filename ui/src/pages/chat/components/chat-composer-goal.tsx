@@ -14,8 +14,8 @@ import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
+import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -28,7 +28,8 @@ const goalStatusIcons = {
 } as const;
 
 function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
-  const now = () => (props.goal.status === "active" ? readVisibleTime(1_000) : 0);
+  const readTime = usePresentedTime();
+  const now = () => (props.goal.status === "active" ? readTime(1_000) : 0);
   return <span class={props.class}>{formatGoalElapsed(goalElapsedMs(props.goal, now()))}</span>;
 }
 

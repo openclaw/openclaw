@@ -156,11 +156,37 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     },
   );
 
+  it("keeps the paired trace on its track in right-to-left layouts", () => {
+    const { container } = mountSolid(() => (
+      <SessionGlyph content={undefined} running ring="pair" />
+    ));
+    const trace = container.querySelector(".session-glyph__trace")!;
+    const arcs = () => {
+      const origin = trace.getBoundingClientRect();
+      for (const arc of trace.getAnimations({ subtree: true })) {
+        arc.pause();
+        arc.currentTime = 0;
+      }
+      return [...trace.querySelectorAll(".session-glyph__trace-run > svg")].map((arc) => {
+        const { x, y } = arc.getBoundingClientRect();
+        return [x - origin.x, y - origin.y];
+      });
+    };
+    const leftToRight = arcs();
+    expect(leftToRight).toHaveLength(4);
+    container.dir = "rtl";
+    arcs().forEach(([x, y], index) => {
+      expect(x).toBeCloseTo(leftToRight[index]![0]!, 3);
+      expect(y).toBeCloseTo(leftToRight[index]![1]!, 3);
+    });
+  });
+
   it("stills the paired trace while queued", () => {
     const { container } = mountSolid(() => (
       <SessionGlyph content={undefined} running queued ring="pair" />
     ));
-    const run = container.querySelector(".session-glyph__trace-run")!;
-    expect(getComputedStyle(run).animationName).toBe("none");
+    const trace = container.querySelector(".session-glyph__trace")!;
+    expect(trace.querySelector(".session-glyph__trace-run")).not.toBeNull();
+    expect(trace.getAnimations({ subtree: true })).toEqual([]);
   });
 });

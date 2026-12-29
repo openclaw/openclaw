@@ -32,6 +32,8 @@ MiniMax retired the M2 generation (M2 through M2.7); requests to those IDs retur
 
 OpenClaw caps bundled M4 requests at 131,072 output tokens. Lower limits and disabled capabilities reported by your account take precedence.
 
+For `MiniMax-M3.1-Flash` on the MiniMax Anthropic-compatible route, OpenClaw uses the model's output limit, bounded by MiniMax's published 512K maximum (524,288 tokens), when no request limit is set. The bundled default remains 128K (131,072 tokens); smaller model limits and explicit request limits still apply. Thinking is included in this budget, not added on top. Sources checked 2026-12-29: [model limits](https://platform.minimax.io/docs/guides/text-models-matrix.md), [token units](https://platform.minimax.io/docs/m-plan/codex.md), and [thinking accounting](https://platform.minimax.io/docs/api-reference/text-anthropic-api.md). This does not change arbitrary custom-provider IDs.
+
 For international pay-as-you-go API keys, OpenClaw estimates M4 cost at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. MiniMax does not publish a cache-write rate. Usage without a known rate, including China and subscription accounts, keeps its token counts and shows as unpriced rather than free.
 
 M4, M3.1 Flash, and M3 turn on [Code Mode](/tools/code-mode) automatically unless you configure it. For media models, see [Capabilities](#capabilities).

@@ -131,8 +131,8 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
-- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the agent's current context. Tap **Show context** to read it: after a compaction or reset, usually only messages it kept and later ones. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
-- **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
+- **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand or down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
+- **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
 - **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
@@ -144,7 +144,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
 
-Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
+Add images via Photos, Camera, Files, paste, sharing, or drag screenshot previews into the composer. **+ → File** accepts audio/video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits:
 
 | Limit                                                        | Value                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------ |

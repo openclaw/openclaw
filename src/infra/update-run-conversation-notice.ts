@@ -141,7 +141,9 @@ export function renderUpdateRunConversationOutcome(
       ? repair
         ? `OpenClaw completed the repair${version ? ` for ${version}` : ""}.`
         : `OpenClaw updated${version ? ` to ${version}` : ""}.`
-      : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
+      : run.reason === "downgrade-confirmation-required" && run.origin?.nextAction
+        ? `${CONVERSATION_NOT_UPDATED} ${run.origin.nextAction}`
+        : (CONVERSATION_SKIPPED.get(run.reason ?? "") ?? CONVERSATION_NOT_UPDATED);
   if (run.status === "skipped" && run.reason === "managed-service-handoff-unavailable") {
     // Render only the supported update command shape, never prose or arbitrary shell arguments.
     const command = /^openclaw update(?: --channel ([a-z-]+))?$/u.exec(manualCommand ?? "");
@@ -194,6 +196,7 @@ function isUpdateRunConversationOutcome(text: string): boolean {
     CONVERSATION_SUCCESS.test(outcome) ||
     [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
     outcome === CONVERSATION_NOT_UPDATED ||
+    /^OpenClaw wasn’t updated\. [\w.+-]+ is older than /u.test(outcome) ||
     outcome === "A previous update still holds this installation." ||
     (!partial &&
       (outcome === CONVERSATION_ABANDONED ||

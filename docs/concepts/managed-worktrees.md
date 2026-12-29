@@ -14,15 +14,15 @@ Projects that OpenClaw cloned always use managed worktrees for new sessions. For
 
 ## Temporary files
 
-Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save anything you need elsewhere.
+Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save needed files elsewhere.
 
 If a command fails with `AF_UNIX path too long`, use a shorter workspace path or temp directory.
 
 ## Start a session in a worktree
 
-In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. You can name the worktree and enter any branch or commit. Branch suggestions come from local refs and do not fetch.
+In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. Name it and enter any branch or commit. Suggestions come from local refs, without fetching.
 
-The chat can start before the checkout is ready. Tools that need the files wait for it. If preparation fails, the turn ends with an error that you can retry.
+The chat can start before the checkout is ready; tools that need the files wait for it. If preparation fails, the turn ends with a retryable error. If the model started from an existing sandbox copy, only those tools fail.
 
 ## Existing folders on devices
 
@@ -277,18 +277,18 @@ Viewing a conversation does not restore it. Administrators can also use **Settin
 
 ## Troubleshoot creation
 
-| Error                         | Action                                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `git checkout has no commits` | Create an initial commit in the source repository. `git init` alone is not enough.                     |
-| `git worktree add failed`     | Read the final Git error lines. `Preparing worktree` and `Updating files` are progress, not the cause. |
-| `timed out after 300 seconds` | A checkout hit its five-minute limit. Check repository access and free disk space.                     |
-| `timed out after 120 seconds` | Another Git command hit its two-minute limit.                                                          |
+- `git checkout has no commits`: Commit in the source repository. `git init` alone isn't enough.
+- `git worktree add failed`: Read Git's final error. `Preparing worktree` and `Updating files` show progress.
+- `timed out after 300 seconds`: Checkout timed out. Check repository access and free disk space.
+- `timed out after 120 seconds`: Another Git command timed out.
 
-A failed creation can leave its checkout and branch behind. Look at `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'`, and check for work before you delete anything.
+If the session opens but `git pull` reports no tracking branch, another Git operation may have held the repository config lock at startup. Once it finishes, set the intended upstream in the new worktree. To track `origin/main`, run `git branch --set-upstream-to=origin/main`.
 
-If a checkout's `.git` link points to missing metadata, restore the original repository metadata, then run `git worktree repair`. Another clone cannot recover unpushed history.
+After a failed start, check leftover worktrees and branches for work before deleting them: `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'`.
 
-For slow creation, the `managed worktree preparation` log shows how long each step waited.
+For a broken `.git` link, restore the original repository metadata, then run `git worktree repair`. Another clone can't recover unpushed history.
+
+For slow creation, check per-step waits in the `managed worktree preparation` log.
 
 ## Snapshots, cleanup, and restore
 
@@ -301,7 +301,7 @@ Before OpenClaw removes a worktree, it saves a snapshot and keeps it for **30 da
 | Remove only after a session ended long enough ago | `--owner-terminal-before <ms>`: an epoch cutoff at least 24 hours old. Implies `--if-lossless` and rechecks session activity. |
 | Remove even if the snapshot fails                 | `openclaw worktrees remove <id> --force`. Unsaved work can be lost.                                                           |
 
-`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action (`prepare_pr` or `refresh_base`) first.
+`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action first.
 
 Removal also deletes the branch, and restore recreates it. A worktree whose branch was renamed, moved, or checked out elsewhere is kept as `branch-moved`. Disk space can take a while to come back.
 
@@ -318,7 +318,7 @@ Runs after startup, hourly, and when a session is archived:
 | Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                          |
 | Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                            |
 
-Live or queued work protects a checkout. If `pending-merge` blocks an archived sandbox session, finish the original `github_publish` action and retry.
+Live or queued work and `pending-merge` protect a checkout.
 
 ### Preserved worktrees
 
@@ -441,6 +441,8 @@ Requests with `expectedOwnerId` need `operator.admin` and the matching [capabili
 | `worktrees.gc`             | Optional `jobId` to poll; `retryDeferred: true` when queuing                                                                                                                   | Job receipt.                                                                                                                                        |
 | `worktrees.recoverRemoval` | `id`, `snapshot` (the expected pending snapshot OID)                                                                                                                           | `removed: true`, optional `snapshotRef`.                                                                                                            |
 | `worktrees.retireSnapshot` | `id`, `expectedSnapshotRef`, `expectedSnapshotOid`, `expectedRemovedAt`, `retainedSourceRef`, `expectedRetainedSourceOid`                                                      | `retired: true`, `id`.                                                                                                                              |
+
+Plain `worktrees.remove` refuses a pending integration with `details.code: "WORKSPACE_INTEGRATION_PENDING"`; sandbox runtimes may already be stopped.
 
 `exactState` and `recoverExactState` carry the JSON object, not a path. `ownerKind` is `manual`, `session`, or `workboard`. OIDs are 40 or 64 lowercase hex characters; `indexSha256` is 64. Retained refs must be under `refs/heads/` or `refs/remotes/`.
 

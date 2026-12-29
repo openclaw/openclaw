@@ -134,7 +134,11 @@ public struct OpenClawIDV2Enrollment: Sendable {
 
     /// The Gateway refused the request before challenging it, so this attempt staged no keys.
     public struct Refused: Error, Sendable, Equatable {
-        public init() {}
+        public let reason: String?
+
+        public init(reason: String? = nil) {
+            self.reason = reason
+        }
     }
 
     func enroll(
@@ -331,7 +335,7 @@ struct OpenClawIDV2Relay: Sendable {
                 if let result = state["result"] {
                     let answer = try result.fields(["ok"], optional: ["reason"])
                     guard answer["ok"] == .bool(false) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
-                    throw OpenClawIDV2Enrollment.Refused()
+                    throw try OpenClawIDV2Enrollment.Refused(reason: answer["reason"]?.text())
                 }
                 if let request = state["request"] {
                     let key = try MLDSA87.PublicKey(rawRepresentation: OpenClawIDNodeIdentity.decodeBase64URL(
