@@ -901,9 +901,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         `Sandbox copy listing failed (filesystem error): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
       );
     }
-    if (!publishedRoot) {
-      await assertLocalPathSafety({ target, allowFinalSymlinkForUnlink: false });
-      await this.assertNotMirrorExcluded(target, "list directories");
+    if (!publishedRoot && !(await this.directCopySourceVisible(target))) {
+      throw new Error(
+        `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
+      );
     }
     const relativeDir = path.posix.relative(listingRemote, target.containerPath);
     const rootDirectory = relativeDir === "" || relativeDir === ".";
@@ -1306,14 +1307,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         throw this.mirrorCopySourceProbeError(target.containerPath, error);
       }
     } else {
-      await assertLocalPathSafety({ target, allowFinalSymlinkForUnlink: false });
-      const inspection = await inspectMirrorHostOnlyPath(
-        target.mountHostRoot,
-        this.mirrorHostRelativeParts(target),
-        target.mirrorDepthOffset,
-        false,
-      );
-      published = !inspection.hostOnly;
+      published = await this.directCopySourceVisible(target);
     }
     if (!published) {
       return null;
@@ -1338,6 +1332,21 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       size: stats.size,
       mtimeMs: stats.mtimeMs,
     };
+  }
+
+  private async directCopySourceVisible(target: ResolvedMountPath): Promise<boolean> {
+    try {
+      await assertLocalPathSafety({ target, allowFinalSymlinkForUnlink: false });
+      const inspection = await inspectMirrorHostOnlyPath(
+        target.mountHostRoot,
+        this.mirrorHostRelativeParts(target),
+        target.mirrorDepthOffset,
+        false,
+      );
+      return !inspection.hostOnly;
+    } catch (error) {
+      throw toSandboxMutationError(error, "inspect copy source", target.containerPath);
+    }
   }
 
   private mirrorHostRelativeParts(target: ResolvedMountPath): string[] {

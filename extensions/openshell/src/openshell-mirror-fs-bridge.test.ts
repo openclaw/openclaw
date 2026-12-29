@@ -1838,3 +1838,34 @@ it("confines direct copy stat and filters direct inventories at mount depth", as
     bridge.statCopySource({ filePath: filePath + "/linked/allowed.txt" }),
   ).rejects.toThrow(/symlink|boundary/i);
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "redacts direct copy stat recovery inspection failures and explains permissions",
+  async () => {
+    const blocked = path.join(agentDir(), "skills", "restricted");
+    await fs.mkdir(blocked, { recursive: true });
+    bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+    const filePath = "/sandbox/skills/restricted";
+    await fs.chmod(blocked, 0o000);
+    try {
+      const failure = await bridge.statCopySource({ filePath }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      if (!(failure instanceof Error) || !(failure.cause instanceof Error)) {
+        throw new Error("Expected a sanitized copy inspection error and cause");
+      }
+      expect(failure.message).toContain("OpenShell lacks permission");
+      expect(failure.message).toContain("accessible mirrored path");
+      for (const message of [failure.message, failure.cause.message]) {
+        expect(message).toContain(filePath);
+        expect(message).toContain("EACCES");
+        expect(message).not.toContain(agentDir());
+        expect(message).not.toContain(".openclaw-mirror-owner");
+      }
+    } finally {
+      await fs.chmod(blocked, 0o700);
+    }
+  },
+);
