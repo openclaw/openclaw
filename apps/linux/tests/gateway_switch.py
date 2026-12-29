@@ -308,7 +308,8 @@ class GatewaySwitchFixture(GatewayFixture):
 
         def expect_current_handler():
             expect_handler(generated.name)
-            if f'Exec="{binary}" %u' not in generated.read_text().splitlines():
+            commands = {f'Exec="{binary}" %u', f"Exec={binary} %u"}
+            if commands.isdisjoint(generated.read_text().splitlines()):
                 raise RuntimeError("The link handler does not forward the URL to the current executable")
 
         expect_current_handler()
@@ -324,7 +325,11 @@ class GatewaySwitchFixture(GatewayFixture):
         )
         previous = Path.home() / "Previous install" / "OpenClaw.AppImage"
         previous.parent.mkdir()
-        old_entry = generated.read_text().replace(str(binary), str(previous))
+        # Tauri quoted Exec and omitted the trailing MIME delimiter.
+        old_entry = (
+            f'[Desktop Entry]\nType=Application\nName=OpenClaw\nExec="{previous}" %u\n'
+            f"Terminal=false\nMimeType={mime}\nNoDisplay=true\n"
+        )
 
         def stale_registration():
             os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
@@ -376,13 +381,26 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.read_bytes() != ordered:
             raise RuntimeError("Restoring the missing handler replaced the fallback order")
+        if shutil.which("update-desktop-database") and f"{mime}={generated.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("The restored handler was not indexed")
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("xdg-open still points to the unavailable package")
         (installed / binary.name).symlink_to(binary)
-        cache.write_bytes(saved_cache)
-        preferences.write_bytes(single_default)
+        if not cache.exists():
+            cache.write_bytes(saved_cache)
         record("restart restores a missing handler with the same fallback order")
 
         # An upgrade can leave the old copy executable. Older xdg-mime
         # skips its quoted path and finds the system default instead.
+        handler = applications / "test-handler.desktop"
+        router = Path.home() / "Link Router"
+        router.symlink_to("/usr/bin/true")
+        handler.write_text(
+            "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
+            f'Exec="{router}" %u\nMimeType={mime};\n'
+        )
+        mixed = f"[Default Applications]\n{mime}={generated.name};{handler.name};\n".encode()
+        preferences.write_bytes(mixed)
         previous.symlink_to(binary)
         generated.write_text(old_entry)
         (launcher.parent / "mimeapps.list").write_text(f"[Default Applications]\n{mime}={launcher.name};\n")
@@ -406,28 +424,34 @@ class GatewaySwitchFixture(GatewayFixture):
             primary_config.write_bytes(saved_config)
             disabled_cli.rename(cli)
         expect_current_handler()
-        record("restart refreshes the handler when the previous copy is still available")
+        if preferences.read_bytes() != mixed:
+            raise RuntimeError("Repair changed the fallback to another app")
+        record("restart refreshes a working old copy and retains the third-party fallback")
 
-        # Without a system launcher or user cache, only GIO may see the
-        # quoted handler selected in the user's mimeapps.list.
+        # A generic user default created in one session would mask a
+        # different desktop's system preference on the next login.
         del os.environ["XDG_DATA_DIRS"]
         cache.unlink()
         generated.write_text(old_entry)
+        preferences.unlink()
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        os.environ["XDG_CONFIG_DIRS"] = f"{installed}:/etc/xdg"
+        desktop = preferences.with_name("xfce-mimeapps.list")
+        desktop.write_bytes(single_default)
+        (installed / "gnome-mimeapps.list").write_text(f"[Default Applications]\n{mime}={handler.name};\n")
         expect_handler(generated.name)
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after restoring fixture CLI")
         expect_current_handler()
-        record("restart refreshes the standalone handler without a desktop cache")
-
-        handler = applications / "test-handler.desktop"
-        router = Path.home() / "Link Router"
-        router.symlink_to("/usr/bin/true")
-        handler.write_text(
-            "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
-            f'Exec="{router}" %u\nMimeType={mime};\n'
-        )
+        if preferences.exists() or desktop.read_bytes() != single_default:
+            raise RuntimeError("Repair replaced the desktop-specific selection")
+        os.environ["XDG_CURRENT_DESKTOP"] = "GNOME"
+        expect_handler(handler.name)
+        del os.environ["XDG_CURRENT_DESKTOP"], os.environ["XDG_CONFIG_DIRS"]
+        desktop.rename(preferences)
+        record("restart repairs the selected desktop handler and preserves another desktop's selection")
         self.chrome.command("xdg-mime", "default", handler.name, mime)
         expect_handler(handler.name)
 

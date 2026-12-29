@@ -3,8 +3,15 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 #[cfg(target_os = "linux")]
 use gtk::glib::{self, KeyFile, KeyFileFlags};
 #[cfg(target_os = "linux")]
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, path::Path, process::Command};
 use tauri::Url;
+
+#[cfg(target_os = "linux")]
+fn plain_path(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b))
+}
 
 #[cfg(target_os = "linux")]
 fn generated_target<'a>(
@@ -13,9 +20,14 @@ fn generated_target<'a>(
     product: &str,
     target: &Path,
 ) -> Option<&'a Path> {
-    // Tauri writes one quoted executable and %u. The desktop ID can
-    // survive a user edit, so leave unrecognized commands alone.
-    let value = command.strip_prefix('"')?.strip_suffix("\" %u")?;
+    // Accept Tauri's quoted path and the simple form we write for xdg-open.
+    // A desktop ID can survive a user edit, including a change of program.
+    let executable = command.strip_suffix(" %u")?;
+    let value = if plain_path(executable) {
+        executable
+    } else {
+        executable.strip_prefix('"')?.strip_suffix('"')?
+    };
     let path = Path::new(value);
     if !path.is_absolute() || value.contains('"') {
         return None;
@@ -61,7 +73,7 @@ fn has_desktop_id(dir: &Path, id: &str) -> std::io::Result<bool> {
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    PreserveOrder,
+    Repair,
     SetDefault,
 }
 
@@ -69,11 +81,20 @@ enum Registration {
 fn saved_registration(
     mime: &str,
     generated: &str,
-    owns: impl Fn(&str) -> bool,
+    bare: Option<&str>,
+    xdg: &str,
+    gio: &str,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     // Both resolvers skip unavailable executables. The XDG writer can still
     // replace that saved choice, including a user's ordered fallback list.
     const DEFAULTS: &str = "Default Applications";
+    let owned = |id: &str| id.is_empty() || id == generated || Some(id) == bare;
+    let register = if owned(xdg) && owned(gio) {
+        Registration::SetDefault
+    } else {
+        Registration::Keep
+    };
+    let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -89,7 +110,6 @@ fn saved_registration(
         .chain(glib::system_data_dirs())
         .map(|dir| (dir.join("applications"), Some("defaults.list")));
     for (dir, legacy) in configs.chain(data) {
-        let mut selected = None;
         for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -99,26 +119,28 @@ fn saved_registration(
             entry.load_from_file(&file, KeyFileFlags::NONE)?;
             if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
                 let ids = entry.string_list(DEFAULTS, mime)?;
-                if ids.is_empty() || !ids.iter().all(|id| owns(id.as_str())) {
-                    return Ok(Registration::Keep);
-                }
-                if ids.len() > 1 {
-                    if ids[0].as_str() != generated {
-                        return Ok(Registration::Keep);
+                // The first saved ID remains preferred even if a resolver
+                // currently sees a fallback. A generic default here would
+                // override the choices of other desktop sessions.
+                let listed = |id: &str| owned(id) || ids.iter().any(|item| item.as_str() == id);
+                // With no cache, generic xdg-utils can report a different
+                // app from a directory scan even when GIO confirms the
+                // current desktop's explicit selection.
+                let selected_here = name.ends_with("-mimeapps.list") && gio == generated;
+                let can_repair = selected_here || (listed(xdg) && listed(gio));
+                return Ok(match ids.split_first() {
+                    Some((first, _)) if first.as_str() == generated && can_repair => {
+                        Registration::Repair
                     }
-                    selected = Some(Registration::PreserveOrder);
-                } else {
-                    selected.get_or_insert(Registration::SetDefault);
-                }
+                    Some((first, [])) if file == user_default && Some(first.as_str()) == bare => {
+                        register
+                    }
+                    _ => Registration::Keep,
+                });
             }
         }
-        // Check the generic file in this directory too: xdg-mime writes
-        // there even when a desktop-specific association takes precedence.
-        if let Some(action) = selected {
-            return Ok(action);
-        }
     }
-    Ok(Registration::SetDefault)
+    Ok(register)
 }
 
 #[cfg(target_os = "linux")]
@@ -128,12 +150,11 @@ pub(crate) fn register_linux(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
     use tauri::Manager;
-    use tauri_plugin_deep_link::DeepLinkExt;
 
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
     let mime = format!("x-scheme-handler/{scheme}");
-    let output = std::process::Command::new("xdg-mime")
+    let output = Command::new("xdg-mime")
         .args(["query", "default", &mime])
         .output()?;
     let default = std::str::from_utf8(&output.stdout)?.trim();
@@ -153,19 +174,13 @@ pub(crate) fn register_linux(
     let product = &app.package_info().name;
     let generated = format!("{}-handler.desktop", name.to_string_lossy());
     let launcher = format!("{product}.desktop");
-    // Generic xdg-open really launches this selection, even when GIO
-    // reports our entry. Tauri would change the default for both.
-    if !default.is_empty() && default != generated && default != launcher {
+    let current_id = current.as_ref().and_then(|info| info.id());
+    if current.is_some() && current_id.is_none() {
         return Ok(());
     }
-    // The bare packaged launcher advertises the scheme but drops the URL.
-    let bare_launcher = |info: &AppInfo| {
-        info.id().as_deref() == Some(launcher.as_str())
-            && info.commandline().as_deref() == Some(Path::new(name))
-    };
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
-    let has_bare_launcher = || {
+    let has_bare_launcher = {
         let entry = KeyFile::new();
         entry
             .load_from_data_dirs(
@@ -181,24 +196,19 @@ pub(crate) fn register_linux(
                 .is_ok_and(|command| OsStr::new(command.as_str()) == name)
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
     };
-    let active = match current.as_ref() {
-        Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
-            if default == launcher && !has_bare_launcher() {
-                return Ok(());
-            }
-            true
-        }
-        Some(info) if bare_launcher(info) => false,
-        None if default != launcher || has_bare_launcher() => false,
-        _ => return Ok(()),
-    };
+    let active = current_id.as_deref() == Some(generated.as_str());
+    let bare = has_bare_launcher.then_some(launcher.as_str());
 
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
-    let action = saved_registration(&mime, &generated, |id| {
-        id == generated || (id == launcher && has_bare_launcher())
-    })?;
+    let action = saved_registration(
+        &mime,
+        &generated,
+        bare,
+        default,
+        current_id.as_deref().unwrap_or_default(),
+    )?;
     if matches!(action, Registration::Keep) {
         return Ok(());
     }
@@ -207,6 +217,18 @@ pub(crate) fn register_linux(
     let entry = KeyFile::new();
     let appimage = app.env().appimage;
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
+    let Some(path) = target.to_str() else {
+        return Ok(());
+    };
+    // Generic xdg-utils splits Exec on whitespace without decoding quotes.
+    // Quote only when the desktop-entry format needs it.
+    let exec = if plain_path(path) {
+        format!("{path} %u")
+    } else if path.contains(['"', '\\', '$', '`', '%', '\n', '\r']) {
+        return Ok(());
+    } else {
+        format!("\"{path}\" %u")
+    };
     if file.is_symlink() {
         return Ok(());
     }
@@ -217,8 +239,9 @@ pub(crate) fn register_linux(
         )?;
         let command = entry.value("Desktop Entry", "Exec")?;
         if entry.value("Desktop Entry", "Name")?.as_str() != product
-            || generated_target(&command, name, product, target)
-                .is_none_or(|old| active && old == target)
+            || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            || generated_target(&command, name, product, target).is_none()
+            || (active && command.as_str() == exec)
         {
             return Ok(());
         }
@@ -233,29 +256,33 @@ pub(crate) fn register_linux(
                 return Ok(());
             }
         }
+        std::fs::create_dir_all(&applications)?;
+        entry.set_string("Desktop Entry", "Type", "Application");
+        entry.set_string("Desktop Entry", "Name", product);
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
+        entry.set_boolean("Desktop Entry", "NoDisplay", true);
+        entry.set_boolean("Desktop Entry", "Terminal", false);
     }
-    // Tauri always calls xdg-mime default, which collapses a saved list.
-    // Keep the preferred ID and update just its entry, even after reinstall.
-    if matches!(action, Registration::PreserveOrder) {
-        let Some(path) = target.to_str() else {
-            return Ok(());
-        };
-        if path.contains(['"', '\\', '$', '`', '%', '\n', '\r']) {
-            return Ok(());
-        }
-        if !entry.has_group("Desktop Entry") {
-            std::fs::create_dir_all(&applications)?;
-            entry.set_string("Desktop Entry", "Type", "Application");
-            entry.set_string("Desktop Entry", "Name", product);
-            entry.set_string("Desktop Entry", "MimeType", &mime);
-            entry.set_boolean("Desktop Entry", "NoDisplay", true);
-            entry.set_boolean("Desktop Entry", "Terminal", false);
-        }
-        entry.set_string("Desktop Entry", "Exec", &format!("\"{path}\" %u"));
-        entry.save_to_file(&file)?;
-        return Ok(());
+    entry.set_string("Desktop Entry", "Exec", &exec);
+    entry.save_to_file(&file)?;
+    // Index changes even when repairing an existing association. As in
+    // Tauri, desktop-file-utils is optional on minimal Linux desktops.
+    match Command::new("update-desktop-database")
+        .arg(&applications)
+        .status()
+    {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+        Ok(status) if status.success() => (),
+        result => return Err(format!("update-desktop-database failed: {}", result?).into()),
     }
-    app.deep_link().register(scheme)?;
+    if matches!(action, Registration::SetDefault) {
+        let status = Command::new("xdg-mime")
+            .args(["default", &generated, &mime])
+            .status()?;
+        if !status.success() {
+            return Err(format!("xdg-mime default failed: {status}").into());
+        }
+    }
     Ok(())
 }
 
@@ -391,6 +418,9 @@ mod tests {
         }
         for command in [
             "/opt/openclaw-wrapper %u",
+            "/opt/Link Router OpenClaw.AppImage %u",
+            "/opt/launcher /opt/OpenClaw.AppImage %u",
+            "/opt/openclaw-desktop --preview %u",
             "\"/opt/openclaw-wrapper\" %u",
             "\"/opt/LinkRouter.AppImage\" %u",
             "\"/opt/Link Router OpenClaw.AppImage\" %u",
@@ -403,6 +433,10 @@ mod tests {
         ] {
             assert_eq!(generated_target(command, binary, "OpenClaw", current), None);
         }
+        assert_eq!(
+            generated_target("/opt/OpenClaw.AppImage %u", binary, "OpenClaw", current),
+            Some(Path::new("/opt/OpenClaw.AppImage"))
+        );
     }
 
     #[test]
