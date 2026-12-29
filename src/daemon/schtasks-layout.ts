@@ -302,7 +302,7 @@ function launcherRepairHint(reason: string, startup: boolean): string {
       return "Verify the intended Gateway script and point both the CMD and VBS Startup entries to it.";
     case INVALID_TASK_VBS:
     case INVALID_TASK_VBS_TARGET:
-      return `Repair the VBS wrapper to run the intended Gateway .cmd file by its absolute, literal path: ${example}.`;
+      return "Keep the generated VBS setup, including any WScript launcher marker. Restore or fix only the Run call in place using the absolute, literal path to the intended Gateway .cmd file. Wait for the command to finish (0, True).";
     case "Unrecognized VBS Startup launcher":
     case INVALID_VBS_TARGET:
       return `Accepted VBS Startup wrapper: ${example}.`;

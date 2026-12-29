@@ -130,8 +130,8 @@ describe("readScheduledTaskCommand", () => {
     },
   );
 
-  const relativeVbs = buildHiddenLauncherScript({ scriptPath: "gateway.cmd" });
-  const incompleteVbs = 'Set shell = CreateObject("WScript.Shell")';
+  const relativeVbs = buildHiddenLauncherScript({ scriptPath: "g.cmd", taskSupervisor: true });
+  const incompleteVbs = relativeVbs.split("WScript.Quit")[0];
   it.each([
     ["C:\\gateway.vbs", "Unrecognized Scheduled Task VBS wrapper"],
     ["C:\\relative.vbs", "Scheduled Task VBS target is not absolute and literal", "", relativeVbs],
@@ -149,7 +149,7 @@ describe("readScheduledTaskCommand", () => {
       }),
     ).rejects.toThrow(
       reason.includes("VBS")
-        ? `${reason}. Repair the VBS wrapper to run the intended Gateway .cmd file by its absolute, literal path`
+        ? `${reason}. Keep the generated VBS setup, including any WScript launcher marker. Restore or fix only the Run call in place`
         : `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: one executable action: a native .exe; Program (paste the absolute path printed by PowerShell: Join-Path $env:SystemRoot System32\\cmd.exe) with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
     );
   });
