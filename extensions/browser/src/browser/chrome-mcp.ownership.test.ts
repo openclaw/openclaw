@@ -276,6 +276,41 @@ describe("Chrome MCP durable tab ownership", () => {
     },
   );
 
+  it("does not extend the caller deadline for stalled marker recovery", async () => {
+    vi.useFakeTimers();
+    const { pages, callTool } = createMarkerSession({
+      createError: new SdkError(SdkErrorCode.RequestTimeout, "Request timed out"),
+    });
+    const list = Promise.withResolvers<void>();
+    const handle = callTool.getMockImplementation();
+    if (!handle) {
+      throw new Error("Expected MCP fixture");
+    }
+    callTool.mockImplementation(async (call) => {
+      if (call.name === "list_pages" && pages.length > 1) {
+        await list.promise;
+      }
+      return handle(call);
+    });
+    const settled = vi.fn();
+    const result = openChromeMcpTab("chrome-live", "https://example.test/", undefined, {
+      timeoutMs: 750,
+      cdpPolicy: {},
+    }).catch(settled);
+    try {
+      await vi.advanceTimersByTimeAsync(750);
+      expect(settled).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/timed out/i) }),
+      );
+    } finally {
+      list.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await result;
+      vi.useRealTimers();
+    }
+    expect(pages).toEqual([existingPage]);
+  });
+
   it("rejects an empty auto-connected browser before creating a page", async () => {
     const { callTool, pages } = createMarkerSession({ existingPage: false });
 

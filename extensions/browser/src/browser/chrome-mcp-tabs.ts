@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendCdpPath,
   fetchJson,
@@ -135,6 +136,32 @@ async function captureChromeMcpTabOwnership(params: {
 }
 
 export async function openChromeMcpTab(
+  profileName: string,
+  url: string,
+  profileOptions: ChromeMcpProfileOptions | undefined,
+  options: ChromeMcpOpenOptions,
+): Promise<BrowserOpenResult> {
+  const budget = buildTimeoutAbortSignal({
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    logTimeout: false,
+  });
+  try {
+    return await racePromiseWithAbortSignal(
+      () =>
+        openChromeMcpTabWithLease(profileName, url, profileOptions, {
+          ...options,
+          signal: budget.signal,
+        }),
+      budget.signal,
+      (signal) => signal.reason,
+    );
+  } finally {
+    budget.cleanup();
+  }
+}
+
+async function openChromeMcpTabWithLease(
   profileName: string,
   url: string,
   profileOptions: ChromeMcpProfileOptions | undefined,
