@@ -15,17 +15,21 @@ function mutate(config: Parameters<typeof apply>[0]["config"], mutation: unknown
 const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: ["source.alpha"] };
 
 describe("applyMemoryWikiMutation", () => {
-  it("keeps status-like Markdown between thematic breaks when updating metadata", async () => {
-    const { config, write, read } = await createVault();
-    const target = "sources/report.md";
-    const body =
-      "---\r\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r\r---\r";
-    await write(target, body);
-    await mutate(config, { op: "metadata", lookup: target, status: "review" });
-    const updated = parseWikiMarkdown(await read(target));
-    expect(updated.frontmatter.status).toBe("review");
-    expect(updated.body).toContain(body.trimEnd());
-  });
+  it.each(["---\r", "---\r\r"])(
+    "keeps status-like Markdown after %j when updating metadata",
+    async (opening) => {
+      const { config, write, read } = await createVault();
+      const target = "sources/report.md";
+      const body =
+        opening +
+        "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r\r---\r";
+      await write(target, body);
+      await mutate(config, { op: "metadata", lookup: target, status: "review" });
+      const updated = parseWikiMarkdown(await read(target));
+      expect(updated.frontmatter.status).toBe("review");
+      expect(updated.body).toContain(body.trimEnd());
+    },
+  );
 
   it("preserves a quoted title with a literal CR when updating metadata", async () => {
     const { config, write, read } = await createVault();

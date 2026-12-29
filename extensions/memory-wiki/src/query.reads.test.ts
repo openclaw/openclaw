@@ -154,6 +154,7 @@ describe("wiki query page reads", () => {
   });
 
   it.each([
+    "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r# Notes\r\rid: source.imported\r",
     "# import\rstatus: active",
@@ -175,6 +176,12 @@ describe("wiki query page reads", () => {
     const { get, targetPath } = await createReadVault();
     await fs.writeFile(targetPath, "---\r" + header + "\r---\rBody");
     await expect(get(id)).resolves.toMatchObject({ content: "Body" });
+  });
+
+  it("reads an explicitly typed CR wiki page without an ID", async () => {
+    const { get, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(targetPath, "---\rpageType: source\rtitle: Alice\r---\r# Alice");
+    await expect(get(relativePath)).resolves.toMatchObject({ title: "Alice", content: "# Alice" });
   });
 
   it("reads a CR wiki header with a custom ID and inferred page type", async () => {

@@ -26,13 +26,16 @@ export function matchWikiFrontmatter(content: string) {
   if (doc.errors.length || !YAML.isMap(doc.contents)) {
     return match;
   }
-  const id = doc.get("id");
   const pageType = doc.get("pageType");
+  if (typeof pageType === "string" && pageType.trim()) {
+    return [candidate[0], source] as const;
+  }
+  const id = doc.get("id");
   if (typeof id !== "string" || !id.trim()) {
     return match;
   }
-  const separateHeading = /^[ \t]*\n[ \t\n]*#{1,6}[ \t][^\n]*\n/.test(source);
-  if (separateHeading && (typeof pageType !== "string" || !pageType.trim())) {
+  const heading = /^[ \t\n]*#{1,6}[ \t][^\n]*\n/.exec(source)?.[0];
+  if (heading && (/^[ \t]*\n/.test(heading) || /^[ \t]*\n/.test(source.slice(heading.length)))) {
     const title = doc.get("title");
     if (
       typeof title !== "string" ||
