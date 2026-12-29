@@ -279,9 +279,6 @@ export function planCronJobMutation(
           "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
         );
       }
-      if (previousJob) {
-        snapshot.checkDeclarationMatch?.(previousJob);
-      }
       if (previousJob && options.keepDeclarationFor) {
         plan.job = previousJob;
         plan.created = false;
@@ -333,6 +330,7 @@ export function planCronJobMutation(
         );
       }
       if (previousJob) {
+        snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
         applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
