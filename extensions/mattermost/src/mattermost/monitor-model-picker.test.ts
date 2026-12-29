@@ -340,13 +340,14 @@ it("records a DM picker against its conversation's agent", async () => {
   });
   resources.resolveChannelInfo = async () => ({ id: "dm-1", type: "D" });
   resources.updateModelPickerPost = async () => ({});
+  const wrongAgentCfg: MattermostMonitorContext["cfg"] = {
+    ...cfg,
+    bindings: [{ agentId: "ops", match: { channel: "mattermost", accountId: "default" } }],
+  };
   const monitor: MattermostMonitorContext = {
     account: resolveMattermostAccount({ cfg }),
-    cfg,
-    readConfig: () => ({
-      ...cfg,
-      bindings: [{ agentId: "ops", match: { channel: "mattermost", accountId: "default" } }],
-    }),
+    cfg: wrongAgentCfg,
+    readConfig: () => wrongAgentCfg,
     core,
     client,
     resources,
