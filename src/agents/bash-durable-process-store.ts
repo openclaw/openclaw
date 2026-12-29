@@ -36,6 +36,7 @@ export type DurableProcessRecord = Pick<
   unitName: string;
   command: string;
   logPath: string;
+  readOffset?: number;
   result?: Pick<RunExit, "reason" | "exitCode" | "exitSignal" | "durationMs">;
   endedAt?: number;
   notificationSettled?: boolean;

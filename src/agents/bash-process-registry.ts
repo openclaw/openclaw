@@ -65,6 +65,7 @@ type PollOutput = { output: string; outputDropped: boolean };
 type PendingPollDelivery = PollOutput & {
   scope: object;
   recovery?: PendingStreams | PollOutput;
+  markRead?: () => void;
 };
 
 export interface ProcessSession {
@@ -87,6 +88,7 @@ export interface ProcessSession {
     remove: () => void;
     finalize: () => Promise<void>;
     drain: () => Promise<void>;
+    markRead?: () => () => void;
   };
   startedByRunId?: string;
   startedByTaskRunId?: string;
@@ -627,6 +629,10 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
   }
 }
 
+export function discardPendingOutput(session: ProcessSession) {
+  drainSession(session);
+}
+
 function drainSession(session: ProcessSession) {
   const pending = session.pendingOutput;
   const output = typeof pending === "string" ? pending : renderPendingOutput(pending);
@@ -645,7 +651,10 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (delivery && typeof session.pendingOutput === "string") {
       delivery.recovery = undefined;
     }
-    return { ...drainSession(session), acknowledge() {} };
+    const markRead = session.durable?.markRead?.();
+    const drained = drainSession(session);
+    markRead?.();
+    return { ...drained, acknowledge() {} };
   }
   if (delivery) {
     if (delivery.scope === scope) {
@@ -662,11 +671,17 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     }
   } else {
     const pending = session.pendingOutput;
+    const markRead = session.durable?.markRead?.();
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
       return { ...drained, acknowledge() {} };
     }
-    delivery = { ...drained, scope, recovery: typeof pending === "string" ? undefined : pending };
+    delivery = {
+      ...drained,
+      scope,
+      recovery: typeof pending === "string" ? undefined : pending,
+      markRead,
+    };
     session.pendingPollDelivery = delivery;
   }
   const receipt = delivery;
@@ -677,6 +692,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       if (session.pendingPollDelivery === receipt) {
         receipt.recovery = undefined;
         session.pendingPollDelivery = undefined;
+        receipt.markRead?.();
       }
     },
   };

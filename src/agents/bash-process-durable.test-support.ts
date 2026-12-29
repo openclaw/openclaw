@@ -937,6 +937,31 @@ void it(
   },
 );
 
+void it("does not return output a poll already read as new after restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const first = await tool.execute("first", { action: "poll", sessionId: id });
+    assert.match(JSON.stringify(first.content), /worker ready/);
+    const [record] = await createDurableProcessStore().list();
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await fs.appendFile(record!.logPath, "while down\n");
+    await initializeDurableProcesses();
+    const restored = await tool.execute("restored", { action: "poll", sessionId: id });
+    assert.match(JSON.stringify(restored.content), /while down/);
+    assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
+    const log = await tool.execute("log", { action: "log", sessionId: id });
+    assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const again = await tool.execute("again", { action: "poll", sessionId: id });
+    assert.match(JSON.stringify(again.content), /no new output/);
+  });
+});
+
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();

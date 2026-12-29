@@ -42,6 +42,7 @@ import {
   appendOutput,
   createProcessSession,
   deleteSession,
+  discardPendingOutput,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
@@ -657,7 +658,12 @@ function bind(
         const bytes = Buffer.alloc(Math.max(0, size - start));
         const { bytesRead } = await file.read(bytes, 0, bytes.length, start);
         offset = start + bytesRead;
-        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, bytesRead))));
+        const read = Math.max(0, Math.min(record.readOffset ?? 0, offset) - start);
+        if (read > 0) {
+          appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, read))));
+          discardPendingOutput(session);
+        }
+        appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(read, bytesRead))));
       } finally {
         await file.close();
       }
@@ -831,6 +837,17 @@ function bind(
     drain: () => {
       stopMemoryWatch();
       return pending;
+    },
+    markRead: () => {
+      const readTo = offset;
+      return () =>
+        void enqueue(async () => {
+          if (removal || evictedBeforeNotification || readTo <= (record.readOffset ?? 0)) {
+            return;
+          }
+          await persistence.upsert({ ...record, readOffset: readTo });
+          record.readOffset = readTo;
+        }).catch(warn);
     },
   };
   const activity = {
