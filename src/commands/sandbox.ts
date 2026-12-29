@@ -1,4 +1,5 @@
-import { confirm as clackConfirm } from "@clack/prompts";
+import { Writable } from "node:stream";
+import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
   listSandboxBrowsers,
   listSandboxContainers,
@@ -159,19 +160,41 @@ export async function sandboxRecreateCommand(
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 
       if (!selected.force) {
-        if (!process.stdin.isTTY) {
+        const input = process.stdin;
+        const eof = new AbortController();
+        let pendingEof: NodeJS.Immediate | undefined;
+        const inputClosed = () => {
+          pendingEof ??= setImmediate(() => eof.abort());
+        };
+        input.once("end", inputClosed);
+        input.once("close", inputClosed);
+        if (input.readableEnded || input.destroyed) {
+          inputClosed();
+        }
+        let answer: Awaited<ReturnType<typeof clackConfirm>>;
+        try {
+          answer = await clackConfirm({
+            message: "This will stop and remove these containers. Continue?",
+            initialValue: false,
+            input,
+            output: input.isTTY
+              ? undefined
+              : new Writable({ write: (_chunk, _encoding, callback) => callback() }),
+            signal: eof.signal,
+          });
+        } finally {
+          clearImmediate(pendingEof);
+          input.off("end", inputClosed);
+          input.off("close", inputClosed);
+        }
+        if (isCancel(answer) && eof.signal.aborted) {
           runtime.error(
-            `Sandbox recreate needs an interactive terminal to confirm removal. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, or add --force to remove them non-interactively.`,
+            `Sandbox recreate needs a confirmation answer. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, then confirm in a terminal or add --force to remove them non-interactively.`,
           );
           process.exitCode = 1;
           return;
         }
-        if (
-          (await clackConfirm({
-            message: "This will stop and remove these containers. Continue?",
-            initialValue: false,
-          })) !== true
-        ) {
+        if (answer !== true) {
           runtime.log("Cancelled.");
           return;
         }

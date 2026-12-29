@@ -44,13 +44,8 @@ Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 | `--browser`       | Only browser containers.                                  |
 | `--force`         | Skip the confirmation.                                    |
 
-Without `--force`, recreate asks for confirmation and requires an interactive terminal. When stdin is not a
-terminal (a script, a pipeline, or CI), it refuses with an error instead of prompting. Scripts should make their
-own yes/no decision and pass `--force` only after a yes:
-
-```bash
-openclaw sandbox recreate --all --force # non-interactive removal
-```
+Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
+`--force` after checking the selected runtimes. Empty input exits with an error and keeps the runtimes.
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The

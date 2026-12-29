@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { CANCEL_SYMBOL } from "@clack/prompts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBrowserInfo, SandboxContainerInfo } from "../agents/sandbox/manage.js";
@@ -60,22 +61,18 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserIn
 }
 
 let originalExitCode: typeof process.exitCode;
-let originalStdinIsTTY: typeof process.stdin.isTTY;
 
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
   originalExitCode = process.exitCode;
-  originalStdinIsTTY = process.stdin.isTTY;
   process.exitCode = undefined;
-  process.stdin.isTTY = true;
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
 });
 afterEach(() => {
   process.exitCode = originalExitCode;
-  process.stdin.isTTY = originalStdinIsTTY;
 });
 
 function expectOutput(kind: "log" | "error", ...texts: string[]) {
@@ -190,38 +187,59 @@ describe("sandboxRecreateCommand", () => {
   });
 
   it.each(scopes)(
-    "refuses a non-TTY confirmation without --force (browser=$browser)",
+    "handles redirected confirmation and missing input (browser=$browser)",
     async ({ browser, command }) => {
+      const { confirm } = await vi.importActual<typeof import("@clack/prompts")>("@clack/prompts");
+      clackConfirm.mockImplementation(confirm);
       const container = createContainer();
       const browserContainer = createBrowser({});
       mocks.listSandboxContainers.mockResolvedValue([container]);
       mocks.listSandboxBrowsers.mockResolvedValue([browserContainer]);
-      process.stdin.isTTY = false;
-
-      await recreate({ all: true, browser });
-
-      expect(clackConfirm).not.toHaveBeenCalled();
-      expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
-      expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
-      expectOutput(
-        "error",
-        "Sandbox recreate needs an interactive terminal to confirm removal.",
-        `${command} to inspect active runtimes`,
-        "--force",
-      );
-      expect(runtime.exit).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(1);
-
-      runtime.error.mockClear();
-      runtime.exit.mockClear();
-      process.exitCode = undefined;
-      await recreate({ all: true, browser, force: true });
-      expect(clackConfirm).not.toHaveBeenCalled();
-      expect(
-        browser
-          ? mocks.removeSandboxBrowserContainer.mock.calls
-          : mocks.removeSandboxContainer.mock.calls,
-      ).toEqual([[browser ? browserContainer.containerName : container.containerName]]);
+      const remove = browser ? mocks.removeSandboxBrowserContainer : mocks.removeSandboxContainer;
+      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
+      const input = async (answer: string) => {
+        const stream = new PassThrough();
+        Object.defineProperty(process, "stdin", { configurable: true, get: () => stream });
+        stream.end(answer);
+        await recreate({ all: true, browser });
+      };
+      try {
+        await input("");
+        expectOutput(
+          "error",
+          "needs a confirmation answer",
+          `${command} to inspect active runtimes`,
+          "--force",
+        );
+        expect(process.exitCode).toBe(1);
+        expect(remove).not.toHaveBeenCalled();
+        process.exitCode = undefined;
+        runtime.error.mockClear();
+        await input("x");
+        expectOutput("error", "needs a confirmation answer");
+        expect(process.exitCode).toBe(1);
+        expect(remove).not.toHaveBeenCalled();
+        process.exitCode = undefined;
+        runtime.error.mockClear();
+        await input("n\n");
+        expectOutput("log", "Cancelled.");
+        expect(runtime.error).not.toHaveBeenCalled();
+        await input("\u0003");
+        expectOutput("log", "Cancelled.");
+        expect(runtime.error).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        await input("y");
+        expect(remove.mock.calls).toEqual([
+          [browser ? browserContainer.containerName : container.containerName],
+        ]);
+        expect(process.exitCode).toBeUndefined();
+        clackConfirm.mockClear();
+        await recreate({ all: true, browser, force: true });
+        expect(clackConfirm).not.toHaveBeenCalled();
+        expect(remove).toHaveBeenCalledTimes(2);
+      } finally {
+        Object.defineProperty(process, "stdin", original);
+      }
     },
   );
 
