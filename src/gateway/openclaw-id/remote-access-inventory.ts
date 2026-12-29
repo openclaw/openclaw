@@ -42,13 +42,7 @@ function recoveryCounts(trust: ClientTrust, source: ClientRecoveryTrustSource, n
     counts[role === "owner" ? "ownerDevices" : "memberDevices"] += devices.filter(
       (device) => device.scopeDigest === scopeDigest,
     ).length;
-    if (
-      pending &&
-      pending.expiresAtMs > nowMs &&
-      pending.scopeDigest === scopeDigest &&
-      pending.predecessorRevision === trust.revision &&
-      pending.predecessorDigest === trust.digest
-    ) {
+    if (pending && pending.expiresAtMs > nowMs && pending.scopeDigest === scopeDigest) {
       counts.pendingRequests++;
     }
   }

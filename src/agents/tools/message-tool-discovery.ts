@@ -411,6 +411,10 @@ function buildMessageActionDiscoveryInput(
   };
 }
 
+function clawHubOffer(channel: string | undefined) {
+  return channel === INTERNAL_MESSAGE_CHANNEL ? "cards" : channel ? "links" : undefined;
+}
+
 function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams) {
   const currentChannel = normalizeMessageChannel(params.currentChannelProvider);
   const boundChannels = new Set<string>();
@@ -606,8 +610,7 @@ function* buildMessageToolSchemaSteps(
       : undefined,
   });
   return buildMessageToolSchemaFromActions(schemaActions, {
-    includeClawHub:
-      normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
+    clawHub: clawHubOffer(normalizeMessageChannel(params.currentChannelProvider)),
     includePresentation,
     includeDeliveryPin,
     includeBestEffort,

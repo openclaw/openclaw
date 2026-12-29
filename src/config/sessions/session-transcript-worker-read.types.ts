@@ -12,7 +12,7 @@ import type { VoiceSessionLookup } from "../../talk/client-voice-session-store.j
 import type { ArchivedSessionEvictionQuery } from "./disk-budget.types.js";
 import type {
   SessionTranscriptRawDeltaLimits,
-  SessionTranscriptVisibleMessageDeltaLimits,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import type {
   ResolvedTranscriptReadScope,
@@ -106,6 +106,13 @@ export type SessionProjectionStatusWorkerInput = {
   sessionId: string;
 };
 
+export type SessionProjectionScanWorkerInput = {
+  kind: "projection-scan";
+  database: { agentId: string; path: string };
+  env: NodeJS.ProcessEnv;
+  after: string;
+};
+
 export type SessionTranscriptAnchorsWorkerInput = {
   kind: "transcript-anchors";
   database: { agentId: string; path: string };
@@ -161,7 +168,7 @@ export type SessionTranscriptDeltaWorkerInput = Omit<
   admission?: UserTurnTranscriptAdmissionReceipt;
 } & (
     | { kind: "transcript-raw-delta"; limits: SessionTranscriptRawDeltaLimits }
-    | { kind: "transcript-visible-delta"; limits: SessionTranscriptVisibleMessageDeltaLimits }
+    | { kind: "transcript-visible-delta"; limits: VisibleMessageDeltaReadOptions }
     | { kind: "transcript-replay-groups"; selection: SessionTranscriptReplaySelection }
   );
 

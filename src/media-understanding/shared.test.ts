@@ -268,6 +268,22 @@ describe("provider operation deadlines", () => {
     },
   );
 
+  it("names the task when a status request times out", async () => {
+    guardedFetch.mockResolvedValueOnce({
+      response: new Response(
+        new ReadableStream({
+          start: (controller) =>
+            controller.error(new DOMException("request timed out", "TimeoutError")),
+        }),
+      ),
+      finalUrl: "https://api.example.com",
+      release: async () => {},
+    });
+    await expect(
+      poll(fetch, 5_000, { timeoutMessage: "task task-1 did not finish in time" }),
+    ).rejects.toThrow("task task-1 did not finish in time (request timed out)");
+  });
+
   it("redacts the headers generated for the poll request", async () => {
     queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
     await expect(

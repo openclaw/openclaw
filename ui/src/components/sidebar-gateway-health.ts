@@ -93,12 +93,7 @@ export class SidebarGatewayHealth {
   refresh(): void {
     const { gateway, connectionBootstrap } = this.sources;
     const { hello, client } = gateway.snapshot;
-    if (
-      !client ||
-      !hello ||
-      !isGatewayAvailable(gateway.snapshot) ||
-      document.visibilityState === "hidden"
-    ) {
+    if (!client || !hello || !isGatewayAvailable(gateway.snapshot)) {
       return;
     }
     if (this.#binding?.hello !== hello) {
@@ -110,6 +105,9 @@ export class SidebarGatewayHealth {
         nextHealthRead: 0,
         latestHealth: 0,
       };
+    }
+    if (document.visibilityState === "hidden") {
+      return;
     }
     const binding = this.#binding;
     const now = Date.now();

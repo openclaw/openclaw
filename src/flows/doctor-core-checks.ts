@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
@@ -66,8 +67,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint:
-          "Run `openclaw configure` and set Gateway mode (local/remote), or `openclaw config set gateway.mode local`.",
+        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {

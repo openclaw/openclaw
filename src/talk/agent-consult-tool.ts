@@ -49,6 +49,37 @@ export const REALTIME_VOICE_AGENT_CONSULT_TOOL: RealtimeVoiceTool = {
   },
 };
 
+export const REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT = "OpenClaw finished with no text.";
+
+export const REALTIME_VOICE_AGENT_CONSULT_STILL_WORKING_RESULT = {
+  result:
+    "OpenClaw is still working on this. The result will be spoken when it is ready. Do not start it again.",
+};
+
+export const REALTIME_VOICE_AGENT_CONSULT_NO_ANSWER_TEXT =
+  "OpenClaw stopped without an answer. Details are in the chat.";
+
+export function buildRealtimeVoiceAgentConsultSpeechPrompt(text: string): string {
+  return [
+    "OpenClaw finished checking. Speak this result naturally and concisely.",
+    "Do not mention tool calls, JSON, or internal routing.",
+    "",
+    text,
+  ].join("\n");
+}
+
+export const REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION =
+  "OpenClaw is still working. Speak this update only if it answers the person's latest question, and then only that answer, concisely. Otherwise stay quiet and say nothing.";
+
+export function buildRealtimeVoiceAgentConsultProgressPrompt(text: string): string {
+  return [
+    REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
+    "Do not mention tool calls, JSON, or internal routing.",
+    "",
+    text,
+  ].join("\n");
+}
+
 export function buildRealtimeVoiceAgentConsultWorkingResponse(
   audienceLabel = "person",
 ): Record<string, unknown> {

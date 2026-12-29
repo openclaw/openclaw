@@ -199,6 +199,31 @@ function expectComplete(surface: Surface) {
 }
 
 suite.define(() => {
+  it("shows the cached chat before Details on a fresh navigation", async () => {
+    await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
+      await prepareWarmPage(page);
+      const details = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
+      );
+      try {
+        await page.goto(page.url(), { waitUntil: "domcontentloaded" });
+        await details.request;
+        await page.clock.runFor(300);
+        await page.locator(".chat-virtual-row .chat-text").first().waitFor();
+        expect(await readSurface(page)).toMatchObject({ transcript: true, details: false });
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Keep this draft while Details loads");
+        await releaseModule(page, details);
+        await page.clock.runFor(300);
+        expectComplete(await readSurface(page));
+        expect(await composer.inputValue()).toBe("Keep this draft while Details loads");
+      } finally {
+        details.release();
+      }
+    });
+  });
+
   it("reveals cached sidebar, transcript and Details together after independent commits", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
       await prepareWarmPage(page);

@@ -358,19 +358,28 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
-  it.each(["reactivate", "replace source"] as const)(
+  it.each(["reactivate", "reactivate someone else's", "replace source"] as const)(
     "commits one approved %s from a Control UI management turn",
     async (change) => {
+      const owner =
+        change === "reactivate someone else's"
+          ? (await ensureCanonicalUserProfileForEmail("stream-owner@example.test")).id
+          : undefined;
       await withStreamApprovalFixture(
         async ({ add, updateJob, read, takeApproval, decide, setPolicy, deliveries }) => {
           await add();
-          const stored = expectDefined((await read())[0], "unattended stream");
-          if (change === "reactivate") {
-            await updateJob(stored.id, { enabled: false });
+          const created = expectDefined((await read())[0], "unattended stream");
+          if (change !== "replace source") {
+            await updateJob(created.id, { enabled: false });
           }
+          if (owner) {
+            await cron.update(created.id, { ownerProfileId: owner });
+          }
+          const stored = expectDefined((await read())[0], "paused stream");
+          expect(stored.ownerProfileId).toBe(owner ?? CREATOR.id);
           await setPolicy("full", "always");
           const patch =
-            change === "reactivate"
+            change !== "replace source"
               ? { enabled: true }
               : {
                   schedule: {

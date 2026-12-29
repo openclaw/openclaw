@@ -35,6 +35,7 @@ type GuestGatewayOptions = {
   maxInvitedAccess?: "read" | "suggest" | "send";
   carolRole?: "invited" | "creator" | "administrator";
   fallbackModelId?: string;
+  imageInput?: true;
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
@@ -43,6 +44,7 @@ type GuestGatewayOptions = {
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  session?: OpenClawConfig["session"];
   worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
   onSenderEvent?: (event: GatewayEvent) => void;
@@ -125,6 +127,11 @@ async function startInvitedGuestGateway(
     await listenProvider(provider),
     "committed-mention",
   );
+  if (options.imageInput) {
+    for (const entry of model.config.models) {
+      entry.input = ["text", "image"];
+    }
+  }
   const fallback = options.fallbackModelId
     ? buildMockOpenAiResponsesProvider(model.config.baseUrl, options.fallbackModelId)
     : undefined;
@@ -213,7 +220,7 @@ async function startInvitedGuestGateway(
         },
       },
       plugins: plugins ?? { slots: { memory: "none" } },
-      ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
+      session: options.approvalOwnership ? { dmScope: "main" as const } : options.session,
       tools: options.tools ?? {
         profile: "minimal",
         alsoAllow: [

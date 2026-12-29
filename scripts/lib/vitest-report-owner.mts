@@ -70,16 +70,19 @@ export async function writeEmptyVitestListing(args: string[], cwd: string): Prom
 export function canParallelizeVitestOutput(
   options: Pick<CliOptions, "coverage" | "outputFile" | "reporter" | "reporters">,
   reportOwner: boolean,
+  consoleDefaults = false,
 ) {
   const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
   return (
-    reporters.length > 0 &&
+    (consoleDefaults || reporters.length > 0) &&
     reporters.every(
       (reporter) =>
         typeof reporter === "string" &&
         (consoleReporters.has(reporter) || (reportOwner && reporter === "json")),
     ) &&
-    (reportOwner || (options.coverage?.enabled === false && !options.outputFile))
+    (reportOwner ||
+      ((options.coverage ? options.coverage.enabled === false : consoleDefaults) &&
+        !options.outputFile))
   );
 }
 

@@ -74,7 +74,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getServerToolClearingEnabled: () => false,
+    getSkipsClientPruning: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
     sessionAgentId: "main",
@@ -450,7 +450,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
       hoisted.readLastCacheTtlTimestamp.mockReturnValue(now - 300_000);
       const input = createInput({
         activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
-        getServerToolClearingEnabled: () => serverClearing,
+        getSkipsClientPruning: () => serverClearing,
       });
       const earlierProjection = "[trimmed by an earlier client-side prune]";
       if (serverClearing) {

@@ -176,7 +176,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   let launchAfterTransition: (() => Promise<void>) | undefined;
   const sendInitialMessage = async (options?: {
     history?: Promise<TuiHistoryLoadResult>;
-    missingAfterRetry?: boolean;
+    withheldReason?: string;
   }) => {
     if (!autoMessage || state.autoMessageSent || !state.isConnected) {
       return;
@@ -184,9 +184,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     state.autoMessageSent = true;
     const target = sessionTransition.active && captureTuiSessionSelection(state);
     const send = async () => {
-      if (options?.missingAfterRetry) {
-        chatLog.addSystem(
-          "initial message not sent — remembered chat deleted; choose a chat and resend",
+      if (options?.withheldReason) {
+        context.returnTextToEditor(
+          autoMessage,
+          `message not sent — ${options.withheldReason}; it's in this chat's input box`,
         );
       } else if (
         (options?.history && !(await options.history).loaded) ||
@@ -207,7 +208,19 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   };
 
   const setAgent = async (id: string) => {
-    await setSession("", normalizeAgentId(id));
+    const agentId = normalizeAgentId(id);
+    const isListed = () => state.agents.some((agent) => agent.id === agentId);
+    // The list may predate an agent that was just added, so reload it before refusing.
+    if (!isListed()) {
+      if (!(await refreshAgents())) {
+        return;
+      }
+      if (!isListed()) {
+        chatLog.addSystem(`unknown agent "${id}"; use /agents to choose one`);
+        return;
+      }
+    }
+    await setSession("", agentId);
     chatLog.addSystem(`agent set to ${state.currentAgentId}; use /openclaw to return`);
   };
 
@@ -522,7 +535,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           incarnation = captureTuiSessionIncarnation(state);
           await refreshSessionInfo();
         } else {
-          await loadHistory();
+          await loadHistory("reset");
         }
         if (incarnation.isCurrent()) {
           chatLog.addSystem(`session ${state.currentSessionKey} reset`);
@@ -1047,8 +1060,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       if (isBtw) {
         if (rekeyed) {
-          forgetRunId?.(runId);
-          noteLocalBtwRunId?.(acceptedRunId);
+          noteLocalBtwRunId?.(acceptedRunId, runId);
         }
         return;
       }

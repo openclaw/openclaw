@@ -3,13 +3,15 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { createFixtureLifetime } from "openclaw/plugin-sdk/test-env";
 import { afterEach } from "vitest";
 import { featurePrincipal, pinPrincipal, type Partition, type VaultAccess } from "./access.js";
 import { sdkUrls } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 
 type Cleanup = () => unknown;
+
+const lifetime = createFixtureLifetime();
 const pendingCleanups: Cleanup[] = [];
 
 export function afterTest(cleanup: Cleanup): void {
@@ -20,23 +22,28 @@ export function stopAtTestEnd(service: { stop?: () => unknown }): void {
   afterTest(() => service.stop?.());
 }
 
+async function closeTestResources() {
+  const failures: unknown[] = [];
+  for (const cleanup of pendingCleanups.splice(0)) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw failures[0];
+  }
+}
+
 export function useTestTempDirs() {
-  return useAutoCleanupTempDirTracker((removeDirs) =>
-    afterEach(async () => {
-      const failures: unknown[] = [];
-      for (const cleanup of pendingCleanups.splice(0)) {
-        try {
-          await cleanup();
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      removeDirs();
-      if (failures.length) {
-        throw failures[0];
-      }
-    }),
-  );
+  afterEach(async () => {
+    if (pendingCleanups.length) {
+      void lifetime.verifyCleanup(closeTestResources);
+    }
+    await lifetime.cleanup();
+  });
+  return { make: lifetime.createTempDir };
 }
 
 export type TestStoreConfig = {

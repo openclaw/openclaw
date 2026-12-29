@@ -489,6 +489,18 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   };
 }
 
+function checkNonemptyTableValues(values: string[][]) {
+  if (!values.length || !values[0]?.length) {
+    throw new Error("values must be a non-empty 2D array");
+  }
+}
+
+function checkTableFit(values: string[][], rows: number, cols: number, id = "requested") {
+  if (values.length > rows || values.some((row) => row.length > cols)) {
+    throw new Error(`values exceed ${rows}x${cols} for table ${id}. Supply fewer values.`);
+  }
+}
+
 async function createTable(
   client: Lark.Client,
   params: Extract<FeishuDocParams, { action: "create_table" | "create_table_with_values" }>,
@@ -502,6 +514,11 @@ async function createTable(
   } = params;
   if (columnWidth && columnWidth.length !== columnSize) {
     throw new Error("column_width length must equal column_size");
+  }
+
+  if (params.action === "create_table_with_values") {
+    checkNonemptyTableValues(params.values);
+    checkTableFit(params.values, rowSize, columnSize);
   }
 
   const blockId = parentBlockId ?? docToken;
@@ -562,10 +579,7 @@ async function writeTableCells(
   tableBlockId: string,
   values: string[][],
 ) {
-  if (!values.length || !values[0]?.length) {
-    throw new Error("values must be a non-empty 2D array");
-  }
-
+  checkNonemptyTableValues(values);
   const { block: tableBlock } = await getBlock(client, docToken, tableBlockId);
   if (tableBlock?.block_type !== 31) {
     throw new Error("table_block_id is not a table block");
@@ -576,26 +590,27 @@ async function writeTableCells(
   const cols = tableData?.property?.column_size;
   const cellIds = tableData?.cells ?? [];
 
-  if (!rows || !cols || !cellIds.length) {
-    throw new Error(
-      "Table cell IDs unavailable from table block. Use list_blocks/get_block and pass explicit cell block IDs if needed.",
-    );
+  if (!rows || !cols) {
+    throw new Error(`Table dimensions unavailable. Use get_block on ${tableBlockId}.`);
   }
 
-  const writeRows = Math.min(values.length, rows);
-  let written = 0;
-
-  for (let r = 0; r < writeRows; r++) {
-    const rowValues = values[r] ?? [];
-    const writeCols = Math.min(rowValues.length, cols);
-
-    for (let c = 0; c < writeCols; c++) {
+  checkTableFit(values, rows, cols, tableBlockId);
+  const targets = values.map((row, r) =>
+    row.map((value, c) => {
       const cellId = cellIds[r * cols + c];
       if (!cellId) {
-        continue;
+        throw new Error(
+          `Missing cell ID at row ${r + 1}, column ${c + 1}. Use get_block on ${tableBlockId}.`,
+        );
       }
+      return { cellId, value };
+    }),
+  );
 
-      const converted = await convertMarkdown(client, rowValues[c] ?? "");
+  let written = 0;
+  for (const row of targets) {
+    for (const { cellId, value } of row) {
+      const converted = await convertMarkdown(client, value);
       const { orderedBlocks } = normalizeConvertedBlockTree(
         converted.blocks,
         converted.firstLevelBlockIds,

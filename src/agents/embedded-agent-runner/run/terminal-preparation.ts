@@ -1,4 +1,3 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -23,13 +22,19 @@ import {
   extractAssistantVisibleText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
-import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import {
+  appendProviderErrorDetail,
+  renderAssistantRequestFailureCopy,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderRateLimitOrOverloadedCopy } from "../../failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  renderRateLimitOrOverloadedCopy,
+} from "../../failover/user-copy.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
-import { isExecLikeToolName } from "../../tool-error-summary.js";
+import { resolveCronExecDenial } from "../../tool-error-summary.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import type { NormalizedUsage } from "../../usage.js";
 import {
@@ -38,11 +43,7 @@ import {
   resolveSourceReplyDelivery,
 } from "../delivery-evidence.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "../terminal-tool-failure.js";
-import type {
-  EmbeddedAgentMeta,
-  EmbeddedAgentRunResult,
-  EmbeddedRunFailureSignal,
-} from "../types.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
@@ -292,17 +293,33 @@ export function prepareEmbeddedRunTerminal(input: {
         ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message })
         : (failure.providerRequestError?.userMessage ??
           renderAssistantRequestFailureCopy(failure)));
-    if (copy) {
-      const failurePayload = {
-        text: sanitizeUserFacingText(copy, { errorContext: true }),
-        isError: true,
-      };
-      setReplyPayloadMetadata(failurePayload, { terminalProviderError: true });
-      if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
-        markReplyPayloadForSourceSuppressionDelivery(failurePayload);
-      }
-      payloads.unshift(failurePayload);
+    const failurePayload = {
+      text: copy
+        ? sanitizeUserFacingText(copy, { errorContext: true })
+        : appendProviderErrorDetail(
+            `⚠️ ${GENERIC_EXTERNAL_RUN_FAILURE_TEXT}`,
+            message,
+            failure.reason,
+            failure.code,
+          ),
+      isError: true,
+    };
+    setReplyPayloadMetadata(failurePayload, {
+      terminalProviderError: true,
+      ...(copy
+        ? {}
+        : {
+            providerFailure: {
+              reason: failure.reason ?? null,
+              rawError: message,
+              code: failure.code,
+            },
+          }),
+    });
+    if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
+      markReplyPayloadForSourceSuppressionDelivery(failurePayload);
     }
+    payloads.unshift(failurePayload);
   }
   if (input.sourceReplyDeliveryState === "missing" && input.replyDeliveryState === "delivered") {
     for (const payload of payloads) {
@@ -327,6 +344,7 @@ export function prepareEmbeddedRunTerminal(input: {
           {
             payloads,
             toolMediaUrls: attempt.toolMediaUrls,
+            toolVoiceMediaUrls: attempt.toolVoiceMediaUrls,
             hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
             inspectedImageUrls: attempt.inspectedImageUrls,
             toolAutoDeliveryMediaUrls: getCoreTtsAttemptResultMediaUrls(
@@ -336,7 +354,9 @@ export function prepareEmbeddedRunTerminal(input: {
             ),
             toolAudioAsVoice: attempt.toolAudioAsVoice,
             toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
+            toolCreatedMediaUrls: attempt.toolCreatedMediaUrls,
             sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
+            finalAnswerOnly: runParams.finalAnswerOnly,
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );
@@ -387,22 +407,8 @@ export function prepareEmbeddedRunTerminal(input: {
     payloads: recoveredFinalAssistantPayloadsAfterPromptTimeout ?? payloadsWithToolMedia,
   });
   const attemptToolSummary = buildTraceToolSummary(attempt);
-  let failureSignal: EmbeddedRunFailureSignal | undefined;
-  const lastToolError = attempt.lastToolError;
-  if (runParams.trigger === "cron" && lastToolError && isExecLikeToolName(lastToolError.toolName)) {
-    const code = normalizeOptionalString(lastToolError.errorCode);
-    if (code === "SYSTEM_RUN_DENIED" || code === "INVALID_REQUEST") {
-      const message = normalizeOptionalString(lastToolError.error) ?? code;
-      failureSignal = {
-        kind: "execution_denied",
-        source: "tool",
-        toolName: lastToolError.toolName,
-        code,
-        message,
-        fatalForCron: true,
-      };
-    }
-  }
+  const failureSignal =
+    runParams.trigger === "cron" ? resolveCronExecDenial(attempt.lastToolError) : undefined;
   const terminalToolFailure = resolveEmbeddedRunTerminalToolFailure({
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
