@@ -1172,7 +1172,7 @@ src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
-src/infra/exec-approvals-authorization.kernel.ts	10
+src/infra/exec-approvals-authorization.kernel.ts	9
 src/infra/exec-approvals-cron-policy.ts	1
 src/infra/exec-request-context.ts	20
 src/infra/gateway-lock-recovery-postgres.ts	1
