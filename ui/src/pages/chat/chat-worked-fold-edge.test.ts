@@ -128,6 +128,54 @@ it("keeps untagged failed CLI activity beside its interrupted partial before a l
   );
 });
 
+it("keeps an untagged stopped reply's own reasoning beside its partial text", () => {
+  const nonOpenAI = { provider: "openrouter", model: "qwen/qwen4-35b-a3b" };
+  const messages = [
+    message("user", "Check the notes.", 1),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Reading the notes." },
+        { type: "text", text: "I started reading the notes." },
+      ],
+      2,
+      { ...nonOpenAI, stopReason: "aborted", openclawAbort: { aborted: true } },
+    ),
+    message(
+      "assistant",
+      [
+        { type: "thinking", thinking: "Trying again." },
+        { type: "toolCall", id: "read-again", name: "read", arguments: {} },
+      ],
+      3,
+      { ...nonOpenAI, runId: "success-run", stopReason: "toolUse" },
+    ),
+    tool("read-again", 4, { runId: "success-run" }),
+    message("assistant", [{ type: "text", text: "The notes are checked." }], 5, {
+      ...nonOpenAI,
+      runId: "success-run",
+      phase: "final_answer",
+      stopReason: "stop",
+    }),
+  ];
+
+  const items = collapse(messages);
+  const workGroups = items.filter((item) => item.kind === "work-group");
+  expect(workGroups).toHaveLength(1);
+  const folded = JSON.stringify(workGroups[0]);
+  expect(folded).toContain("Trying again.");
+  expect(folded).toContain("read-again");
+  expect(folded).not.toContain("Reading the notes.");
+  expect(folded).not.toContain("I started reading the notes.");
+
+  const visible = JSON.stringify(items.filter((item) => item.kind === "group"));
+  expect(visible).toContain("Reading the notes.");
+  expect(visible).toContain("I started reading the notes.");
+  expect(visible.indexOf("Reading the notes.")).toBeLessThan(
+    visible.indexOf("I started reading the notes."),
+  );
+});
+
 it("does not open a Worked disclosure for an answer whose only thinking is blank", () => {
   const messages = [
     message("user", "Check the layout.", 1),

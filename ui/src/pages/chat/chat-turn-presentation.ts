@@ -539,6 +539,12 @@ export function collapseCompletedTurnWork(
       if (item.kind !== "group" || item.runId !== undefined) {
         continue;
       }
+      // The failed reply's own reasoning stays beside its partial text, and imported CLI
+      // activity before it follows the next reply's ownership.
+      if (groupEndsRunInFailure(item)) {
+        untaggedFailedGroups.add(item);
+        continue;
+      }
       // Imported CLI tool rows omit run IDs; their ownership follows the next reply
       // that carries one. If that reply failed, keep the row beside its partial.
       for (let next = index + 1; next <= segmentEnd; next += 1) {
@@ -569,9 +575,10 @@ export function collapseCompletedTurnWork(
     let splitTerminalReply: MessageGroup | undefined;
     const inFailedRun = (group: MessageGroup | undefined) =>
       group !== undefined &&
-      (group.runId !== undefined
-        ? failedRunIds.has(group.runId)
-        : untaggedFailedGroups.has(group));
+      (groupEndsRunInFailure(group) ||
+        (group.runId !== undefined
+          ? failedRunIds.has(group.runId)
+          : untaggedFailedGroups.has(group)));
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
       const group = item.kind === "group" ? item : undefined;

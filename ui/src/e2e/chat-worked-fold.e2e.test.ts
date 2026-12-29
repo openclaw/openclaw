@@ -1064,4 +1064,118 @@ suite.define(() => {
       expect(expandedText).toContain("notes-again.md");
       await captureProof(page, "untagged-failed-activity");
     }));
+
+  it("keeps an untagged stopped reply's own reasoning inline beside its partial text", () =>
+    suite.withPage({ viewport, colorScheme: "light" }, async ({ page }) => {
+      const sessionKey = "agent:main:dashboard:worked-fold-untagged-stopped";
+      const now = Date.now();
+      const started = now - 15_000;
+      const row = (
+        role: string,
+        content: unknown,
+        extra: Record<string, unknown> & { __openclaw?: Record<string, unknown> } = {},
+      ) => {
+        const { __openclaw: metadata, ...rest } = extra;
+        return {
+          role,
+          content,
+          ...rest,
+          timestamp: started + (metadata?.seq as number) * 1_000,
+          __openclaw: metadata,
+        };
+      };
+      const messages = [
+        row("user", "Check the notes.", { __openclaw: { id: "untagged-stopped-ask", seq: 1 } }),
+        row(
+          "assistant",
+          [
+            { type: "thinking", thinking: "Reading the notes." },
+            { type: "text", text: "I started reading the notes." },
+          ],
+          {
+            ...provider,
+            stopReason: "aborted",
+            openclawAbort: { aborted: true },
+            __openclaw: { id: "untagged-stopped-partial", seq: 2 },
+          },
+        ),
+        row(
+          "assistant",
+          [
+            { type: "thinking", thinking: "Trying again." },
+            {
+              type: "toolCall",
+              id: "read-again",
+              name: "read",
+              arguments: { path: "notes-again.md" },
+            },
+          ],
+          {
+            ...provider,
+            runId: "success-run",
+            stopReason: "toolUse",
+            __openclaw: { id: "stopped-retry-work", seq: 3, runId: "success-run" },
+          },
+        ),
+        row(
+          "toolResult",
+          [{ type: "text", text: "notes-again.md loaded" }],
+          {
+            toolCallId: "read-again",
+            toolName: "read",
+            isError: false,
+            runId: "success-run",
+            __openclaw: { id: "stopped-retry-result", seq: 4, runId: "success-run" },
+          },
+        ),
+        row("assistant", [{ type: "text", text: "The notes are checked." }], {
+          ...provider,
+          runId: "success-run",
+          stopReason: "stop",
+          phase: "final_answer",
+          __openclaw: { id: "stopped-retry-answer", seq: 5, runId: "success-run" },
+        }),
+      ];
+      await installMockGateway(page, {
+        sessionKey,
+        sessionInfo: { reasoningLevel: "on" },
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "worked-fold-untagged-stopped",
+            label: "Untagged stopped reasoning",
+            kind: "direct",
+            status: "done",
+            hasActiveRun: false,
+            contextTokens: 40000,
+            totalTokens: 12000,
+            updatedAt: now,
+            model: provider.model,
+            modelProvider: provider.provider,
+            reasoningLevel: "on",
+          },
+        ],
+        methodResponses: { "chat.history": prepareChatHistoryFixture(messages) },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const thread = page.locator(".chat-thread");
+      await thread.getByText("The notes are checked.", { exact: true }).waitFor();
+      await thread.getByText("I started reading the notes.", { exact: true }).waitFor();
+      const worked = thread.locator(".chat-work-group > button");
+      await expect.poll(() => worked.count()).toBe(1);
+      await expect.poll(() => worked.first().getAttribute("aria-expanded")).toBe("false");
+      const inlineReasoning = thread.locator(".chat-thinking");
+      await expect.poll(() => inlineReasoning.count()).toBe(1);
+      expect(await inlineReasoning.first().textContent()).toContain("Reading the notes.");
+      expect((await thread.locator(".chat-work-group").textContent()) ?? "").not.toContain(
+        "Reading the notes.",
+      );
+      await captureProof(page, "untagged-stopped-reasoning");
+      await worked.first().click();
+      await expect.poll(() => thread.locator(".chat-thinking").count()).toBe(2);
+      const expandedText = (await thread.textContent()) ?? "";
+      expect(expandedText).toContain("Trying again.");
+      expect(expandedText).toContain("notes-again.md");
+      await captureProof(page, "untagged-stopped-reasoning-expanded");
+    }));
 });

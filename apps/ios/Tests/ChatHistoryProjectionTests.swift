@@ -80,6 +80,37 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertTrue(model.messages.allSatisfy(\.presentationMCPConnectActions.isEmpty))
     }
 
+    func testMCPConnectActionsStayOnStoppedSameRunReplyWithToolActivityHidden() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":"Look up tasks.","__openclaw":{"id":"stopped-ask","runId":"one"}},
+         {"role":"assistant","stopReason":"toolUse","__openclaw":{"id":"stopped-call","runId":"one"},"content":[
+           {"type":"toolCall","name":"connect","id":"task"}]},
+         {"role":"toolResult","toolCallId":"task","__openclaw":{"id":"stopped-result","runId":"one"},"content":"Connect",
+          "details":{"mcpConnect":{"serverName":"Tasks","authorizationUrl":"https://login.example.test/auth"}}},
+         {"role":"assistant","content":"I started looking up tasks.","stopReason":"stop",
+          "openclawAbort":{"aborted":true},"__openclaw":{"id":"stopped-reply","runId":"one"}}]
+        """#.utf8))
+        model.messages = messages
+        let reply = self.checked(self.inputs(model, options: []))
+        let rows = reply.rows.compactMap(\.workMessage)
+        let stopped = try XCTUnwrap(rows.first { $0.transcriptMessageID == "stopped-reply" })
+        XCTAssertTrue(stopped.isOwnerAborted)
+        XCTAssertTrue(stopped.isCompletedReply)
+        XCTAssertEqual(stopped.presentationMCPConnectActions.map(\.serverName), ["Tasks"])
+        XCTAssertEqual(
+            stopped.presentationMCPConnectActions.first?.authorizationURL.absoluteString,
+            "https://login.example.test/auth")
+        XCTAssertFalse(rows.contains { $0.isToolResult || $0.isNestedToolActivity })
+        XCTAssertFalse(reply.rows.contains { row in
+            if case let .completedWork(work) = row {
+                return work.messages.contains { $0.id == stopped.id }
+            }
+            return false
+        })
+    }
+
     func testMCPConnectRejectsUnrelatedMessagesAndInvalidDestinations() throws {
         let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [{"role":"toolResult","content":"Connect","details":{"mcpConnect":{

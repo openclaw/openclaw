@@ -719,6 +719,74 @@ struct ChatSessionsCodingTests {
         }
     }
 
+    @MainActor @Test func `ios stopped nested turn after an earlier answer keeps partial reasoning and activity inline`() async throws {
+        let earlier: [[String: Any]] = [
+            [
+                "role": "user", "content": "First request", "timestamp": 0,
+                "__openclaw": ["id": "first-input", "runId": "first-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "content": "The first answer is complete.", "timestamp": 1, "phase": "final_answer",
+                "stopReason": "stop",
+                "__openclaw": ["id": "first-answer", "runId": "first-run"],
+            ],
+        ]
+        let stoppedTurn: [[String: Any]] = [
+            [
+                "role": "user", "content": "Run the nested check", "timestamp": 2,
+                "__openclaw": ["id": "nested-input", "runId": "nested-run"],
+            ],
+            [
+                "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+                "timestamp": 3, "stopReason": "toolUse",
+                "__openclaw": ["id": "outer-row", "runId": "nested-run"],
+                "content": [[
+                    "type": "toolCall", "id": "outer", "name": "exec",
+                    "arguments": ["command": "printf checked"],
+                ]],
+            ],
+            [
+                "role": "toolResult", "toolCallId": "outer", "toolName": "exec",
+                "content": "Checked", "timestamp": 4,
+                "__openclaw": ["id": "outer-result", "runId": "nested-run"],
+            ],
+        ]
+        var nested = Self.nestedEnvelope
+        nested["timestamp"] = 5
+        let stopped: [String: Any] = [
+            "role": "assistant", "provider": "anthropic", "model": "claude-opus-5-5",
+            "content": [
+                ["type": "thinking", "thinking": "Checking the nested result."],
+                ["type": "text", "text": "I stopped after the nested check."],
+            ],
+            "timestamp": 6, "stopReason": "stop", "openclawAbort": ["aborted": true],
+            "__openclaw": ["id": "stopped-partial", "runId": "nested-run"],
+        ]
+        let decoded = try await OpenClawChatViewModel.decodeMessages(
+            (earlier + stoppedTurn + [nested, stopped]).map(Self.nestedRaw))
+        let raw = ChatTranscriptRow.build(from: ChatTranscriptRow.mergeToolResults(in: decoded))
+        let settled = ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false)
+        let works = settled.compactMap { row -> ChatTranscriptRow.CompletedWork? in
+            if case let .completedWork(work) = row { return work }
+            return nil
+        }
+        #expect(works.count == 1)
+        let activity = try #require(works.first)
+        #expect(activity.isActivityRun)
+        #expect(activity.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+        let visible = settled.compactMap { row -> OpenClawChatMessage? in
+            if case let .message(message) = row { return message }
+            return nil
+        }
+        let visibleJSON = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)
+        #expect(visibleJSON.contains("The first answer is complete."))
+        #expect(visibleJSON.contains("Checking the nested result."))
+        #expect(visibleJSON.contains("I stopped after the nested check."))
+        #expect(!activity.messages.contains { $0.transcriptMessageID == "stopped-partial" })
+        #expect(ChatTranscriptRow.collapseCompletedWork(settled, runWorking: false) == settled)
+    }
+
     @MainActor @Test func `ios interrupted nested tail after an earlier answer stays inline`() async throws {
         let prefix: [[String: Any]] = [
             [

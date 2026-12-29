@@ -345,6 +345,40 @@ extension ChatTranscriptRow {
         return projected + Array(turn[(end + 1)...])
     }
 
+    /// Imported CLI activity can omit run IDs. Resolve it against the next reply that carries
+    /// ownership or ends the run in failure, so failed work stays beside its partial reply
+    /// (web collapseCompletedTurnWork untaggedFailureGroups, chat-turn-presentation.ts).
+    private static func untaggedFailedCursors(
+        in turn: [Self],
+        range: ClosedRange<Int>,
+        failedRunIDs: Set<String>) -> Set<Int>
+    {
+        var failed = Set<Int>()
+        for cursor in range {
+            guard let source = turn[cursor].workMessage, source.workRunID == nil else { continue }
+            if source.endsRunInFailure {
+                failed.insert(cursor)
+                continue
+            }
+            guard cursor < range.upperBound else { continue }
+            for next in (cursor + 1)...range.upperBound {
+                guard let later = turn[next].workMessage else { continue }
+                if let runID = later.workRunID {
+                    if failedRunIDs.contains(runID) { failed.insert(cursor) }
+                    break
+                }
+                if later.endsRunInFailure {
+                    failed.insert(cursor)
+                    break
+                }
+                // A visible untagged reply owns the activity before it; failures after it
+                // do not retroactively move that activity inline.
+                if later.hasWorkReplyContent { break }
+            }
+        }
+        return failed
+    }
+
     private static func foldOutput(
         in turn: [Self],
         range: ClosedRange<Int>,
@@ -353,6 +387,8 @@ extension ChatTranscriptRow {
         failedRunIDs: Set<String>,
         runDurations: [String: Double]) -> [Self]
     {
+        let untaggedFailed = Self.untaggedFailedCursors(
+            in: turn, range: range, failedRunIDs: failedRunIDs)
         var work: [OpenClawChatMessage] = []
         var answers: [(row: Self, cursor: Int)] = []
         for cursor in range {
@@ -365,7 +401,7 @@ extension ChatTranscriptRow {
             {
                 continue
             }
-            let failedRun = source.workRunID.map(failedRunIDs.contains) ?? false
+            let failedRun = source.workRunID.map(failedRunIDs.contains) ?? untaggedFailed.contains(cursor)
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = !failedRun &&
                 ((finalIndex.map { cursor < $0 } ?? true) ||
@@ -574,10 +610,10 @@ extension ChatTranscriptRow {
                     turn.lastIndex(where: { $0.workMessage?.isFinalReply == true }) : nil)
                 return nil
             }
-            let runID = inputRunID ?? replies.last(where: \.isCompletedReply)?.workRunID ??
+            let runID = inputRunID ?? replies.last(where: \.isCompletedFoldReply)?.workRunID ??
                 (replyRuns.count == 1 ? replyRuns.first : nil)
             finalIndexes.append(continuations[index] == nil ? turn.lastIndex(where: { row in
-                guard let reply = row.workMessage, reply.isCompletedReply else { return false }
+                guard let reply = row.workMessage, reply.isCompletedFoldReply else { return false }
                 return acceptsReply(reply) && reply.belongsToWorkRun(runID, allowUnknown: true)
             }) : nil)
             return runID
@@ -751,8 +787,13 @@ extension OpenClawChatMessage {
     public var isCompletedReply: Bool {
         self.presentationCompletedReply != false &&
             self.role.lowercased() == "assistant" && !self.isForwardedTurnBoundary &&
-            self.hasWorkReplyContent && self.workPhase != "commentary" && !self.hasUnresolvedWork &&
-            !self.endsRunInFailure
+            self.hasWorkReplyContent && self.workPhase != "commentary" && !self.hasUnresolvedWork
+    }
+
+    /// A failed or interrupted attempt never closes a Worked fold, but it can still own a
+    /// same-run action card (ChatMCPConnectAction.attach uses `isCompletedReply`).
+    fileprivate var isCompletedFoldReply: Bool {
+        self.isCompletedReply && !self.endsRunInFailure
     }
 
     fileprivate var isCollapsibleWork: Bool {
