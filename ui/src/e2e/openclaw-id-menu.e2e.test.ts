@@ -423,6 +423,8 @@ suite.define(() => {
                 for (const reducedMotion of ["no-preference", "reduce"] as const) {
                   await page.emulateMedia({ reducedMotion });
                   const before = await menu.boundingBox();
+                  const settings = menu.locator('[data-value="command:settings"]');
+                  const restingTop = (await settings.boundingBox())!.y;
                   const motion =
                     reducedMotion === "no-preference"
                       ? page.waitForFunction(() => {
@@ -437,7 +439,10 @@ suite.define(() => {
                           if (!height) {
                             return null;
                           }
-                          return surface
+                          const settingsTop = surface
+                            ?.querySelector('[data-value="command:settings"]')
+                            ?.getBoundingClientRect().top;
+                          const animations = surface
                             ?.getAnimations({ subtree: true })
                             .filter(
                               (animation) =>
@@ -452,6 +457,7 @@ suite.define(() => {
                                   ? animation.effect.getKeyframes()
                                   : [],
                             }));
+                          return { animations, settingsTop };
                         })
                       : null;
                   publication = {
@@ -464,8 +470,9 @@ suite.define(() => {
                     .getByRole("menuitem", { name: "Publish new keys", exact: true })
                     .waitFor();
                   if (motion) {
-                    const animations = await (await motion).jsonValue();
-                    expect(animations).toEqual(
+                    const growth = (await (await motion).jsonValue())!;
+                    expect(growth.settingsTop).toBeCloseTo(restingTop, 0);
+                    expect(growth.animations).toEqual(
                       expect.arrayContaining([
                         expect.objectContaining({
                           timing: expect.objectContaining({

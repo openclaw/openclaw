@@ -197,12 +197,12 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
   let previousContent: string | undefined;
   let previousHeight = 0;
   let heightAnimation: Animation | undefined;
-  let fades: Animation[] = [];
+  let rowAnimations: Animation[] = [];
   const stopMotion = () => {
     heightAnimation?.cancel();
     heightAnimation = undefined;
-    fades.forEach((animation) => animation.cancel());
-    fades = [];
+    rowAnimations.forEach((animation) => animation.cancel());
+    rowAnimations = [];
     if (menu) {
       menu.overlay.surface.style.overflow = "";
     }
@@ -215,7 +215,8 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
       }
       const surface = menu.overlay.surface;
       const rows: Element[] = [];
-      let row = menu.itemElement("command:profile")?.nextElementSibling;
+      const profile = menu.itemElement("command:profile");
+      let row = profile?.nextElementSibling;
       for (let i = 0; row && i < (state.entries?.length ?? 0); i++, row = row.nextElementSibling) {
         rows.push(row);
       }
@@ -241,7 +242,7 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
         if (!animate) {
           return;
         }
-        fades = rows.map((element) =>
+        rowAnimations = rows.map((element) =>
           element.animate([{ opacity: 0 }, { opacity: 1 }], {
             duration: 220,
             delay: 80,
@@ -252,10 +253,13 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
           return;
         }
         surface.style.overflow = "hidden";
-        heightAnimation = surface.animate([{ height: `${from}px` }, { height: `${to}px` }], {
-          duration: 240,
-          easing: "cubic-bezier(.2,.8,.2,1)",
-        });
+        const timing = { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" };
+        heightAnimation = surface.animate([{ height: `${from}px` }, { height: `${to}px` }], timing);
+        if (profile) {
+          rowAnimations.push(
+            profile.animate([{ marginBottom: `${from - to}px` }, { marginBottom: "0px" }], timing),
+          );
+        }
         heightAnimation.onfinish = () => {
           heightAnimation = undefined;
           surface.style.overflow = "";
