@@ -85,6 +85,7 @@ import {
 } from "./components/chat-transcript.test-support.ts";
 import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -1568,6 +1569,7 @@ it.for([
   "reply active before Retry",
   "reply active before two clicks",
   "reply active before Retry then Stop",
+  "reply active before Retry then session change",
   "reply active before Retry then replacement",
   "reply active but replaced before Retry",
 ] as const)(
@@ -1707,6 +1709,8 @@ it.for([
         host.connected = false;
         host.connectionEpoch += 1;
         host.connected = true;
+      } else if (scenario === "reply active before Retry then session change") {
+        host.currentSessionId = "different";
       } else if (replaced) {
         expect(
           updateQueuedMessage(host, offline.id, (row) => ({ ...row, text: "Replacement" })),
@@ -4951,6 +4955,131 @@ function prepareFailedTranscript() {
     emitTranscriptResize(thread, 800, 600);
   };
 }
+
+it.for(["replacement", "detached"] as const)(
+  "honors only the presented pane's Retry during a resumed PDF reply: %s pane clicks",
+  async (clickIn, { signal }) => {
+    const sizeTranscript = prepareFailedTranscript();
+    const { original, mountPage, visit, send } = mountedAdmissionFixture();
+    const page = mountPage(original);
+    const first = await visit(page, original);
+    const source = first.state;
+    const client = expectDefined(source.client, "connected client");
+    const owner = expectDefined(source.captureComposerRecoveryOwner?.(), "source composer owner");
+    const sessionId = `id-${original}`;
+    await vi.waitFor(() => expect(source.currentSessionId).toBe(sessionId));
+    source.chatRunId = "active-run";
+    source.chatAttachments = [createStagedAttachment("queued-pdf")];
+    source.handleChatDraftChange("First PDF");
+    expect(await handleSendChat(source, undefined, { followUpMode: "queue" })).toBe(true);
+    const pdf = expectDefined(source.chatQueue[0], "queued PDF");
+    await source.handleAbortChat({ scope: "session", preserveDraft: true });
+    source.chatRunId = null;
+    expect(parkedChatQueueRows(source)).toContain(pdf.id);
+    const held = {
+      id: "stopped-text",
+      text: "Offline follow-up",
+      createdAt: (pdf.orderKey ?? pdf.createdAt) + 1,
+      routingSessionKey: original,
+      sessionId,
+      expectedLeafEntryId: "anchor",
+      offlineTarget: "guarded",
+      sendRunId: crypto.randomUUID(),
+      sendState: "held",
+      sendAttempts: 1,
+      retryAbortedAttempt: crypto.randomUUID(),
+    } as const;
+    const admission = captureChatOutboxAdmission(source, original);
+    expect(admitStoredChatComposerQueueItemResult(source, admission, held)).toBe("admitted");
+    send.mockImplementation((_method, params) => ({
+      runId: requireRecord(params, "send").idempotencyKey,
+      status: "started",
+    }));
+    resumeChatQueue(source);
+    await resumeStoredChatOutboxes(source, chatOutboxDrainDependencies);
+    const runId = expectDefined(pdf.sendRunId, "PDF run");
+    expect(source.chatRunId).toBe(runId);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[1]).toMatchObject({
+      sessionKey: original,
+      message: "First PDF",
+      idempotencyKey: runId,
+      attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+    });
+    const clickRetry = async ({ pane, state }: MountedAdmissionPane) => {
+      await sizeTranscript(pane);
+      const retry = vi.spyOn(state, "retryQueuedChatMessage");
+      const button = await vi.waitFor(() =>
+        within(pane).getByRole("button", { name: "Retry queued message" }),
+      );
+      button.click();
+      expect(retry).toHaveBeenCalledExactlyOnceWith(held.id);
+      const call = expectDefined(retry.mock.results[0], "Retry click");
+      if (call.type === "throw") {
+        throw call.value;
+      }
+      await vi.dynamicImportSettled();
+      await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+      expect(state.chatRunId).toBe(runId);
+      expect(state.chatQueue).toMatchObject([held]);
+      expect(send).toHaveBeenCalledOnce();
+      return { completion: expectDefined(call.value, "Retry completion") };
+    };
+    source.handleChatDraftChange("Keep drafting");
+    source.composerDraftChanged?.();
+    await vi.waitFor(() => expect(first.pane.composerElement?.value).toBe("Keep drafting"));
+    const old = clickIn === "detached" ? await clickRetry(first) : undefined;
+    page.remove();
+    await vi.waitFor(() => expect(owner.resolveOwner()).toBeUndefined());
+    expect(first.pane.isConnected).toBe(false);
+    if (old) {
+      await withinTest(old.completion, signal);
+    }
+    const next = await visit(mountPage(original), original);
+    const { pane, state } = next;
+    expect(state).not.toBe(source);
+    expect(state.client).toBe(client);
+    await vi.waitFor(() => expect(state.currentSessionId).toBe(sessionId));
+    handleChatGatewayEvent(state, {
+      state: "delta",
+      runId,
+      sessionKey: original,
+      message: { role: "assistant", content: "Reading the PDF" },
+    });
+    await vi.waitFor(() => expect(pane.composerElement?.value).toBe("Keep drafting"));
+    const fresh = clickIn === "replacement" ? await clickRetry(next) : undefined;
+    handleChatGatewayEvent(state, {
+      state: "final",
+      runId,
+      sessionKey: original,
+      message: { role: "assistant", content: "PDF read" },
+    });
+    const idle = () =>
+      resumeStoredChatOutboxes(state, chatOutboxDrainDependencies, {
+        type: "event",
+        event: "sessions.changed",
+        payload: { sessionKey: original, hasActiveRun: false },
+      });
+    await withinTest(Promise.all([idle(), idle(), fresh?.completion]), signal);
+    if (clickIn === "replacement") {
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[1]).toMatchObject({
+        sessionKey: original,
+        message: held.text,
+        idempotencyKey: held.sendRunId,
+        expectedSessionId: sessionId,
+        expectedLeafEntryId: held.expectedLeafEntryId,
+        retryAbortedAttempt: held.retryAbortedAttempt,
+        requireIdle: true,
+      });
+      expect(listStoredChatOutboxes(state)).toEqual([]);
+    } else {
+      expect(send).toHaveBeenCalledOnce();
+      expect(listStoredChatOutboxes(state)[0]?.queue).toMatchObject([held]);
+    }
+    expect(pane.composerElement?.value).toBe("Keep drafting");
+  },
+);
 
 async function failedWaitingSubmissionsFixture() {
   const sizeTranscript = prepareFailedTranscript();

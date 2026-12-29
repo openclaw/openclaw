@@ -1,14 +1,30 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { chatQueueOrderKey, compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { setSessionCacheValue } from "./session-cache.ts";
 
 type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
+type QueuedReply = {
+  runId: string;
+  sessionId?: string;
+  order: number;
+  route: string;
+  agentId?: string;
+  generation: number;
+};
+
+const queuedReplies = new WeakMap<NonNullable<Composer["client"]>, Map<string, QueuedReply>>();
+
+function replyKey(host: Composer, scope: RequestScope) {
+  return JSON.stringify([outboxOwnerKey(host), scope.sessionKey, scope.agentId]);
+}
 
 function sameScope(a: RequestScope, b: RequestScope) {
   return a.sessionKey === b.sessionKey && a.agentId === b.agentId;
@@ -34,18 +50,6 @@ function blocksSteer(entry: Reservation): boolean {
 }
 
 export class ChatOutboxAdmissions {
-  readonly queuedReplies = new WeakMap<
-    Composer,
-    {
-      runId: string;
-      sessionId?: string;
-      order: number;
-      route: string;
-      agentId?: string;
-      isCurrent: () => boolean;
-    }
-  >();
-
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -59,6 +63,21 @@ export class ChatOutboxAdmissions {
   private readonly holds = new Map<string, { ids: Set<string>; callbacks: Set<() => void> }>();
 
   constructor(private readonly onRequestReleased: () => void) {}
+
+  rememberQueuedReply(host: Composer, reply: QueuedReply) {
+    if (!host.client) {
+      return;
+    }
+    const replies = queuedReplies.get(host.client) ?? new Map<string, QueuedReply>();
+    const scope = resolveUiConversationIdentity(host, reply.route, reply.agentId);
+    setSessionCacheValue(replies, replyKey(host, scope), reply);
+    queuedReplies.set(host.client, replies);
+  }
+
+  queuedReply(host: Composer & { sessionKey: string }) {
+    const scope = resolveUiConversationIdentity(host, host.sessionKey);
+    return host.client ? queuedReplies.get(host.client)?.get(replyKey(host, scope)) : undefined;
+  }
 
   get hasRequests(): boolean {
     return this.requests.size > 0 || this.reservations.size > 0;
@@ -248,16 +267,12 @@ export class ChatOutboxAdmissions {
     const target = scope
       ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
       : undefined;
-    const reply = this.queuedReplies.get(host);
-    if (
-      reply &&
-      (!runId || runId === reply.runId) &&
-      (!target ||
-        sameScope(target, resolveUiConversationIdentity(host, reply.route, reply.agentId)))
-    ) {
-      this.queuedReplies.delete(host);
-    }
     if (target) {
+      const replies = host.client && queuedReplies.get(host.client);
+      const key = replyKey(host, target);
+      if (replies && (!runId || replies.get(key)?.runId === runId)) {
+        replies.delete(key);
+      }
       for (const entry of this.reservations) {
         if (!sameScope(entry.scope, target) || (runId && entry.runId !== runId)) {
           continue;

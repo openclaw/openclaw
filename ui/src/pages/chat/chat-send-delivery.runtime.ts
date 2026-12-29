@@ -522,13 +522,13 @@ export async function sendPreparedChatQueueItem(
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
           if (host.chatRunId === ack.runId && !steering) {
-            chatOutboxOwner(host).admissions.queuedReplies.set(host, {
+            chatOutboxOwner(host).admissions.rememberQueuedReply(host, {
               runId: ack.runId,
               sessionId: sendingItem.sessionId,
               order: chatQueueOrderKey(sendingItem),
               route,
               agentId: sendingItem.agentId,
-              isCurrent: requestConnectionIsCurrent,
+              generation: host.client.connectionGeneration,
             });
           }
           const acknowledgedAt = performance.now();

@@ -176,7 +176,7 @@ function followsQueuedDelivery(
   ) {
     return true;
   }
-  const prior = owner.admissions.queuedReplies.get(host);
+  const prior = owner.admissions.queuedReply(host);
   const runId =
     host.chatRunId ??
     chatProviderReviewRow(host)?.lastRunId ??
@@ -185,7 +185,7 @@ function followsQueuedDelivery(
     prior &&
     prior.runId === runId &&
     prior.sessionId === item.sessionId &&
-    prior.isCurrent() &&
+    prior.generation === host.client?.connectionGeneration &&
     visibleSessionMatches(host, prior.route, prior.agentId) &&
     prior.order < chatQueueOrderKey(item),
   );
