@@ -1470,9 +1470,9 @@ enum ChatMarkdownDisplayPreprocessor {
         let codeLines = self.codeLineIndices(in: normalized)
 
         return lines.indices.map { index in
-            let startsParagraph = index == 0 || lines[index - 1].allSatisfy { $0 == " " || $0 == "\t" }
-            let isTranscript = startsParagraph && !codeLines.contains(index) &&
-                self.audioTranscriptLabels.contains { lines[index].hasPrefix($0) }
+            let isTranscript = !codeLines.contains(index) &&
+                self.audioTranscriptLabels.contains { lines[index].hasPrefix($0) } &&
+                self.startsParagraph(at: index, in: lines)
             let line = isTranscript ? "\\" + lines[index] : lines[index]
             guard index < lines.index(before: lines.endIndex),
                   !codeLines.contains(index),
@@ -1481,6 +1481,12 @@ enum ChatMarkdownDisplayPreprocessor {
             else { return line }
             return line + "  "
         }.joined(separator: "\n")
+    }
+
+    private static func startsParagraph(at index: Int, in lines: [String]) -> Bool {
+        let linkDefinition = /^ {0,3}\[[^\[\]]+\]:[ \t]*\S+(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/
+        let previous = lines[..<index].last { $0.wholeMatch(of: linkDefinition) == nil }
+        return previous?.allSatisfy { $0 == " " || $0 == "\t" } ?? true
     }
 
     private static func codeLineIndices(in markdown: String) -> Set<Int> {

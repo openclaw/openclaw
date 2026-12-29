@@ -14,6 +14,23 @@ struct ChatMarkdownRendererTests {
             let note = ChatMarkdownProse(markdown: line, isComplete: true, preparesReveal: false)
             #expect(String(note.attributed.characters) == line)
 
+            for before in [
+                "[Guide][1]\n\n[1]: https://example.com",
+                "[Guide][1]\n\n[1]: https://example.com \"Title\"\n[2]: https://example.org",
+                "# Heading",
+                "---",
+            ] {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "\(before)\n\(line)",
+                    isComplete: true,
+                    preparesReveal: false)
+                let shown = snapshot.blocks.contains {
+                    guard case let .prose(prose) = $0 else { return false }
+                    return String(prose.attributed.characters).hasSuffix(line)
+                }
+                #expect(shown, "\(before)")
+            }
+
             let snapshot = ChatMarkdownRenderSnapshot(
                 text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
                 isComplete: true,
