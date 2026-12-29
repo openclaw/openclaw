@@ -252,8 +252,6 @@ UPDATE_PORT="${OPENCLAW_INSTALL_SMOKE_UPDATE_PORT:-}"
 UPDATE_EXPECT_VERSION="${OPENCLAW_INSTALL_SMOKE_UPDATE_EXPECT_VERSION:-}"
 FROZEN_PAYLOAD_DIR="${OPENCLAW_INSTALL_SMOKE_FROZEN_PAYLOAD_DIR:-}"
 FROZEN_NODE_VERSION="${OPENCLAW_INSTALL_SMOKE_NODE_VERSION:-}"
-LATEST_DIR="$(mktemp -d)"
-LATEST_FILE="${LATEST_DIR}/latest"
 UPDATE_DIR="$(mktemp -d)"
 UPDATE_SERVER_PID=""
 UPDATE_SERVER_LOG="${UPDATE_DIR}/http.log"
@@ -345,7 +343,7 @@ cleanup() {
     wait "$UPDATE_SERVER_PID" >/dev/null 2>&1 || true
   fi
   remove_owned_npm_cache || true
-  rm -rf "$LATEST_DIR" "$UPDATE_DIR" || true
+  rm -rf "$UPDATE_DIR" || true
 }
 
 trap cleanup EXIT
@@ -546,26 +544,15 @@ if [[ "$RUN_UPDATE_GROUP" == "1" ]]; then
       ${NPM_CACHE_DOCKER_ARGS[@]+"${NPM_CACHE_DOCKER_ARGS[@]}"} \
       "${INSTALL_SCRIPT_DOCKER_ARGS[@]}" \
       ${SMOKE_RUNNER_ENV_ARGS[@]+"${SMOKE_RUNNER_ENV_ARGS[@]}"} \
-      -v "${LATEST_DIR}:/out" \
       -e OPENCLAW_INSTALL_URL="$INSTALL_URL" \
       -e OPENCLAW_INSTALL_PACKAGE="$PACKAGE_NAME" \
       -e OPENCLAW_INSTALL_METHOD=npm \
       -e OPENCLAW_INSTALL_FRESH_VERSION="$UPDATE_EXPECT_VERSION" \
       -e OPENCLAW_INSTALL_FRESH_TAG_URL="$FRESH_TAG_URL" \
-      -e OPENCLAW_INSTALL_LATEST_OUT="/out/latest" \
       -e OPENCLAW_NO_ONBOARD=1 \
       -e OPENCLAW_NO_PROMPT=1 \
       -e DEBIAN_FRONTEND=noninteractive \
       "$SMOKE_IMAGE"
-
-    LATEST_VERSION=""
-    if [[ -f "$LATEST_FILE" ]]; then
-      LATEST_VERSION="$(cat "$LATEST_FILE")"
-    fi
-    public_latest_version="$(quiet_npm view "$PACKAGE_NAME" version 2>/dev/null || true)"
-    if [[ -n "$public_latest_version" ]]; then
-      LATEST_VERSION="$public_latest_version"
-    fi
 
     echo "==> Run update smoke (${UPDATE_BASELINE_VERSION} -> ${UPDATE_EXPECT_VERSION})"
     run_install_smoke_container --rm -t \
@@ -631,16 +618,9 @@ else
   echo "==> Skip update installer smoke group"
 fi
 
-LATEST_VERSION="${LATEST_VERSION:-}"
-
 if [[ "$RUN_NONROOT_GROUP" != "1" ]]; then
   echo "==> Skip non-root installer smoke group"
   exit 0
-fi
-
-if [[ -z "$LATEST_VERSION" ]]; then
-  echo "==> Resolve public npm version for non-root installer assertion"
-  LATEST_VERSION="$(quiet_npm view "$PACKAGE_NAME" version)"
 fi
 
 if [[ "$SKIP_NONROOT" == "1" ]]; then
@@ -664,7 +644,6 @@ else
     -e OPENCLAW_INSTALL_URL="$INSTALL_URL" \
     -e OPENCLAW_INSTALL_PACKAGE="$PACKAGE_NAME" \
     -e OPENCLAW_INSTALL_METHOD=npm \
-    -e OPENCLAW_INSTALL_EXPECT_VERSION="$LATEST_VERSION" \
     -e OPENCLAW_NO_ONBOARD=1 \
     -e OPENCLAW_NO_PROMPT=1 \
     -e DEBIAN_FRONTEND=noninteractive \
