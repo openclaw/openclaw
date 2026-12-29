@@ -2,11 +2,19 @@ import { lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { runManagedCommand, signalExitCode } from "../../../scripts/lib/managed-child-process.mts";
 
-function collectLocks(directory: string, locks: Map<string, boolean>) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.name.endsWith(".lock")) {
-      locks.set(path, entry.isFile());
+const slash = Buffer.from("/");
+const lockSuffix = Buffer.from(".lock");
+const checkoutAdmission =
+  "--checkout-git requires a Git subcommand and exclusive access to standalone, physical Git metadata. Use plain --git for shared or redirected metadata.";
+
+function collectLocks(directory: Buffer, locks: Map<string, Buffer | undefined>) {
+  for (const entry of readdirSync(directory, { encoding: "buffer", withFileTypes: true })) {
+    if (entry.isSymbolicLink()) {
+      throw new Error("Git metadata contains a symbolic link");
+    }
+    const path = Buffer.concat([directory, slash, entry.name]);
+    if (entry.name.subarray(-lockSuffix.length).equals(lockSuffix)) {
+      locks.set(path.toString("hex"), entry.isFile() ? path : undefined);
     }
     if (entry.isDirectory()) {
       collectLocks(path, locks);
@@ -24,8 +32,8 @@ function checkoutLocks() {
   ) {
     throw new Error("Git metadata must belong to a standalone checkout");
   }
-  const locks = new Map<string, boolean>();
-  collectLocks(directory, locks);
+  const locks = new Map<string, Buffer | undefined>();
+  collectLocks(Buffer.from(directory), locks);
   return { dev: metadata.dev, ino: metadata.ino, locks };
 }
 
@@ -57,14 +65,13 @@ if (
       "GIT_OBJECT_DIRECTORY",
     ].some((name) => Object.hasOwn(process.env, name)))
 ) {
-  console.error(
-    "--checkout-git requires a subcommand in an exclusive checkout without Git overrides.",
-  );
+  console.error(checkoutAdmission);
   process.exitCode = 125;
 } else {
   let cancellationCode: number | undefined;
+  let before: ReturnType<typeof checkoutLocks> | undefined;
   try {
-    const before = checkout ? checkoutLocks() : undefined;
+    before = checkout ? checkoutLocks() : undefined;
     // Load the staged lifetime owner even when Node starts without a preload.
     await import("../../../scripts/pr-lib/dependency-lifetime-inherit.cjs");
     const status = await runManagedCommand({
@@ -85,12 +92,13 @@ if (
       return cancellationCode ?? 124;
     });
     if (before && status !== 0) {
+      // The caller owns the checkout through settlement. Git's lock names carry no writer identity.
       const after = checkoutLocks();
       if (after.dev !== before.dev || after.ino !== before.ino) {
         throw new Error("Checkout Git metadata was replaced");
       }
-      for (const [path, regular] of after.locks) {
-        if (regular && !before.locks.has(path)) {
+      for (const [key, path] of after.locks) {
+        if (path && !before.locks.has(key)) {
           unlinkSync(path);
         }
       }
@@ -98,11 +106,13 @@ if (
     process.exitCode = status;
   } catch {
     // Git arguments and nested error details can contain credentials.
-    console.error(
-      checkout
-        ? "Could not verify the exclusive Git checkout or clean up after Git."
-        : "Could not start Git or complete its process-tree cleanup cleanly.",
-    );
+    if (checkout) {
+      console.error(
+        before ? "Could not start Git or verify checkout-lock cleanup." : checkoutAdmission,
+      );
+    } else {
+      console.error("Could not start Git or complete its process-tree cleanup cleanly.");
+    }
     process.exitCode = 125;
   }
 }

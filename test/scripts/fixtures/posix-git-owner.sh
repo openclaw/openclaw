@@ -38,6 +38,7 @@ cat > "$root/bin/git" <<'GIT'
 set -eu
 [[ "$PPID" == "$OWNER_PID" ]]
 if IFS= read -r -n 1 _; then echo "Git received setup input" >&2; exit 1; fi
+if [[ -n "${GIT_LAUNCH_WITNESS:-}" ]]; then : > "$GIT_LAUNCH_WITNESS"; fi
 export PATH="$FIXTURE_PATH"
 if [[ "${!#}" == cancel-during-drain ]]; then
   # The deadline sends the first TERM to this group. Keep its leader alive until
@@ -54,6 +55,10 @@ set -eu
 case "$1" in
   probe) exec "$FIXTURE_NODE" "$ROOT/probe.cjs" ;;
   error) : > "$LOCKS/new.lock"; exit 42 ;;
+  raw-error)
+    IFS= read -r component < "$ROOT/lock-component"
+    : > "$LOCKS/$component/new-$component.lock"
+    exit 42 ;;
   timeout|signal|cancel-during-drain)
     printf '%s\n' "$$" > "$ROOT/pid"
     if [[ "$1" != cancel-during-drain ]]; then : > "$LOCKS/new.lock"; fi
@@ -158,6 +163,32 @@ OWNER_MODE=--checkout-git run_case 124 2 timeout
 OWNER_MODE=--checkout-git run_case 143 0 signal
 run_case 0 2 linger
 OWNER_MODE=--checkout-git run_case 143 2 cancel-during-drain
+
+if [[ "$RUNNER_OS" == Linux ]]; then
+  lock_component="$(printf '\377')"
+else
+  lock_component="$(printf '\303\251')"
+fi
+"$FIXTURE_GIT" check-ref-format "refs/heads/$lock_component/raw"
+printf '%s\n' "$lock_component" > "$root/lock-component"
+mkdir "$LOCKS/$lock_component"
+: > "$LOCKS/$lock_component/existing-$lock_component.lock"
+OWNER_MODE=--checkout-git run_case 42 0 raw-error
+[[ -f "$LOCKS/$lock_component/existing-$lock_component.lock" ]]
+[[ ! -e "$LOCKS/$lock_component/new-$lock_component.lock" ]]
+
+printf '%s\n' "$workflow" > "$root/external-shallow"
+ln -s "$root/external-shallow" "$target/.git/shallow"
+status=0
+GIT_LAUNCH_WITNESS="$root/launch-witness" OWNER_MODE=--checkout-git \
+  staged_git 0 rev-parse --absolute-git-dir 2> "$root/admission.err" || status=$?
+[[ "$status" == 125 && ! -e "$root/launch-witness" ]]
+admission_diagnostic="$(cat "$root/admission.err")"
+[[ "$admission_diagnostic" == *"exclusive access"* && "$admission_diagnostic" == *"Use plain --git"* ]]
+GIT_LAUNCH_WITNESS="$root/launch-witness" staged_git 0 rev-parse --absolute-git-dir > /dev/null
+[[ -f "$root/launch-witness" && -L "$target/.git/shallow" ]]
+[[ "$(cat "$root/external-shallow")" == "$workflow" ]]
+rm -- "$target/.git/shallow"
 
 # Real upload-pack and cat-file need no credentials. The repeated byte range
 # includes NUL and invalid UTF-8 and crosses pipe buffers on either stream.
