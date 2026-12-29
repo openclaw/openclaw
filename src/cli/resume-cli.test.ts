@@ -109,6 +109,14 @@ describe("runResumeCommand", () => {
     expect(mocks.runTui).not.toHaveBeenCalled();
   });
 
+  it("opens a saved key outside the recent list before matching a similar key", async () => {
+    const client = createGatewayClient([{ key: "agent:main:alpha-today" }]);
+    client.resolveSession.mockResolvedValue({ ok: true, key: session.key, agentId: "main" });
+    await runResumeCommand(session.key, {});
+    expect(mocks.runTui).toHaveBeenCalledWith(expect.objectContaining({ session: session.key }));
+    expect(client.listSessions).not.toHaveBeenCalled();
+  });
+
   it("reports ambiguous sessions without choosing a candidate or launching the TUI", async () => {
     const client = createGatewayClient([
       { key: "agent:main:alpha", displayName: "Alpha planning" },
