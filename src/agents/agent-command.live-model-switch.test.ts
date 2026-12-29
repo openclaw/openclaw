@@ -53,7 +53,10 @@ import { createAcpVisibleTextAccumulator } from "./command/attempt-execution.hel
 import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
 import { FailoverError } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
-import { capturePendingChannelQuestion } from "./harness/gateway-question.js";
+import {
+  capturePendingChannelQuestion,
+  claimPendingAgentQuestionAnswer,
+} from "./harness/gateway-question.js";
 import { withAgentQuestionAnswerAuthority } from "./harness/host-private-capabilities.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "./internal-events.js";
 import {
@@ -3807,7 +3810,18 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
   });
 
-  it("asks a thread-spawned ACP child's first-turn question in its bound thread", async () => {
+  it.each([
+    {
+      name: "in its bound thread for the requester",
+      requesterOrigin: {
+        sessionKey: "agent:main:parent",
+        messageProvider: "discord",
+        accountId: "default",
+        senderId: "user-1",
+      },
+    },
+    { name: "without letting thread replies answer it for an unknown requester" },
+  ])("asks a thread-spawned ACP child's first-turn question $name", async ({ requesterOrigin }) => {
     setupAcpSession();
     const childSessionKey = "agent:codex:acp:child";
     state.resolvedSessionKeyMock = childSessionKey;
@@ -3829,8 +3843,8 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     vi.mocked(sendDurableMessageBatchCore).mockResolvedValueOnce({
       status: "sent",
       results: [],
-      receipt: {} as never,
-    } as never);
+      receipt: { platformMessageIds: [], parts: [], sentAt: 1 },
+    });
     let answerQuestion: ((value: unknown) => void) | undefined;
     let questionRequest: { id: string; questions: Array<{ questionId: string }> } | undefined;
     state.gatewayCallMock.mockImplementation(
@@ -3881,20 +3895,28 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           { requestId: "elicitation-1", signal: new AbortController().signal },
         ),
       );
-      await vi.waitFor(() => expect(sendDurableMessageBatchCore).toHaveBeenCalled());
-      const sent = vi.mocked(sendDurableMessageBatchCore).mock.calls.at(-1)![0];
-      expect(sent).toMatchObject({
-        channel: "discord",
-        to: "channel:thread-1",
-        threadId: "thread-1",
-      });
-      expect(sent.payloads[0]?.text).toContain("Vanilla");
-      expect(
-        capturePendingChannelQuestion(
-          childSessionKey,
-          JSON.stringify(["discord", "default", "thread-1", "thread-1", "user-1"]),
-        ),
-      ).toBeTypeOf("function");
+      await vi.waitFor(() => expect(questionRequest).toBeDefined());
+      const requesterReply = capturePendingChannelQuestion(
+        childSessionKey,
+        JSON.stringify(["discord", "default", "thread-1", "thread-1", "user-1"]),
+      );
+      if (requesterOrigin) {
+        await vi.waitFor(() => expect(sendDurableMessageBatchCore).toHaveBeenCalled());
+        const sent = vi.mocked(sendDurableMessageBatchCore).mock.calls.at(-1)![0];
+        expect(sent).toMatchObject({
+          channel: "discord",
+          to: "channel:thread-1",
+          threadId: "thread-1",
+        });
+        expect(sent.payloads[0]?.text).toContain("Vanilla");
+        expect(requesterReply).toBeTypeOf("function");
+      } else {
+        expect(sendDurableMessageBatchCore).not.toHaveBeenCalled();
+        expect(requesterReply).toBeUndefined();
+        await expect(
+          claimPendingAgentQuestionAnswer({ sessionKey: childSessionKey, text: "Vanilla" }),
+        ).resolves.toBe(false);
+      }
       const questionId = expectDefined(questionRequest?.questions[0]?.questionId, "question id");
       answerQuestion?.({ status: "answered", answers: { answers: { [questionId]: ["Vanilla"] } } });
       await expect(response).resolves.toEqual({ action: "accept", content: { flavor: "Vanilla" } });
@@ -3911,12 +3933,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       to: "channel:thread-1",
       accountId: "default",
       threadId: "thread-1",
-      requesterOrigin: {
-        sessionKey: "agent:main:parent",
-        messageProvider: "discord",
-        accountId: "default",
-        senderId: "user-1",
-      },
+      requesterOrigin,
       inputProvenance: {
         kind: "inter_session",
         sourceSessionKey: "agent:main:parent",

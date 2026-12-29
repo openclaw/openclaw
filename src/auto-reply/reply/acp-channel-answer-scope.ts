@@ -1,6 +1,8 @@
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import type { MsgContext } from "../templating.js";
 
+export const NO_ACP_CHANNEL_ANSWER_SCOPE = "[]";
+
 export function formatAcpChannelAnswerScope(params: {
   channel: string;
   accountId?: string;
