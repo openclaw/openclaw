@@ -35,7 +35,10 @@ function renderLinks(text: string, width: number, hyperlinks: boolean) {
   const capabilities = getCapabilities();
   setCapabilities({ ...capabilities, hyperlinks });
   try {
-    return osc8Links(new HyperlinkMarkdown(text, 0, 0, coloredTheme).render(width));
+    const lines = new HyperlinkMarkdown(text, 0, 0, coloredTheme).render(width);
+    const unlinked = new Markdown(text, 0, 0, coloredTheme).render(width);
+    expect(lines.map(stripAnsi)).toEqual(unlinked.map(stripAnsi));
+    return osc8Links(lines);
   } finally {
     setCapabilities(capabilities);
   }
@@ -74,6 +77,9 @@ describe("HyperlinkMarkdown", () => {
   const song = "https://en.wikipedia.org/wiki/Truckin'";
   const filter = "https://example.test/users?$filter=startswith(name,'A')";
   const query = "https://example.test/search?q=why?";
+  const phrase = 'https://example.test/search?q="exact+phrase"&page=2';
+  const ticks = "https://example.test/search?q=`code`";
+  const template = "https://{{host}}/users/{id}/posts?filter[name]=x";
   const inc = "https://en.wikipedia.org/wiki/Inc.";
   const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
 
@@ -89,7 +95,17 @@ describe("HyperlinkMarkdown", () => {
     ["a quoted argument", 120, fence(`curl -H'Origin: ${path}'`), [link(path)]],
     ["a quoted query", 120, `Run \`curl "${query}"\` or \`${query}\`.`, [link(query), link(query)]],
     ["a sentence", 120, `\`echo 'Is it ${item}?'\``, [link(item)]],
-    ["escaped quotes", 120, fence(`"{\\"url\\":\\"${item}\\"}"`), [link(item)]],
+    ["escaped quotes", 120, fence(`"{\\"url\\":\\"${query}\\"}"`), [link(query)]],
+    ["an odd escaped quote", 120, fence(`{"a":"5\\"","b":"See ${item}","c":"d"}`), [link(item)]],
+    [
+      "quotes in a quotation",
+      120,
+      fence(`sh -c 'open '${cube}''\nsh -c "curl "${item}""`),
+      [link(cube), link(item)],
+    ],
+    ["a quoted value in a quotation", 120, fence(`curl '${filter}'`), [link(filter)]],
+    ["an apostrophe before a quotation", 120, fence(`# Don't run 'curl ${item}'`), [link(item)]],
+    ["a letter before the quote", 120, fence(`SELECT N'${item}'`), [link(item)]],
     ["an apostrophe in quotes", 120, `Run \`open '${cube}'\`.`, [link(cube)]],
     ["quotes in the address", 120, fence(`# Don't open ${filter}`), [link(filter)]],
     ["a last apostrophe", 120, `Open \`${song}\`.`, [link(song)]],
@@ -97,7 +113,28 @@ describe("HyperlinkMarkdown", () => {
     ["quotes over two lines", 120, fence(`ssh host 'cd /srv\ncurl ${item}'`), [link(item)]],
     ["an odd quote before", 120, fence(`quote = "'"\nurl = '${item}'`), [link(item)]],
     ["a word joiner after it", 120, `\`${list}\`\u2060 next`, [link(list)]],
-    ["Markdown source", 120, `Write \`[Inc.](${inc})\`.`, [link(inc)]],
+    [
+      "Markdown source",
+      120,
+      `Write \`[Inc.](${inc})\` or \`[Inc.](${inc} "Company")\`.`,
+      [link(inc), link(inc)],
+    ],
+    ["a quoted phrase in the address", 120, `Open \`${phrase}\`.`, [link(phrase)]],
+    ["backticks in the address", 120, fence(`Open ${ticks} now.`), [link(ticks)]],
+    ["backticks around a command", 120, fence(`BODY=\`curl ${item}\``), [link(item)]],
+    ["placeholders in the address", 120, fence(`curl ${template}`), [link(template)]],
+    ["braces around the address", 120, fence(`\\href{${item}}{Docs}`), [link(item)]],
+    [
+      "brackets around the address",
+      120,
+      fence(`links: [${list}, ${item}]`),
+      [link(list), link(item)],
+    ],
+    ["an f-string", 120, fence(`print(f'Open ${item}')`), [link(item)]],
+    ["a footnote after the address", 120, fence(`${list}[1] or ${item}`), [link(list), link(item)]],
+    ["a quoted column after the address", 120, fence(`docs,${item},"b"`), [link(item)]],
+    ["an escaped ampersand", 120, fence(`curl ${list}?x=1\\&y=2 -O`), [link(`${list}?x=1\\&y=2`)]],
+    ["an escape after the address", 120, fence(`printf "${item}\\n"`), [link(item)]],
     ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
     ["one that extends another", 120, `\`${list}\` or \`${item}\``, [link(list), link(item)]],
     [
@@ -151,6 +188,10 @@ describe("HyperlinkMarkdown", () => {
     ["`https://example.test/`docs", "https://example.test/docs"],
     ["`https://example.test/a`?page=2", "https://example.test/a?page=2"],
     ["`https://example.test/a`;format=json", "https://example.test/a;format=json"],
+    ["`https://example.test/users/`{id}/posts", "https://example.test/users/{id}/posts"],
+    ["`see https://example.test/a?`page=2", "https://example.test/a?page=2"],
+    ["`https://example.test/`caf\u00e9", "https://example.test/caf\u00e9"],
+    ["`https://example.test/wiki/`\u5317\u4eac", "https://example.test/wiki/\u5317\u4eac"],
   ])("links the whole address that continues after inline code: %s", (text, url) => {
     const markdown = new HyperlinkMarkdown(`Open ${text} now.`, 0, 0, markdownTheme);
 
@@ -182,7 +223,14 @@ describe("HyperlinkMarkdown", () => {
 
   it.each([
     ["possessive", `\`${list}\`'s page`, [link(list)]],
+    ["curly possessive", `\`${list}/\`\u2019s page`, [link(`${list}/`)]],
     ["punctuation", `(\`${list}\`), \`${list}\`.`, [link(list), link(list)]],
+    ["other punctuation", `\`${list}\`/docs\u3002`, [link(`${list}/docs`)]],
+    [
+      "a period that another address ends with",
+      `Read \`${list}\`/docs. [Other](${list}/docs.)`,
+      [link(`${list}/docs`), link(`${list}/docs.`, "Other")],
+    ],
     ["other scripts", `\`${list}\`を参照`, [link(list)]],
     ["a link", `\`${list}\`[1](${path})`, [link(list), link(path, "1")]],
   ])("keeps text after inline code out of the address: %s", (_name, text, links) => {
@@ -216,20 +264,49 @@ describe("HyperlinkMarkdown", () => {
     ["after a slash", `\`${list}\`/${path}`, 120, [link(list), link(path)]],
     ["after a label", `\`${list}\`/[1](${path})`, 120, [link(list), link(path)]],
     ["after a port", `\`${list}\`:80 or ${path}`, 120, [link(`${list}:80`), link(path)]],
+    [
+      "after a port and a comma",
+      `\`${list}\`:80,[1](${path})`,
+      120,
+      [link(`${list}:80`), link(path)],
+    ],
+    ["before a word in code", "**https://example.test/**`a`", 120, [link(list)]],
     ["below a block", `${fence(`"${item}"`)}\n${path}`, 120, [link(item), link(path)]],
   ])("links a plain address next to code: %s", (_name, text, width, links) => {
     expect(renderLinks(text, width, false)).toEqual(links);
   });
 
   it.each([
-    [true, [link(item, `See ${list}`)]],
-    [false, [link(item, list), link(item)]],
-  ])(
-    "keeps the authored target of code in a label with native hyperlinks=%s",
-    (hyperlinks, links) => {
-      expect(renderLinks(`[See \`${list}\`](${item})`, 120, hyperlinks)).toEqual(links);
-    },
-  );
+    ["an HTML block", `<div>\n${ticks}\n</div>\n\n\`\`${ticks}&page=2\`\``],
+    ["a list", `- ${ticks}\n- \`\`${ticks}&page=2\`\``],
+    ["a quote", `> ${ticks}\n>\n> ${fence(`${ticks}&page=2`).replaceAll("\n", "\n> ")}`],
+    ["a table", `|A|B|\n|---|---|\n|${ticks}|\`\`${ticks}&page=2\`\`|`],
+  ])("links a wrapped address next to a longer one in code: %s", (_name, text) => {
+    for (const hyperlinks of [true, false]) {
+      const targets = renderLinks(text, 30, hyperlinks).map((row) => row.split("](")[1]);
+      expect(new Set(targets)).toEqual(new Set([`${ticks})`, `${ticks}&page=2)`]));
+    }
+  });
+
+  it.each([
+    [true, 120, [link(item, `See ${list}`)]],
+    [false, 120, [link(list), link(item)]],
+    [false, list.length, [link(list), link(item, "https://example.test/"), link(item, "a/b")]],
+  ])("links code in a label: native hyperlinks=%s at %s columns", (hyperlinks, width, links) => {
+    expect(renderLinks(`[See \`${list}\`](${item})`, width, hyperlinks)).toEqual(links);
+  });
+
+  it("renders code with thousands of nested quotes", () => {
+    expect(renderLinks(fence(",'{a".repeat(10_000)), 120, true)).toEqual([]);
+  });
+
+  it("links a wrapped address after the text changed from a longer one", () => {
+    const markdown = new HyperlinkMarkdown(`${item}/archive`, 0, 0, markdownTheme);
+    markdown.render(list.length);
+    markdown.setText(item);
+
+    expect(osc8Links(markdown.render(list.length))).toEqual([link(item, list), link(item, "/b")]);
+  });
 
   it("sanitizes constructor and updated markdown before rendering", () => {
     const attack = "\x1b]52;c;Y2xpcGJvYXJk\x07";

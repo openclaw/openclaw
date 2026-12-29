@@ -52,7 +52,7 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
     /https?:\/\/(?:\[[0-9a-f:.]+\](?::\d+)?[^\s\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*|[^\s[\]>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+)/gi;
   while ((m = bareRe.exec(stripped)) !== null) {
     const url = trimUrlTrailingPunctuation(m[0]);
-    if (hasUrlContent(url) && !url.includes("`")) {
+    if (hasUrlContent(url)) {
       urls.add(url);
     }
   }
@@ -60,62 +60,77 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
   return urls;
 }
 
-const CODE_URL_CHAR = String.raw`[^\s[\]<>"'\x60\\\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]`;
-const codeUrlSource = (apostrophe: string) =>
-  String.raw`(["'\x60]?)(https?://(?:\[[0-9a-f:.]+\])?(?:${CODE_URL_CHAR}|${apostrophe})*)(?=(\\*["'\x60])?)`;
-const WORD_APOSTROPHE = String.raw`(?<=\w)'(?=\w)`;
-const SINGLE_QUOTED_TEXT = String.raw`(?:(?<!\w)|(?<=(?:^|\s)-\w+)|(?='https?://))'(?:[^']|${WORD_APOSTROPHE})*'(?!https?://)`;
-const QUOTED_URL_RE = new RegExp(codeUrlSource(WORD_APOSTROPHE), "gi");
-const CODE_URL_RE = new RegExp(`${SINGLE_QUOTED_TEXT}|${codeUrlSource("'")}`, "gi");
+const NOT_IN_URL = String.raw`\s[\]<>"\x60\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069`;
+const URL_CHAR = String.raw`(?:[^${NOT_IN_URL}{}\\]|\\(?![\s\w"'\x60\\]|$))`;
+const PLACEHOLDER = String.raw`\{\{[^\s{}]*\}\}|\{[^\s{}]*\}`;
+const QUOTED_IN_URL = String.raw`(?<![,;|])(?:"${URL_CHAR}*"|\x60${URL_CHAR}*\x60)`;
+const URL_PART = `${URL_CHAR}|${PLACEHOLDER}|${QUOTED_IN_URL}`;
+const CODE_URL = String.raw`https?://(?:\[[0-9a-f:.]+\])?(?:(?!\?)(?:${URL_PART}))*(?:\?(?:${URL_PART}|\[[^\s[\]]*\])*)?`;
+const LINK_DESTINATION = String.raw`(?<=\]\(<?)(${URL_PATH_WITH_PARENS.source})(?=>?(?:\s+["'(]|\s*\)))`;
+const LETTER = String.raw`[\p{L}\p{N}_]`;
+const NESTED_QUOTE = String.raw`(?:(?<=[=(,+]|%20)'[\p{L}\p{N}{][^'"\x60\s]*'|'https?://[^'\s]*'|"https?://[^"\s]*")`;
+const QUOTE_START = String.raw`(?<!\\)(?=\\*["'\x60])(?:(?<!${LETTER})|(?<=(?:^|\s)-\w+|(?<!\w)[bfru]{1,2})|(?=\\*'https?://))`;
+const QUOTE_END = String.raw`(?<!\\)(?!${NESTED_QUOTE})\1(?<!${LETTER}\\*'(?=${LETTER}))`;
+const QUOTED_TEXT = String.raw`${QUOTE_START}(\\*["'\x60])((?:${NESTED_QUOTE}|(?!${NESTED_QUOTE})[\s\S])*?)(?:${QUOTE_END}|$)`;
+const MAX_QUOTE_DEPTH = 5;
+const CODE_PART_RE = new RegExp(`${QUOTED_TEXT}|${LINK_DESTINATION}|${CODE_URL}`, "giu");
 
 const CODE_LINK_START = "\x1b]8;id=code;";
 const CODE_LINK_CLOSE = "\x1b]8;;\x07";
 const CODE_LINK_END = "\x01";
-const INLINE_CODE_END = "\x02";
-const CODE_LINK_MARKS_RE = new RegExp(`[${CODE_LINK_END}${INLINE_CODE_END}]`, "g");
 const CODE_LINK_RE = new RegExp(String.raw`\x1b\]8;id=code;[^\x07]*\x07(.*?)\x1b\]8;;\x07`, "g");
 const SGR = String.raw`\x1b\[[\d;]*m`;
-const SUFFIX_CHAR = String.raw`[\w.~:/?#@!$&'()*+,;=%-]`;
-const INLINE_CODE_SUFFIX_RE = new RegExp(
-  String.raw`\x1b\]8;id=code;([^\x07]*)\x07((?:[^\x1b]|${SGR})*)\x1b\]8;;\x07\x02(?!(?:${SGR})*'|(?:${SGR}|${SUFFIX_CHAR})*(?:\x1b\]8;|\x01))((?:${SGR}|${SUFFIX_CHAR})+)`,
+const CODE_SUFFIX_RE = new RegExp(
+  String.raw`\x1b\]8;id=code;([^\x07]*)\x07((?:[^\x1b]|${SGR})*)\x1b\]8;;\x07([^\x00-\x1f]*)\x01((?:${SGR}|[^\s\x00-\x1f])+)(?=(\x1b\]8;|\x01)?)`,
   "g",
 );
+const URL_SUFFIX_RE = new RegExp(
+  String.raw`(?:[\w.~:/?#@!$&()*+,;=%-]|${PLACEHOLDER}|[\p{LC}\p{M}\p{N}]|(?<![\p{L}\p{N}\])}?!.,:;*])[^\p{ASCII}\p{P}\p{Z}\p{C}])[^${NOT_IN_URL}]*`,
+  "uy",
+);
+const TRAILING_PUNCTUATION_RE = /(?:[?!.,:;*_~]|(?!\p{ASCII})[\p{P}\p{C}])+$/u;
 
-function codeLink(url: string, text: string, end: string): string {
-  return `${CODE_LINK_START}${url}\x07${text}${CODE_LINK_CLOSE}${end}`;
+function codeLink(url: string, text: string): string {
+  return `${CODE_LINK_START}${url}\x07${text}${CODE_LINK_CLOSE}`;
 }
 
-export function linkCodeUrls(code: string, urls: ReadonlySet<string>): string {
-  const linkUrl = (match: string, before: string, address: string, after?: string) => {
-    const isQuoted = before !== "" && after?.endsWith(before);
-    const url = isQuoted ? address : trimUrlTrailingPunctuation(address, urls);
-    if (!hasUrlContent(url)) {
-      return match;
-    }
-    const end = after === "`" ? INLINE_CODE_END : CODE_LINK_END;
-    return `${before}${codeLink(url, url, end)}${address.slice(url.length)}`;
-  };
-  return code.replace(CODE_URL_RE, (match, before?: string, address?: string, after?: string) =>
-    address === undefined
-      ? match.replace(QUOTED_URL_RE, linkUrl)
-      : linkUrl(match, before ?? "", address, after),
+export function linkCodeUrls(code: string, depth = 0): string {
+  return code.replace(
+    CODE_PART_RE,
+    (part: string, quote?: string, quoted = "", destination?: string) => {
+      if (quote) {
+        const links = depth < MAX_QUOTE_DEPTH ? linkCodeUrls(quoted, depth + 1) : quoted;
+        return quote + links + part.slice(quote.length + quoted.length);
+      }
+      const url = destination ?? (part === code ? part : trimUrlTrailingPunctuation(part));
+      return hasUrlContent(url)
+        ? codeLink(url, url) + part.slice(url.length) + CODE_LINK_END
+        : part;
+    },
   );
 }
 
-export function linkCodeSuffixes(inline: string, urls: ReadonlySet<string>): string {
-  return inline.replace(INLINE_CODE_SUFFIX_RE, (match, url: string, text: string, rest: string) => {
-    const target = trimUrlTrailingPunctuation(url + stripAnsi(rest), urls);
-    if (target.length <= url.length) {
-      return match;
-    }
-    const [suffix = ""] =
-      new RegExp(`^(?:(?:${SGR})*.){${target.length - url.length}}`).exec(rest) ?? [];
-    return codeLink(target, text + suffix, INLINE_CODE_END) + rest.slice(suffix.length);
-  });
+export function linkCodeSuffixes(inline: string): string {
+  return inline.replace(
+    CODE_SUFFIX_RE,
+    (match, url: string, text: string, trimmed: string, after: string, nextLink?: string) => {
+      const code = url + trimmed;
+      const visible = code + stripAnsi(after);
+      URL_SUFFIX_RE.lastIndex = code.length;
+      const continued = code + (URL_SUFFIX_RE.exec(visible)?.[0] ?? "");
+      const target = trimUrlTrailingPunctuation(continued.replace(TRAILING_PUNCTUATION_RE, ""));
+      const length = target.length - code.length;
+      if (length <= 0 || (nextLink && target === visible)) {
+        return match;
+      }
+      const [suffix = ""] = new RegExp(`^(?:(?:${SGR})*.){${length}}`).exec(after) ?? [];
+      return codeLink(target, text + trimmed + suffix) + CODE_LINK_END + after.slice(suffix.length);
+    },
+  );
 }
 
-export function linkLabel(label: string): string {
-  return CODE_LINK_END + label.replace(CODE_LINK_RE, "$1").replace(CODE_LINK_MARKS_RE, "");
+export function linkLabel(label: string, hasOwnLink: boolean): string {
+  return CODE_LINK_END + (hasOwnLink ? label.replace(CODE_LINK_RE, "$1") : label);
 }
 
 interface UrlRange {
@@ -125,7 +140,7 @@ interface UrlRange {
 }
 
 export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): string[] {
-  const rows = lines.map((line) => line.replace(CODE_LINK_MARKS_RE, ""));
+  const rows = lines.map((line) => line.replaceAll(CODE_LINK_END, ""));
   if (urls.size === 0 && rows.every((row, index) => row === lines[index])) {
     return lines;
   }

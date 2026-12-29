@@ -1,5 +1,5 @@
 import type { DefaultTextStyle, MarkdownOptions, MarkdownTheme } from "@earendil-works/pi-tui";
-import { Markdown } from "@earendil-works/pi-tui";
+import { getCapabilities, Markdown } from "@earendil-works/pi-tui";
 import {
   addOsc8Hyperlinks,
   extractUrls,
@@ -16,8 +16,31 @@ function sanitizeMarkdownDisplayText(text: string): string {
   return sanitizeTerminalControlsAndBinary(text) || "(no output)";
 }
 
+interface MarkdownToken {
+  type: string;
+  raw: string;
+  text?: string;
+  tokens?: MarkdownToken[];
+  header?: { tokens: MarkdownToken[] }[];
+  rows?: { tokens: MarkdownToken[] }[][];
+}
+
+function sourceOutsideCode(token: MarkdownToken): string {
+  const { type, raw, text = "", tokens, header = [], rows = [] } = token;
+  if (type === "code" || type === "codespan") {
+    return text.includes("://") ? " " : text;
+  }
+  if (type === "table") {
+    return [...header, ...rows.flat()]
+      .map((cell) => cell.tokens.map(sourceOutsideCode).join(""))
+      .join(" ");
+  }
+  const content = tokens?.map((child) => child.raw).join("") ?? "";
+  return raw.replace(content, () => tokens?.map(sourceOutsideCode).join("") ?? "");
+}
+
 export class HyperlinkMarkdown extends Markdown {
-  private urls: ReadonlySet<string>;
+  private urls = new Set<string>();
   private cachedRender?: { width: number; lines: string[] };
 
   constructor(
@@ -28,38 +51,51 @@ export class HyperlinkMarkdown extends Markdown {
     defaultTextStyle?: DefaultTextStyle,
     options?: MarkdownOptions,
   ) {
-    const displayText = sanitizeMarkdownDisplayText(text);
-    const linkCode = (code: string) => linkCodeUrls(code, this.urls);
     const linkedTheme: MarkdownTheme = {
       ...theme,
-      code: (code) => theme.code(linkCode(`\`${code}\``).slice(1, -1)),
+      code: (code) => theme.code(linkCodeUrls(code)),
       highlightCode: (code, lang) =>
-        theme.highlightCode?.(linkCode(code), lang) ??
-        linkCode(code).split("\n").map(theme.codeBlock),
-      link: (label) => theme.link(linkLabel(label)),
+        theme.highlightCode?.(linkCodeUrls(code), lang) ??
+        linkCodeUrls(code).split("\n").map(theme.codeBlock),
+      link: (label) => theme.link(linkLabel(label, getCapabilities().hyperlinks)),
     };
-    super(displayText, paddingX, paddingY, linkedTheme, defaultTextStyle, options);
-    this.urls = extractUrls(displayText);
-    // SAFETY: Pi TUI keeps this method private, but calls it on the instance for every paragraph, heading and cell.
-    const renderer = this as unknown as { renderInlineTokens: (...args: unknown[]) => string };
+    super(
+      sanitizeMarkdownDisplayText(text),
+      paddingX,
+      paddingY,
+      linkedTheme,
+      defaultTextStyle,
+      options,
+    );
+    // SAFETY: Pi TUI keeps these methods private, but calls them on the instance: renderToken for every block,
+    // also in quotes and list items, and renderInlineTokens for every paragraph, heading and table cell.
+    const renderer = this as unknown as {
+      renderToken: (token: MarkdownToken, ...args: unknown[]) => string[];
+      renderInlineTokens: (...args: unknown[]) => string;
+    };
+    const renderToken = renderer.renderToken.bind(this);
+    renderer.renderToken = (token, ...args) => {
+      if (token.type !== "list" && token.type !== "blockquote") {
+        extractUrls(sourceOutsideCode(token)).forEach((url) => this.urls.add(url));
+      }
+      return renderToken(token, ...args);
+    };
     const renderInlineTokens = renderer.renderInlineTokens.bind(this);
-    renderer.renderInlineTokens = (...args) =>
-      linkCodeSuffixes(renderInlineTokens(...args), this.urls);
+    renderer.renderInlineTokens = (...args) => linkCodeSuffixes(renderInlineTokens(...args));
   }
 
   override render(width: number): string[] {
     if (this.cachedRender?.width === width) {
       return this.cachedRender.lines;
     }
+    this.urls.clear();
     const lines = addOsc8Hyperlinks(super.render(width), this.urls).map(isolateRtlRenderedLine);
     this.cachedRender = { width, lines };
     return lines;
   }
 
   override setText(text: string): void {
-    const displayText = sanitizeMarkdownDisplayText(text);
-    super.setText(displayText);
-    this.urls = extractUrls(displayText);
+    super.setText(sanitizeMarkdownDisplayText(text));
   }
 
   override invalidate(): void {
