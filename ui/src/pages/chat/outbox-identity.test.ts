@@ -7,6 +7,7 @@ import {
 } from "../../lib/chat/outbox-recovery-mutations.runtime.ts";
 import { readChatOutboxRecovery as readRecovery } from "../../lib/chat/outbox-recovery.ts";
 import {
+  MAX_STORED_SESSIONS,
   normalizeStoredQueueItem,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
@@ -41,6 +42,7 @@ const gatewayUrl = "ws://outbox.test";
 const globalScope = "global\u0000agent:selected";
 const mainScope = "main\u0000agent:selected";
 const qualifiedScope = "agent:selected:main\u0000agent:selected";
+const matrixThread = "agent:main:matrix:direct:@alice:example.org:thread:";
 const state = {
   settings: { gatewayUrl },
   connected: true,
@@ -519,9 +521,8 @@ it.each([
   ["$ab", "$Ab"],
   ["$Ab", "$ab"],
 ])("keeps queued messages for the other Matrix thread when deleting %s", (deleted, kept) => {
-  const base = "agent:main:matrix:direct:@alice:example.org:thread:";
-  const deletedKey = base + deleted;
-  const routingSessionKey = base + kept;
+  const deletedKey = matrixThread + deleted;
+  const routingSessionKey = matrixThread + kept;
   const first = queueItem({
     id: "first",
     routingSessionKey,
@@ -543,8 +544,51 @@ it.each([
   expect(listOutboxes(state)).toMatchObject([{ queue: [first, last] }]);
 });
 
+it("notifies when deleting a goal draft leaves the sibling queue intact", ({ onTestFinished }) => {
+  const key = matrixThread + "$ab";
+  const routingSessionKey = matrixThread + "$Ab";
+  const item = queueItem({ routingSessionKey });
+  admit({ ...state, sessionKey: routingSessionKey }, item);
+  expect(
+    persistComposer(state, key, { draft: "", goalMode: { action: "start" }, draftRevision: 1 }),
+  ).toBe(true);
+  const notify = vi.fn();
+  onTestFinished(subscribeOutbox(notify));
+
+  const result = retireStoredComposerDrafts(state, [
+    { key, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+
+  expect(result.storageFailed).toBe(false);
+  expect(loadComposer(state, key).snapshot).toMatchObject({ goalMode: undefined, queue: [item] });
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("notifies listeners when storage prunes the emptied Matrix outbox", ({ onTestFinished }) => {
+  const key = matrixThread + "$Ab";
+  const foldedKey = `${key.toLowerCase()}\u0000agent:main`;
+  const target = storageTargetForComposer(state);
+  const sessions: Record<string, unknown> = {
+    [foldedKey]: { draftRevision: 1, updatedAt: 1, queue: [queueItem({ routingSessionKey: key })] },
+  };
+  for (let i = 0; i < MAX_STORED_SESSIONS; i++) {
+    sessions[`agent:main:other-${i}\u0000agent:main`] = { draftRevision: i + 2, updatedAt: i + 2 };
+  }
+  seed(4, sessions, target.key, {});
+  const notify = vi.fn();
+  onTestFinished(subscribeOutbox(notify));
+
+  const result = retireStoredComposerDrafts(state, [
+    { key, agentId: "main", retireBeforeRevision: 2 },
+  ]);
+
+  expect(readStoredOutboxStore(sessionStorage, target).sessions[foldedKey]).toBeUndefined();
+  expect(result.storageFailed).toBe(false);
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
 it.each(["$ab", "$Ab"])("keeps a newer draft and message when cleanup of %s is delayed", (id) => {
-  const routingSessionKey = `agent:main:matrix:direct:@alice:example.org:thread:${id}`;
+  const routingSessionKey = matrixThread + id;
   const host = { ...state, sessionKey: routingSessionKey };
   admit(host, queueItem({ routingSessionKey }));
   expect(persistComposer(host)).toBe(true);
