@@ -352,3 +352,19 @@ it("upgrades a folder restored from a backup under the owner its database names"
   ]);
   expect(targets.find((target) => target.path === database)?.agentId).toBe("archive");
 });
+
+it("leaves the database of a deleted agent alone when it sits in another folder", async () => {
+  const { env, stateDir, database } = await createDatabases({ archive: "ext", main: "main" });
+  await closeOpenClawStateDatabaseAsync();
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, archive: {} } } };
+  const paths = async () =>
+    (await discoverDatabases(stateDir, cfg, env)).targets.map((target) => target.path);
+  expect(await paths()).toContain(database);
+  addRow(
+    path.join(stateDir, "state", "openclaw.sqlite"),
+    `INSERT INTO agent_deletion_journal
+       (agent_id, agent_dir, workspace_dir, sessions_dir, created_at, cleanup_completed, delete_files)
+     VALUES ('ext', '', '', '', 1, 1, 0)`,
+  );
+  expect(await paths()).not.toContain(database);
+});
