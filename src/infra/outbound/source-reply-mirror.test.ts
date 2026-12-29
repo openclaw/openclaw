@@ -371,7 +371,7 @@ it.each([
 
 it.each([
   ["with a platform receipt", { ok: true, messageId: "sent-1" }, [], true],
-  ["sent as text only", { ok: true, messageId: "sent-1" }, ["not_sent"], false],
+  ["sent as text only", { ok: true, messageId: "sent-1" }, [{ outcome: "not_sent" }], false],
   ["without a platform receipt", { ok: true }, [], false],
 ] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, outcomes, sent) =>
   withOpenClawTestState({ label: "source-reply-document" }, async ({ workspaceDir }) => {
@@ -407,12 +407,16 @@ it.each([
 );
 
 it.each([
-  ["media", [{ type: "image", alt: "chart.png" }]],
+  [{ outcome: "sent" }, { type: "image", alt: "chart.png" }],
   [
-    "text",
-    [{ type: "attachment_error", attachment: { code: "delivery-failed", label: "chart.png" } }],
+    { outcome: "not_sent" },
+    { type: "attachment_error", attachment: { code: "delivery-failed", label: "chart.png" } },
   ],
-] as const)("mirrors an image that the channel reported as %s", (kind, expected) =>
+  [
+    { outcome: "not_sent", code: "file-too-large" },
+    { type: "attachment_error", attachment: { code: "file-too-large", label: "chart.png" } },
+  ],
+] as const)("mirrors an image that the channel reported as %o", (outcome, expected) =>
   withOpenClawTestState({ label: "source-reply-image" }, async ({ workspaceDir }) => {
     const chart = path.join(workspaceDir, "chart.png");
     await fs.writeFile(chart, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
@@ -423,7 +427,7 @@ it.each([
         deliveredPayloads: [
           setReplyPayloadMetadata(
             { mediaUrl: chart },
-            { mediaDeliveryOutcomes: new Map([[chart, kind === "media" ? "sent" : "not_sent"]]) },
+            { mediaDeliveryOutcomes: new Map([[chart, outcome]]) },
           ),
         ],
         mediaAccess: { localRoots: [workspaceDir] },
@@ -431,6 +435,6 @@ it.each([
     ).resolves.toBe(true);
 
     const prepareDisplayContent = transcriptMocks.append.mock.lastCall?.[0]?.prepareDisplayContent;
-    await expect(prepareDisplayContent?.()).resolves.toMatchObject(expected);
+    await expect(prepareDisplayContent?.()).resolves.toMatchObject([expected]);
   }),
 );

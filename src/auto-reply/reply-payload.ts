@@ -53,7 +53,9 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
   return payload.isReasoning === true;
 }
 
-export type ReplyMediaDeliveryOutcome = "sent" | "not_sent";
+export type ReplyMediaDeliveryOutcome =
+  | { outcome: "sent" }
+  | { outcome: "not_sent"; code?: ReplyMediaFailureCode };
 
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;

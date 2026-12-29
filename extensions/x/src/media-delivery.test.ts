@@ -156,7 +156,10 @@ it("uploads a gallery once and attaches it only to the first caption chunk", asy
     posted("a".repeat(280), ["701", "702"]),
     { text: "a".repeat(20), reply: { in_reply_to_tweet_id: "901" } },
   ]);
-  expect(result.receipt?.parts.map((part) => part.kind)).toEqual(["media", "text"]);
+  expect(result.receipt?.parts.map(({ kind, media }) => ({ kind, media }))).toEqual([
+    { kind: "media", media: [{ outcome: "sent" }, { outcome: "sent" }] },
+    { kind: "text", media: undefined },
+  ]);
 });
 
 type MediaFixture = Awaited<ReturnType<typeof mediaFixture>>;

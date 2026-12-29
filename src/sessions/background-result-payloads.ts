@@ -1,7 +1,13 @@
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { isAudioFileName, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  appendReplyMediaFailures,
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { resolveMirroredTranscriptText } from "../config/sessions/transcript-mirror.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -158,13 +164,18 @@ async function buildResultDisplayContent(params: {
       }
       return false;
     });
-    const payloadText = resolveOutboundPayloadMirrorText(payload);
+    const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const payloadText = resolveOutboundPayloadMirrorText({
+      ...payload,
+      text: stripReplyMediaFailureFallback(payload.text, failures),
+    });
+    const visibleText = documentNames.length
+      ? (resolveMirroredTranscriptText({ text: payloadText, mediaUrls: documentNames }) ??
+        undefined)
+      : payloadText;
     return copyReplyPayloadMetadata(payload, {
       ...payload,
-      text: documentNames.length
-        ? (resolveMirroredTranscriptText({ text: payloadText, mediaUrls: documentNames }) ??
-          undefined)
-        : payloadText,
+      text: appendReplyMediaFailures(visibleText, failures),
       mediaUrl: undefined,
       mediaUrls: media.map(({ url }) => url),
       attachments: media.map(({ attachment }) => attachment ?? {}),

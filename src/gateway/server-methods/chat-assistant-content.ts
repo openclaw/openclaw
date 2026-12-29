@@ -4,7 +4,6 @@ import {
   isReplyPayloadStatusNotice,
   readPairingQrReplyChannelData,
   stripReplyMediaFailureFallback,
-  type ReplyMediaDeliveryOutcome,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
@@ -116,7 +115,7 @@ type AssistantReplyContentParams = {
   mediaAccess?: OutboundMediaAccess;
   includeSensitiveMedia?: boolean;
   includeSensitiveDisplay?: boolean;
-  unreportedMediaDeliveryOutcome?: ReplyMediaDeliveryOutcome;
+  countUnreportedMediaAsSent?: boolean;
   onManagedMediaPrepareError?: (message: string) => void;
   onSensitiveDisplayPrepareError?: (message: string) => void;
   transcriptMediaMessage?: Awaited<
@@ -263,11 +262,10 @@ export async function buildAssistantReplyContentFromInputs(
         for (const key of keys) {
           mediaBySource.set(key, blocks);
         }
-        const outcome =
-          keys.map((key) => deliveryOutcomes?.get(key)).find(Boolean) ??
-          params.unreportedMediaDeliveryOutcome;
+        const delivery = keys.map((key) => deliveryOutcomes?.get(key)).find(Boolean);
+        const wasSent = delivery ? delivery.outcome === "sent" : params.countUnreportedMediaAsSent;
         const [block] = blocks;
-        if (outcome === "sent" && block?.type === "attachment_error") {
+        if (wasSent && block?.type === "attachment_error") {
           sentWithoutPreview.add(block);
         }
       },
@@ -291,7 +289,7 @@ export async function buildAssistantReplyContentFromInputs(
         if (failure.code === "unsupported-format") {
           mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
         }
-        if (deliveryOutcomes?.get(key) === "sent") {
+        if (deliveryOutcomes?.get(key)?.outcome === "sent") {
           sentWithoutPreview.add(block);
         }
       }

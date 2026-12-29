@@ -90,9 +90,16 @@ payload cannot be serialized and retried.
 Set `outbound.sendPayloadGroupsMedia: true` only when your sender groups several attachments itself.
 Otherwise each attachment is sent separately. A grouped sender must check `signal` before each send.
 
-Set `outbound.alwaysUploadsMedia: true` only when your sender uploads every attachment, never posts a link
-instead, and lists every message it sends in the receipt. When a receipt lists only text, chat history then
-marks the attachments as not sent.
+Chat history reads the send receipt to tell which attachments arrived. Each part whose `kind` is `media` or
+`voice` counts as one accepted file. If one message carries several files or you send text in place of a
+file, set `media` on that message's part, with one entry per file in payload order:
+
+```ts
+receipt.parts[0].media = [{ outcome: "sent" }, { outcome: "not_sent", code: "file-too-large" }];
+```
+
+`code` is optional and tells history which reason to show: `file-too-large`, `unsupported-format`, or
+`delivery-failed` (the default).
 
 When you call `sendDurableMessageBatch(...)`, pass on `onPlatformSendDispatch`,
 `assertDirectAdapterHandoff`, and `skipQueue` from the host's context:

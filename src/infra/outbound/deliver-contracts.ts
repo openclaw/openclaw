@@ -90,7 +90,6 @@ export type ChannelHandler = {
   preserveMarkdownDetails?: boolean;
   supportsMedia: boolean;
   supportsMediaPayload?: boolean;
-  alwaysUploadsMedia?: boolean;
   sanitizeText?: (payload: ReplyPayload) => string;
   normalizePayload?: (payload: ReplyPayload) => ReplyPayload | null;
   normalizePayloadBatch?: (

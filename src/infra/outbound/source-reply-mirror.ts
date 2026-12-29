@@ -559,9 +559,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
                     assertCurrent: () => params.abortSignal?.throwIfAborted(),
                     abortSignal: params.abortSignal,
                     includeSensitiveMedia: false,
-                    unreportedMediaDeliveryOutcome: deliveryFact?.primaryPlatformMessageId
-                      ? "sent"
-                      : undefined,
+                    countUnreportedMediaAsSent: Boolean(deliveryFact?.primaryPlatformMessageId),
                   });
                   preparedBlocks = assistantContent ?? [];
                   return assistantContent;

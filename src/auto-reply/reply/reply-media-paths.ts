@@ -652,16 +652,15 @@ export function applyPreparedReplyMedia(
 
 export function applyRefusedReplyMedia(payload: ReplyPayload): ReplyPayload {
   const outcomes = getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes;
-  const refused = resolveSendableOutboundReplyParts(payload).mediaUrls.filter(
-    (url) => outcomes?.get(normalizeMediaReferenceForComparison(url)) === "not_sent",
-  );
-  return applyPreparedReplyMedia(
-    payload,
-    refused.map((source, index) => ({
-      source,
-      outcome: { failure: createReplyMediaFailure(source, index, undefined) },
-    })),
-  );
+  const refused = resolveSendableOutboundReplyParts(payload).mediaUrls.flatMap((source, index) => {
+    const result = outcomes?.get(normalizeMediaReferenceForComparison(source));
+    if (result?.outcome !== "not_sent") {
+      return [];
+    }
+    const failure = createReplyMediaFailure(source, index, undefined);
+    return [{ source, outcome: { failure: { ...failure, code: result.code ?? failure.code } } }];
+  });
+  return applyPreparedReplyMedia(payload, refused);
 }
 
 export function createReplyMediaPathNormalizer(

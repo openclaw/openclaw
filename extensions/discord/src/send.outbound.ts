@@ -123,13 +123,14 @@ export async function sendMessageDiscord(
         results: deliveredResults,
         threadId: deliveryThreadId,
       });
-    const reportResult: DiscordSendProgress = async (progressResult, kind, replyToId) => {
+    const reportResult: DiscordSendProgress = async (progressResult, kind, replyToId, media) => {
       const deliveredResult = createDiscordSendResult({
         result: progressResult,
         fallbackChannelId: deliveryThreadId ?? channelId,
         kind,
         threadId: deliveryThreadId,
         reply: createReusableDiscordReplyReference(replyToId),
+        media,
       });
       deliveredResults.push(deliveredResult);
       await opts.onDeliveryResult?.(deliveredResult);

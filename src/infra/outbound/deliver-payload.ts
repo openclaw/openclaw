@@ -1,4 +1,5 @@
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
+import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
   copyReplyPayloadMetadata,
   type ReplyMediaDeliveryOutcome,
@@ -46,23 +47,37 @@ export function recordMediaDeliveryOutcomes(
   outcomes: Map<string, ReplyMediaDeliveryOutcome>,
   mediaUrls: readonly string[],
   results: readonly OutboundDeliveryResult[],
-  handler: Pick<ChannelHandler, "alwaysUploadsMedia" | "supportsMediaPayload">,
+  handler: Pick<ChannelHandler, "supportsMediaPayload">,
 ): void {
-  const kinds = results.flatMap(({ receipt }) =>
-    receipt?.parts.length ? receipt.parts.map(({ kind }) => kind) : ["unknown"],
+  const sources = uniqueStrings(mediaUrls.map(normalizeMediaReferenceForComparison));
+  const parts = new Map(
+    results.flatMap(({ receipt }) =>
+      (receipt?.parts ?? []).map((part) => [part.platformMessageId, part] as const),
+    ),
   );
-  const sentCount = kinds.filter((kind) => kind === "media" || kind === "voice").length;
-  const textOnly = kinds.length > 0 && kinds.every((kind) => kind === "text");
-  const reportsEachFile = mediaUrls.length === 1 || handler.supportsMediaPayload;
-  for (const url of mediaUrls) {
-    const key = normalizeMediaReferenceForComparison(url);
-    if (reportsEachFile && sentCount >= mediaUrls.length) {
-      outcomes.set(key, "sent");
-    } else if (
-      textOnly &&
-      (handler.alwaysUploadsMedia || (reportsEachFile && !hasHttpUrlPrefix(key)))
-    ) {
-      outcomes.set(key, "not_sent");
+  const isListedPerFile = [...parts.values()].some(({ media }) => media);
+  if (sources.length > 1 && !handler.supportsMediaPayload && !isListedPerFile) {
+    return;
+  }
+  const reported = [...parts.values()].flatMap<ReplyMediaDeliveryOutcome>(
+    ({ kind, media }) =>
+      media ?? (kind === "media" || kind === "voice" ? [{ outcome: "sent" }] : []),
+  );
+  const allSent =
+    reported.length >= sources.length && reported.every(({ outcome }) => outcome === "sent");
+  const isTextOnly =
+    results.length > 0 &&
+    results.every(({ receipt }) => receipt?.parts.length) &&
+    [...parts.values()].every(({ kind }) => kind === "text");
+  for (const [index, source] of sources.entries()) {
+    const outcome =
+      allSent || reported.length === sources.length
+        ? reported[index]
+        : reported.length === 0 && isTextOnly && !hasHttpUrlPrefix(source)
+          ? ({ outcome: "not_sent" } as const)
+          : undefined;
+    if (outcome) {
+      outcomes.set(source, outcome);
     }
   }
 }

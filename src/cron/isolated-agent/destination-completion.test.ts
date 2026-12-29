@@ -347,21 +347,26 @@ it("tells accepted files from refused ones in a persistent session's own convers
       },
     });
     const execution = await runInDestinationSession(fixture);
-    params.deliveryPayloads = [{ text: "Screen recordings", mediaUrls }];
+    const refused = {
+      type: "attachment_error",
+      attachment: {
+        code: "delivery-failed",
+        kind: "image",
+        label: "refused.gif",
+        mimeType: "image/gif",
+      },
+    };
+    params.deliveryPayloads = [
+      { text: "Screen recordings", mediaUrls },
+      { mediaUrl: mediaUrls[1] },
+    ];
 
     expect(await dispatchCronDelivery(params)).toMatchObject({ delivered: true });
     const [report] = await readConversationMessages(execution);
     expect(readAssistantDisplayContent(readTranscriptEventMessage(report))).toEqual([
       { type: "text", text: "Screen recordings" },
-      {
-        type: "attachment_error",
-        attachment: {
-          code: "delivery-failed",
-          kind: "image",
-          label: "refused.gif",
-          mimeType: "image/gif",
-        },
-      },
+      refused,
+      refused,
       {
         type: "text",
         text: "Attachment sent to the channel. Preview unavailable in chat history.",

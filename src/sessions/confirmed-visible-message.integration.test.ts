@@ -17,7 +17,7 @@ import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
-import type { MessageReceiptPartKind } from "../channels/message/types.js";
+import type { MessageReceiptPart } from "../channels/message/types.js";
 import type { ChannelOutboundAdapter, ChannelPlugin } from "../channels/plugins/types.public.js";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
 import {
@@ -227,31 +227,30 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
-  const failedGif = (label: string, code: ReplyMediaFailure["code"]): ReplyMediaFailure => ({
-    code,
-    kind: "image",
-    label,
-    mimeType: "image/gif",
-  });
-  const tooLarge = (label: string) => ({
-    type: "attachment_error",
-    attachment: failedGif(label, "file-too-large"),
-  });
-  const refused = (label: string) => ({
-    type: "attachment_error",
-    attachment: failedGif(label, "delivery-failed"),
-  });
+  const notSent = (
+    kind: ReplyMediaFailure["kind"],
+    label: string,
+    mimeType: string,
+    code: ReplyMediaFailure["code"] = "delivery-failed",
+  ) => ({ type: "attachment_error" as const, attachment: { code, kind, label, mimeType } });
+  const refused = (label: string) => notSent("image", label, "image/gif");
+  const tooLarge = (label: string) => notSent("image", label, "image/gif", "file-too-large");
   const sentWithoutPreview = {
     type: "text",
     text: "Attachment sent to the channel. Preview unavailable in chat history.",
   };
-  const sentAs = (...kinds: MessageReceiptPartKind[]): OutboundDeliveryResult => {
-    const parts = kinds.map((kind, index) => {
-      const part: OutboundDeliveryResult = { channel: "telegram", messageId: `${kind}-${index}` };
-      part.receipt = createMessageReceiptFromOutboundResults({ results: [part], kind });
-      return part;
+  type SentPart = MessageReceiptPart["kind"] | Pick<MessageReceiptPart, "kind" | "media">;
+  const sentAs = (...parts: SentPart[]): OutboundDeliveryResult => {
+    const results = parts.map((part, index) => {
+      const { kind, media } = typeof part === "string" ? { kind: part, media: undefined } : part;
+      const result: OutboundDeliveryResult = { channel: "telegram", messageId: `${kind}-${index}` };
+      result.receipt = createMessageReceiptFromOutboundResults({ results: [result], kind });
+      if (media) {
+        result.receipt.parts[0]!.media = media;
+      }
+      return result;
     });
-    return { ...parts[0]!, receipt: createMessageReceiptFromOutboundResults({ results: parts }) };
+    return { ...results[0]!, receipt: createMessageReceiptFromOutboundResults({ results }) };
   };
 
   async function historyAfterSending(
@@ -307,7 +306,7 @@ describe("confirmed visible message ownership", () => {
     });
 
   it("tells files the channel accepted from files it refused or did not report", async () => {
-    const rejected = [failedGif("first.gif", "file-too-large")];
+    const rejected = [tooLarge("first.gif").attachment];
     const receipts = new Map<string, OutboundDeliveryResult>([
       ["first.gif", sentAs("media")],
       ["second.gif", sentAs("text")],
@@ -331,16 +330,16 @@ describe("confirmed visible message ownership", () => {
     ]);
   });
 
-  it("trusts one send of several files only from a channel that groups and reports them all", async () => {
+  it("reads each file's result from one send of several files", async () => {
     const historyFor = (
-      support: Pick<ChannelOutboundAdapter, "sendPayloadGroupsMedia" | "alwaysUploadsMedia">,
-      ...kinds: MessageReceiptPartKind[]
+      support: Pick<ChannelOutboundAdapter, "sendPayloadGroupsMedia">,
+      ...parts: SentPart[]
     ) =>
       historyAfterSendingLargeGifs(
         {
           ...support,
           deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
-          sendPayload: async () => sentAs(...kinds),
+          sendPayload: async () => sentAs(...parts),
         },
         (files) => ({
           text: "Screen recordings",
@@ -349,21 +348,36 @@ describe("confirmed visible message ownership", () => {
         }),
       );
     const text = { type: "text", text: "Screen recordings" };
+    const bothArrived = [text, sentWithoutPreview];
     const uncertain = [text, tooLarge("first.gif"), tooLarge("second.gif")];
     const noneArrived = [text, refused("first.gif"), refused("second.gif")];
     const groups = { sendPayloadGroupsMedia: true };
-    expect(await historyFor(groups, "media", "media")).toEqual([text, sentWithoutPreview]);
+    expect(await historyFor(groups, "media", "voice")).toEqual(bothArrived);
     expect(await historyFor(groups, "text", "media")).toEqual(uncertain);
     expect(await historyFor(groups, "text")).toEqual(noneArrived);
     expect(await historyFor({}, "media", "media")).toEqual(uncertain);
     expect(await historyFor({}, "text")).toEqual(uncertain);
-    expect(await historyFor({ alwaysUploadsMedia: true }, "text")).toEqual(noneArrived);
-    expect(await historyFor({ alwaysUploadsMedia: true }, "media", "media")).toEqual(uncertain);
+    for (const support of [groups, {}]) {
+      const sent = { outcome: "sent" } as const;
+      expect(await historyFor(support, { kind: "media", media: [sent, sent] }, "text")).toEqual(
+        bothArrived,
+      );
+      expect(
+        await historyFor(
+          support,
+          { kind: "media", media: [sent] },
+          { kind: "text", media: [{ outcome: "not_sent" }] },
+        ),
+      ).toEqual([text, refused("second.gif"), sentWithoutPreview]);
+      expect(await historyFor(support, { kind: "media", media: [sent] }, "text")).toEqual(
+        uncertain,
+      );
+    }
   });
 
   it("shows a refused file as not sent even when history could preview or name it", async () => {
-    const historyFor = (kind: MessageReceiptPartKind) =>
-      historyAfterSending({ sendMedia: async () => sentAs(kind) }, async (workspaceDir) => {
+    const historyFor = (part: SentPart) =>
+      historyAfterSending({ sendMedia: async () => sentAs(part) }, async (workspaceDir) => {
         const image = path.join(workspaceDir, "chart.png");
         const report = path.join(workspaceDir, "report.pdf");
         await fs.writeFile(image, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
@@ -372,14 +386,9 @@ describe("confirmed visible message ownership", () => {
       });
     expect(await historyFor("text")).toEqual([
       { type: "text", text: "Report" },
-      ...[
-        { kind: "image", label: "chart.png", mimeType: "image/png" },
-        { kind: "document", label: "report.pdf", mimeType: "application/pdf" },
-        { kind: "audio", label: "voice.ogg", mimeType: "audio/ogg" },
-      ].map((attachment) => ({
-        type: "attachment_error",
-        attachment: { code: "delivery-failed", ...attachment },
-      })),
+      notSent("image", "chart.png", "image/png"),
+      notSent("document", "report.pdf", "application/pdf"),
+      notSent("audio", "voice.ogg", "audio/ogg"),
     ]);
     expect(await historyFor("media")).toEqual([
       { type: "text", text: "Report\nreport.pdf, voice.ogg" },
@@ -391,31 +400,63 @@ describe("confirmed visible message ownership", () => {
     ]);
   });
 
-  it("marks a linked file as not sent only on a channel that always uploads files", async () => {
+  it.each([
+    { caption: "Report", files: ["report.pdf", "chart.png"], text: "Report\nreport.pdf" },
+    { caption: undefined, files: ["report.pdf", "chart.png"], text: "report.pdf" },
+    { caption: undefined, files: ["chart.png"], text: undefined },
+  ])(
+    "shows a refused image once, as a card (caption: $caption, files: $files)",
+    async ({ caption, files, text }) => {
+      const history = await historyAfterSending(
+        {
+          sendMedia: async ({ mediaUrl = "" }) =>
+            sentAs(mediaUrl.endsWith(".pdf") ? "media" : "text"),
+        },
+        async (workspaceDir) => {
+          const mediaUrls = files.map((name) => path.join(workspaceDir, name));
+          for (const file of mediaUrls) {
+            await fs.writeFile(file, "%PDF-1.4\n%%EOF\n");
+          }
+          return { text: caption, mediaUrls };
+        },
+      );
+      expect(history).toEqual([
+        ...(text ? [{ type: "text", text }] : []),
+        notSent("image", "chart.png", "image/png"),
+        ...(files.includes("report.pdf")
+          ? [
+              {
+                type: "attachment",
+                attachment: { kind: "document", label: "report.pdf", mimeType: "application/pdf" },
+              },
+            ]
+          : []),
+      ]);
+    },
+  );
+
+  it("marks a linked file as not sent only when the channel says so, with its reason", async () => {
     const chart = new Uint8Array(createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(chart, { headers: { "content-type": "image/png" } })),
     );
-    const historyFor = (alwaysUploadsMedia?: boolean) =>
-      historyAfterSending(
-        { alwaysUploadsMedia, sendMedia: async () => sentAs("text") },
-        async () => ({ text: "Report", mediaUrl: "https://93.184.216.34/chart.png" }),
-      );
+    const historyFor = (part: SentPart) =>
+      historyAfterSending({ sendMedia: async () => sentAs(part) }, async () => ({
+        text: "Report",
+        mediaUrl: "https://93.184.216.34/chart.png",
+      }));
     try {
-      expect(await historyFor(true)).toEqual([
+      expect(
+        await historyFor({
+          kind: "text",
+          media: [{ outcome: "not_sent", code: "file-too-large" }],
+        }),
+      ).toEqual([
         { type: "text", text: "Report" },
-        {
-          type: "attachment_error",
-          attachment: {
-            code: "delivery-failed",
-            kind: "image",
-            label: "chart.png",
-            mimeType: "image/png",
-          },
-        },
+        notSent("image", "chart.png", "image/png", "file-too-large"),
       ]);
-      expect(await historyFor()).toEqual([
+      expect(await historyFor("text")).toEqual([
         { type: "text", text: "Report" },
         expect.objectContaining({ type: "image", alt: "chart.png" }),
       ]);

@@ -1,6 +1,7 @@
 import {
   createMessageReceiptFromOutboundResults,
   type MessageReceipt,
+  type MessageReceiptPart,
   type MessageReceiptPartKind,
   type MessageReceiptSourceResult,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -80,20 +81,22 @@ export function createDiscordSendResult(params: {
   kind: MessageReceiptPartKind;
   threadId?: string | number;
   reply?: DiscordReplyReference;
+  media?: MessageReceiptPart["media"];
 }): DiscordSendResult {
   const messageId = params.result.id ?? "";
   const channelId = params.result.channel_id ?? params.fallbackChannelId;
-  return {
-    messageId,
+  const receipt = createDiscordSendReceipt({
+    platformMessageIds: params.result.platformMessageIds?.length
+      ? params.result.platformMessageIds
+      : [messageId],
     channelId,
-    receipt: createDiscordSendReceipt({
-      platformMessageIds: params.result.platformMessageIds?.length
-        ? params.result.platformMessageIds
-        : [messageId],
-      channelId,
-      kind: params.kind,
-      threadId: params.threadId == null ? undefined : String(params.threadId),
-      reply: params.reply,
-    }),
-  };
+    kind: params.kind,
+    threadId: params.threadId == null ? undefined : String(params.threadId),
+    reply: params.reply,
+  });
+  const [part] = receipt.parts;
+  if (part && params.media) {
+    part.media = params.media;
+  }
+  return { messageId, channelId, receipt };
 }
