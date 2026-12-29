@@ -2403,6 +2403,7 @@ describe("keep-warm eligibility", () => {
         if ("early" in row || "busy" in row) {
           promptCacheKeepWarmState.summaries.set("busy" in row ? "main\u0000other" : key, {
             route: { provider: "openai", model: "gpt-5.6" },
+            ...("busy" in row ? { idle: Promise.resolve() } : {}),
             ...("early" in row && row.early === "sent"
               ? {
                   sent: {
