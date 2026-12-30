@@ -4346,6 +4346,22 @@ describe("qa mock openai server", () => {
         firstReport,
       );
       findToolCall(await respondOpenAi(server, referenceOnly, options), "read");
+      const previousOnly = oldCode + " was the previous read code. ";
+      findToolCall(
+        await respondOpenAi(
+          server,
+          retained(previousOnly + "The trace reference was " + newCode + ".", firstReport),
+          options,
+        ),
+        "read",
+      );
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          retained(previousOnly + "The file now contains " + newCode + ".", firstReport),
+          options,
+        ),
+      );
       const restart =
         "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.";
       const report = firstReport + " (reference " + newCode + ")";

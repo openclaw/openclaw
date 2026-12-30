@@ -153,24 +153,26 @@ export const QA_MODEL_SWITCH_MISSION =
 
 function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
-    return [];
+    return { read: [], mentioned: [] };
   }
   const summary = turn.text.split(QA_MODEL_SWITCH_MISSION)[1]?.trim();
   if (summary && /^[a-f0-9-]+(?: [a-f0-9-]+)?$/u.test(summary)) {
-    return summary.split(" ");
+    const read = summary.split(" ");
+    return { read, mentioned: read };
   }
-  const codes: string[] = [];
-  const labeled: string[] = [];
+  const mentioned: string[] = [];
+  const read: string[] = [];
   for (const [match, label, field] of turn.text.matchAll(
     /\b(?:read code(?: (?:is|was))?|(?:re)?read (?:returned|produced|yielded)|file (?:now )?(?:contains|reads)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b(?:\s+(?:is|was)\b)?\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
+    if (!field) {
+      mentioned.push(label ?? match);
+    }
     if (label) {
-      labeled.push(label);
-    } else if (!field) {
-      codes.push(match);
+      read.push(label);
     }
   }
-  return labeled.length ? labeled : codes;
+  return { read, mentioned };
 }
 
 function scenarioInstruction(text: string) {
@@ -190,7 +192,8 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
         receipts.length = 0;
       }
     } else if (turn.role === "assistant" && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-      const answer = modelSwitchAnswerCodes(turn);
+      const { read, mentioned } = modelSwitchAnswerCodes(turn);
+      const answer = read.length ? read : mentioned;
       if (answer.length) {
         firstAnswer = answer.reverse();
       }
@@ -220,6 +223,7 @@ export function resolveActiveScenarioTask(
   let pastReadRetry = false;
   let readAnswered = false;
   let answerCodes: string[] = [];
+  let readCodes: string[] = [];
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
     const { role, text } = turn;
@@ -231,7 +235,9 @@ export function resolveActiveScenarioTask(
         (phase === undefined || phase === null || phase === "final_answer")
       ) {
         if (!answerCodes.length) {
-          answerCodes = modelSwitchAnswerCodes(turn);
+          const answer = modelSwitchAnswerCodes(turn);
+          answerCodes = answer.mentioned;
+          readCodes = answer.read;
         }
         readAnswered ||=
           (answerCodes.length > 0 &&
@@ -280,7 +286,7 @@ export function resolveActiveScenarioTask(
           readAnswered:
             previous && (seededRead || previous.length > 0)
               ? (!requiredCode || answerCodes.includes(requiredCode)) &&
-                answerCodes.some((code) => !previous.includes(code))
+                (handoff ? readCodes : answerCodes).some((code) => !previous.includes(code))
               : readAnswered,
           priorReadCodes: previous,
           handoff,
