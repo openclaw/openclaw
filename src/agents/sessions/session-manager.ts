@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  buildSessionContext as buildCoreSessionContext,
+  buildSessionContextWithReporter,
   iterateSessionContextEntries,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
@@ -233,7 +233,7 @@ export class SessionManager extends SessionManagerBranching {
                 );
           }
         : undefined;
-      return buildCoreSessionContext(branch, onUnavailableResult);
+      return buildSessionContextWithReporter(branch, onUnavailableResult);
     };
     if (
       options?.historyGuard &&

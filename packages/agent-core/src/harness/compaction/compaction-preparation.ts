@@ -2,7 +2,7 @@ import type { HistoryUsage } from "@openclaw/llm-core";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../types.js";
 import {
-  buildSessionContext,
+  buildSessionContextWithReporter,
   collectSessionContextEntryFact,
   iterateSessionContextEntryFacts,
   projectSessionContextMessage,
@@ -211,7 +211,7 @@ export function prepareCompactionEntries(
   const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
     message: getMessageFromEntryForCompaction,
     resetKept: selectResetKeptEntries,
-    context: (entries) => buildSessionContext(entries, onUnavailableResult).messages,
+    context: (entries) => buildSessionContextWithReporter(entries, onUnavailableResult).messages,
     previous: (entry) =>
       entry.type === "compaction"
         ? {

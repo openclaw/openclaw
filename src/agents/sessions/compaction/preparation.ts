@@ -8,7 +8,10 @@ import type {
   CompactionResult,
   CompactionSettings,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { buildSessionContext } from "../../../../packages/agent-core/src/harness/session/session.js";
+import {
+  buildSessionContext,
+  buildSessionContextWithReporter,
+} from "../../../../packages/agent-core/src/harness/session/session.js";
 import type { CompactionError, Result } from "../../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { createBackgroundResultReporter } from "../../../config/sessions/session-background-result-dependencies.js";
@@ -93,7 +96,7 @@ export function prepareAgentCompactionWork(
           : "idempotencyKey" in entry.message && entry.message.idempotencyKey === key),
       historyEstimator: (budget) => {
         contextMessages = budget
-          ? buildSessionContext(pathEntries, onUnavailableResult).messages
+          ? buildSessionContextWithReporter(pathEntries, onUnavailableResult).messages
           : [];
         return () => estimateCompactionHistoryTokens(contextMessages, budget);
       },

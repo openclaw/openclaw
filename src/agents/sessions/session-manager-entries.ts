@@ -1,7 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isRuntimeContextCarrier } from "../../../packages/agent-core/src/harness/messages.js";
-import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { buildSessionContextWithReporter } from "../../../packages/agent-core/src/harness/session/session.js";
 import { getOpenClawSystemUpdateKind } from "../../../packages/agent-core/src/operator-messages.js";
 import { reportUnavailableBackgroundResult } from "../../config/sessions/session-background-result-dependencies.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
@@ -451,7 +451,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
   }
 
   buildSessionContext(): SessionContext {
-    return buildCoreSessionContext(
+    return buildSessionContextWithReporter(
       this.getBranch() as CoreSessionTreeEntry[],
       reportUnavailableBackgroundResult,
     ) as SessionContext;

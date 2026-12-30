@@ -344,9 +344,13 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
   return message;
 }
 
-export function buildSessionContext(
+export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): SessionContext {
+  return buildSessionContextWithReporter(pathEntries, undefined);
+}
+
+export function buildSessionContextWithReporter(
   pathEntries: readonly SessionTreeEntry[],
-  onUnavailableResult?: (id: string) => void,
+  onUnavailableResult: ((id: string) => void) | undefined,
 ): SessionContext {
   let thinkingLevel = "off";
   let model: { provider: string; modelId: string } | null = null;
