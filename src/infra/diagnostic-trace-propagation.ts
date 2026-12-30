@@ -50,7 +50,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
   resolveTraceContext: (
     traceContext: DiagnosticTraceContext,
-    purpose?: "postgres" | "mcp",
+    purpose?: "postgres" | "mcp" | "node",
   ) => PropagatedTraceContext | undefined;
 }>;
 
@@ -183,7 +183,7 @@ export function prepareDiagnosticTracePropagation(
 function resolveExportedTraceContext(
   bridge: RegisteredDiagnosticTracePropagationBridge,
   traceContext: DiagnosticTraceContext,
-  purpose?: "postgres" | "mcp",
+  purpose?: "postgres" | "mcp" | "node",
 ): PropagatedTraceContext | undefined {
   try {
     return bridge.resolveTraceContext(traceContext, purpose);
@@ -201,6 +201,14 @@ export function runWithExportedDiagnosticTraceContext<T>(
   return trace?.spanId && bridge && resolveExportedTraceContext(bridge, trace)?.spanId
     ? runWithDiagnosticTraceContext(trace, run)
     : run();
+}
+
+export function captureNodeInvokeTraceparent(): string | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  const active = getActiveDiagnosticTraceContext();
+  return bridge && active
+    ? formatDiagnosticTraceparent(resolveExportedTraceContext(bridge, active, "node"))
+    : undefined;
 }
 
 export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
