@@ -402,6 +402,52 @@ it.each([false, true])(
   },
 );
 
+it("leaves a shared renewal to recovery when an agent's rows cannot be read", async () => {
+  await withState(async (state) => {
+    const oauth = (account: string, access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: account,
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("mixed-login");
+    const renewed = oauth("shared-account", "renewed");
+    save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+    save({ version: 1, profiles: { "fixture:own": oauth("own-account", "own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    vi.spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead").mockRejectedValue(
+      new Error("synthetic unreadable rows"),
+    );
+    const events: Array<{ oauthRenewal?: string }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      if (!event.availabilityOnly) {
+        events.push({ oauthRenewal: event.oauthRenewal });
+      }
+    });
+    try {
+      await updateStore({
+        sharedStoreWrite: true,
+        saveOptions,
+        updater(current) {
+          current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+            current.profiles["fixture:shared"],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.filter((event) => event.oauthRenewal)).toEqual([]);
+    expect(readPersistedStore()?.profiles["fixture:shared"]).toMatchObject({ access: "renewed" });
+  });
+});
+
 it("announces an agent's own renewal once, after its runtime store is current", async () => {
   await withState(async (state) => {
     const profileId = "fixture:default";
