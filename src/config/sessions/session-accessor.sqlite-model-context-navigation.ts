@@ -39,9 +39,11 @@ import {
 } from "./session-model-context-pages.js";
 import { isModelContextSource } from "./session-model-context-read.js";
 import type { ContextEntry } from "./session-model-context-window.js";
+import { transcriptDependencyFactsProjectableSql } from "./session-transcript-active-facts.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { transcriptEventModelNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
@@ -389,7 +391,24 @@ export function readCompactedModelContextNavigation(
               .onRef("facts.session_id", "=", "active.session_id")
               .onRef("facts.seq", "=", "active.event_seq"),
           )
-          .select("facts.dependency_navigation_json")
+          .select((eb) =>
+            eb
+              .case()
+              .when("facts.seq", "is not", null)
+              .then(eb.ref("facts.dependency_navigation_json"))
+              .else(
+                eb
+                  .selectFrom("transcript_events as event")
+                  .select(transcriptEventModelNavigationSql(database.db, "event").as("navigation"))
+                  .whereRef("event.session_id", "=", "active.session_id")
+                  .whereRef("event.seq", "=", "active.event_seq")
+                  .where("active.context_eligible", "is not", null)
+                  .where(transcriptDependencyFactsProjectableSql(database.db, "event"))
+                  .where(transcriptPredicateSql(database.db, "navigation_valid", "event"), "=", 1),
+              )
+              .end()
+              .as("dependency_navigation_json"),
+          )
           .where("active.active_position", "<", start)
           .where((eb) =>
             eb.or([
@@ -453,7 +472,7 @@ export function readCompactedModelContextNavigation(
         if (row.dependency_navigation_json === null) {
           return undefined;
         }
-        // SAFETY: Stored dependency navigation is produced by the transcript facts owner.
+        // SAFETY: Both stored facts and the model reader emit the same navigation format.
         const entry = JSON.parse(row.dependency_navigation_json) as ContextEntry;
         if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
           pending.set(row.event_id, row);

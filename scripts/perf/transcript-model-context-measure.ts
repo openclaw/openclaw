@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
+import type { TranscriptTurnAdmission } from "../../src/config/sessions/transcript-entry-anchor.js";
 import { summarizeBenchmarkTimings } from "../lib/benchmark-harness.mts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
@@ -33,6 +34,7 @@ const { values } = parseArgs({
     sessions: { type: "string", default: "16" },
     turns: { type: "string", default: "64" },
     "compacted-prefix-turns": { type: "string", default: "0" },
+    "reset-facts": { type: "string" },
     "result-bytes": { type: "string" },
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
@@ -62,6 +64,14 @@ assert(Number.isSafeInteger(warmups) && warmups >= 0);
 assert(resultBytes === undefined || (Number.isSafeInteger(resultBytes) && resultBytes > 0));
 for (const count of [iterations, sessions, turns]) {
   assert(Number.isSafeInteger(count) && count > 0, "Counts must be positive safe integers");
+}
+const resetFacts = values["reset-facts"];
+if (resetFacts !== undefined) {
+  assert(resetFacts === "complete" || resetFacts === "gap" || resetFacts === "missing");
+  assert(
+    reader === "model" && sessions === 1 && prefixTurns > 0 && turns >= 2,
+    "Use --reset-facts with one model session, a compacted prefix and at least two later turns",
+  );
 }
 const output = path.resolve(values.output);
 mkdirSync(path.dirname(output), { recursive: true });
@@ -114,7 +124,7 @@ const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env });
 const scopes = Array.from({ length: sessions }, (_, index) => ({
   agentId: "main",
   sessionId: `synthetic-context-${index}`,
-  sessionKey: `agent:main:synthetic-context-${index}`,
+  sessionKey: resetFacts ? "global" : `agent:main:synthetic-context-${index}`,
   storePath,
   env,
 }));
@@ -200,7 +210,10 @@ function events(sessionId: string): TranscriptEvent[] {
       },
     ];
     for (const message of messages) {
-      const id = `entry-${result.length}`;
+      const id =
+        resetFacts && turn === prefixTurns + turns - 1 && message.role === "user"
+          ? "current-turn"
+          : `entry-${result.length}`;
       result.push({ type: "message", id, parentId, timestamp, message });
       parentId = id;
     }
@@ -216,6 +229,10 @@ function events(sessionId: string): TranscriptEvent[] {
         tokensBefore: 100000,
       });
       parentId = id;
+      if (resetFacts) {
+        result.push({ type: "reset", id: "reset", parentId, timestamp, reason: "new" });
+        parentId = "reset";
+      }
     }
   }
   return result;
@@ -227,6 +244,9 @@ const seed = {
   admittedKey: `send-${turns + prefixTurns - 1}`,
   beforeAdmittedUser: true,
 };
+const { runWithSessionTranscriptReadFence } =
+  await import("../../src/config/sessions/session-transcript-read-fence.js");
+let fence: TranscriptTurnAdmission | undefined;
 function read(scope: (typeof scopes)[number]) {
   if (reader === "messages") {
     return readSessionTranscriptContextMessages(scope, (messages) => [...messages]);
@@ -234,7 +254,8 @@ function read(scope: (typeof scopes)[number]) {
   if (reader === "seed") {
     return readSessionTranscriptContextSeed(scope, seed).messages;
   }
-  return readSessionTranscriptModelContext(scope, undefined, limits).events;
+  const select = () => readSessionTranscriptModelContext(scope, undefined, limits).events;
+  return fence ? runWithSessionTranscriptReadFence(fence, select) : select();
 }
 const inspector = new Session();
 let probe: DatabaseSync | undefined;
@@ -268,7 +289,7 @@ try {
   await importSqliteSessionRowsBatch(
     scopes.map((scope) => ({
       ...scope,
-      entry: { sessionId: scope.sessionId, updatedAt: 1 },
+      entry: { sessionId: scope.sessionId, updatedAt: resetFacts ? Date.now() : 1 },
       transcriptMtimeMs: 1,
       readTranscriptEvents: (append) => {
         for (const event of events(scope.sessionId)) {
@@ -277,6 +298,48 @@ try {
       },
     })),
   );
+  if (resetFacts) {
+    assert(storePath.startsWith(env.OPENCLAW_STATE_DIR + path.sep));
+    mkdirSync(path.join(env.OPENCLAW_STATE_DIR, "workspace"));
+    const { getActiveTranscriptKysely } =
+      await import("../../src/config/sessions/session-accessor.sqlite-projection-read.js");
+    const { readActiveTranscriptEntryAnchorInTransaction } =
+      await import("../../src/config/sessions/session-accessor.sqlite-transcript-anchor.js");
+    const { resolveSqliteTranscriptScope, toDatabaseOptions } =
+      await import("../../src/config/sessions/session-accessor.sqlite-scope.js");
+    const { executeSqliteQuerySync } = await import("../../src/infra/kysely-sync.js");
+    const resolved = resolveSqliteTranscriptScope(scopes[0]!);
+    fence = runOpenClawAgentWriteTransaction((database) => {
+      const anchor = readActiveTranscriptEntryAnchorInTransaction({
+        database,
+        resolved,
+        entryId: "current-turn",
+      });
+      assert(anchor);
+      if (resetFacts !== "complete") {
+        const db = getActiveTranscriptKysely(database);
+        let remove = db
+          .deleteFrom("session_transcript_active_event_facts")
+          .where("session_id", "=", resolved.sessionId);
+        if (resetFacts === "gap") {
+          remove = remove.where(
+            "seq",
+            "=",
+            db
+              .selectFrom("transcript_event_identities")
+              .where("session_id", "=", resolved.sessionId)
+              .where("event_type", "=", "compaction")
+              .select("seq"),
+          );
+        }
+        const { numAffectedRows } = executeSqliteQuerySync(database.db, remove);
+        assert(
+          resetFacts === "gap" ? numAffectedRows === 1n : Number(numAffectedRows) > prefixTurns,
+        );
+      }
+      return { ...anchor, role: "user" as const, logicalTurnId: "synthetic-turn" };
+    }, toDatabaseOptions(resolved));
+  }
   await closeOpenClawAgentDatabasesAsync();
   const admission = new Promise<MessagePort>((resolve) => {
     parentPort!.once("message", resolve);
@@ -365,6 +428,7 @@ try {
         sessions,
         turns,
         prefixTurns,
+        resetFacts,
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,

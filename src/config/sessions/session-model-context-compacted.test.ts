@@ -37,6 +37,7 @@ import {
   readSessionTranscriptContextSeed,
   readSessionTranscriptModelContext,
 } from "./session-accessor.sqlite-model-context.js";
+import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptScope,
@@ -54,7 +55,12 @@ import { collectSessionPendingBackgroundResultRequests } from "./session-model-c
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import { createTranscriptEventInserter, transcriptEventJsonSql } from "./transcript-payload.js";
+import {
+  createTranscriptEventInserter,
+  createTranscriptPayloadUpdater,
+  prepareTranscriptPayload,
+  transcriptEventJsonSql,
+} from "./transcript-payload.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
@@ -139,6 +145,7 @@ const cases = [
   "prior-reset",
   "reset",
   "reset-in-place",
+  "reset-no-facts",
   "reset-placed",
   "reset-side-thinking",
   "reset-order",
@@ -154,6 +161,8 @@ const cases = [
   "legacy-artifact-model",
   ...importedCases,
   "fence",
+  "fence-missing-pending",
+  "fence-duplicate-pending",
   "fence-reset",
   "fence-forward",
   "fence-leaf",
@@ -179,6 +188,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
     const malformed = kind === "reset-malformed-prefix";
+    const missingPending = kind === "fence-missing-pending" || kind === "fence-duplicate-pending";
     const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
@@ -300,7 +310,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind.endsWith("placed") || rewritePrefix)) {
+              if (
+                turn === 1 &&
+                (kind.endsWith("pending") || kind.endsWith("placed") || rewritePrefix)
+              ) {
                 message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
@@ -318,7 +331,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   data: { restart: true },
                 });
               }
-              if (turn === 2 && kind === "excluded-prefix") {
+              if (turn === 2 && (kind === "excluded-prefix" || kind === "reset-no-facts")) {
                 message("settled", {
                   role: "assistant",
                   provider: "openclaw",
@@ -544,14 +557,60 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "sibling-rewrite") {
       await seed(rewriteTarget);
     }
-    if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
+    if (
+      kind === "reset-no-facts" ||
+      missingPending ||
+      kind === "missing-facts" ||
+      kind === "excluded-prefix" ||
+      kind === "stale"
+    ) {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
-          db.prepare(
-            kind === "stale"
-              ? "UPDATE session_transcript_index_state SET needs_rebuild=1 WHERE session_id=?"
-              : "DELETE FROM session_transcript_active_event_facts WHERE session_id=? AND seq=3",
-          ).run(kind);
+          const sql = getActiveTranscriptKysely({ db });
+          if (kind === "stale") {
+            executeSqliteQuerySync(
+              db,
+              sql
+                .updateTable("session_transcript_index_state")
+                .set({ needs_rebuild: 1 })
+                .where("session_id", "=", kind),
+            );
+            return;
+          }
+          let remove = sql
+            .deleteFrom("session_transcript_active_event_facts")
+            .where("session_id", "=", kind);
+          if (missingPending) {
+            const pending = sql
+              .selectFrom("transcript_event_identities")
+              .select("seq")
+              .where("session_id", "=", kind)
+              .where("event_id", "=", "pending-result");
+            if (kind === "fence-duplicate-pending") {
+              const row = executeSqliteQueryTakeFirstSync(
+                db,
+                getSessionKysely(db)
+                  .selectFrom("transcript_events")
+                  .select(["seq", transcriptEventJsonSql(db).as("event_json")])
+                  .where("session_id", "=", kind)
+                  .where("seq", "=", pending),
+              );
+              assert(row);
+              const raw = row.event_json.replace(
+                '"role":"assistant"',
+                '"role":"user","role":"assistant"',
+              );
+              const payload = prepareTranscriptPayload(db, raw);
+              expect(payload.message_role).toBe("user");
+              createTranscriptPayloadUpdater(db, kind)({ ...payload, seq: row.seq });
+              return;
+            }
+            remove = remove.where("seq", "=", pending);
+          } else if (kind !== "reset-no-facts") {
+            remove = remove.where("seq", "=", 3);
+          }
+          const { numAffectedRows } = executeSqliteQuerySync(db, remove);
+          expect(numAffectedRows).toBeGreaterThan(0n);
         },
         toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
       );
@@ -785,6 +844,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "compaction") {
       expect(actual[0]!.dependencyChecks).toBe(0);
     }
+    if (missingPending) {
+      expect(actual[0]!.json).toContain("Accepted background result");
+    }
+    if (kind === "reset-no-facts") {
+      expect(actual[0]!.json).not.toContain("Settled background result");
+    }
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
       expect(actual[0]!.dependencyChecks).toBe(1);
@@ -817,10 +882,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         "compaction",
         "reset",
         "reset-in-place",
+        "reset-no-facts",
         "reset-placed",
         "reset-side-thinking",
         "prefix-model",
         "fence",
+        "fence-missing-pending",
+        "fence-duplicate-pending",
         "fence-reset",
         "anchor",
         "branch",
