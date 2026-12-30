@@ -38,7 +38,7 @@ import {
   shouldDropEmptyMattermostBody,
 } from "./monitor-helpers.js";
 import type { MattermostIngressLifecycle, MattermostIngressPost } from "./monitor-ingress.js";
-import { resolveOncharPrefixes, stripOncharPrefix } from "./monitor-onchar.js";
+import { resolveOncharPrefixes, stripBatchedOncharPrefixes } from "./monitor-onchar.js";
 import {
   formatMattermostInboundMediaText,
   formatMattermostPendingMediaText,
@@ -82,7 +82,7 @@ export function createMattermostPostHandler(
     post: MattermostIngressPost,
     payload: MattermostEventPayload,
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
-    messageIds?: string[],
+    batchedPosts?: MattermostIngressPost[],
   ) => {
     const cfg = resolveMattermostEventConfig(readConfig(), account, monitor.client);
     if (!cfg) {
@@ -97,7 +97,8 @@ export function createMattermostPostHandler(
       monitor.logVerboseMessage("mattermost: drop post (missing message id)");
       return;
     }
-    const allMessageIds = messageIds?.length ? messageIds : [post.id];
+    const sourcePosts = batchedPosts?.length ? batchedPosts : [post];
+    const allMessageIds = sourcePosts.map((source) => source.id);
     const senderId = post.user_id;
     if (senderId === botUserId) {
       monitor.logVerboseMessage(`mattermost: drop post (self sender=${senderId})`);
@@ -306,7 +307,10 @@ export function createMattermostPostHandler(
     const oncharEnabled = account.chatmode === "onchar" && kind !== "direct";
     const oncharPrefixes = oncharEnabled ? resolveOncharPrefixes(account.oncharPrefixes) : [];
     const oncharResult = oncharEnabled
-      ? stripOncharPrefix(rawText, oncharPrefixes)
+      ? stripBatchedOncharPrefixes(
+          sourcePosts.map((source) => normalizeOptionalString(source.message) ?? ""),
+          oncharPrefixes,
+        )
       : { triggered: false, stripped: rawText };
     const oncharTriggered = oncharResult.triggered;
     const canDetectMention = Boolean(botUsername) || mentionRegexes.length > 0;

@@ -25,6 +25,9 @@ Set `ELEVENLABS_API_KEY` in the environment. `XI_API_KEY` also works.
 export ELEVENLABS_API_KEY="..."
 ```
 
+If no key is set in config or the environment, a saved `elevenlabs` API key also
+works for the voice list, and for speech when ElevenLabs is the provider you chose.
+
 ## Text-to-speech
 
 ```json5
