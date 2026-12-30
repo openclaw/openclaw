@@ -4612,20 +4612,25 @@ SH
 
   it.each([
     ["resets PATH", "export PATH=/usr/bin:/bin\n", true],
+    ["resets PATH in a file it sources", 'source "$HOME/.login-env"\n', true],
     ["leaves PATH alone", "echo welcome\n", false],
-  ])("names a zsh login file that runs after .zshrc when it %s", (_name, zlogin, named) => {
+    ["does not exist", undefined, false],
+  ])("points to a zsh login file that runs after .zshrc when it %s", (_name, zlogin, resets) => {
     const home = tempDirs.make("openclaw-install-zlogin-");
     const bin = join(home, ".local", "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
     chmodSync(join(bin, "openclaw"), 0o755);
-    writeFileSync(join(home, ".zlogin"), zlogin);
+    writeFileSync(join(home, ".login-env"), "export PATH=/usr/bin:/bin\n");
+    if (zlogin !== undefined) {
+      writeFileSync(join(home, ".zlogin"), zlogin);
+    }
     const result = runSuccessfulInstall(
       `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
       { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "", ZDOTDIR: undefined },
     );
-    const hint = `  Login shells read ${join(home, ".zlogin")} after .zshrc, and it sets PATH, so add the same line at its end too.`;
-    expect(result.stdout.includes(hint)).toBe(named);
+    const hint = `  Login shells read ${join(home, ".zlogin")} after .zshrc. If it sets PATH, add the same line at its end too.`;
+    expect(result.stdout.includes(hint)).toBe(zlogin !== undefined);
     const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
     expect(command).toBeTruthy();
     const zsh = runInstallShell("command -v zsh");
@@ -4638,12 +4643,12 @@ SH
         env: { HOME: home, PATH: "/usr/bin:/bin" },
       });
     writeFileSync(join(home, ".zshrc"), `${command}\n`);
-    expect(loginShell().status).toBe(named ? 1 : 0);
-    if (named) {
+    expect(loginShell().status).toBe(resets ? 1 : 0);
+    if (zlogin !== undefined) {
       writeFileSync(join(home, ".zlogin"), `${zlogin}${command}\n`);
       const fixed = loginShell();
       expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0);
-      expect(fixed.stdout.trim()).toBe(join(bin, "openclaw"));
+      expect(fixed.stdout.trim().split("\n").at(-1)).toBe(join(bin, "openclaw"));
     }
   });
 
