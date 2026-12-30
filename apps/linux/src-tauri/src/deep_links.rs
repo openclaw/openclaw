@@ -1375,7 +1375,7 @@ pub(crate) fn register_linux(
             }
             entry.set_value("Desktop Entry", "MimeType", "");
             entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else if !selection_only && !preserve_discovery {
+        } else if !installed || (!selection_only && !preserve_discovery) {
             // The generic cacheless scan needs a literal trailing delimiter.
             entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         }
