@@ -84,10 +84,12 @@ export function appendCliResultText(
   previous: CliOutput | null,
   nextText: string,
   streamedText = nextText,
+  distinctInput = false,
 ) {
   const previousParts = resultTextParts(previous);
   const previousStreamedParts = previous?.streamedTextParts ?? previousParts;
-  const completed = Boolean(nextText) && streamedText !== previousStreamedParts.at(-1);
+  const completed =
+    Boolean(nextText) && (distinctInput || streamedText !== previousStreamedParts.at(-1));
   const completedText = completed ? nextText : "";
   const textParts = completed ? [...previousParts, nextText] : previousParts;
   const previousText = previous?.text.trim() ?? "";

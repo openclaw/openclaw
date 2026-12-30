@@ -6,12 +6,12 @@ import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-co
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
 import { cliNativeReplyKey } from "./assistant-identity.js";
 
-function includeStreamedNarration(
+function missingStreamedNarration(
   replies: CliNativeReply[],
   terminal: Pick<CliNativeReply, "cliSessionId" | "externalId"> | undefined,
   delivery: string,
   observations: CliPreToolText[],
-): (CliNativeReply | CliPreToolText)[] {
+): CliPreToolText[] {
   const terminalKey = terminal && cliNativeReplyKey(terminal);
   const late = replies.filter(
     (reply) => reply.sourceText !== undefined && cliNativeReplyKey(reply) !== terminalKey,
@@ -23,7 +23,7 @@ function includeStreamedNarration(
     }
   }
   const unkeyed = late.filter((reply) => !reply.messageId);
-  const missing = observations.filter(({ messageId, offset, sourceText, text }) => {
+  return observations.filter(({ messageId, offset, sourceText, text }) => {
     const end = offset + text.length;
     if (
       !text ||
@@ -41,6 +41,8 @@ function includeStreamedNarration(
       !(messageId ? unkeyed : late).some((reply) => reply.sourceText?.trimEnd() === recorded)
     );
   });
+}
+function includeStreamedNarration(replies: CliNativeReply[], missing: CliPreToolText[]) {
   return missing.length
     ? [...replies, ...missing].toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0))
     : replies;
@@ -114,16 +116,33 @@ function mergeInterimAnswers(
   replies: CliNativeReply[],
   parts: string[],
   idsByPart: NonNullable<CliOutput["answerNativeIds"]>,
-  preserveNativeWrites?: boolean,
+  preserveNativeWrites: boolean | undefined,
+  narration: CliPreToolText[],
+  streamedParts: string[],
 ) {
-  const rows: (CliNativeReply | { interimIndex: number; text: string })[] = [];
+  const rows: CliTranscriptRow[] = [];
+  let startOffset = 0;
   const positions = new Map(replies.map((reply, index) => [reply.externalId, index]));
   let next = 0;
   let extraIndex = parts.length;
-  for (const [index, text] of parts.entries()) {
-    if (!text) {
+  for (const [index, part] of parts.entries()) {
+    const partStart = startOffset;
+    const streamed = streamedParts[index] ?? part;
+    startOffset += streamed.length + 2;
+    if (!part) {
       continue;
     }
+    const notes = narration.filter((note) => note.offset >= partStart && note.offset < startOffset);
+    let text = part;
+    if (text === streamed) {
+      for (const note of notes.toReversed()) {
+        const at = note.offset - partStart;
+        text = (
+          text.slice(0, at) + text.slice(at + note.text.length).replace(/^\n{1,2}/u, "")
+        ).trimEnd();
+      }
+    }
+    const firstRow = rows.length;
     const matches: {
       position: number;
       reply: CliNativeReply;
@@ -287,6 +306,12 @@ function mergeInterimAnswers(
     rows.push(...replies.slice(next, afterPart));
     next = afterPart;
     addUncovered(text.length);
+    for (const note of notes.toReversed()) {
+      const before = rows.findIndex(
+        (row, i) => i >= firstRow && ("interimIndex" in row || (row.line ?? 0) >= note.line),
+      );
+      rows.splice(before < 0 ? Math.max(firstRow, rows.length - 1) : before, 0, note);
+    }
   }
   return { rows, remaining: replies.slice(next) };
 }
@@ -381,17 +406,29 @@ export function resolveCliAssistantRows(params: {
     });
   }
   let prefix: CliTranscriptRow[] = [];
+  let observations = output.preToolText;
   if (
     params.nativeFallbackParts &&
     !params.sourceReplyWasDelivered &&
     !output.terminalInterruption &&
     !output.yielded
   ) {
+    const streamedParts =
+      output.streamedTextParts ?? output.textParts ?? params.nativeFallbackParts;
+    const heldEnd = streamedParts
+      .slice(0, params.nativeFallbackParts.findLastIndex(Boolean) + 1)
+      .join("\n\n").length;
+    const held = observations?.filter((note) => note.offset < heldEnd);
+    observations = observations?.filter((note) => note.offset >= heldEnd);
     const { rows, remaining } = mergeInterimAnswers(
       replies,
       params.nativeFallbackParts,
       output.answerNativeIds ?? {},
       params.preserveNativeWrites,
+      held?.length && params.deliveryText
+        ? missingStreamedNarration(replies, undefined, params.deliveryText, held)
+        : [],
+      streamedParts,
     );
     if (params.finalMessageText) {
       prefix = rows;
@@ -402,7 +439,7 @@ export function resolveCliAssistantRows(params: {
       if (last && "interimIndex" in last) {
         return { text: last.text, nativeReplies: rows.slice(0, -1) };
       }
-      if (last) {
+      if (last && "externalId" in last) {
         return {
           text: last.text,
           nativeIdentity: nativeIdentity(last),
@@ -494,11 +531,14 @@ export function resolveCliAssistantRows(params: {
       ...(terminalText &&
       params.deliveryText &&
       params.deliveryText !== terminalText &&
-      output.preToolText?.length &&
+      observations?.length &&
       !params.sourceReplyWasDelivered &&
       !output.terminalInterruption &&
       !output.yielded
-        ? includeStreamedNarration(replies, terminal, params.deliveryText, output.preToolText)
+        ? includeStreamedNarration(
+            replies,
+            missingStreamedNarration(replies, terminal, params.deliveryText, observations),
+          )
         : replies),
     ],
   };

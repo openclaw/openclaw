@@ -89,6 +89,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let lastAnswerText: string | undefined;
+  let lastAnswerInputs = new Set<string>();
   let segmentStart = 0;
   let preserveFrom = 0;
   let flushedMessageStart = 0;
@@ -493,10 +494,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
-      const taskNotification =
-        isRecord(parsed.origin) &&
-        parsed.origin.kind === "task-notification" &&
-        parsed.openclaw_answers_submitted_input !== true;
+      const taskResult = isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
+      const inputs =
+        taskResult && Array.isArray(parsed.openclaw_answered_input_uuids)
+          ? parsed.openclaw_answered_input_uuids.filter(
+              (id): id is string => typeof id === "string" && id.length > 0,
+            )
+          : [];
+      const taskNotification = taskResult && !inputs.length;
+      const distinctInput =
+        lastAnswerInputs.size > 0 && inputs.some((id) => !lastAnswerInputs.has(id));
       const finalMessageText = result.text || finalStreamedMessageText();
       const taskText = taskNotification
         ? prepareAgentRunTerminalReply({
@@ -511,11 +518,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         interim && taskEcho ? "" : nextText,
-        !streamedText && candidate === lastAnswerText
+        !distinctInput && !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
           : candidate,
+        distinctInput,
       );
       if (completedText) {
+        lastAnswerInputs = new Set(inputs);
         lastAnswerText = result.text.trim() || completedText;
       }
       const completedStreamedText = completedText && streamedTextParts.at(-1);
@@ -554,7 +563,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,
         }),
-        ...(!interim && taskNotification ? { taskNotificationClose: true as const } : {}),
+        ...(!interim && taskNotification && taskEcho !== false
+          ? { taskNotificationClose: true as const }
+          : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
@@ -576,7 +587,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
               .disposition === "visible"
           ) {
             settled.answerNativeIds = { ...answers, [partIndex]: [...resultNativeIds] };
-            if (taskNotification) {
+            if (taskNotification && taskEcho !== false) {
               settled.taskNotificationParts = [...(output?.taskNotificationParts ?? []), partIndex];
             }
           } else if (answers) {

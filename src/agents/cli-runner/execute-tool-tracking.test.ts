@@ -562,7 +562,7 @@ describe("CLI message send evidence", () => {
             result: "Done.",
             origin: { kind: "task-notification" },
             user_message_uuid: "first",
-            openclaw_answers_submitted_input: true,
+            openclaw_answered_input_uuids: ["first"],
             openclaw_current_input_task: true,
             openclaw_interim_result: interim,
           },
@@ -1343,13 +1343,97 @@ describe("CLI message send evidence", () => {
     },
   );
 
-  it.each(["repeat", "narration"])(
+  it.each([true, false])(
+    "retains equal held results for distinct submitted inputs (distinct: %s)",
+    (distinct) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      send("B is answered.", true);
+      const live: string[] = [];
+      const parser = createClaudeParser({
+        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+        onCompletedReply: (text) => live.push(text),
+      });
+      const result = { type: "result", subtype: "success", session_id: "native" };
+      const held = (id: string) => ({
+        ...result,
+        result: "Done.",
+        origin: { kind: "task-notification" },
+        openclaw_current_input_task: true,
+        openclaw_answered_input_uuids: [id],
+        openclaw_interim_result: true,
+      });
+      parser.push(
+        joinJsonlFrames(
+          held("C"),
+          held(distinct ? "A" : "C"),
+          { ...result, result: "NO_REPLY" },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const expected = distinct ? ["Done.", "Done."] : ["Done."];
+      expect(live).toEqual(expected);
+      const rows = resolveCliAssistantRows({
+        output,
+        nativeReplies: [],
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(expected);
+    },
+  );
+
+  it("keeps a task answer that matches only a progress post", () => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("Build green.", false);
+    send("B is answered.", true);
+    const parser = createClaudeParser({ isDeliveredTaskEcho: tracking.isDeliveredTaskEcho });
+    parser.push(
+      joinJsonlFrames(
+        {
+          type: "result",
+          subtype: "success",
+          session_id: "native",
+          result: "Build green.",
+          origin: { kind: "task-notification" },
+          openclaw_current_input_task: true,
+        },
+        "",
+      ),
+    );
+    parser.finish();
+    const output = tracking.withExecutionEvidence(parser.getOutput()!);
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const result = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(result.payloads?.map((p) => p.text)).toEqual([
+      "Build green.",
+      "B is answered.",
+      "Build green.",
+    ]);
+    expect(preparedReply.nativeFinalText).toBe("Build green.");
+  });
+
+  it.each(["repeat", "narration", "held-silent", "held-streamed"])(
     "persists a result-only close once after an interim answer: %s",
     (mode) => {
       const context = buildPreparedCliRunContext();
       const replies: CliNativeReply[] = [];
       const parser = createClaudeParser({
-        omitPreToolText: true,
+        omitPreToolText: mode !== "held-streamed",
         onNativeReply: (r) => replies.push(r),
       });
       const result = { type: "result", subtype: "success", session_id: "session" };
@@ -1370,7 +1454,27 @@ describe("CLI message send evidence", () => {
                 claudeMessageStart(),
                 claudeTextDelta("Second answer."),
               ]),
-          { ...result, result: "Second answer." },
+          ...(mode.startsWith("held-")
+            ? [
+                {
+                  type: "assistant",
+                  uuid: "answer",
+                  session_id: "session",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "Second answer." }],
+                  },
+                },
+                { ...result, result: "Second answer.", openclaw_interim_result: true },
+                {
+                  type: "assistant",
+                  uuid: "silent",
+                  session_id: "session",
+                  message: { role: "assistant", content: [{ type: "text", text: "NO_REPLY" }] },
+                },
+                { ...result, result: "NO_REPLY" },
+              ]
+            : [{ ...result, result: "Second answer." }]),
           "",
         ),
       );
@@ -1381,11 +1485,22 @@ describe("CLI message send evidence", () => {
         output,
         cliSessionId: "session",
         nativeReplies: replies,
-        deliveryText: output.streamedTextParts?.join("\n\n"),
+        deliveryText: (output.streamedTextParts ?? output.textParts)?.join("\n\n"),
         nativeFallbackParts: prepared.nativeFallbackParts,
         finalMessageText: prepared.nativeFinalText,
         sourceReplyWasDelivered: false,
       });
+      if (mode.startsWith("held-")) {
+        expect(rows.nativeIdentity?.externalId).toBe("silent");
+        expect(rows.nativeReplies[1]).toMatchObject({ offset: 15, text: note });
+        expect(rows.nativeReplies.map((row) => row.text)).toEqual([
+          "First answer.",
+          note,
+          "Second answer.",
+          "NO_REPLY",
+        ]);
+        return;
+      }
       expect(rows.nativeIdentity).toBeUndefined();
       expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(
         repeat ? ["First answer.", "Second answer."] : ["First answer.", note, "Second answer."],
