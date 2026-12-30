@@ -300,8 +300,8 @@ export async function createGatewayHttpTransport(params: {
     if (coreCanvasCapability) {
       return coreCanvasCapability;
     }
-    return findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext)
-      ?.nodeCapability;
+    const route = findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext);
+    return route ? { ...route.nodeCapability, pluginMatch: route.match } : undefined;
   };
 
   const managedTailscaleMode =

@@ -9,7 +9,7 @@ import {
 
 export type ResolvePluginNodeCapabilityRoute = (
   pathContext: PluginRoutePathContext,
-) => PluginNodeCapabilitySurface | undefined;
+) => (PluginNodeCapabilitySurface & { pluginMatch?: "exact" | "prefix" }) | undefined;
 
 let pluginGatewayAuthBypassPathsCache = new WeakMap<OpenClawConfig, Promise<ReadonlySet<string>>>();
 

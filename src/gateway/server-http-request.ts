@@ -328,6 +328,9 @@ export function createGatewayHttpRequestHandler(
         ) {
           return undefined;
         }
+        if (nodeCapability?.pluginMatch) {
+          setGatewayPluginRoute(res, nodeCapability.pluginMatch);
+        }
         sendGatewayAuthFailure(res, { ok: false, reason: ingressAttribution.reason });
         return undefined;
       }
@@ -628,6 +631,9 @@ export function createGatewayHttpRequestHandler(
           rateLimiter,
         });
         if (!ok.ok) {
+          if (nodeCapability?.pluginMatch) {
+            setGatewayPluginRoute(res, nodeCapability.pluginMatch);
+          }
           sendGatewayAuthFailure(res, ok);
           return true;
         }
