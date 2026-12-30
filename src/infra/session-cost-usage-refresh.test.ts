@@ -980,6 +980,75 @@ test("reads fresh costs while a failed append waits for full recovery", async ({
   expect(await pending).toMatchObject({ totalTokens: 10, totalCost: 1 });
 });
 
+test("keeps an aggregate reader on a queued winner after both archive paths disappear", async ({
+  usage: {
+    agentId,
+    files: [dirtyFile, selector],
+    request,
+    refresh,
+    event,
+    scope,
+    dirty,
+    read,
+  },
+}) => {
+  const params = { config, agentId, startMs: 0, endMs: Date.now() };
+  await expectStale(params);
+  const actual = await useRealRefresh();
+  const winner = path.join(path.dirname(selector), "winner.jsonl");
+  await fs.writeFile(dirtyFile, usageLine("original"));
+  await fs.writeFile(winner, usageLine("expired"));
+  const yieldArchive = event();
+  const retried = event();
+  const replacement = event();
+  refresh
+    .mockImplementationOnce(async (batch) => {
+      await yieldArchive.promise;
+      batch.deferredArchives?.set(selector, winner);
+      batch.onRemaining?.([{ sessionFile: selector, rollupId: winner, sourcePath: winner }]);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      try {
+        const result = await actual(batch);
+        await fs.writeFile(winner, usageLine("restored"));
+        request({ sessionFiles: [winner] });
+        return result;
+      } finally {
+        retried.resolve();
+      }
+    })
+    .mockImplementationOnce(async (batch) => {
+      await replacement.promise;
+      return actual(batch);
+    })
+    .mockResolvedValue("refreshed");
+
+  request({ sessionFiles: [selector] });
+  await tick(0, 1);
+  const exact = read(selector);
+  dirty(dirtyFile);
+  const report = scope.track(() => loadSummary({ ...params, requestRefresh: false }));
+  const settled = vi.fn();
+  void report.then(settled, settled);
+  await tick(0, 1);
+  await Promise.all([fs.rm(selector), fs.rm(winner)]);
+  yieldArchive.resolve();
+  await tick(1, 2);
+  await awaitGateBeforeSettlement(retried.promise, report, "Report skipped the deferred batch");
+  await tick(1, 3);
+  expect(refresh.mock.calls[1]?.[0].sessionFiles?.toSorted()).toEqual(
+    [dirtyFile, selector].toSorted(),
+  );
+  expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([winner]);
+  expect(settled).not.toHaveBeenCalled();
+  replacement.resolve();
+  const result = await report;
+  await exact;
+  expect(result.totals.totalTokens).toBe(20);
+  expect(result.cacheStatus?.status).not.toBe("partial");
+});
+
 test.for(["published", "missing"] as const)(
   "keeps aggregate readers with a queued replacement on the same publisher (%s)",
   async (

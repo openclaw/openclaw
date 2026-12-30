@@ -1405,6 +1405,10 @@ export async function executeUsageCostWorker(
     for (const [index, sessionFile] of operation.sessionFiles.entries()) {
       const file = selectedFiles[index];
       if (!file) {
+        const previous = operation.deferredArchives?.get(sessionFile);
+        if (previous) {
+          lostArchives.set(sessionFile, previous);
+        }
         missingTranscripts.push(sessionFile);
         continue;
       }

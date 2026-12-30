@@ -1453,15 +1453,22 @@ describe("usage archive identity", () => {
       } else {
         const onMissingTranscripts = vi.fn();
         const onUnreadableTranscripts = vi.fn();
+        const onLostArchives = vi.fn();
         await expect(
           refreshCostUsageCacheForAgent({
             ...main,
             sessionFiles,
             onMissingTranscripts,
             onUnreadableTranscripts,
+            onLostArchives,
           }),
         ).resolves.toBe("refreshed");
         expect(onMissingTranscripts.mock.calls).toEqual(change === "both" ? [[[selector]]] : []);
+        expect(onLostArchives.mock.calls).toEqual(
+          change === "both" || change === "damaged"
+            ? [[new Map([[selector, expectDefined(fixtures.get(selector), "archive").sourcePath]])]]
+            : [],
+        );
         expect(onUnreadableTranscripts.mock.calls).toEqual(
           change === "damaged"
             ? [[[expectDefined(fixtures.get(selector), "winner").sourcePath], [selector]]]

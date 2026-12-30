@@ -353,8 +353,6 @@ async function flushPendingUsageCostRefresh(
         if (lost.size) {
           clearLoss(file, "published");
         }
-        // A second write may target the replay winner while its selector is running.
-        // Wait for that publication without redirecting future writes to the selector.
         if (archives.has(file)) {
           join(new Set([file]), source);
         }
@@ -689,8 +687,6 @@ export async function runUsageReportAfterRefresh<
     signal?.throwIfAborted();
     const { missing } = losses;
     if (missing.size > 0) {
-      // A fresh disk inventory can rediscover a file lost while waiting. Memory
-      // has no such observation, and unreadable files keep their retry backoff.
       const discovered = first && result.kind === "summary" && !prepared.memory;
       result.staleSessionFiles = result.staleSessionFiles.filter(
         (file) => !missing.has(file) || (discovered && missing.get(file) === "missing"),
@@ -1288,8 +1284,6 @@ async function runQueuedUsageCostRefresh(
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId, sourcePath } of files) {
-                // The retry removes its mapping before publishing. Readers that
-                // joined before the worker yielded must learn the winner now.
                 if (sourcePath) {
                   for (const reader of state.readingSessionFiles.get(sessionFile)?.readers ?? []) {
                     reader.linkArchives([[sessionFile, sourcePath]]);
