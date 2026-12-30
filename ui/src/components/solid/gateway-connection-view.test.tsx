@@ -29,7 +29,7 @@ it.each(states)("pairs %s copy with an actionable control", (kind, title, action
   if (action) {
     view.getByRole("button", { name: action }).click();
     expect(action === "Try again" ? onRetry : onReload).toHaveBeenCalledOnce();
-    expect(view.container.textContent).not.toContain("keep trying");
+    expect(view.container.textContent).not.toContain("Retrying automatically.");
   }
   expect(view.container.textContent).not.toContain("Your workspaceYour workspace");
 });
@@ -51,7 +51,7 @@ it("does not offer manual retry when an automatic retry is scheduled", () => {
     { kind: "offline", retryPending: false, reconnectAt: Date.now() + 1000 },
     "Still connecting",
   );
-  expect(text).toContain("keep trying");
+  expect(text).toContain("The Gateway hasn’t answered yet. Retrying automatically.");
 });
 
 it("describes an active attempt instead of offering an unavailable retry", () => {

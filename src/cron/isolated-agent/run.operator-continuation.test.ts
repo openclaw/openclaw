@@ -1,23 +1,19 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { expect, it, vi } from "vitest";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
 import * as publicationIdentity from "../../gateway/github-publication-availability.js";
 import * as publicationTransport from "../../gateway/github-publication-git-transport.js";
 import { createGitHubPublicationCoordinator } from "../../gateway/github-publication.js";
@@ -27,61 +23,40 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
-  inRun,
-  installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
+import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { getPluginRegistryState } from "../../plugins/runtime-state.js";
-import {
-  bindGatewayContextResolver,
-  clearGatewayContextResolver,
-  withPluginRuntimeGatewayRequestScope,
-} from "../../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
+import { readSignedInRequester } from "../execution-context-registry.js";
 import type { CronEvent } from "../service.js";
 import { resolveCronRequesterExecutionRevision } from "../service/jobs-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
-import { saveCronStore } from "../store.js";
-import { cronStoreKey } from "../store/key.js";
-import { updateCronRuntimeRow } from "../store/row-codec.js";
-import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
+import {
+  installOperatorRunFixture,
+  withCreatorAutomations,
+} from "./run.authority-fixture.test-support.js";
+import { prepareAuthorityConfig } from "./run.authority.test-support.js";
 import {
   createOperatorContinuationService,
   prepareContinuationRoleConfig,
   publication,
   publicationCommandResult,
 } from "./run.operator-continuation.test-support.js";
-import {
-  prepareContinuationClient,
-  PRINCIPAL_POLICY_CASES,
-  isPrincipalPolicyScenario,
-  preparePrincipalPolicyChange,
-  principalGatewayPolicy,
-  captureRealIngressOperator,
-  expectRetryableOriginalOneShot,
-  principalRecoveryFixture,
-  registerScheduledPrincipalFixture,
-  prepareRestartBeforeScheduling,
-} from "./run.operator-restart.test-support.js";
-import {
-  loadRunCronIsolatedAgentTurn,
-  loadSessionEntryMock,
-  patchSessionEntryMock,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
 
 const sessionRunner = vi.hoisted(() => ({
   runEmbedded: vi.fn<typeof import("../../agents/embedded-agent-runner/run.js").runEmbeddedAgent>(),
@@ -98,32 +73,10 @@ await Promise.all([
     runtime.prewarmConfigDrivenReplyRuntime(),
   ),
 ]);
-const session = await vi.importActual<typeof import("./session.js")>("./session.js");
-const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
-  "../../config/sessions/session-accessor.js",
-);
-installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
-
-const toolConstructionPlan = {
-  includeBaseCodingTools: false,
-  includeShellTools: false,
-  includeChannelTools: false,
-  includeOpenClawTools: true,
-  includePluginTools: false,
-};
-
-beforeEach(() => {
-  resetAuthorityRunHarness();
-  resolveCronSessionMock.mockImplementation(session.prepareCronSession);
-  loadSessionEntryMock.mockImplementation(session.loadCronSessionEntryLatest);
-  patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
+const accessor = await installOperatorRunFixture("scheduled-operator@example.test", () => {
   sessionRunner.runEmbedded
     .mockReset()
     .mockImplementation((params) => runEmbeddedAgentMock(params));
-});
-afterEach(() => {
-  runEmbeddedAgentMock.mockReset();
-  vi.restoreAllMocks();
 });
 
 it.each([
@@ -135,20 +88,10 @@ it.each([
   "self removal then session replaced during merge",
   "paused force run",
   "restart",
-  "principal reload",
-  ...PRINCIPAL_POLICY_CASES,
-  "principal owner unavailable",
-  "principal store unavailable",
-  "restart before scheduling",
-  "restart before scheduling revoked ingress",
-  "restart before scheduling without source",
-  "principal ingress revoked",
-  "principal ingress replaced",
-  "principal role revoked",
-  "principal access revoked",
   "guest",
   "legacy attribution",
   "foreign target",
+  "member foreign target",
   "current tool deny",
   "role revoked",
   "role definition edited",
@@ -157,25 +100,16 @@ it.each([
   "session replaced",
   "queued owner payload edit",
   "queued manager rename",
-  "owner capture races manager payload",
   "recurring trigger reload",
 ] as const)("scheduled continuation preserves the %s boundary", async (scenario) => {
-  const restartBeforeScheduling = scenario.startsWith("restart before scheduling");
-  const principalSource = scenario.startsWith("principal") || restartBeforeScheduling;
-  const unavailableSource =
-    scenario === "principal owner unavailable" || scenario === "principal store unavailable";
-  const personPolicySource = isPrincipalPolicyScenario(scenario);
-  const personPolicyRemoved = personPolicySource && scenario.endsWith("before restore");
-  const realPrincipal = principalSource;
-  let restoreIngressOwner: (() => void) | undefined;
-  let releaseIngressOwner: (() => void) | undefined;
-  const roleRevoked = scenario === "role revoked" || scenario === "principal role revoked";
+  const roleRevoked = scenario === "role revoked";
   const restarting = scenario === "restart";
   const ownerEdit = scenario === "queued owner payload edit";
   const managerRename = scenario === "queued manager rename";
-  const captureRace = scenario === "owner capture races manager payload";
-  const queuedEdit = ownerEdit || managerRename || captureRace;
+  const queuedEdit = ownerEdit || managerRename;
   const recurring = scenario === "recurring trigger reload";
+  const memberForeign = scenario === "member foreign target";
+  const foreignTarget = scenario === "foreign target" || memberForeign;
   const selfRemoving = scenario.startsWith("self removal");
   const roleRevokedDuringMerge =
     scenario === "role revoked during merge" ||
@@ -186,25 +120,37 @@ it.each([
     scenario === "write-scoped operator" || scenario === "cron-scoped operator";
   const config = await prepareAuthorityConfig({
     tools: { allow: [AUTOMATIONS_TOOL_NAME, "github_publish"] },
-    ...(realPrincipal ? { gateway: principalGatewayPolicy(personPolicySource) } : {}),
     ...(recurring ? { cron: { triggers: { enabled: true } } } : {}),
   });
-  prepareContinuationRoleConfig(config, rolePolicySource && !realPrincipal);
+  prepareContinuationRoleConfig(config, rolePolicySource || memberForeign);
   const fixture = createCronFixture(undefined, config);
   const { context } = fixture;
   const resolveGatewayContext = () => context;
   context.resolveGatewayContext = resolveGatewayContext;
   const profile = ensureProfileForEmail("scheduled-operator@example.test");
-  if (realPrincipal || rolePolicySource) {
+  if (rolePolicySource || memberForeign) {
     await setCanonicalUserProfileRole(profile.id, "writer");
   }
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-  const { client, revokePersonPolicy } = prepareContinuationClient({
-    config,
-    context,
+  const client = createOperatorClient({
     profileId: profile.id,
-    scenario,
+    scopes:
+      scenario === "guest"
+        ? ["operator.sessions.write"]
+        : scenario === "write-scoped operator"
+          ? ["operator.write"]
+          : scenario === "cron-scoped operator"
+            ? ["operator.sessions.write", "operator.cron"]
+            : ["operator.admin"],
   });
+  client.connect.client.id = "openclaw-control-ui";
+  client.connect.client.mode = "webchat";
+  client.internal = {
+    authenticatedOperator: true,
+    ...(client.connect.scopes?.includes("operator.admin") ? { controlUiAdmin: true } : {}),
+  };
+  client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+  context.getRuntimeConfig = () => config;
   const target = {
     agentId: "main",
     sessionKey: SESSION,
@@ -222,9 +168,6 @@ it.each([
     abortedLastRun: false,
   };
   await accessor.replaceSessionEntry(target, entry);
-  if (restartBeforeScheduling) {
-    expect((await readSessionEntryReadOnlyInWorker(target))?.createdActor?.id).toBe(profile.id);
-  }
   const captureAuthority = async () =>
     expectDefined(
       await prepareGatewayOperatorRunAuthority({
@@ -234,19 +177,9 @@ it.each([
       }),
       "fresh authenticated operator source",
     );
-  const original =
-    scenario === "legacy attribution"
-      ? undefined
-      : realPrincipal
-        ? await captureRealIngressOperator({
-            context,
-            config,
-            profileId: profile.id,
-            scopes: client.connect.scopes ?? [],
-          })
-        : await captureAuthority();
+  const original = scenario === "legacy attribution" ? undefined : await captureAuthority();
   const foreignKey = "agent:main:dashboard:foreign-continuation";
-  if (scenario === "foreign target") {
+  if (foreignTarget) {
     replaceSessionEntrySync(
       { sessionKey: foreignKey },
       {
@@ -257,8 +190,17 @@ it.each([
       },
     );
   }
-  const targetKey = scenario === "foreign target" ? foreignKey : SESSION;
+  const targetKey = foreignTarget ? foreignKey : SESSION;
   const clock = createGatewaySchedulerClock(Date.now());
+  const projectRoot = path.join(stateDir, "registered-project");
+  if (scopedOperator) {
+    execFileSync("git", ["init", "--quiet", projectRoot]);
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
+    execFileSync("git", [...identity, "commit", "--quiet", "--allow-empty", "-m", "Initial"], {
+      cwd: projectRoot,
+    });
+  }
+  const project = scopedOperator ? await registerProjectRegistry({ path: projectRoot }) : undefined;
   const toolDefaults = {
     config,
     agentId: "main",
@@ -277,31 +219,7 @@ it.each([
   const updateCreator = createDeferredCore();
   const creatorUpdated = createDeferredCore();
   const releaseCreator = createDeferredCore();
-  if (scenario === "principal access revoked" && original) {
-    original.authority = principalRecoveryFixture(
-      original.authority,
-      scenario === "principal access revoked",
-    );
-  }
-  if (restartBeforeScheduling) {
-    expect(config.gateway?.roles).toBeDefined();
-    const proceed = await prepareRestartBeforeScheduling({
-      original: expectDefined(original, "initiating authenticated turn"),
-      target,
-      context,
-      profile,
-      readJobs: fixture.read,
-      revoked: scenario === "restart before scheduling revoked ingress",
-      sourceLess: scenario === "restart before scheduling without source",
-    });
-    if (!proceed) {
-      creatorCron.stop();
-      await creatorCron.waitForIdle();
-      return;
-    }
-  }
   let creation: Promise<unknown> | undefined;
-  let releaseAccessPolicy: (() => void) | undefined;
   const managerUpdate = async (patch: Record<string, unknown>) => {
     const stored = expectDefined((await fixture.read())[0], "manager target");
     const respond = vi.fn();
@@ -320,98 +238,67 @@ it.each([
   };
   try {
     const createRun = () =>
-      inRun(
-        "operator-creates-continuation",
-        original ? admission("operator-creates-continuation", client) : undefined,
-        async (_identity, admitted, creator) => {
-          bindGatewayContextResolver(admitted, () => context);
-          try {
-            await withPreparedEmbeddedGatewayTools(
-              {
-                ...gatewayToolDefaults,
-                admittedRunContext: admitted,
-                cronCreatorAuthorityCapability: creator,
-              },
-              async () => {
-                expectDefined(getGatewayToolCallerIdentity(), "creator caller");
-                const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-                const capture: CronToolsAllowCaptureRef = {};
-                const tools = await createOpenClawCodingToolsAsync({
-                  ...toolDefaults,
-                  toolConstructionPlan: { ...toolConstructionPlan },
-                  runId: "operator-creates-continuation",
-                  operationalRunInstance: admitted.operationalRunInstance,
-                  senderIsOwner: !scopedOperator,
-                  cronCreatorToolAllowlistRef: capturedTools,
-                  cronCreatorToolAllowlistCaptureRef: capture,
-                });
-                captureFinalEffectiveCronCreatorToolAllowlist(
-                  capturedTools,
-                  capture,
-                  tools,
-                  getPluginToolMeta,
-                );
-                const automations = expectDefined(
-                  tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-                  "creator automations",
-                );
-                await automations.execute("schedule-continuation", {
-                  action: "add",
-                  job: {
-                    name: "Finish authorized landing",
-                    enabled: scenario !== "paused force run",
-                    schedule:
-                      recurring || roleRevoked || roleRevokedDuringMerge
-                        ? { kind: "every", everyMs: 180_000 }
-                        : {
-                            kind: "at",
-                            at: new Date(clock.clock.now() + 60_000).toISOString(),
-                          },
-                    ...(recurring
-                      ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
-                      : {}),
-                    sessionTarget: "session:" + targetKey,
-                    payload: {
-                      kind: "agentTurn",
-                      message: "Inspect and land the reviewed PR",
-                      toolsAllow:
-                        ownerEdit || selfRemoving
-                          ? ["github_publish", AUTOMATIONS_TOOL_NAME]
-                          : ["github_publish"],
+      withCreatorAutomations(
+        {
+          config,
+          context,
+          runId: "operator-creates-continuation",
+          admitted: original ? admission("operator-creates-continuation", client) : undefined,
+          operatorAuthority: original?.authority,
+          senderIsOwner: !scopedOperator,
+          githubPublicationAvailable: true,
+          beforeCreate: () => expectDefined(getGatewayToolCallerIdentity(), "creator caller"),
+        },
+        async (automations) => {
+          await automations.execute("schedule-continuation", {
+            action: "add",
+            job: {
+              name: "Finish authorized landing",
+              enabled: scenario !== "paused force run",
+              schedule:
+                recurring || roleRevoked || roleRevokedDuringMerge
+                  ? { kind: "every", everyMs: 180_000 }
+                  : {
+                      kind: "at",
+                      at: new Date(clock.clock.now() + 60_000).toISOString(),
                     },
-                    delivery: { mode: "none" },
-                    deleteAfterRun: false,
-                  },
-                });
-                if (queuedEdit) {
-                  const created = expectDefined((await fixture.read())[0], "created continuation");
-                  creatorReady.resolve();
-                  await updateCreator.promise;
-                  if (!managerRename) {
-                    await automations.execute("refresh-continuation", {
-                      action: "update",
-                      jobId: created.id,
-                      job: captureRace
-                        ? { description: "Owner metadata refresh" }
-                        : {
-                            name: "Refreshed authorized landing",
-                            payload: {
-                              kind: "agentTurn",
-                              message: "Land the refreshed reviewed PR",
-                            },
-                          },
-                    });
-                  }
-                  creatorUpdated.resolve();
-                  await releaseCreator.promise;
-                }
+              ...(recurring
+                ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
+                : {}),
+              sessionTarget: "session:" + targetKey,
+              payload: {
+                kind: "agentTurn",
+                message: "Inspect and land the reviewed PR",
+                toolsAllow:
+                  ownerEdit || selfRemoving
+                    ? ["github_publish", AUTOMATIONS_TOOL_NAME]
+                    : ["github_publish"],
               },
-            );
-          } finally {
-            clearGatewayContextResolver(admitted);
+              delivery: { mode: "none" },
+              deleteAfterRun: false,
+            },
+          });
+          if (queuedEdit) {
+            const created = expectDefined((await fixture.read())[0], "created continuation");
+            creatorReady.resolve();
+            await updateCreator.promise;
+            if (!managerRename) {
+              await automations.execute("refresh-continuation", {
+                action: "update",
+                jobId: created.id,
+                job: {
+                  name: "Refreshed authorized landing",
+                  payload: {
+                    kind: "agentTurn",
+                    message: "Land the refreshed reviewed PR",
+                  },
+                },
+              });
+            }
+            creatorUpdated.resolve();
+            await releaseCreator.promise;
           }
         },
-        original?.authority,
       );
     const create = () => (queuedEdit ? withSessionTurn(target, () => createRun()) : createRun());
     if (original) {
@@ -443,53 +330,24 @@ it.each([
       await creatorCron.waitForIdle();
     }
   }
-  if (principalSource) {
-    if (scenario === "principal access revoked") {
-      const registry = expectDefined(
-        getPluginRegistryState()?.activeRegistry,
-        "live access policy registry",
-      );
-      const previousPolicies = [...registry.gatewayAccessPolicies];
-      releaseAccessPolicy = () => {
-        registry.gatewayAccessPolicies = previousPolicies;
-      };
-      registry.gatewayAccessPolicies.push({
-        pluginId: "principal-access",
-        source: "test",
-        policy: { authorize: () => undefined, resume: () => undefined },
-      });
-    }
-    const recovery = registerScheduledPrincipalFixture({
-      context,
-      profileId: profile.id,
-      scopes: client.connect.scopes ?? [],
-      state:
-        scenario === "principal owner unavailable"
-          ? "owner-unavailable"
-          : scenario === "principal store unavailable"
-            ? "store-unavailable"
-            : scenario === "principal ingress revoked"
-              ? "revoked"
-              : scenario === "principal ingress replaced"
-                ? "replaced"
-                : "current",
-    });
-    restoreIngressOwner = recovery.restore;
-    releaseIngressOwner = recovery.release;
-  }
-  await preparePrincipalPolicyChange(scenario, revokePersonPolicy);
   const job = expectDefined((await fixture.read())[0], "durably stored continuation");
-  if (scopedOperator) {
-    expect(job.operatorSource?.source.snapshot.scopes).toEqual(client.connect.scopes);
-  }
-  if (scenario === "foreign target") {
-    expect(job.operatorSource).toBeUndefined();
+  if (original) {
+    expect(job.ownerProfileId ?? job.createdActor?.id).toBe(profile.id);
+    expect(job.scopeLimit).toEqual(scopedOperator ? client.connect.scopes : undefined);
   }
   if (scenario === "current tool deny") {
     config.tools = { ...config.tools, deny: ["github_publish"] };
     setRuntimeConfigSnapshot(config);
   } else if (roleRevoked) {
     await setCanonicalUserProfileRole(profile.id, "blocked");
+  } else if (memberForeign) {
+    config.gateway!.roles!.definitions.member = {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "none" },
+    };
+    setRuntimeConfigSnapshot(config);
+    await setCanonicalUserProfileRole(profile.id, "member");
   } else if (roleDefinitionEdited) {
     config.gateway!.roles!.definitions.writer!.agents = ["main"];
     setRuntimeConfigSnapshot(config);
@@ -552,30 +410,25 @@ it.each([
   const restartEntered = createDeferredCore();
   const restartContinue = createDeferredCore();
   let entered = 0;
-  let modelAdmissions = 0;
   let offered: unknown;
-  let admittedOperator = false;
   const results: unknown[] = [];
   let rejected: string | undefined;
   let nextCheckDefinition: string | undefined;
   runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
     entered++;
-    if (ownerEdit || recurring || managerRename || captureRace) {
+    if (ownerEdit || recurring || managerRename) {
       expect(params.prompt).toContain(
         ownerEdit
           ? "Land the refreshed reviewed PR"
           : recurring
             ? "CI passed"
-            : managerRename
-              ? "Manager-authored instructions"
-              : "Manager replacement payload",
+            : "Manager-authored instructions",
       );
     }
     const admitted = await expectDefined(params.preparedRunAdmission, "scheduled admission").admit(
       "gateway",
       params.runId,
     );
-    modelAdmissions++;
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     await params.onExecutionStarted?.({ lifecycleGeneration });
     params.onExecutionPhase?.({ phase: "model_call_started" });
@@ -597,10 +450,10 @@ it.each([
       },
       async () => {
         expectDefined(getGatewayToolCallerIdentity(), "scheduled caller");
-        const tools = applyEmbeddedAttemptToolsAllow(
+        const tools = applyEmbeddedToolGrant(
           await createOpenClawCodingToolsAsync({
             ...toolDefaults,
-            toolConstructionPlan: { ...toolConstructionPlan },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             config: params.config,
             sessionKey: targetKey,
             sessionId: params.sessionId,
@@ -609,7 +462,7 @@ it.each([
             workspaceDir: params.workspaceDir,
             cwd: params.cwd,
             abortSignal: params.abortSignal,
-            runtimeToolAllowlist: params.toolsAllow,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
             scheduledToolPolicy: params.scheduledToolPolicy,
             trigger: params.trigger,
             jobId: params.jobId,
@@ -631,10 +484,37 @@ it.each([
             ),
           ).toBe(nextCheckDefinition);
         }
-        const scheduledOperator = readAdmittedRunOperatorAuthority(admitted);
-        admittedOperator = scheduledOperator !== undefined;
+        const access = readSignedInRequester(admitted)?.requesterAccess;
+        if (scenario === "legacy attribution" || foreignTarget) {
+          expect(access).toBeUndefined();
+        } else {
+          expect(access?.profileId).toBe(profile.id);
+        }
         if (scopedOperator) {
-          expect(scheduledOperator?.scopes).toEqual(client.connect.scopes);
+          expect(access?.scopes).toEqual(client.connect.scopes);
+          const projectTools = await createOpenClawCodingToolsAsync({
+            ...toolDefaults,
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+            config: { ...config, tools: { allow: ["session_project"] } },
+            sessionKey: targetKey,
+            sessionId: params.sessionId,
+            runId: params.runId,
+            operationalRunInstance: admitted.operationalRunInstance,
+            senderIsOwner: false,
+            sessionProjectMoveEligible: true,
+            trigger: params.trigger,
+            jobId: params.jobId,
+          });
+          const listed = await expectDefined(
+            projectTools.find((tool) => tool.name === "session_project"),
+            "limited run's project tool",
+          ).execute("projects", { action: "list" });
+          expect(listed.details).toEqual({
+            projects:
+              scenario === "write-scoped operator"
+                ? [expect.objectContaining({ id: expectDefined(project, "project").id })]
+                : [],
+          });
         }
         if (selfRemoving) {
           const automations = expectDefined(
@@ -698,30 +578,6 @@ it.each([
   try {
     await execution.start();
     const reloaded = expectDefined(execution.getJob(job.id), "reloaded scheduled job");
-    if (recurring) {
-      execution.stop();
-      await execution.waitForIdle();
-      const stored = expectDefined((await fixture.read())[0], "pre-upgrade continuation");
-      stored.operatorSource = {
-        ...expectDefined(stored.operatorSource, "pre-upgrade source"),
-        executionRevision: resolveCronRequesterExecutionRevision(stored),
-      };
-      await saveCronStore(schedulerState.deps.storePath, { version: 1, jobs: [stored] });
-      runOpenClawStateWriteTransaction(({ db }) => {
-        updateCronRuntimeRow(
-          db,
-          cronStoreKey(schedulerState.deps.storePath),
-          { ...stored, enabled: false },
-          true,
-        );
-      });
-      const disabled = expectDefined((await fixture.read())[0], "runtime-disabled row");
-      expect(disabled.enabled).toBe(false);
-      expect(disabled.operatorSource).toEqual(stored.operatorSource);
-      await execution.start();
-      await execution.update(job.id, { enabled: true });
-      expect(execution.getJob(job.id)?.operatorSource).toEqual(stored.operatorSource);
-    }
     if (scenario === "paused force run") {
       expect(reloaded.enabled).toBe(false);
       await execution.run(job.id, "force");
@@ -736,14 +592,6 @@ it.each([
         expect(entered).toBe(0);
         if (managerRename) {
           await managerUpdate({ name: "Manager-authored instructions" });
-        } else if (captureRace) {
-          const update = execution.updateWithPrecondition.bind(execution);
-          vi.spyOn(execution, "updateWithPrecondition").mockImplementationOnce(async (...args) => {
-            await managerUpdate({
-              payload: { kind: "agentTurn", message: "Manager replacement payload" },
-            });
-            return update(...args);
-          });
         }
         updateCreator.resolve();
         await Promise.race([creatorUpdated.promise, expectDefined(creation, "creator turn")]);
@@ -792,46 +640,11 @@ it.each([
       expect(completed.status).not.toBe("killed");
       return;
     }
-    if (unavailableSource) {
-      const pending = expectDefined(execution.getJob(job.id), "same retryable one-shot");
-      const next = expectRetryableOriginalOneShot(pending, job.id, clock.clock.now());
-      expect(entered).toBe(0);
-      expect(writes).toEqual([]);
-      expect((await fixture.read()).map((item) => item.id)).toEqual([job.id]);
-      expectDefined(restoreIngressOwner, "restored original owner")();
-      clock.setTime(next);
-      await onTimer(schedulerState);
-      await execution.waitForIdle();
-      expect((await fixture.read()).map((item) => item.id)).toEqual([job.id]);
-    }
     const state = expectDefined(execution.getJob(job.id), "finished scheduled job").state;
-    if (personPolicyRemoved) {
-      expect(reads, "Current person policy must fence protected RPC reads").toBe(0);
-      expect(writes).toEqual([]);
-      expect(rejected ?? finishedEvent?.error).toMatch(
-        /allow|authority|principal|policy|Person ingress requires trusted-proxy/i,
-      );
-      expect(modelAdmissions, "Refused authority must not reach model admission").toBe(0);
-      return;
-    }
-    if (managerRename || captureRace) {
-      expect(admittedOperator).toBe(false);
-      expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
-    }
-    if (
-      scenario === "legacy attribution" ||
-      scenario === "foreign target" ||
-      managerRename ||
-      captureRace
-    ) {
-      expect(state.lastRunStatus).toBe("error");
-      expect(state.lastError).toContain("original Gateway access wasn’t saved");
-      expect(modelAdmissions).toBe(0);
-      expect(entered).toBe(0);
+    if (memberForeign) {
       expect(reads).toBe(0);
       expect(writes).toEqual([]);
-      expect(results).toEqual([]);
-      expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
+      expect(merged).toBe(false);
       return;
     }
     if (queuedEdit || recurring) {
@@ -851,7 +664,6 @@ it.each([
       expect(state.nextRunAtMs).toEqual(expect.any(Number));
       expect(entered).toBe(1);
       expect(writes).toEqual([]);
-      expect(job.operatorSource).toBeDefined();
       execution.stop();
       await execution.waitForIdle();
       await execution.start();
@@ -869,47 +681,47 @@ it.each([
       expect(entered).toBe(2);
       return;
     }
-    if (
-      roleRevoked ||
-      scenario === "principal ingress revoked" ||
-      scenario === "principal ingress replaced" ||
-      scenario === "principal access revoked"
-    ) {
+    if (roleRevoked) {
       expect(entered).toBe(0);
       expect(state.lastRunStatus, state.lastError).toBe("error");
       expect(state.lastError).toEqual(expect.any(String));
       if (roleRevoked) {
-        expect(execution.getJob(job.id)?.enabled).toBe(false);
-        expect(state.nextRunAtMs).toBeUndefined();
+        expect(execution.getJob(job.id)?.enabled).toBe(true);
         expect(state.consecutiveErrors).toBe(1);
-        clock.setTime(clock.clock.now() + 3_600_000);
+        await setCanonicalUserProfileRole(profile.id, "writer");
+        clock.setTime(expectDefined(state.nextRunAtMs, "retry after role returns"));
         await onTimer(schedulerState);
         await execution.waitForIdle();
-        expect(execution.getJob(job.id)?.state.consecutiveErrors).toBe(1);
+        expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
       }
     } else {
       expect(state.lastRunStatus, state.lastError).toBe("ok");
       expect(entered).toBe(1);
-      if (
-        unavailableSource ||
-        scenario === "restart before scheduling" ||
-        scenario === "principal allowlist allowed" ||
-        scenario.endsWith("before effect") ||
-        scenario === "principal reload" ||
-        scenario === "operator" ||
-        scenario === "write-scoped operator" ||
-        scenario === "paused force run" ||
-        roleRevokedDuringMerge ||
-        roleDefinitionEdited ||
-        scenario === "session edited" ||
-        scenario === "session replaced" ||
-        ownerEdit ||
-        recurring
-      ) {
+      if (scenario === "current tool deny") {
+        expect(offered).toBeUndefined();
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+        expect(writes).toEqual([]);
+      } else if (scenario === "cron-scoped operator") {
+        expect(rejected).toContain("missing scope: operator.write");
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+      } else if (scenario === "legacy attribution" || scenario === "foreign target") {
+        expect(reads).toBe(1);
+        expect(results).toHaveLength(1);
+        expect(rejected).toMatch(/did not run the merge action/);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+      } else {
         expect(rejected).toBeUndefined();
         expect(results).toMatchObject([
           {
-            details: { state: "open", publishingSessionKey: SESSION, headCommit: "a".repeat(40) },
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
           },
           { details: { state: "merged", mergeCommit: "b".repeat(40) } },
         ]);
@@ -921,15 +733,6 @@ it.each([
             schedule: job.schedule,
           });
         }
-      } else if (scenario === "current tool deny") {
-        expect(offered).toBeUndefined();
-      } else {
-        expect(admittedOperator).toBe(scenario === "cron-scoped operator");
-        expect(rejected).toContain(
-          scopedOperator
-            ? "missing scope: operator.write"
-            : "Your role on this Gateway does not allow it",
-        );
       }
       if (scenario === "role revoked during merge") {
         clock.setTime(expectDefined(state.nextRunAtMs, "next occurrence after admitted merge"));
@@ -938,78 +741,10 @@ it.each([
         expect(entered).toBe(1);
         expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
         expect(execution.getJob(job.id)).toMatchObject({
-          enabled: false,
+          enabled: true,
           state: { lastRunStatus: "error", consecutiveErrors: 1, lastError: expect.any(String) },
         });
         expect(finishedEvent).toMatchObject({ status: "error" });
-      }
-    }
-    if (
-      !unavailableSource &&
-      scenario !== "restart before scheduling" &&
-      scenario !== "principal reload" &&
-      scenario !== "principal allowlist allowed" &&
-      !scenario.endsWith("before effect") &&
-      scenario !== "operator" &&
-      scenario !== "write-scoped operator" &&
-      scenario !== "paused force run" &&
-      scenario !== "session edited" &&
-      !roleDefinitionEdited &&
-      scenario !== "session replaced" &&
-      !ownerEdit &&
-      !recurring &&
-      scenario !== "role revoked during merge"
-    ) {
-      expect(writes).toEqual([]);
-      if (scenario === "cron-scoped operator") {
-        expect(results).toMatchObject([
-          {
-            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
-          },
-        ]);
-      } else {
-        expect(reads).toBe(0);
-        expect(results).toEqual([]);
-      }
-    }
-    if (recurring) {
-      const valid = expectDefined((await fixture.read())[0], "stored continuation");
-      for (const failure of ["definition", "decode", "oversized"] as const) {
-        execution.stop();
-        await execution.waitForIdle();
-        const invalid = structuredClone(valid);
-        const source = expectDefined(invalid.operatorSource, "stored operator source");
-        if (failure === "definition") {
-          source.executionRevision = "invalid-definition";
-        } else if (failure === "decode") {
-          source.source.sourceRunId = "";
-        } else {
-          source.source.snapshot.aliasBindingIds = Array(256).fill("x".repeat(300));
-        }
-        await saveCronStore(schedulerState.deps.storePath, { version: 1, jobs: [invalid] });
-        await execution.start();
-        clock.setTime(
-          expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "next occurrence"),
-        );
-        await onTimer(schedulerState);
-        await execution.waitForIdle();
-        expect(execution.getJob(job.id)).toMatchObject({
-          enabled: false,
-          state: { lastRunStatus: "error", consecutiveErrors: 1 },
-        });
-        expect(execution.getJob(job.id)?.state.lastError).toContain(
-          failure === "definition"
-            ? "definition"
-            : failure === "decode"
-              ? "source is invalid"
-              : "exceeds its storage bound",
-        );
-        expect(execution.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
-        clock.setTime(clock.clock.now() + 3_600_000);
-        await onTimer(schedulerState);
-        await execution.waitForIdle();
-        expect(execution.getJob(job.id)?.state.consecutiveErrors).toBe(1);
-        expect(entered).toBe(1);
       }
     }
   } finally {
@@ -1020,7 +755,5 @@ it.each([
     restartContinue.resolve();
     execution.stop();
     await execution.waitForIdle();
-    releaseAccessPolicy?.();
-    releaseIngressOwner?.();
   }
 });

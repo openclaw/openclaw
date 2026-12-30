@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
@@ -6,7 +7,18 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  isAgentRunRestartAbortReason,
+  isAgentRunResetAbortReason,
+  isQueueClearedWithoutStop,
+} from "../../agents/run-termination.js";
+import { resolveSenderPermissionCeiling } from "../../agents/session-permission-mode.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -14,22 +26,58 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { SessionWorkStartError } from "../../config/sessions/session-work-start.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
+import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  hasUnansweredUserReplyExecRequestOwner,
+  setExecRequestOwnersUnansweredUserReply,
+} from "../../infra/exec-request-context.js";
+import {
+  isOperatorAuthorityUnavailable,
+  OperatorAccessProgramDeniedError,
+} from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
+import {
+  scheduledNoticePreparations,
+  scheduledNoticeStarts,
+  scheduledNoticeWrites,
+} from "../../infra/scheduled-notice.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
+import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
-import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import {
+  resolveStoppedResultEndCause,
+  settleUserTurnPendingInput,
+} from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
+import type { ReplyPayload } from "../types.js";
+import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
+import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -45,11 +93,14 @@ import {
   stageSessionEventInput,
 } from "./session-event-context.js";
 import type {
+  ScriptWakeOrigin,
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
+import { attachSessionEventReplyMedia } from "./session-event-media.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
 import {
   assertSessionEventTargetCurrent,
@@ -58,10 +109,16 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
+  readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
+  reauthorizeSessionEventInteraction,
+  readSessionEventInteraction,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
@@ -74,7 +131,54 @@ export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
 export type { SessionEventReceipt, SessionEventTarget } from "./session-event-contract.js";
 
+export type InteractionExecution = {
+  readInteractionSenderName?: () => string | undefined;
+};
+
 const log = createSubsystemLogger("session-events");
+
+function wakeRouteMatchesOrigin(
+  route: DeliveryContext,
+  origin: RequesterOrigin | undefined,
+): boolean {
+  const channel = normalizeMessageChannel(route.channel);
+  const peer = channel
+    ? normalizeEffectiveReplyTarget(route.to, channel, route.threadId)
+    : undefined;
+  if (
+    !channel ||
+    !peer ||
+    !origin?.conversationId?.trim() ||
+    normalizeMessageChannel(origin.messageProvider) !== channel ||
+    normalizeAccountId(route.accountId) !== normalizeAccountId(origin.accountId)
+  ) {
+    return false;
+  }
+  const norm = (value: string | null | undefined, threadId?: string | number | null) =>
+    normalizeEffectiveReplyTarget(value ?? undefined, channel, threadId ?? undefined);
+  const parseTelegramTopic = (value: string | undefined) =>
+    channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
+  const routeThread = stringifyRouteThreadId(route.threadId);
+  const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  const originPeer = norm(origin.conversationId);
+  const routeTopic = parseTelegramTopic(peer);
+  const originTopic = parseTelegramTopic(originPeer);
+  if (
+    (routeTopic && routeThread && routeThread !== routeTopic[2]) ||
+    (originTopic && originThread && originThread !== originTopic[2])
+  ) {
+    return false;
+  }
+  if ((routeThread ?? routeTopic?.[2]) !== (originThread ?? originTopic?.[2])) {
+    return false;
+  }
+  return (
+    peer === norm(origin.conversationId, origin.messageThreadId) ||
+    (routeTopic !== null && routeTopic[1] === (originTopic ? originTopic[1] : originPeer)) ||
+    (origin.chatType === "direct" &&
+      (peer === norm(origin.senderId) || peer === norm(origin.senderE164)))
+  );
+}
 
 const loadTurnReadmission = createLazyRuntimeNamedExport(
   () => import("./queue/drain-admission-scope.js"),
@@ -86,6 +190,13 @@ export function enqueueSessionEventForHost(
   options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
+  const scriptWake =
+    options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
+  const recovery = options.recoverScriptWake;
+  const recoveredInput = recovery?.row ?? options.recoverQueuedInput;
+  const beforeNoticeExposure = options.scheduledAutomation
+    ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
+    : undefined;
   const input = prepareSessionEventOccurrence(text, options);
   const {
     cfg,
@@ -101,6 +212,7 @@ export function enqueueSessionEventForHost(
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
+  let leaseTarget: SessionEventTarget | undefined;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
   let route = input.route;
@@ -115,9 +227,59 @@ export function enqueueSessionEventForHost(
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   let abandoned = false;
+  let checkInteraction: (() => Promise<void>) | undefined;
+  let senderPolicyChanged = false;
+  const admissionPolicy = {
+    get changed() {
+      return senderPolicyChanged || input.configPolicy.changed;
+    },
+    canReadmit: (attempt: number) =>
+      options.execResultStored !== true && input.configPolicy.canReadmit(attempt),
+  };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
+  let queuedInputSignal: AbortSignal | undefined;
+  let ownedSignal: AbortSignal | undefined;
+  let staysOwed = false;
+  const settleInput = async (
+    recorder: UserTurnTranscriptRecorder | undefined,
+    currentSignal: AbortSignal,
+    error: unknown,
+    admitted = false,
+  ) => {
+    const deleted = isDeletionBlocked?.();
+    let stopped: AbortSignal | undefined;
+    if (options.execResultStored && !deleted && !recorder?.isPendingInputConsumed?.()) {
+      const interrupted = [signal, operation?.abortSignal, queuedInputSignal, ownedSignal].filter(
+        (candidate): candidate is AbortSignal => candidate?.aborted === true,
+      );
+      stopped = interrupted.find(
+        (candidate) => resolveStoppedResultEndCause(candidate.reason) !== undefined,
+      );
+      if (
+        !stopped &&
+        ((admissionPolicy.changed && !signal.aborted) ||
+          (interrupted.every((candidate) => isQueueClearedWithoutStop(candidate.reason)) &&
+            (interrupted.length > 0 ||
+              (startedAtMs === undefined && isAgentRunResetAbortReason(error)))))
+      ) {
+        staysOwed = true;
+        recorder?.relinquishPendingInput?.();
+        await recorder?.waitForPendingInputSettlement?.();
+        return;
+      }
+    }
+    await settleUserTurnPendingInput(
+      recorder,
+      stopped ?? currentSignal,
+      error,
+      deleted,
+      "cancelled",
+      admitted,
+      stopped ? resolveStoppedResultEndCause(stopped.reason) : undefined,
+    );
+  };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -127,6 +289,9 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
+  let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let answerOwed = false;
+  let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -153,10 +318,8 @@ export function enqueueSessionEventForHost(
       throw new Error("Session event agent is being deleted");
     }
     options.scheduledAutomation?.assertCurrent();
-    if (
-      operation &&
-      (operation.abortSignal.aborted || !isCurrentSessionControllerOperation(operation))
-    ) {
+    operation?.abortSignal.throwIfAborted();
+    if (operation && !isCurrentSessionControllerOperation(operation)) {
       throw new Error("Session event admission no longer owns its destination");
     }
   };
@@ -197,6 +360,11 @@ export function enqueueSessionEventForHost(
   });
   const assertEffectCurrent = composeSessionSourceAssertion([assertCurrent], (assertSource) => {
     assertSource();
+    if (senderPolicyChanged) {
+      throw new SessionWorkStartChangedError(
+        "The sender needs a fresh tool permission check. Try the interaction again.",
+      );
+    }
     input.configPolicy.assertCurrent(getSessionEventRuntimeConfig(), [
       route?.channel,
       target?.deliveryContext?.channel,
@@ -213,26 +381,29 @@ export function enqueueSessionEventForHost(
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };
-  const prepareCurrent = async () => {
+  const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
       const replacement = await captureSessionEventTargetForHost(agentId, sessionKey, {
         env,
         assertCurrent: assertOwnerCurrent,
       });
-      if (replacement.sessionId !== operation.sessionId) {
-        throw new Error("Session event reply owner lost its rotated destination");
-      }
       const replacementLease = await prepareSessionEventTargetForHost(replacement);
       try {
         assertOwnerCurrent();
+        if (replacement.sessionId !== operation.sessionId) {
+          throw new Error("Session event reply owner lost its rotated destination");
+        }
       } catch (error) {
         replacementLease.release();
         throw error;
       }
       generationLease?.release();
       generationLease = replacementLease;
+      leaseTarget = replacement;
       preparedBinding = replacement;
+    } else if (mode === "rotation-only") {
+      return;
     }
     await options.scheduledAutomation?.prepare?.();
     for (let read = generationLease?.prepareRead(); read; read = generationLease?.prepareRead()) {
@@ -241,6 +412,7 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
+  let waitProgress: ExecWakeProgress | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -280,7 +452,7 @@ export function enqueueSessionEventForHost(
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
-          idempotencyKey: `restart-resume:${runId}`,
+          idempotencyKey: `main-session-restart-recovery:restart-resume:${runId}`,
         })
         .catch(() => log.warn("Could not deliver restart progress notice"));
       stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
@@ -288,21 +460,46 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string) => {
+  const prepareStart = async (runId?: string, source?: "transport") => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
     }
+    if (checkInteraction) {
+      await checkInteraction();
+    }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
+    const handoff = runId ? beforeNoticeExposure : undefined;
+    const bootstrapStart =
+      runId && hasInternalHookListeners("agent", "bootstrap") ? () => start(runId) : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
       signal: startSignal,
       prepareCurrent,
       admission: automationAdmission,
-      onReady: runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined,
+      onReady: handoff ? undefined : bootstrapStart,
     });
+    if (handoff) {
+      assertCurrent();
+      await handoff(assertCurrent, source);
+      if (source !== "transport") {
+        start(runId);
+      }
+    }
   };
+  const onStarted = (runId: string) => {
+    answerOwed ||= hasUnansweredUserReplyExecRequestOwner(input.execRequestOwners);
+    if (options.source === "exec" && options.resumesRunId) {
+      waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+    }
+    if (!beforeNoticeExposure) {
+      start(runId);
+    }
+  };
+  if (beforeNoticeExposure) {
+    scheduledNoticeStarts.set(onStarted, prepareStart);
+  }
   const finish = () => {
     if (settlement) {
       return;
@@ -312,12 +509,13 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
-        await settleUserTurnPendingInput(
+        await settleInput(
           inputRecorder,
-          operation?.abortSignal ?? signal,
+          operation?.abortSignal ??
+            (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
+              ? queuedInputSignal
+              : signal),
           failure,
-          isDeletionBlocked?.(),
-          "cancelled",
           accepted,
         );
       } catch (error) {
@@ -344,7 +542,7 @@ export function enqueueSessionEventForHost(
         facts: () => ({
           source: options.source,
           failure,
-          configPolicy: input.configPolicy,
+          configPolicy: admissionPolicy,
           inputSettled,
           accepted,
           adopted,
@@ -386,10 +584,60 @@ export function enqueueSessionEventForHost(
         );
       }
       if (readmittedReceipt) {
+        waitProgress?.leave();
         resolve(readmittedReceipt.settled);
         return;
       }
       const { status } = terminal;
+      const refusedStoredResult =
+        options.execResultStored &&
+        startedAtMs === undefined &&
+        status === "failed" &&
+        failure instanceof OperatorAccessProgramDeniedError;
+      if (answerOwed && delivery.answerConfirmed === false) {
+        setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
+      }
+      const answered =
+        delivery.answerConfirmed ??
+        (sourceReplyDelivery === "delivered" ||
+          sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      if (
+        (reportFinished || delivery.deliveryError !== undefined) &&
+        options.execDelivery?.reportRoute !== undefined &&
+        status === "completed" &&
+        !answered &&
+        sourceReplyDelivery !== "pending"
+      ) {
+        delivery.answerConfirmed = false;
+        delivery.deliveryError ??=
+          "Background command update was not confirmed in the original conversation.";
+        log.warn(delivery.deliveryError, { occurrenceId });
+      }
+      const unconfirmed =
+        status === "completed" &&
+        !answered &&
+        (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
+      waitProgress?.leave(
+        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+      );
+      if (
+        options.scheduledAutomation &&
+        status === "failed" &&
+        (errorReason === "auth" || errorReason === "auth_permanent") &&
+        terminalOutcome.stopReason !== "auth-revoked" &&
+        readmission.failure === undefined &&
+        operation?.result?.kind === "failed"
+      ) {
+        const failover = findErrorProperty(operation.result.cause, (candidate) =>
+          isFailoverError(candidate) ? candidate : undefined,
+        );
+        if (failover) {
+          automationResult = {
+            ...automationResult,
+            terminalAuthRecovery: resolveCronAuthRecovery(failover),
+          };
+        }
+      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -406,16 +654,24 @@ export function enqueueSessionEventForHost(
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          startedAtMs === undefined &&
-          (automationAdmission.admissionDeferred ||
-            (operation?.result?.kind === "aborted" &&
-              operation.result.code === "aborted_for_supersession")),
+          staysOwed ||
+          (startedAtMs === undefined &&
+            (automationAdmission.admissionDeferred ||
+              (operation?.result?.kind === "aborted" &&
+                operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
-        ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
+        ...(failure instanceof SessionWorkStartError
+          ? {
+              retryable:
+                failure.retryable ||
+                (options.execResultStored === true && failure.reason === "provider_review"),
+            }
+          : {}),
+        ...(refusedStoredResult ? { retryable: false } : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -443,9 +699,39 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    sourceReplyDelivered: () =>
+      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (options.execDelivery?.reportRoute !== undefined &&
+        sourceReplyDelivery === "delivered" &&
+        !hasUnansweredSteeredUserInput(operation)),
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver = delivery.deliver;
+  const deliveredReplies: ReplyPayload[] = [];
+  let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;
+  const attachDeliveredMedia = async () => {
+    if (!attachReplyMedia || deliveredReplies.length === 0) {
+      return;
+    }
+    try {
+      await attachReplyMedia(deliveredReplies.splice(0));
+    } catch (error) {
+      log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
+    }
+  };
+  const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
+    await deliver(payload, kind);
+    deliveredReplies.push(payload);
+  };
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (
+      getReplyPayloadMetadata(payload)?.continuationStatus &&
+      waitProgress?.carry() &&
+      !hasUnansweredSteeredUserInput(operation)
+    ) {
+      return;
+    }
+    await delivery.deliver(payload, kind);
+  };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
@@ -466,7 +752,11 @@ export function enqueueSessionEventForHost(
     generationLease = await prepareSessionEventTargetForHost(target, {
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
+      recoveringScriptWake: recovery ? true : undefined,
+      scheduledRun: options.scheduledAutomation !== undefined,
+      recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
+    leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
     if (admittedOperatorAuthority && admittedOperatorAuthority !== operatorAuthority) {
       const release = admittedOperatorAuthority.retain?.();
@@ -479,6 +769,43 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     checkedSettings = generationLease.readSessionSettings();
     settings = narrowSessionEventSettings(settings, checkedSettings);
+    const requester = scriptWake && readSessionEventTargetScheduledRequester(target);
+    const access = operatorAuthority ?? requester;
+    const recordableWake =
+      access?.gatewayAccessGrant !== undefined && (operatorAuthority || requester?.principal)
+        ? scriptWake
+        : undefined;
+    const scriptOrigin: ScriptWakeOrigin | undefined = recordableWake && {
+      kind: "script-wake",
+      jobId: recordableWake.jobId,
+      jobRevision: recordableWake.jobRevision,
+      ...(access?.gatewayAccessGrant ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+      policy: sha256Base64Url(
+        stableStringify({
+          lifecycleRevision: target.lifecycleRevision,
+          route,
+          chatType: target.chatType,
+          deliver: options.deliver === false || target.deliver === false,
+          settings,
+          toolsAllow,
+          grant: access?.grant,
+          ...(access ? { gatewayAccessGrant: access.gatewayAccessGrant } : {}),
+          ...(requester ? { requester: requester.principal } : {}),
+          scopes: operatorAuthority?.scopes.toSorted(),
+          rolePolicy: operatorAuthority?.rolePolicy,
+          hasCaller: hasSessionEventOriginatingCaller(target),
+          permissionCeiling: readSessionEventTargetPermissionCeiling(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
+          requesterOrigin: readSessionEventTargetRequesterOrigin(target),
+        }),
+      ),
+    };
+    if (
+      recovery &&
+      (!scriptOrigin || (!recovery.converted && scriptOrigin.policy !== recovery.origin.policy))
+    ) {
+      throw new Error("The automation follow-up's original conversation or permissions changed.");
+    }
     if (
       options.source === "plugin" &&
       options.sourceTurnId &&
@@ -522,6 +849,31 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
+    const { resolveCurrentSessionPrimaryConversation } =
+      await import("../../config/sessions/conversation-registry.js");
+    const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
+    const stored =
+      !(options.groupSpace || options.groupParentId || options.groupChannel) &&
+      resolveSessionKeyConversationScope(sessionKey) &&
+      (await resolveCurrentSessionPrimaryConversation(scope));
+    const sameChat =
+      stored &&
+      (!route?.channel ||
+        wakeRouteMatchesOrigin(
+          { ...route, threadId: undefined },
+          {
+            sessionKey,
+            messageProvider: stored.channel,
+            accountId: stored.accountId,
+            conversationId: stored.target,
+          },
+        ));
+    const facts = sameChat ? stored.routeContext : undefined;
+    const room = facts && {
+      groupSpace: facts.guildId ?? facts.teamId,
+      groupParentId: facts.parentPeerId,
+      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
       ...creator,
@@ -529,18 +881,50 @@ export function enqueueSessionEventForHost(
       agentId,
       sessionKey,
       text: promptText,
-      options,
+      options: { ...options, ...room },
       readmissionAttempt: retry.attempt,
       occurrenceId,
       deliveryContext: route,
       target,
       assertCurrent,
     });
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
+    const interaction = readSessionEventInteraction(target);
+    if (interaction) {
+      checkInteraction = async () => {
+        const changed = await reauthorizeSessionEventInteraction(interaction, ctx);
+        senderPolicyChanged ||= changed;
+        assertEffectCurrent();
+      };
+      await checkInteraction();
+    }
+    const interactionExecution: InteractionExecution = interaction
+      ? { readInteractionSenderName: () => ctx.SenderName }
+      : {};
+    const exec = resolveExecExitDelivery(options, target, route);
+    const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
+    const requesterOrigin =
+      !options.scheduledAutomation &&
+      !isCronSessionKey(sessionKey) &&
+      hasSessionEventOriginatingCaller(target) &&
+      isRequesterWakeEventSource(options.source) &&
+      delivery.channelRoute &&
+      wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
+        ? wakeOrigin
+        : undefined;
+    const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
+    const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
+      requesterGateway
+        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
+            dispatchInboundMessageWithRoutedChannelDispatcher(params),
+          )
+        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
       dispatcherOptions: {
-        deliver: (payload, info) => deliver(payload, info.kind),
+        deliver: (payload, info) =>
+          info.kind === "tool" ? deliver(payload, info.kind) : deliverReply(payload, info.kind),
         onError: (error) => {
           failure ??= error instanceof Error ? error : String(error);
         },
@@ -555,6 +939,13 @@ export function enqueueSessionEventForHost(
           ? (selection) => {
               input.configPolicy.selectModel(selection);
               assertEffectCurrent();
+              if (
+                selection.cliExecution &&
+                beforeNoticeExposure &&
+                hasInternalHookListeners("agent", "bootstrap")
+              ) {
+                input.configPolicy.start();
+              }
             }
           : undefined,
         sessionPrincipalTurn:
@@ -569,9 +960,11 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        disableBlockStreaming: exec.marked ? true : undefined,
+        operatorAuthority,
         admittedSessionSettings: settings,
-        toolsAllow,
+        senderPermissionMode: permissionCeiling,
+        ...projectToolGrant(toolsAllow),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";
         },
@@ -586,48 +979,74 @@ export function enqueueSessionEventForHost(
         queueModeOverride: "followup",
         suppressTyping: true,
         typingPolicy: "system_event",
+        onQueuedFollowupAdmitted: options.scheduledAutomation
+          ? () => prepareCurrent("rotation-only")
+          : undefined,
+        onReplyOperationOwned: (owned) => {
+          ownedSignal = owned.abortSignal;
+        },
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },
         internalEventExecution: {
-          execSourceRunId:
-            options.source === "exec" && options.execResultStored !== undefined
-              ? options.sourceRunId
-              : undefined,
+          ...interactionExecution,
+          handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
+          ...(options.source === "exec" && options.execResultStored !== undefined
+            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            : {}),
+          resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          privateParentCompletion: exec.parent ? true : undefined,
+          replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          ...(requesterOrigin
+            ? {
+                requesterOrigin,
+                requesterSteerEligible: readSessionEventTargetRequesterSteerEligible(target),
+              }
+            : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDelivered: attachDeliveredMedia,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
+            queuedInputSignal = sourceSignal;
             const assertInputCurrent = () => {
               stagingSignal?.throwIfAborted();
               assertCurrent();
             };
             try {
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.set(assertInputCurrent, () =>
+                  hasGlobalHooks("before_message_write")
+                    ? beforeNoticeExposure(assertInputCurrent)
+                    : undefined,
+                );
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
                 assertInputCurrent,
                 retry.attempt,
+                recoveredInput
+                  ? { recoverQueuedInput: recoveredInput }
+                  : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
-              await settleUserTurnPendingInput(
-                recorder,
-                sourceSignal?.aborted ? sourceSignal : signal,
-                error,
-                isDeletionBlocked?.(),
-              );
+              await settleInput(recorder, sourceSignal?.aborted ? sourceSignal : signal, error);
               throw error;
             } finally {
+              if (beforeNoticeExposure) {
+                scheduledNoticeWrites.delete(assertInputCurrent);
+              }
               stagingSignal = undefined;
             }
           },
           execRequestOwners: input.execRequestOwners,
-          deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          deliver: options.deliver === false || exec.restricted ? false : undefined,
           restartRequester:
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
@@ -664,7 +1083,7 @@ export function enqueueSessionEventForHost(
           ...(options.scheduledAutomation
             ? { beforeScheduledStart: prepareStart, onCliLaunch: () => start(undefined, "cli") }
             : {}),
-          onStarted: start,
+          onStarted,
           onTerminalEvent: (event) => {
             const observation = event.data.errorObservation;
             errorReason =
@@ -673,6 +1092,18 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            if (options.source === "exec" && options.resumesRunId) {
+              recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
+            }
+            if (
+              outcome === "completed" &&
+              deliveryEvidence &&
+              !deliveryEvidence.meta?.yielded &&
+              !deliveryEvidence.meta?.continuationPending
+            ) {
+              sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
+              reportFinished = options.execDelivery?.reportRoute !== undefined;
+            }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({
@@ -708,6 +1139,34 @@ export function enqueueSessionEventForHost(
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;
             automationResult = terminal.automationResult;
             conversationResultCommitted = terminal.conversationResultCommitted;
+            const binding = preparedBinding ?? target;
+            if (
+              outcome === "completed" &&
+              delivery.shownInSession &&
+              !options.scheduledAutomation &&
+              binding
+            ) {
+              attachReplyMedia = (payloads) =>
+                attachSessionEventReplyMedia({
+                  cfg,
+                  agentId,
+                  sessionKey,
+                  storePath,
+                  binding,
+                  runId,
+                  payloads,
+                  requester: {
+                    ...ctx,
+                    participationCeiling: operatorAuthority?.participationCeiling,
+                  },
+                  permissionMode:
+                    resolveSenderPermissionCeiling(permissionCeiling, settings?.permissionMode) ??
+                    settings?.permissionMode,
+                  warn: (message) => log.warn(message, { occurrenceId }),
+                  signal,
+                  assertCurrent: assertEffectCurrent,
+                });
+            }
             if (
               conversationResultCommitted &&
               delivery.channelRoute &&
@@ -724,6 +1183,15 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (
+              outcome === "completed" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending &&
+              sourceDeliveryOutcome?.satisfiesSourceDelivery === true
+            ) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {
@@ -734,7 +1202,17 @@ export function enqueueSessionEventForHost(
           }
           try {
             for (const payload of batch.payloads) {
-              await deliver(payload, batch.completion.kind === "progress" ? "block" : "final");
+              if (batch.completion.kind === "progress" && batch.completion.toolResult) {
+                await deliver(payload, "block");
+              } else {
+                await deliverReply(
+                  payload,
+                  batch.completion.kind === "progress" ? "block" : "final",
+                );
+              }
+            }
+            if (batch.completion.kind !== "progress") {
+              await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);
@@ -760,8 +1238,8 @@ export function enqueueSessionEventForHost(
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
               preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              (leaseTarget?.sessionId !== preparedBinding.sessionId ||
+                leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
               generationLease?.release();
               generationLease = undefined;
@@ -773,7 +1251,7 @@ export function enqueueSessionEventForHost(
             accept();
           },
           onAbandoned: () => {
-            abandoned ||= !input.configPolicy.changed;
+            abandoned ||= !admissionPolicy.changed;
             genericFailure ??= "Session event was abandoned before execution";
           },
           onSettled: () => {

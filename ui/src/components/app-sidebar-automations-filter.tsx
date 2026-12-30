@@ -10,7 +10,7 @@ import {
   type AutomationsFilter,
 } from "../lib/cron/automations-filter.ts";
 import { useApplication } from "../lib/reactive/context.ts";
-import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { resolveSessionNavigationAgentId } from "../lib/sessions/route-navigation.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -96,9 +96,18 @@ function automationFilterOptions(context: ApplicationContext | undefined) {
       ]),
       choice("scheduleKind", t("cron.jobs.schedule"), [
         { value: "all", label: t("cron.jobs.all") },
-        { value: "at", label: t("cron.form.at") },
-        { value: "every", label: t("cron.form.every") },
-        { value: "cron", label: t("cron.form.cronOption") },
+        { value: "at", label: t("cron.form.repeatOnce") },
+        { value: "every", label: t("cron.form.repeatInterval") },
+        {
+          value: "cron",
+          label: new Intl.ListFormat(getLocale(), { type: "disjunction" }).format([
+            t("cron.schedule.hourly"),
+            t("cron.schedule.daily"),
+            t("cron.schedule.weekly"),
+            t("cron.schedule.monthly"),
+            t("cron.schedule.custom"),
+          ]),
+        },
         { value: "event", label: t("cron.events.label") },
         { value: "on-exit", label: t("cron.form.repeatOnExit") },
         { value: "stream", label: t("cron.form.repeatStream") },

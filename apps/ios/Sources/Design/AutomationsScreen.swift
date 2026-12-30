@@ -108,6 +108,8 @@ private struct AutomationTipStyle: TipViewStyle {
 }
 
 private struct AutomationList: View {
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
+
     let gateway: AutomationGateway
     let agentID: String?
     /// The agent's main chat, used to read which tools its automations can use.
@@ -166,7 +168,10 @@ private struct AutomationList: View {
                     .disabled(self.busy)
             }
         }
-        .contentMargins(.horizontal, OpenClawProMetric.pagePadding, for: .scrollContent)
+        .contentMargins(
+            .horizontal,
+            self.hasVerticalToolbar ? nil : OpenClawProMetric.pagePadding,
+            for: .scrollContent)
         // Like the system's lists, a page with nothing to list says why in its middle.
         .overlay {
             if let errorText, self.jobs.isEmpty {
@@ -211,7 +216,7 @@ private struct AutomationList: View {
             }
         }
         .sheet(item: self.$example) { example in
-            AutomationEditor(gateway: self.gateway, agentID: self.agentID, template: example.draft()) { _ in
+            AutomationEditor(gateway: self.gateway, agentID: self.agentID, example: example) { _ in
                 self.introduced = true
                 Task { await self.load() }
             }

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as backoff from "../infra/backoff.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import {
   createSqliteWorkerOperationAdmission,
@@ -76,6 +77,62 @@ it.each(["holder", "sqlite"] as const)(
       expect.stringContaining("Waiting for first waiter"),
       expect.stringContaining("Waiting for second waiter"),
     ]);
+  },
+);
+
+it.each(["retry", "expired", "lost", "io", "cleanup", "unknown"] as const)(
+  "handles a lease error from another worker module copy (%s)",
+  async (mode) => {
+    const sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue(undefined);
+    const cause = Object.assign(new Error("native failure"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: mode === "io" ? 10 : 5,
+    });
+    if (mode === "unknown") {
+      cause.cause = new SqliteWorkerError("unsettled", "outcome-unknown");
+    }
+    const failure = Object.assign(
+      new Error("worker failure", {
+        cause: mode === "cleanup" ? new AggregateError([cause], "cleanup") : cause,
+      }),
+      {
+        name: "OpenClawStateLeaseError",
+        code: mode === "lost" ? "OPENCLAW_STATE_LEASE_LOST" : "OPENCLAW_STATE_LEASE_STORAGE_FAILED",
+      },
+    );
+    const acquired = vi.fn();
+    let attempts = 0;
+    const result = acquireOpenClawStateLease({
+      label: "plugin lifecycle lease",
+      waitMs: mode === "expired" ? 0 : 10_000,
+      assertCurrent: () => {},
+      acquired,
+      acquire: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw failure;
+        }
+        return { kind: "acquired", expiresAt: 60_000 };
+      },
+    });
+    if (mode === "retry") {
+      await result;
+      expect(acquired).toHaveBeenCalledExactlyOnceWith(60_000);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(attempts).toBe(2);
+    } else {
+      if (mode === "expired") {
+        await expect(result).rejects.toMatchObject({
+          outcome: { kind: "store-unavailable", reason: "sqlite-busy" },
+          cause: failure,
+        });
+      } else {
+        await expect(result).rejects.toBe(failure);
+      }
+      expect(acquired).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+      expect(attempts).toBe(1);
+    }
   },
 );
 

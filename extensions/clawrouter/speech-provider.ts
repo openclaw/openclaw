@@ -9,17 +9,23 @@ import {
   DEFAULT_GRADIUM_VOICE_ID,
   OPENAI_TTS_MODELS,
   OPENAI_TTS_VOICES,
+  resolveGradiumSpeechPlaybackFormat,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
+import { CLAWROUTER_OPENAI_SPEECH_DEFAULTS } from "./model-profiles/openai-speech.generated.js";
 
 const MODEL = "openai/tts-1";
 const VOICES = OPENAI_TTS_VOICES;
 const GRADIUM_FORMATS = new Set(["wav", "opus"]);
 const FORMATS = new Set(["mp3", "opus", "aac", "flac", "wav", "pcm"]);
+
+function readModel(primary: unknown, alias: unknown) {
+  return normalizeOptionalString(primary) ?? normalizeOptionalString(alias);
+}
 
 function readVoice(raw: Record<string, unknown>) {
   return [raw.speakerVoice, raw.speakerVoiceId, raw.voice, raw.voiceId]
@@ -44,9 +50,12 @@ function readConfig(raw: Record<string, unknown>, path: string) {
     apiKey: normalizeResolvedSecretInputString({ value: raw.apiKey, path: path + ".apiKey" }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
     model:
-      normalizeOptionalString(raw.model ?? raw.modelId) ??
-      (upstreamProvider === "gradium" ? undefined : MODEL),
-    voice: readVoice(raw) ?? (upstreamProvider === "gradium" ? DEFAULT_GRADIUM_VOICE_ID : "alloy"),
+      readModel(raw.model, raw.modelId) ?? (upstreamProvider === "gradium" ? undefined : MODEL),
+    voice:
+      readVoice(raw) ??
+      (upstreamProvider === "gradium"
+        ? DEFAULT_GRADIUM_VOICE_ID
+        : CLAWROUTER_OPENAI_SPEECH_DEFAULTS.voice),
     speed: raw.speed,
     instructions: normalizeOptionalString(raw.instructions),
     responseFormat,
@@ -151,7 +160,7 @@ export function buildClawRouterSpeechProvider(
     const overrides = req.providerOverrides ?? {};
     const config = {
       ...base,
-      model: normalizeOptionalString(overrides.model ?? overrides.modelId) ?? base.model,
+      model: readModel(overrides.model, overrides.modelId) ?? base.model,
       voice: readVoice(overrides) ?? base.voice,
       speed: overrides.speed ?? base.speed,
     };
@@ -199,6 +208,7 @@ export function buildClawRouterSpeechProvider(
     const offers = await fetchClawRouterCapabilityOffers({
       context: http,
       timeoutMs: remaining,
+      signal: req.signal,
       requireFreshProxyCatalog: gradium,
     });
     const offer = gradium
@@ -237,7 +247,12 @@ export function buildClawRouterSpeechProvider(
     headers.set("Accept", "audio/*, application/octet-stream");
     const responseFormat = telephony
       ? "pcm"
-      : (config.responseFormat ?? (req.target === "voice-note" ? "opus" : gradium ? "wav" : "mp3"));
+      : (config.responseFormat ??
+        (gradium
+          ? resolveGradiumSpeechPlaybackFormat(req.target)
+          : req.target === "voice-note"
+            ? "opus"
+            : CLAWROUTER_OPENAI_SPEECH_DEFAULTS.outputFormat));
     const body = gradium
       ? buildGradiumSpeechRequestBody({
           text: req.text,
@@ -256,6 +271,7 @@ export function buildClawRouterSpeechProvider(
       url: offer.url,
       maxRedirects: 0,
       timeoutMs: remaining(),
+      signal: req.signal,
       init: {
         method: "POST",
         headers,
@@ -342,7 +358,8 @@ export function buildClawRouterSpeechProvider(
         {
           ...inherited,
           ...talkProviderConfig,
-          model: talkProviderConfig.modelId ?? talkProviderConfig.model ?? inherited.model,
+          upstreamProvider: upstreamProvider ?? inherited.upstreamProvider,
+          model: readModel(talkProviderConfig.modelId, talkProviderConfig.model) ?? inherited.model,
           voice: readVoice(talkProviderConfig) ?? inherited.voice,
         },
         "talk.providers.clawrouter",

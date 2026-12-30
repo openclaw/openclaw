@@ -8,6 +8,7 @@ import {
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
+import { cronCreatorChannelRefusal } from "../../cron/scheduled-tool-policy.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -67,7 +68,6 @@ export function resolveSessionEventReplyOptions(
   | "timeoutOverrideSeconds"
   | "bootstrapContextMode"
 > &
-  Pick<ScheduledSessionAutomation, "operatorAuthority"> &
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
@@ -75,7 +75,6 @@ export function resolveSessionEventReplyOptions(
   }
   const payload = automation.job.payload;
   return {
-    operatorAuthority: automation.operatorAuthority,
     sourceReplyDeliveryMode: "automatic",
     ...(payload.kind === "agentTurn"
       ? {
@@ -170,6 +169,9 @@ export async function settleSessionEventTurn(params: {
   >
 > {
   const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
+  if (deliveryEvidence?.meta?.hadPotentialSideEffects) {
+    automation?.onPotentialSideEffects?.();
+  }
   const turn =
     turnStartedAtMs === undefined
       ? undefined
@@ -184,7 +186,17 @@ export async function settleSessionEventTurn(params: {
           : undefined,
       )
     : undefined;
+  // A scheduled turn can fail tool admission before the model starts. Keep the
+  // typed cause so the scheduler addresses the creator, not the target conversation.
+  const channelRefusal =
+    automation &&
+    params.outcome === "failed" &&
+    turnStartedAtMs === undefined &&
+    !params.signal.aborted
+      ? findErrorProperty(failureCause, (error) => cronCreatorChannelRefusal(error))
+      : undefined;
   const presentedError =
+    channelRefusal?.error ||
     deliveryEvidence?.meta?.error?.message ||
     deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
   const ownedCause =
@@ -232,6 +244,8 @@ export async function settleSessionEventTurn(params: {
     sourceDeliveryOutcome,
     automationResult: {
       result,
+      checks: result ? invocation?.checks : undefined,
+      hadPotentialSideEffects: deliveryEvidence?.meta?.hadPotentialSideEffects,
       provider: deliveryEvidence?.meta?.agentMeta?.provider ?? deliveryEvidence?.resolved?.provider,
       model: deliveryEvidence?.meta?.agentMeta?.model ?? deliveryEvidence?.resolved?.model,
       usage: projectCronRunUsage(deliveryEvidence?.meta?.agentMeta?.usage),
@@ -244,9 +258,14 @@ export async function settleSessionEventTurn(params: {
         : createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
             finalStatus: failed ? "error" : "ok",
           }),
-      ...(failed && signInReason
-        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
-        : {}),
+      ...(channelRefusal
+        ? {
+            errorClassification: channelRefusal.errorClassification,
+            failureNotificationDetail: channelRefusal.errorClassification,
+          }
+        : signInReason
+          ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+          : {}),
       ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },
   };
@@ -272,28 +291,49 @@ export async function settleSessionEventTurn(params: {
       throw new Error("Automation result has no admitted conversation generation");
     }
     const { commitCronConversationResult } = await import("../../cron/conversation-result.js");
-    const committed = await commitCronConversationResult({
+    const runStartedAt = automation.job.state.runningAtMs ?? params.runStartedAt;
+    const deliveryAttemptFence = {
+      beforeAttempt: async () => {
+        await params.prepareCurrent();
+        await automation.deliveryAttemptFence?.beforeAttempt();
+        params.assertCurrent();
+      },
+      assertCurrent: () => {
+        params.assertCurrent();
+        automation.deliveryAttemptFence?.assertCurrent();
+      },
+    };
+    let committed = await commitCronConversationResult({
       config: params.config,
       agentId: params.agentId,
       jobId: automation.job.id,
-      runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
+      runStartedAt,
+      idempotencyKey: `cron-current-completion:${runId}`,
       turn,
       conversation: { sessionKey: params.sessionKey },
       displayOnly: true,
       payloads,
       signal: params.signal,
-      deliveryAttemptFence: {
-        beforeAttempt: async () => {
-          await params.prepareCurrent();
-          await automation.deliveryAttemptFence?.beforeAttempt();
-          params.assertCurrent();
-        },
-        assertCurrent: () => {
-          params.assertCurrent();
-          automation.deliveryAttemptFence?.assertCurrent();
-        },
-      },
+      deliveryAttemptFence,
     });
+    if (committed.ok && automation.resultConversation) {
+      settled.automationResult.diagnostics = mergeCronRunDiagnostics(
+        settled.automationResult.diagnostics,
+        committed.diagnostics,
+      );
+      const { labelCronDeliveryPayloads } =
+        await import("../../cron/isolated-agent/delivery-payload-normalization.js");
+      committed = await commitCronConversationResult({
+        config: params.config,
+        agentId: params.agentId,
+        jobId: automation.job.id,
+        runStartedAt,
+        conversation: automation.resultConversation,
+        payloads: labelCronDeliveryPayloads(payloads, automation.job, params.config),
+        signal: params.signal,
+        deliveryAttemptFence,
+      });
+    }
     if (!committed.ok) {
       throw new Error(committed.reason);
     }

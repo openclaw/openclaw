@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { migrateWorkerPlacementExecutionMode } from "../../commands/doctor-worker-placement-execution-mode.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -11,7 +12,6 @@ import {
   readSessionRepositoryWorkspaceInDatabase,
 } from "../../state/session-repository-workspaces.kernel.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
-import { requireCurrentWorkerTurnEnvironment } from "./admission.js";
 import { find as findPlacement } from "./placement-row-codec.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import {
@@ -51,7 +51,7 @@ async function fixture() {
       environmentId,
       providerId: "synthetic",
       profileId: "retained",
-      profileSnapshot: { install: "bundle", settings: {} },
+      profileSnapshot: { install: "bundle", settings: {}, executionMode: "worker-turn" },
       provisionOperationId: "original-provision",
       retention: {
         version: 1,
@@ -98,11 +98,16 @@ async function fixture() {
     });
   });
   const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
-  const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-    environmentId,
-    ownerEpoch: environment.ownerEpoch,
-    seedEnvironment: false,
-  });
+  const placement = await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...identity, executionMode: "worker-turn" },
+    {
+      environmentId,
+      ownerEpoch: environment.ownerEpoch,
+      seedEnvironment: false,
+    },
+  );
   const workspace = write(() => {
     const created = createSessionRepositoryWorkspaceInDatabase(
       database.db,
@@ -164,6 +169,7 @@ async function fixture() {
       ),
     );
   return {
+    env: options.env,
     get database() {
       return database;
     },
@@ -226,12 +232,6 @@ it("restores missing retained dependencies, stays dormant across reopen and keep
     generation: restored.placementGeneration,
   });
   expect(current.workspace?.diskAuthority).toEqual(f.source.workspace.diskAuthority);
-  expect(() =>
-    requireCurrentWorkerTurnEnvironment({
-      environments: { get: () => current.environment ?? undefined },
-      placement: f.source.placement,
-    }),
-  ).toThrow("does not match its attached environment");
   expect(findCredential(f.database.db, environmentId)).toBeUndefined();
   const store = await createWorkerEnvironmentStore({ database: f.database, now: () => 2_000 });
   expect(await store.pruneTerminalEnvironments({ nowMs: 100 * 86400_000 })).toBe(0);
@@ -307,4 +307,38 @@ it("repairs only the selected stranded binding and rolls back stale authority or
   const repaired = f.current();
   expect(() => f.restore({ expected: selected })).toThrow("selection changed");
   expect(f.current()).toEqual(repaired);
+});
+
+it("restores an old chat over its failed placement, then the Gateway start migrates it", async () => {
+  const f = await fixture();
+  const setProfileMode = (mode: string) =>
+    f.write(() =>
+      f.database.db
+        .prepare(
+          "UPDATE worker_environments SET profile_snapshot_json = json_set(profile_snapshot_json, '$.executionMode', ?) WHERE environment_id = ?",
+        )
+        .run(mode, environmentId),
+    );
+  f.write(() =>
+    f.database.db
+      .prepare(
+        "UPDATE worker_session_placements SET state = 'failed', recovery_error = 'worker lost', terminal_at_ms = 1500 WHERE session_id = ?",
+      )
+      .run(identity.sessionId),
+  );
+  expect(f.source.placement).toMatchObject({ state: "active", executionMode: "worker-turn" });
+  setProfileMode("remote-exec");
+  expect(() => f.restore()).toThrow("different resource owner");
+  setProfileMode("worker-turn");
+  f.restore();
+  expect(f.current().placement).toMatchObject({ state: "active", executionMode: "worker-turn" });
+  await migrateWorkerPlacementExecutionMode(f.env, {
+    config: {},
+    refusedOnly: true,
+    resolveRemoteExecProviders: async (providers) => new Set(providers),
+  });
+  expect(f.current()).toMatchObject({
+    placement: { state: "active", executionMode: "remote-exec" },
+    environment: { profileSnapshot: { executionMode: "remote-exec" } },
+  });
 });

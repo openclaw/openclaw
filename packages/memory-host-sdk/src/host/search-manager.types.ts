@@ -28,6 +28,7 @@ export interface MemorySearchManager {
       minScore?: number;
       sessionKey?: string;
       lexicalOnly?: boolean;
+      purpose?: "trigger-recall";
       activeProjectKeys?: string[];
       onDebug?: (debug: MemorySearchRuntimeDebug) => void;
       onPartialResults?: (results: MemorySearchResult[] | null) => void;

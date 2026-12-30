@@ -204,9 +204,12 @@ const nativeScripts = [
 ];
 
 const portableScripts = [
+  ".github/actions/setup-android-toolchain/install-packages.sh",
+  ".github/actions/setup-android-toolchain/setup-java.sh",
   "scripts/android-release-upload.sh",
   "scripts/android-screenshots.sh",
   "scripts/changelog-to-html.sh",
+  "scripts/ci-check-shard.sh",
   "scripts/ci-hydrate-live-auth.sh",
   "scripts/ci-hydrate-testbox-env.sh",
   "scripts/ci-resolve-runner-profile.sh",
@@ -277,6 +280,7 @@ const portableScripts = [
   "scripts/plugin-npm-publish.sh",
   "scripts/podman/setup.sh",
   "scripts/pr",
+  "scripts/pr-lib/export-tree.sh",
   "scripts/qa/pond-convex.sh",
   "scripts/release-telegram-provenance.sh",
   "scripts/run-openclaw-podman.sh",
@@ -399,7 +403,11 @@ describe("macOS Bash selection", () => {
   it.each(portableScripts)("guards %s before any heredoc can run", (filename) => {
     const source = readFileSync(filename, "utf8");
     const executable = source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)+/u, "");
-    expect(executable.startsWith(guard)).toBe(true);
+    const expected =
+      filename === "scripts/pr-lib/export-tree.sh"
+        ? guard.replace("exec /bin/bash ", "exec /bin/bash -p ")
+        : guard;
+    expect(executable.startsWith(expected)).toBe(true);
   });
 
   it.skipIf(process.platform !== "darwin")(

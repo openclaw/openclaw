@@ -4,8 +4,10 @@ import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
 import { readNodePermissionError } from "./node-permission-error.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 type NodeInvokeFailure =
@@ -160,7 +162,9 @@ export function formatNodeInvokeFailureToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      nodeId: params.nodeId,
       failureKind: params.failure.reason,
+      ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,
       ...(params.failure.reason === "policy-denied" ? { code: params.failure.code } : {}),
       ...(params.failure.reason === "permission-missing"
@@ -186,13 +190,34 @@ export function formatNodeInvokeFailureToolResult(params: {
 
 export async function invokeNodeSystemRun(params: {
   invokeWaitMs: number;
-  invoke: Record<string, unknown>;
+  invoke: Record<string, unknown> | (() => ReturnType<typeof runSshMachineCommand>);
   signal?: AbortSignal;
   scopes?: OperatorScope[];
 }): Promise<
   { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
 > {
   try {
+    if (typeof params.invoke === "function") {
+      const payload = await params.invoke();
+      if (payload.timedOut) {
+        return {
+          ok: false,
+          failure: {
+            reason: "outcome-unknown",
+            retrySafe: false,
+            code: "SSH_TIMEOUT",
+            message:
+              "SSH timed out. The command may still be running. Check the machine before retrying.",
+          },
+        };
+      }
+      if (payload.exitCode === null) {
+        throw new Error(
+          "SSH couldn’t confirm the command’s exit status. Check the machine before retrying.",
+        );
+      }
+      return { ok: true, raw: { payload } };
+    }
     const callOptions: Parameters<typeof callGatewayTool>[3] =
       params.scopes || params.signal
         ? {
@@ -223,6 +248,17 @@ export async function invokeNodeSystemRun(params: {
         : undefined;
     return { ok: true, raw, ptyWarning };
   } catch (error) {
+    if (error instanceof SshMachineCredentialError) {
+      return {
+        ok: false,
+        failure: {
+          reason: "policy-denied",
+          retrySafe: false,
+          code: "SYSTEM_RUN_DENIED",
+          message: error.message,
+        },
+      };
+    }
     if (params.signal?.aborted) {
       throw error;
     }

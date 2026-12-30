@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import "../test-utils/prepare-compiled-subprocesses.js";
 import "../infra/database-engine/backup-worker.test-support.js";
 import { randomUUID } from "node:crypto";
@@ -374,7 +375,7 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
           ])
         ).rows,
       ).toEqual([{ present: true }]);
-      const convergenceImage = `${sourcePath}.pre-old.convergence`;
+      const convergenceImage = `${sourcePath}.pre-2026.12.10.convergence`;
       await fs.rename(sourcePath, convergenceImage);
       expect(
         await pruneGenerations(directory, "current", () => [], new Set([sourcePath]), {

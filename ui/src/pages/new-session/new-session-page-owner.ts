@@ -20,6 +20,7 @@ import { prepareTalkChimes } from "../chat/talk/chimes-gesture.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import * as catalog from "./catalog-target.ts";
+import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 import { selectedDraftProjectId } from "./draft-create-params.ts";
@@ -327,6 +328,12 @@ export class NewSessionPageOwner {
     }
   }
 
+  ensureAgentIdentities() {
+    void this.context?.agentIdentity.ensure([
+      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
+    ]);
+  }
+
   synchronize() {
     this.draft.synchronize();
     const panel = this.attachmentPanel;
@@ -347,9 +354,7 @@ export class NewSessionPageOwner {
       this.connectMachine.close();
     }
     this.gateway.retryPendingCatalogTarget();
-    void this.context?.agentIdentity.ensure([
-      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
-    ]);
+    this.ensureAgentIdentities();
     const agentsReady = this.draft.agentsReady();
     this.place.modelControl.loadCatalogTargets(
       this.context,
@@ -389,6 +394,7 @@ export class NewSessionPageOwner {
       this.place.agentsHydrated = false;
     }
     this.draft.synchronizeSelections();
+    this.place.modelControl.loadRecordingTarget();
     activateDraft(this.submission, openKey);
     this.submission.synchronizeSubmission();
   }
@@ -455,6 +461,18 @@ export class NewSessionPageOwner {
       isCatalogTarget,
       draftOwnerKey,
       commandProjectId: selectedDraftProjectId(place),
+      deviceEnvironments: async () => {
+        if (place.requiredPlacement && gateway.client && place.isAdmin()) {
+          return (
+            await requestPlaceCatalog(gateway.client, undefined, {
+              agentId: place.agentId,
+              includeProfiles: false,
+            })
+          ).environments;
+        }
+        await gateway.inventory.read;
+        return gateway.environments ?? [];
+      },
       get message() {
         return submission.message;
       },

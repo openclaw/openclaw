@@ -160,6 +160,9 @@ function splitTableAtRow(
 }
 
 export function createDocxMarkdownChunk(markdown: string): DocxMarkdownChunk {
+  if (!markdown.includes("!")) {
+    return { markdown, images: [] };
+  }
   const root = parseFeishuMarkdown(markdown);
   return {
     markdown,

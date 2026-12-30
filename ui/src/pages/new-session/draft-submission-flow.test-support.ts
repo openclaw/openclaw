@@ -132,7 +132,11 @@ export function createDraftFixture(options: FixtureOptions = {}) {
         return describeOptions.client.request("sessions.describe", params);
       }) satisfies ApplicationContext["sessions"]["describe"],
     },
-    placementStartup: { get: vi.fn(() => undefined), hasPendingTurn: vi.fn(() => false) },
+    placementStartup: {
+      get: vi.fn(() => undefined),
+      hasPendingTurn: vi.fn(() => false),
+      hasPendingStoredTurn: vi.fn(() => false),
+    },
     chatSubmissions: createChatSubmissions(),
     agentSelection: { state: { selectedId: "main" }, set: vi.fn() },
     config: {

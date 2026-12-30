@@ -1,4 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import type { BackupSqliteSnapshotFact } from "../commands/backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
 import {
@@ -97,7 +98,11 @@ export async function runDoctorHealthFlow(
           await startup.withDoctorProgress(
             formatDoctorProgressPhase("Update schema rehearsal"),
             () =>
-              rehearseDeferredUpdateDoctorSchema(rehearsal, runtime, options.fullIntegrityCheck),
+              rehearseDeferredUpdateDoctorSchema(
+                rehearsal,
+                runtime,
+                options.integrityCheck === "full",
+              ),
             options.json !== true,
           );
           return;
@@ -211,6 +216,8 @@ async function runDoctorHealthFlowWithResult(
     const automaticHeartbeatRepair = await prepareAutomaticHeartbeatRepair(options);
     const maintenanceOptions = automaticHeartbeatRepair ? { ...options, repair: true } : options;
     if (!repairMode.updateInProgress && (repairMode.shouldRepair || interactiveRepair)) {
+      // Lint and declined repairs can still diagnose a partial npx install.
+      await assertNpxSetupReady(import.meta.url);
       preparedArchiveDiscovery = await measure("doctor.archive-preparation", () =>
         startup.prepareDoctorMaintenanceArchives(
           databasePreflight,
@@ -231,6 +238,7 @@ async function runDoctorHealthFlowWithResult(
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
+        integrityCheck: options.integrityCheck,
         interactiveRepair,
         root,
         runtime: repairRuntime,
@@ -248,7 +256,7 @@ async function runDoctorHealthFlowWithResult(
           json: options.json,
           reportFindings,
           recovery,
-          fullIntegrityCheck: options.fullIntegrityCheck,
+          fullIntegrityCheck: options.integrityCheck === "full",
         }),
       }),
     );
@@ -282,16 +290,24 @@ async function runDoctorHealthFlowWithResult(
           return undefined;
         }
       }
+      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
+      const { restoreMovedFolder } = await import("../config/sessions/foreign-agent-folder.js");
       const refreshRecoveryInventory =
-        maintenance &&
-        databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
-          "unavailable";
+        (standaloneMaintenance && (await restoreMovedFolder(process.env, doctorRuntime.log))) ||
+        (maintenance &&
+          databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
+            "unavailable");
       let schemas =
         databasePreflight && !refreshRecoveryInventory
           ? databasePreflight
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
+      if (standaloneMaintenance) {
+        const { ensureDoctorPostgresRetention } =
+          await import("../infra/update-doctor-migration-context.js");
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention ?? {});
+      }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
       if (options.repair !== true && options.yes !== true) {
@@ -330,12 +346,11 @@ async function runDoctorHealthFlowWithResult(
       }
 
       if (maintenance && (options.repair === true || options.yes === true)) {
-        const stateIntegrityCheck = options.fullIntegrityCheck ? "full" : "quick";
         await tracePending("state-database-repair", () =>
-          startup.checkDoctorStateDatabaseRepairPending(stateIntegrityCheck),
+          startup.checkDoctorStateDatabaseRepairPending(options.integrityCheck),
         );
         const repairedState = await measure("doctor.state-database-repair", () =>
-          startup.repairDoctorStateDatabase(effectiveRuntime, stateIntegrityCheck),
+          startup.repairDoctorStateDatabase(effectiveRuntime, options.integrityCheck),
         );
         if (repairedState) {
           schemas = await measure("doctor.database-preflight", () =>
@@ -353,7 +368,7 @@ async function runDoctorHealthFlowWithResult(
         await prepareDoctorMigrationBackups({
           schemas,
           env: process.env,
-          check: options.fullIntegrityCheck ? "full" : "quick",
+          check: options.integrityCheck,
           verifiedSnapshots,
           automaticRepair,
           runtime: effectiveRuntime,
@@ -363,11 +378,7 @@ async function runDoctorHealthFlowWithResult(
 
       await tracePending("state-schema", () => startup.checkDoctorStateSchemaPending(schemas));
       const stateSchemaPreparation = await measure("doctor.state-schema", () =>
-        startup.prepareDoctorStateSchema(
-          schemas,
-          prompter.shouldRepair,
-          options.fullIntegrityCheck ? "full" : "quick",
-        ),
+        startup.prepareDoctorStateSchema(schemas, prompter.shouldRepair, options.integrityCheck),
       );
       await tracePending("runtime-checks", () =>
         startup.checkDoctorRuntimeChecksPending(schemas, root, prompter),
@@ -450,9 +461,7 @@ async function runDoctorHealthFlowWithResult(
         ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
-        ...(maintenance && !repairMode.updateInProgress && !writeAuthority
-          ? { afterRestartContributions: [] }
-          : {}),
+        ...(standaloneMaintenance ? { afterRestartContributions: [] } : {}),
         agentDatabaseRefusals,
         updateWarnings: normalizeUpdatePostInstallDoctorWarnings([
           ...(startupFindings.updateWarnings ?? []),

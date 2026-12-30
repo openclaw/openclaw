@@ -419,12 +419,16 @@ suite.define(() => {
       expect(
         await bubble
           .getByText(
-            "Not sent · This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+            "Not sent · OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
           )
           .count(),
       ).toBe(5);
       expect(
-        await bubble.getByText("Not sent · Delivery failed. Try sending this file again.").count(),
+        await bubble
+          .getByText(
+            "Not sent · OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
+          )
+          .count(),
       ).toBe(1);
       expect(await bubble.getByText("Media failed").count()).toBe(0);
 

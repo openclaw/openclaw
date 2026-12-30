@@ -5,13 +5,10 @@ import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { DiagnosticsChannel } from "undici";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { createSessionControllerWatchdog } from "../../../sessions/session-controller.watchdog.js";
 import { reserveTestPortListener } from "../../../test-utils/port-claims.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import "../../../llm/ai-transport-host.js";
 import { resolveFailoverReasonFromError } from "../../failover-error.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -44,7 +41,7 @@ describe("Responses watchdog through the loopback transport", () => {
     async ([activity, payload, frameCount, idleMs, completes], { signal }) => {
       let requests = 0;
       let exercising = false;
-      const responseReady = createDeferred<ServerResponse>();
+      const responseReady = createTestCheckpoint<ServerResponse>();
       const send = (response: ServerResponse, frame: object) => {
         response.write(`data: ${JSON.stringify(frame)}\n\n`);
       };
@@ -166,7 +163,7 @@ describe("Responses watchdog through the loopback transport", () => {
           return stream.result();
         };
         activeWatchdog.start();
-        const retryScheduled = createDeferred();
+        const retryScheduled = createTestCheckpoint();
         const retryController = createRetryController({
           runParams: { abortSignal: runAbort.signal },
           runtime: { modelId: model.id },
@@ -202,23 +199,17 @@ describe("Responses watchdog through the loopback transport", () => {
           await recovered.catch(() => undefined);
         };
         const waitForReceipt = async (marker: string) => {
-          const gate = createDeferred();
+          const gate = createTestCheckpoint();
           pendingReceipt = { marker, resolve: gate.resolve };
           if (received.includes(marker)) {
             gate.resolve();
           }
-          await within(
-            awaitGateBeforeSettlement(
-              gate.promise,
-              consuming,
-              "stream settled before body receipt",
-            ),
-          );
+          await within(gate.waitBefore(consuming, "stream settled before body receipt"));
           await setImmediate();
           await vi.advanceTimersByTimeAsync(0);
         };
         const response = await within(
-          awaitGateBeforeSettlement(responseReady.promise, consuming, "stream settled before HTTP"),
+          responseReady.waitBefore(consuming, "stream settled before HTTP"),
         );
         await waitForReceipt('"output_index":0');
         if (activity === "repeated snapshot") {
@@ -281,11 +272,7 @@ describe("Responses watchdog through the loopback transport", () => {
             expect(response.writableEnded).toBe(false);
           }
           await within(
-            awaitGateBeforeSettlement(
-              retryScheduled.promise,
-              recovered,
-              "stream settled before retry admission",
-            ),
+            retryScheduled.waitBefore(recovered, "stream settled before retry admission"),
           );
           await vi.advanceTimersByTimeAsync(3_000);
           expect(stop).not.toHaveBeenCalled();

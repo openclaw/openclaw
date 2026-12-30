@@ -44,6 +44,20 @@ export function teamShapeRootSessionCount(sessions: number): number {
   return Math.max(1, Math.ceil(sessions / 5));
 }
 
+function teamShapeStressUnarchivedRootCounts(sessions: number) {
+  return {
+    dashboard: Math.floor((sessions * 400) / 10_800),
+    explicit: Math.floor((sessions * 200) / 10_800),
+  };
+}
+
+/** Team-stress roots seeded unarchived (active dashboards, then explicit sessions). */
+export function teamShapeStressUnarchivedRootCount(sessions: number): number {
+  const { dashboard, explicit } = teamShapeStressUnarchivedRootCounts(sessions);
+  return dashboard + explicit;
+}
+
+/** Sequential fixture writes share a filesystem with production on the benchmark host. */
 export async function waitForTeamShapeWriteBudget() {
   if (process.platform !== "linux") {
     return;
@@ -133,8 +147,7 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     ? {
         subagent: options.retainedRuns,
         archivedDashboard: Math.floor((options.sessions * 4_400) / 10_800),
-        dashboard: Math.floor((options.sessions * 400) / 10_800),
-        explicit: Math.floor((options.sessions * 200) / 10_800),
+        ...teamShapeStressUnarchivedRootCounts(options.sessions),
         channel: 0,
         cron: 0,
         other: 0,

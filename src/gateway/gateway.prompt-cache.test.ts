@@ -14,12 +14,32 @@ const childResponse = createDeferred();
 const spawnPrompt = "Start the cache-prefix child.";
 const childTask = "Return the child cache-prefix result.";
 const childReply = "Child verification completed.";
-let spawnRequested = false;
+const fallbackPrompt = "Continue after deactivating the primary model.";
+const codeModel = "surface-alt";
+let spawnSessionId: string | undefined;
 let providerScope: { baseUrl: string; modelId: string };
 const fixture = createChatFixture("prompt-cache", {
   async respond(body, sessionId, response) {
-    if (!spawnRequested && body.includes(spawnPrompt)) {
-      spawnRequested = true;
+    // The marker stays in the transcript, so subsequent attempts also hit the fallback.
+    if (
+      body.includes(fallbackPrompt) &&
+      (JSON.parse(body) as { model: string }).model === providerScope.modelId
+    ) {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          error: {
+            type: "invalid_request_error",
+            code: "model_not_found",
+            message: "The model has been deactivated.",
+          },
+        }),
+      );
+      return undefined;
+    }
+    if (!spawnSessionId && body.includes(spawnPrompt)) {
+      expect(sessionId).toBeTruthy();
+      spawnSessionId = sessionId;
       writeToolCall(
         response,
         "sessions_spawn",
@@ -34,7 +54,7 @@ const fixture = createChatFixture("prompt-cache", {
       );
       return undefined;
     }
-    const isChild = body.includes(childTask) && sessionId !== fixture.sessionIds[0];
+    const isChild = body.includes(childTask) && sessionId !== spawnSessionId;
     if (isChild) {
       await childResponse.promise;
     }
@@ -48,18 +68,23 @@ const fixture = createChatFixture("prompt-cache", {
       supportsStore: false,
       sendSessionIdHeader: true,
     };
+    model.config.models.push({ ...model.config.models[0], id: codeModel });
+    const params = { transport: "sse", openaiWsWarmup: false };
     return {
       ...config,
       agents: {
         defaults: {
           ...config.agents?.defaults,
           utilityModel: "",
-          model: { primary: modelRef },
-          models: { [modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
+          model: { primary: modelRef, fallbacks: [`openai/${codeModel}`] },
+          models: {
+            [modelRef]: { params, codeMode: false },
+            [`openai/${codeModel}`]: { params, codeMode: true },
+          },
         },
       },
       models: { mode: "replace", providers: { openai: model.config } },
-      tools: { allow: ["sessions_spawn"], toolSearch: false },
+      tools: { allow: ["exec", "sessions_spawn"], toolSearch: false },
       plugins: {
         allow: ["openai"],
         load: { paths: [path.resolve("extensions/openai")] },
@@ -172,4 +197,54 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
       label: `Gateway chat/completion turn ${index + 1}`,
     });
   }
+}, 120_000);
+
+it("switches exec schemas with the selected model on warm fallback", async () => {
+  const key = `agent:main:cache-fallback-${randomUUID()}`;
+  const start = requests.length;
+  for (const message of [
+    "Warm this route.",
+    "Continue.",
+    fallbackPrompt,
+    "Continue after fallback.",
+  ]) {
+    await sendChatAndWait(fixture.client, key, message, 60_000);
+  }
+  expect(providerErrors).toEqual([]);
+  const primary = providerScope.modelId;
+  const turns = requests.slice(start).map(
+    (body) =>
+      JSON.parse(body) as {
+        model: string;
+        prompt_cache_key: string;
+        tools: Array<{ name: string; parameters: { properties: Record<string, unknown> } }>;
+      },
+  );
+  expect(turns.map((t) => t.model)).toEqual([
+    primary,
+    primary,
+    primary,
+    codeModel,
+    primary,
+    codeModel,
+  ]);
+  const last = new Map<string, ReturnType<typeof snapshotProviderPrefix>>();
+  for (const turn of turns) {
+    const code = turn.model === codeModel;
+    const exec = turn.tools.filter((tool) => tool.name === "exec");
+    expect(exec).toHaveLength(1);
+    const fields = exec[0]!.parameters.properties;
+    expect(fields).toHaveProperty(code ? "code" : "command");
+    expect(fields).not.toHaveProperty(code ? "command" : "code");
+    const snapshot = snapshotProviderPrefix("openai-responses", turn);
+    expect((snapshot.system + snapshot.history[0]).includes("Run JavaScript Code Mode")).toBe(code);
+    const previous = last.get(turn.model);
+    if (previous) {
+      assertStableProviderPrefix(previous, snapshot, { label: turn.model });
+    }
+    last.set(turn.model, snapshot);
+  }
+  expect(turns[0]!.prompt_cache_key).toBeTruthy();
+  expect(turns[3]!.prompt_cache_key).toBeTruthy();
+  expect(turns[0]!.prompt_cache_key).not.toBe(turns[3]!.prompt_cache_key);
 }, 120_000);

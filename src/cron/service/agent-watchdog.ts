@@ -1,4 +1,8 @@
 import { raceWithTimeout } from "@openclaw/retry";
+import {
+  observeAgentRunApprovalWait,
+  type AgentRunApprovalWait,
+} from "../../agents/agent-run-approval-wait.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import type {
   CronAgentExecutionPhase,
@@ -70,13 +74,16 @@ export function createCronAgentWatchdog(params: {
   let setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
+  let approvalWait: AgentRunApprovalWait | undefined;
   let waitingForLane = false;
+  let executionDeadlineExceeded = false;
 
-  const setTimedOut = (reason: string) => {
+  const setTimedOut = (reason: string, executionDeadline = false) => {
     if (state === "timed_out" || state === "disposed") {
       return;
     }
     state = "timed_out";
+    executionDeadlineExceeded = executionDeadline;
     params.triggerTimeout(reason);
   };
   const startTimeout = () => {
@@ -85,7 +92,14 @@ export function createCronAgentWatchdog(params: {
     }
     timeoutStartedAt = monotonicNow();
     timeoutId = setTimeout(() => {
-      setTimedOut(timeoutErrorMessage(activeExecution));
+      const phase = activeExecution?.phase;
+      setTimedOut(
+        timeoutErrorMessage(activeExecution, approvalWait?.pending),
+        state === "executing" &&
+          params.executionKind !== "command" &&
+          phase !== undefined &&
+          CRON_AGENT_PHASE_WATCHDOG_STAGE[phase] === "execution",
+      );
     }, remainingTimeoutMs);
   };
   const clearSetupTimeout = () => {
@@ -158,6 +172,9 @@ export function createCronAgentWatchdog(params: {
       return;
     }
     activeExecution = { ...activeExecution, ...info };
+    if (!approvalWait && activeExecution.runId) {
+      approvalWait = observeAgentRunApprovalWait({ runId: activeExecution.runId });
+    }
     const stage = info.phase ? CRON_AGENT_PHASE_WATCHDOG_STAGE[info.phase] : undefined;
     const observedInitialProgress =
       state === "waiting_for_initial_progress" &&
@@ -222,8 +239,11 @@ export function createCronAgentWatchdog(params: {
       noteExecutionProgress(info);
     },
     activeExecution: () => activeExecution,
+    executionDeadlineExceeded: () => executionDeadlineExceeded,
     setupTimeoutMs: () => setupTimeoutMs,
     observedLaneWait: () => waitingForLane,
+    remainingTimeoutMs: () =>
+      Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
     dispose: () => {
       state = "disposed";
       if (timeoutId) {
@@ -231,6 +251,8 @@ export function createCronAgentWatchdog(params: {
       }
       clearSetupTimeout();
       clearPreExecutionTimeout();
+      approvalWait?.dispose();
+      approvalWait = undefined;
     },
   };
 }

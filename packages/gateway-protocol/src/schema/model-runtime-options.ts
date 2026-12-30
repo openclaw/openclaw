@@ -42,6 +42,7 @@ export const GatewayAgentRuntimeSchema = closedObject({
 export const GatewayThinkingLevelOptionSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
+  fallback: Type.Optional(Type.Boolean()),
 });
 
 export const GatewayContextWindowOptionSchema = closedObject({

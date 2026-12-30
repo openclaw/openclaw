@@ -6,7 +6,7 @@ import { bindSessionMcpStoreOwner } from "../../config/sessions/session-mcp-stor
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
-import type { transferredCronAuthContext } from "../owner-transfer-account.js";
+import type { cronOwnerAuthContext } from "../owner-account.js";
 import type { CronIdleAdmissionWait } from "../service/state.js";
 import type {
   CronAgentExecutionPhaseUpdate,
@@ -31,16 +31,22 @@ export type RunCronAgentTurnParams = {
   trigger?: "cron" | "event";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   message: string;
+  /** Deliver the reply without agent-attached media; only Gateway-managed media such as TTS audio is sent. */
+  dropReplyMedia?: true;
   abortSignal?: AbortSignal;
   signal?: AbortSignal;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: CronLaneWaitCallback;
   providerRunSlot?: import("../service/timer-execution-timeout.js").CronProviderRunSlot;
   sessionKey: string;
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;
+  /** Receives each successful run for an automation review, which must call `release`. */
+  onRunCompleted?: (run: import("../review/review.js").CronCompletedRun) => void;
 };
 
 export type WithRunSession = (
@@ -157,7 +163,8 @@ export async function resolveCronAuthSelection(params: {
   cronSession: MutableCronSession;
   sessionKey: string;
   isNewSession: boolean;
-  transferAuth?: ReturnType<typeof transferredCronAuthContext>;
+  ownerAuth?: ReturnType<typeof cronOwnerAuthContext>;
+  approvedProfileId?: string;
 }) {
   const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
     params.agentRuntime,
@@ -168,15 +175,21 @@ export async function resolveCronAuthSelection(params: {
     cfg: params.cfg,
     provider: params.provider,
     modelId: params.modelId,
-    ...(params.configuredProfileId ? { configuredProfileId: params.configuredProfileId } : {}),
     nativeAuthProfileIds,
     agentDir: params.agentDir,
-    sessionEntry: params.cronSession.sessionEntry,
-    sessionStore: params.cronSession.store,
-    sessionKey: params.sessionKey,
-    storePath: params.cronSession.storePath,
-    isNewSession: params.isNewSession,
-    ...params.transferAuth,
+    ...(params.approvedProfileId
+      ? { configuredProfileId: params.approvedProfileId, isNewSession: false }
+      : {
+          ...(params.configuredProfileId
+            ? { configuredProfileId: params.configuredProfileId }
+            : {}),
+          sessionEntry: params.cronSession.sessionEntry,
+          sessionStore: params.cronSession.store,
+          sessionKey: params.sessionKey,
+          storePath: params.cronSession.storePath,
+          isNewSession: params.isNewSession,
+          ...params.ownerAuth,
+        }),
   });
 }
 

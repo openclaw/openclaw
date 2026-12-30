@@ -4,8 +4,10 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -26,7 +28,11 @@ import {
   listStagedChangedPaths,
 } from "./changed-lanes.mts";
 import type { ChangedLaneResult } from "./changed-lanes.mts";
-import { detectChangedScope, isMacosToolingPath } from "./ci-changed-scope.mjs";
+import {
+  detectChangedScope,
+  isMacosToolingPath,
+  isSwiftBuildCacheMetadataPath,
+} from "./ci-changed-scope.mjs";
 import {
   booleanFlag,
   isOpenEndedTruthyValue,
@@ -35,6 +41,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -43,10 +50,12 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
-import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
+import { isRecord } from "./lib/record-shared.mjs";
+import { isSourceCommentPath } from "./lib/source-comment-paths.mts";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
-import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
+import { resolveChangedCiTsgoInputs, TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
 import type { createChangedCoreTestCheck } from "./run-tsgo-core-test-shards.mts";
 import {
@@ -147,6 +156,8 @@ const CONTROL_UI_CONTROLLERS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|config\/(?:control|plugin)-ui-\w+-baseline\.txt$|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/shrink-ratchet\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
 const CONTROL_UI_SETTING_IDS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|src\/shared\/control-ui-settings\/|src\/plugins\/manifest-control-ui\.ts$|extensions\/[^/]+\/(?:browser\/|openclaw\.plugin\.json$)|config\/control-ui-setting-ids[^/]*\.txt$|scripts\/check-control-ui-setting-ids\.mts$)/u;
+const CONTROL_UI_TEST_SELECTORS_PATH_RE =
+  /^(?:ui\/src\/|scripts\/(?:check-control-ui-test-selectors|control-ui-solid-inventory)\.mts$)/u;
 const SHRINK_RATCHET_OWNER_PATH = "scripts/lib/shrink-ratchet.mts";
 const CORE_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const EXTENSIONS_OXLINT_TS_CONFIG = "extensions/tsconfig.json";
@@ -634,6 +645,11 @@ export function createChangedCheckPlan(
                   name: "Control UI setting IDs",
                   args: ["check:control-ui-setting-ids"],
                 },
+                {
+                  ...command,
+                  name: "Control UI test selectors",
+                  args: ["check:control-ui-test-selectors"],
+                },
                 { ...command, name: "Control UI i18n catalog", args: ["lint:ui:i18n"] },
                 {
                   ...command,
@@ -770,6 +786,14 @@ export function createChangedCheckPlan(
     ]);
     add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
+  if (!runAll && result.paths.some(isSourceCommentPath)) {
+    add("source comment ratchet", [
+      "check:source-comments",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
   if (
     result.paths.some(
       (filePath) =>
@@ -800,14 +824,21 @@ export function createChangedCheckPlan(
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
+  const checkTimeoutRaces = result.paths.some(
+    (filePath) =>
+      filePath === SHRINK_RATCHET_OWNER_PATH ||
+      filePath === "config/test-timeout-race-baseline.txt" ||
+      (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
+  );
+  if (checkTimeoutRaces || result.paths.some(isConfigurableTimeoutSource)) {
+    add("configurable timeouts", [
+      "check:configurable-timeouts",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
+  if (checkTimeoutRaces) {
     add("test timeout race ratchet", [
       "check:test-timeout-race-ratchet",
       ...(options.staged ? ["--staged"] : []),
@@ -931,7 +962,7 @@ export function createChangedCheckPlan(
   if (
     result.paths.some(
       (changedPath) =>
-        changedPath === "scripts/swift-build-cache-metadata.py" ||
+        isSwiftBuildCacheMetadataPath(changedPath) ||
         changedPath === SWIFT_BUILD_CACHE_METADATA_TEST_PATH,
     )
   ) {
@@ -1019,6 +1050,9 @@ export function createChangedCheckPlan(
   }
   if (!runAll && result.paths.some((file) => CONTROL_UI_SETTING_IDS_PATH_RE.test(file))) {
     addLint("Control UI setting IDs", ["check:control-ui-setting-ids"]);
+  }
+  if (!runAll && result.paths.some((file) => CONTROL_UI_TEST_SELECTORS_PATH_RE.test(file))) {
+    addLint("Control UI test selectors", ["check:control-ui-test-selectors"]);
   }
 
   if (typeLanes.all) {
@@ -1287,12 +1321,16 @@ function createCiLintCommands(
         `--core-stripe=${stripe}/5`,
       ]),
     ),
-    ...fullExtensionStripes.map((stripe) =>
-      command(`lint full extension stripe ${stripe}`, [
-        "--only=extensions",
-        `--extension-stripe=${stripe}/${extensionStripeCount}`,
-      ]),
-    ),
+    ...(fullExtensionStripes.length
+      ? [
+          command(`lint full extension stripe ${fullExtensionStripes.join(", ")}`, [
+            "--only=extensions",
+            ...fullExtensionStripes.map(
+              (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+            ),
+          ]),
+        ]
+      : []),
     ...(fullGroups.length
       ? [
           command(
@@ -1310,14 +1348,19 @@ function createCiLintCommands(
           ),
         )
       : []),
-    ...(extensionRoots || files.length
-      ? selection.extensionStripes.map((stripe) =>
+    ...((extensionRoots || files.length) && selection.extensionStripes.length
+      ? [
           command(
-            `lint extension ${extensionRoots ? "package" : "file"} stripe ${stripe}`,
-            ["--only=extensions", `--extension-stripe=${stripe}/${extensionStripeCount}`],
+            `lint extension ${extensionRoots ? "package" : "file"} stripe ${selection.extensionStripes.join(", ")}`,
+            [
+              "--only=extensions",
+              ...selection.extensionStripes.map(
+                (stripe) => `--extension-stripe=${stripe}/${extensionStripeCount}`,
+              ),
+            ],
             extensionRoots ? ["--extension-roots-json", JSON.stringify(extensionRoots)] : fileScope,
           ),
-        )
+        ]
       : []),
     ...(files.length && groups.length
       ? [
@@ -1385,7 +1428,7 @@ export async function resolveChangedOxlintFileScope(
 
 export async function createChangedCiLintPlan(
   result: ChangedLaneResult,
-  { runnerProfile }: { runnerProfile: string },
+  { runnerProfile, baseRef }: { runnerProfile: string; baseRef?: string },
 ) {
   const commands = createChangedCheckPlan(result, { lintOnly: true }).commands;
   if (
@@ -1401,10 +1444,14 @@ export async function createChangedCiLintPlan(
   if (!fileScope) {
     return null;
   }
+  const hashOnlyJson = findHashOnlyJsonChanges(result.paths, baseRef);
   const fullScripts =
     commands.some(({ args }) => args[0] === "lint:scripts") &&
     result.paths.some(
-      (file) => !changedFiles.includes(file) && !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
+      (file) =>
+        !changedFiles.includes(file) &&
+        !hashOnlyJson.has(file) &&
+        !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
     );
   const shards = createOxlintShards({ splitCore: true, splitExtensions: true, platform: "linux" });
   const selected = fileScope.selectShards(shards);
@@ -1508,6 +1555,83 @@ export async function createChangedCiLintPlan(
     return null;
   }
   return { core, extensions, central };
+}
+
+function findHashOnlyJsonChanges(paths: readonly string[], baseRef: string | undefined) {
+  const inert = new Set<string>();
+  if (!baseRef || !/^[0-9a-f]{40}$/u.test(baseRef)) {
+    return inert;
+  }
+  const cwd = process.cwd();
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (const file of paths.filter((candidate) => candidate.endsWith(".json"))) {
+    if (!resolveChangedCiTsgoInputs([file])) {
+      continue;
+    }
+    try {
+      const absolute = path.resolve(cwd, file);
+      if (!lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute) {
+        continue;
+      }
+      const git = (args: string[]) =>
+        execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+      if (
+        !/^100(?:644|755) blob [0-9a-f]+\t/u.test(
+          utf8.decode(git(["ls-tree", baseRef, "--", `:(literal)${file}`])),
+        )
+      ) {
+        continue;
+      }
+      const before = utf8.decode(git(["show", `${baseRef}:${file}`]));
+      const after = utf8.decode(readFileSync(absolute));
+      if (isHashOnlyJsonChange(before, after)) {
+        inert.add(file);
+      }
+    } catch {
+      // Unavailable base or data keeps the existing full scripts lint.
+    }
+  }
+  return inert;
+}
+
+function isHashOnlyJsonChange(before: string, after: string) {
+  if (before === after) {
+    return false;
+  }
+  try {
+    const left: unknown = JSON.parse(before);
+    const right: unknown = JSON.parse(after);
+    if (
+      !isRecord(left) ||
+      !isRecord(right) ||
+      `${JSON.stringify(left, null, 2)}\n` !== before ||
+      `${JSON.stringify(right, null, 2)}\n` !== after
+    ) {
+      return false;
+    }
+    // Imported JSON widens string values. Hash refreshes preserve consumer types;
+    // keys, other values, noncanonical JSON and structural changes retain lint.
+    const sameTypes = (a: unknown, b: unknown): boolean => {
+      if (a === b) {
+        return true;
+      }
+      if (typeof a === "string" && typeof b === "string") {
+        return /^[0-9a-f]{64}$/u.test(a) && /^[0-9a-f]{64}$/u.test(b);
+      }
+      if (!isRecord(a) || !isRecord(b)) {
+        return false;
+      }
+      const keys = Object.keys(a);
+      const otherKeys = Object.keys(b);
+      return (
+        keys.length === otherKeys.length &&
+        keys.every((key, index) => key === otherKeys[index] && sameTypes(a[key], b[key]))
+      );
+    };
+    return sameTypes(left, right);
+  } catch {
+    return false;
+  }
 }
 
 export function createTargetedCoreLintCommands(
@@ -1828,6 +1952,9 @@ async function runCommand(
           env: command.env ?? resolveLocalCheckEnv(),
         });
   } catch (error) {
+    if (hasUnjoinedWork(error)) {
+      throw error;
+    }
     console.error(error);
   }
 

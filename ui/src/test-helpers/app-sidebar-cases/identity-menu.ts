@@ -125,7 +125,9 @@ describe("AppSidebar footer identity menu", () => {
     expect(shortcut?.textContent?.replace(/\s+/gu, "").trim()).toMatch(/^(⌘⇧,|Ctrl⇧,)$/u);
 
     expect(
-      [...view.all(":scope > [role=menuitem]")].map((item) => item.getAttribute("data-value")),
+      [...view.all(":scope > [data-part=list] > [role=menuitem]")].map((item) =>
+        item.getAttribute("data-value"),
+      ),
     ).toEqual([
       "command:profile",
       "command:apps",

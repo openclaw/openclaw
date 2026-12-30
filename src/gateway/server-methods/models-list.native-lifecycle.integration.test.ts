@@ -3,11 +3,8 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import type { ModelsListParams } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import * as tmpDirOwner from "../../infra/tmp-openclaw-dir.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
@@ -264,7 +261,7 @@ it.for([false, true])(
         await published((result) => available(result) === true);
         expect((await list()).models).toContainEqual(model("harness-host-row"));
         if (!withProviderCredentials) {
-          const firstPublication = createDeferred();
+          const firstPublication = createTestCheckpoint();
           const discovery = published((result) => {
             firstPublication.resolve();
             return (
@@ -273,12 +270,9 @@ it.for([false, true])(
               ) === true
             );
           });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstPublication.promise,
-              discovery,
-              "Catalog publication settled before its first read",
-            ),
+          await firstPublication.waitBefore(
+            discovery,
+            "Catalog publication settled before its first read",
             signal,
           );
           providerReleased.resolve();
@@ -566,6 +560,32 @@ it("keeps the warm acpx menu on alias reload but not plugin disablement", async 
   await patch({ logging: { level: "debug" } });
   await expect.poll(() => current()?.logging?.level).toBe("debug");
   expect((await list(true)).models).toContainEqual(modelRow(provider, "selected"));
+  const other = `${provider}/initial`;
+  await patch({
+    agents: {
+      defaults: {
+        model: "quick",
+        models: { [ref]: { alias: "quick" }, [other]: { alias: "old" } },
+      },
+    },
+  });
+  await waitForCatalogPublication({
+    signal,
+    read: () => list(false),
+    ready: (r) =>
+      r.models.some(
+        (row) => row.provider === provider && row.id === "selected" && row.alias === "quick",
+      ),
+  });
+  await patch({ agents: { defaults: { models: { [other]: { alias: "new" } } } } });
+  await expect.poll(() => current()?.agents?.defaults?.models?.[other]?.alias).toBe("new");
+  const retained = await list(true);
+  expect(retained.models).toContainEqual(
+    expect.objectContaining({ provider, id: "selected", alias: "quick" }),
+  );
+  expect(retained.models).toContainEqual(
+    expect.objectContaining({ provider, id: "initial", alias: "new" }),
+  );
   await patch({ plugins: { entries: { acpx: { enabled: false } } } });
   await expect
     .poll(() => current()?.plugins?.entries?.acpx?.enabled, { timeout: 15_000 })

@@ -4,17 +4,17 @@ import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
-const prompt = {
-  role: "user",
-  content: "Original question",
-  __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
-};
+function userPrompt(id: string, content: string, senderId: string, senderName: string) {
+  return { role: "user", content, __openclaw: { id, senderId, senderName } };
+}
+const prompt = userPrompt("prompt", "Original question", "alice", "Alice");
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
@@ -130,6 +130,41 @@ function draw(
   };
 }
 
+it("shows an external reply without opening or looking up a transcript message", () => {
+  container = document.body.appendChild(document.createElement("div"));
+  const resolveReplyPreview = vi.fn();
+  const onOpenReply = vi.fn();
+  createMessageGroupHarness(container).render(
+    {
+      kind: "group",
+      key: "incoming",
+      role: "user",
+      timestamp: 1,
+      isStreaming: false,
+      visibleContent: "text",
+      sender: alice,
+      senderLabel: "Alice",
+      replyShared: true,
+      messages: [
+        {
+          key: "42",
+          hasVisibleContent: true,
+          message: {
+            role: "user",
+            content: "My reply",
+            __openclaw: { id: "42", externalReply: { channelLabel: "Nextcloud", messageId: "41" } },
+          },
+        },
+      ],
+    },
+    { showReasoning: false, resolveReplyPreview, onOpenReply },
+  );
+  const row = container.querySelector(".chat-reply-attribution");
+  expect(row?.textContent?.trim()).toBe("Reply to Nextcloud message #41");
+  expect(row?.querySelector("a, button, .chat-author-avatar")).toBeNull();
+  expect(resolveReplyPreview).not.toHaveBeenCalled();
+});
+
 it("renders one recipient per group and navigates from the name by persisted ID", () => {
   const { row, onOpenReply } = draw(prompt, [
     { role: "assistant", content: "First answer" },
@@ -173,16 +208,12 @@ it.each([
     replier: "the agent replying to a different participant with the same name",
     role: "assistant",
     sender: undefined,
-    original: {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: {
-        id: "earlier",
-        senderId: "namesake",
-        senderName: "OpenClaw",
-        senderIdentity: { type: "profile", id: "namesake" },
-      },
-    },
+    original: untimedMessage("user", "Earlier question", {
+      id: "earlier",
+      senderId: "namesake",
+      senderName: "OpenClaw",
+      senderIdentity: { type: "profile", id: "namesake" },
+    }),
     strip: "OpenClaw",
     senderName: "OpenClaw",
   },
@@ -190,16 +221,12 @@ it.each([
     replier: "a typed participant replying to their own earlier message",
     role: "user",
     sender: typedJordan,
-    original: {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: {
-        id: "earlier",
-        senderId: "jordan",
-        senderName: "Jordan",
-        senderIdentity: typedJordan.identity,
-      },
-    },
+    original: untimedMessage("user", "Earlier question", {
+      id: "earlier",
+      senderId: "jordan",
+      senderName: "Jordan",
+      senderIdentity: typedJordan.identity,
+    }),
     strip: "Jordan",
     senderName: "Jordan",
   },
@@ -349,11 +376,7 @@ it.each([
 );
 
 function reply(id: string, snapshot?: Snapshot) {
-  return {
-    role: "assistant",
-    content: "Answer",
-    __openclaw: { replyToId: id, replyToPreview: snapshot },
-  };
+  return untimedMessage("assistant", "Answer", { replyToId: id, replyToPreview: snapshot });
 }
 
 it.each([
@@ -364,25 +387,17 @@ it.each([
 ])(
   "settles a 1:1 reply to a paged-out prompt by run ownership, not its snapshot (run $promptRun)",
   ({ promptRun, name, anonymous }) => {
-    const paged = {
-      role: "user",
-      content: "Deploy?",
-      __openclaw: {
-        id: "p1",
-        ...(anonymous ? {} : { senderName: "Alice", idempotencyKey: `${promptRun}:user` }),
-      },
-    };
+    const paged = untimedMessage("user", "Deploy?", {
+      id: "p1",
+      ...(anonymous ? {} : { senderName: "Alice", idempotencyKey: `${promptRun}:user` }),
+    });
     const { row } = draw(
       prompt,
       [
-        {
-          role: "assistant",
-          content: "Deploying",
-          __openclaw: {
-            replyToId: "p1",
-            replyToPreview: anonymous ? undefined : { senderLabel: "Alice", text: "Deploy?" },
-          },
-        },
+        untimedMessage("assistant", "Deploying", {
+          replyToId: "p1",
+          replyToPreview: anonymous ? undefined : { senderLabel: "Alice", text: "Deploy?" },
+        }),
       ],
       false,
       "group",
@@ -426,16 +441,8 @@ it.each([
 ])(
   "attributes a frame only through the final answer's target ($finalTarget)",
   ({ finalTarget, recipient }) => {
-    const currentPrompt = {
-      role: "user",
-      content: "Bob's current question",
-      __openclaw: { id: "current-prompt", senderId: "bob", senderName: "Bob" },
-    };
-    const older = {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: { id: "older", senderId: "jordan", senderName: "Jordan" },
-    };
+    const currentPrompt = userPrompt("current-prompt", "Bob's current question", "bob", "Bob");
+    const older = userPrompt("older", "Earlier question", "jordan", "Jordan");
     const current = {
       role: "assistant",
       content: "Answer",
@@ -507,6 +514,28 @@ it.each([
   },
 );
 
+function followUpGroup(
+  key: string,
+  target: { replyToId: string; replyToPreview?: Snapshot },
+): MessageGroup {
+  return {
+    kind: "group",
+    key,
+    role: "user",
+    timestamp: 1,
+    isStreaming: false,
+    visibleContent: "text",
+    sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+    messages: [
+      {
+        key,
+        hasVisibleContent: true,
+        message: { role: "user", content: "Follow up", __openclaw: { id: key, ...target } },
+      },
+    ],
+  };
+}
+
 it.each([
   {
     role: "assistant",
@@ -538,26 +567,7 @@ it.each([
     );
     const onOpenReply = vi.fn();
     createMessageGroupHarness(container).render(
-      {
-        kind: "group",
-        key: "inline-user",
-        role: "user",
-        timestamp: 1,
-        isStreaming: false,
-        visibleContent: "text",
-        sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-        messages: [
-          {
-            key: "inline-user",
-            hasVisibleContent: true,
-            message: {
-              role: "user",
-              content: "Follow up",
-              __openclaw: { id: "inline-user", replyToId: "inline-source" },
-            },
-          },
-        ],
-      },
+      followUpGroup("inline-user", { replyToId: "inline-source" }),
       {
         showReasoning: false,
         showToolCalls: false,
@@ -598,29 +608,11 @@ function drawOwnReply(
   });
   createMessageGroupHarness(container).render(
     {
-      kind: "group",
-      key: "own-reply",
-      role: "user",
-      timestamp: 1,
-      isStreaming: false,
-      visibleContent: "text",
-      sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+      ...followUpGroup("own-reply", {
+        replyToId: "older",
+        ...(snapshot ? { replyToPreview: snapshot } : {}),
+      }),
       ...(shared ? { replyShared: true } : {}),
-      messages: [
-        {
-          key: "own-reply",
-          hasVisibleContent: true,
-          message: {
-            role: "user",
-            content: "Follow up",
-            __openclaw: {
-              id: "own-reply",
-              replyToId: "older",
-              ...(snapshot ? { replyToPreview: snapshot } : {}),
-            },
-          },
-        },
-      ],
     },
     { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
   );

@@ -102,7 +102,10 @@ export function createWebSendApi(params: {
         mediaType ??= "application/octet-stream";
       }
       const shouldSendAudioText = Boolean(
-        mediaBuffer && mediaType?.startsWith("audio/") && text.trim(),
+        mediaBuffer &&
+        mediaType?.startsWith("audio/") &&
+        sendOptions?.asDocument !== true &&
+        text.trim(),
       );
       const resolvedPayloadText = shouldSendAudioText
         ? { text, mentionedJids: [] }
@@ -114,7 +117,7 @@ export function createWebSendApi(params: {
             image: mediaBuffer,
             ...mediaFields,
           });
-        } else if (mediaType.startsWith("audio/")) {
+        } else if (mediaType.startsWith("audio/") && sendOptions?.asDocument !== true) {
           payload = { audio: mediaBuffer, ptt: true, mimetype: mediaType };
         } else if (mediaType.startsWith("video/") && sendOptions?.asDocument !== true) {
           const gifPlayback = sendOptions?.gifPlayback;
@@ -138,19 +141,24 @@ export function createWebSendApi(params: {
         payload = { text: resolvedPayloadText.text };
       }
       payload = addWhatsAppOutboundMentionsToContent(payload, resolvedPayloadText.mentionedJids);
-      const quotedOpts = buildQuotedMessageOptions({
-        ...sendOptions?.quotedMessageKey,
-        messageId: sendOptions?.quotedMessageKey?.id,
-        destinationJid: jid,
-        requestedJid: toWhatsappJid(to),
-      });
       const kind = mediaBuffer ? "media" : "text";
       const accountId = sendOptions?.accountId ?? params.defaultAccountId;
       return await runAcceptedSend(kind, accountId, async (capture) => {
-        const sendPayload = async (content: AnyMessageContent) =>
-          quotedOpts
+        const sendPayload = async (content: AnyMessageContent) => {
+          const key = sendOptions?.quotedMessageKey;
+          const quotedOpts = buildQuotedMessageOptions(
+            {
+              ...key,
+              messageId: key?.id,
+              destinationJid: jid,
+              requestedJid: toWhatsappJid(to),
+            },
+            key,
+          );
+          return quotedOpts
             ? await params.sock.sendMessage(jid, content, quotedOpts)
             : await params.sock.sendMessage(jid, content);
+        };
         capture(await sendPayload(payload), kind);
         if (shouldSendAudioText) {
           const resolvedAudioText = await resolveMentions(jid, text);

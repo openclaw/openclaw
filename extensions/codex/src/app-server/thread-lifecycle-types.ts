@@ -1,3 +1,4 @@
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import type {
   CodexAppServerLiveThreadOwnership,
@@ -37,6 +38,9 @@ export type CodexAppServerThreadLifecycleBinding = CodexAppServerThreadBinding &
   preparedInstructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   preparedEffectiveConfig?: CodexConfigReadResponse;
   preparedToolResultMaxBytes?: number;
+  // Native auth may omit the persisted provider. Keep the admitted response identity
+  // transient so diagnostics neither lose it nor infer it from the requested model.
+  admittedModelIdentity?: Pick<CodexAppServerThreadBinding, "model" | "modelProvider">;
 };
 
 export type CodexThreadFinalConfigPatchDecision = (
@@ -96,8 +100,11 @@ export type CodexStartOrResumeThreadParams = Omit<
   pluginThreadConfig?: CodexPluginThreadConfigProvider;
   contextEngineProjection?: CodexContextEngineThreadBootstrapProjection;
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
-  historyDeltaItems?: JsonValue[];
+  historyDeltaItems?:
+    | JsonValue[]
+    | ((omit: (missed: AgentMessage[]) => Promise<AgentMessage[]>) => Promise<JsonValue[]>);
   signal?: AbortSignal;
+  onPrewriteHandoffWait?: (waiting: boolean) => void;
   onPrewriteHandoffCancelled?: () => void;
 };
 

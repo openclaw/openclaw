@@ -56,12 +56,22 @@ async function prepareScripts() {
   writeAt(root, "node_modules/tsx/loader.mjs", "export {};\n");
   writeAt(
     root,
+    "scripts/check-source-comments.mts",
+    "export function main() { return Number(process.env.FIXTURE_COMMENTS_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
     "scripts/check-control-ui-controllers.mts",
     "export function main() { return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
   );
   writeAt(
     root,
     "scripts/check-control-ui-setting-ids.mts",
+    "export function main() { return 0; }\n",
+  );
+  writeAt(
+    root,
+    "scripts/check-control-ui-test-selectors.mts",
     "export function main() { return 0; }\n",
   );
   const compiled = ["run-lint", "run-oxlint", "run-oxlint-shards"];
@@ -172,6 +182,7 @@ process.stderr.write = (chunk, ...args) => {
     CI: "false",
     OPENCLAW_LINT_TOOL: "oxlint",
     FIXTURE_CONTROLLER_GUARD_EXIT: phase === "controllers" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_COMMENTS_EXIT: phase === "comments" && mode === "nonzero" ? "7" : "0",
     OPENCLAW_OXLINT_SHARDS_SERIAL: "1",
   };
   for (const key of [
@@ -196,12 +207,7 @@ type Step = {
 };
 
 const lintPhases = ["i18n", "prepare", "oxlint", "stylelint"];
-function expectTrailer(
-  trailers: { text: string }[],
-  code: number,
-  entry: Entry = "run-lint.mts",
-  owned = false,
-) {
+function expectTrailer(trailers: { text: string }[], code: number, entry: Entry, owned: boolean) {
   const tool = entry === "run-lint.mts" ? "lint" : "oxlint";
   expect(trailers).toEqual(
     code ? [{ text: `[${tool}] FAILED (exit ${code})`, owned, claims: [], live: [] }] : [],
@@ -400,7 +406,7 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
     { entry: "run-oxlint-shards.mts", mode: "nonzero", code: 7, claim: true },
     { mode: "success", code: 0, allPhases: true, claim: true },
     { mode: "signal", code: 143, claim: true },
-    ...["controllers", "i18n", "oxlint"].map((phase): Scenario => ({
+    ...["comments", "controllers", "i18n", "oxlint"].map((phase): Scenario => ({
       mode: "nonzero",
       code: 7,
       phase,

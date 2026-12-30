@@ -21,6 +21,7 @@ type InlineImageReference =
       contentType?: string;
       fileHint?: string;
       sourceId?: string;
+      nativeUrl?: string;
     }
   | { kind: "unavailable"; sourceId?: string };
 
@@ -75,6 +76,8 @@ function htmlTagAttributeValues(
   return values;
 }
 const GRAPH_HOSTED_CONTENT_SRC_RE = /\/hostedContents\/([^/?#]+)/i;
+const NATIVE_IMAGE_PATH_RE = /\/v3\/attachments\/([^/]+)\/views\//i;
+const INLINE_IMAGE_COPY_PATH_RE = /^\/v1\/objects\/([^/]+)\/views\//i;
 
 const TEAMS_EMOJI_CDN_HOST = "statics.teams.cdn.office.net";
 const TEAMS_EMOJI_ASSET_PATH_RE = /\/emoji([/?#]|$)/i;
@@ -222,6 +225,28 @@ export function extractHtmlFromAttachment(att: MSTeamsAttachmentLike): string | 
         : undefined;
 }
 
+function resolveNativeImageUrls(attachments: MSTeamsAttachmentLike[]): Map<string, string> {
+  const urls = new Map<string, string>();
+  for (const attachment of attachments) {
+    const contentUrl = attachment.contentUrl?.trim();
+    if (!contentUrl || !isLikelyImageAttachment(attachment)) {
+      continue;
+    }
+    const id = NATIVE_IMAGE_PATH_RE.exec(URL.parse(contentUrl)?.pathname ?? "")?.[1];
+    if (id) {
+      urls.set(id, contentUrl);
+    }
+  }
+  return urls;
+}
+
+function resolveInlineImageCopyId(src: string): string | undefined {
+  const url = URL.parse(src);
+  return url?.hostname.endsWith(".asm.skype.com")
+    ? INLINE_IMAGE_COPY_PATH_RE.exec(url.pathname)?.[1]
+    : undefined;
+}
+
 function fileHintFromUrl(src: string): string | undefined {
   return URL.parse(src)?.pathname.split("/").pop() || undefined;
 }
@@ -231,6 +256,7 @@ export function extractInlineImageReferences(
 ): InlineImageReference[] {
   const out: InlineImageReference[] = [];
   const seenReferences = new Set<string>();
+  const nativeImageUrls = resolveNativeImageUrls(attachments);
   const representedAttachmentIds = new Set(
     attachments.flatMap((attachment) => {
       const id = attachment.id?.trim();
@@ -260,11 +286,13 @@ export function extractInlineImageReferences(
             }
             continue;
           }
+          const copyId = resolveInlineImageCopyId(src);
           out.push({
             kind: "url",
             url: src,
             fileHint: fileHintFromUrl(src),
             sourceId: resolveInlineImageSourceId(src),
+            nativeUrl: copyId ? nativeImageUrls.get(copyId) : undefined,
           });
         }
       }
@@ -378,9 +406,9 @@ export function resolveMSTeamsAdvertisedMedia(
 ): MSTeamsInboundMedia[] {
   const list = attachments ?? [];
   const fileAttachments = list.filter(isAdvertisedFileAttachment);
-  const inlineMedia = extractInlineImageReferences(list).map((candidate) =>
-    createAdvertisedMediaFact("image", candidate.sourceId),
-  );
+  const inlineMedia = extractInlineImageReferences(list)
+    .filter((candidate) => candidate.kind !== "url" || !candidate.nativeUrl)
+    .map((candidate) => createAdvertisedMediaFact("image", candidate.sourceId));
   const htmlAttachmentIds = resolveUnrepresentedHtmlAttachmentIds(list);
   return [
     ...fileAttachments.map((attachment) =>

@@ -12,6 +12,7 @@ import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import { DoctorUnreadableStateDatabaseError } from "../infra/state-repair-message.js";
+import type { DoctorPostgresRetention } from "../infra/update-doctor-migration-context.js";
 import { isUpdateRehearsalReadOnlyPath } from "../infra/update-rehearsal-paths.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.js";
@@ -23,6 +24,7 @@ export type DoctorDatabasePreflight = OpenClawDatabaseSchemaPreflight & {
   verifiedSnapshots?: readonly BackupSqliteSnapshotFact[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   agentDatabaseRecoveryConfigValid?: boolean;
+  recoveryCaptureRetention?: DoctorPostgresRetention["limits"];
   updateSchemaRehearsal?: { runId: string; updaterVersion: string };
 };
 
@@ -78,6 +80,7 @@ export async function prepareDoctorDatabasePreflight(
     cfg?: OpenClawConfig;
     verifyCurrentSchemaShape?: boolean;
     preserveSourceArtifacts?: true;
+    skipCorruptAgentStores?: true;
   } = {},
 ): Promise<DoctorDatabasePreflight> {
   if (!getDatabaseEngineSelection()) {
@@ -113,6 +116,7 @@ export async function prepareDoctorDatabasePreflight(
     scope,
     openStateSchemaReadAdmission: openDoctorStateSchemaReadAdmission,
     preserveSourceArtifacts,
+    skipCorruptAgentStores: options.skipCorruptAgentStores,
     verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
     ...(cfg
       ? {
@@ -149,8 +153,14 @@ export async function prepareDoctorDatabasePreflight(
       { cause: databasePreflight.getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
     );
   }
+  const postgres = snapshot?.valid
+    ? snapshot.config.database?.postgres
+    : options.cfg?.database?.postgres;
   return {
     ...databaseSchemas,
+    ...(postgres?.recoveryCaptures === "server" && postgres.recoveryCaptureRetention
+      ? { recoveryCaptureRetention: postgres.recoveryCaptureRetention }
+      : {}),
     ...(agentDatabaseMigrationDiscovery
       ? {
           agentDatabaseMigrationDiscovery,

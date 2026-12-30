@@ -94,8 +94,8 @@ export async function withStreamApprovalFixture(
     sandbox?: boolean;
     turnSourceChannel?: string;
     controlUiAdmin?: boolean;
-    recoverableRequester?: boolean;
     personalChat?: "source" | "edit";
+    personalRequester?: { id: string; email: string };
   } = {},
 ) {
   vi.stubEnv("OPENAI_API_KEY", undefined);
@@ -232,17 +232,22 @@ export async function withStreamApprovalFixture(
     : undefined;
   try {
     await setPolicy("full", "off");
-    const owner = await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+    const owner =
+      options.personalRequester ??
+      (await ensureCanonicalGatewayOwnerProfile("Stream approval owner"));
     const requester = await recoveryFixture(stateDir, owner.id, {
       context: fixture.context,
       config,
+      trustedProxyUser: options.personalRequester?.email,
       localOperator: true,
       sourceIngress: "internal",
     });
-    fixture.context.getRuntimeConfig = () => config;
-    if (options.recoverableRequester === false) {
-      requester.client.authPolicy = undefined;
+    if (options.personalRequester) {
+      requester.client.authenticatedUserId = options.personalRequester.email;
+      config = fixture.context.getRuntimeConfig();
+      setRuntimeConfigSnapshot(config);
     }
+    fixture.context.getRuntimeConfig = () => config;
     const liveRequester = expectDefined(
       await prepareGatewayOperatorRunAuthority({
         client: expectDefined(captureAgentTurnPrincipal(requester.client), "requester principal"),

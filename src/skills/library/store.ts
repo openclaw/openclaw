@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { SelectQueryBuilder } from "kysely";
-import {
-  SKILL_LIBRARY_MAX_SELECTIONS,
-  type SkillLibraryEntry,
-  type SkillsLibraryListParams,
-  type SkillsLibraryListResult,
+import type {
+  SkillLibraryEntry,
+  SkillsLibraryListParams,
+  SkillsLibraryListResult,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { SKILL_LIBRARY_MAX_SELECTIONS } from "../../../packages/gateway-protocol/src/skill-library-limits.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { authorizeOperatorScopesForRequiredScope } from "../../gateway/method-scopes.js";
 import {

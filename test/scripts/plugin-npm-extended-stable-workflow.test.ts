@@ -955,9 +955,6 @@ it("binds preflight to an exact source SHA without release-publish approval", ()
     "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
   );
   expect(preparedPlan.if).toBe(preparedSetup.if);
-  expect(preparedInstall.if).toBe(preparedSetup.if);
-  expect(preparedInstall["working-directory"]).toBe(".release-tooling");
-  expect(preparedSetup.uses).toBe("./.release-tooling/.github/actions/setup-pnpm-store-cache");
   expect(previewSteps.indexOf(sourceSetup)).toBeGreaterThan(trustedIndex);
   expect(previewSteps.indexOf(preparedSetup)).toBeGreaterThan(trustedIndex);
   expect(previewSteps.indexOf(preparedInstall)).toBeGreaterThan(
@@ -1071,6 +1068,23 @@ it("prepares and independently reads back immutable package evidence", () => {
   expect(verify?.name).toBe("Preflight plugin npm package (${{ matrix.plugin.packageName }})");
   const trustedCheckout = step(verify, "Checkout trusted npm preflight tooling");
   expect(trustedCheckout.with?.ref).toBe("${{ github.workflow_sha }}");
+  const sourceCheckout = step(verify, "Checkout exact npm preflight source manifest");
+  expect(sourceCheckout.uses).toBe(trustedCheckout.uses);
+  expect(sourceCheckout.with).toEqual({
+    ref: "${{ needs.preview_plugins_npm.outputs.ref_revision }}",
+    path: ".npm-preflight-source",
+    "persist-credentials": false,
+    "fetch-depth": 1,
+    "sparse-checkout": "${{ matrix.plugin.packageDir }}/package.json",
+    "sparse-checkout-cone-mode": false,
+  });
+  expect(sourceCheckout).not.toHaveProperty("continue-on-error");
+  const read = step(verify, "Read exact npm preflight source package");
+  expect(read.if).toBeUndefined();
+  expect(read["working-directory"]).toBe(sourceCheckout.with?.path);
+  expect(read.env?.GIT_NO_LAZY_FETCH).toBe("1");
+  expect(read.env?.SOURCE_SHA).toBe(sourceCheckout.with?.ref);
+  expect(verify?.steps?.indexOf(sourceCheckout)).toBeLessThan(verify!.steps!.indexOf(read));
   const download = step(verify, "Download immutable npm preflight artifact");
   expect(download.uses).toBe("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
   expect(download.with?.name).toBe(

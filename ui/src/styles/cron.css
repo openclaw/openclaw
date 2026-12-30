@@ -95,12 +95,6 @@
   line-height: 1.45;
 }
 
-.cron-error-details pre,
-.cron-run-entry__error {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .cron-error--clamped,
 .cron-run-entry:not(.cron-run-entry--expanded) .cron-run-entry__summary {
   display: -webkit-box;
@@ -937,6 +931,20 @@ details[open] > .cron-advanced__summary > svg {
   gap: var(--space-3);
 }
 
+.cron-review-offer__details {
+  margin-top: var(--space-2);
+}
+
+.cron-review-offer__details pre {
+  max-height: 320px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--border) 25%, transparent);
+}
+
 .cron-condition-activity {
   display: grid;
   grid-template-columns: minmax(190px, 1.4fr) minmax(390px, 2fr);
@@ -1235,6 +1243,8 @@ details[open] > .cron-advanced__summary > svg {
 
 .cron-run-entry__error {
   color: var(--muted-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-run-entry__details {

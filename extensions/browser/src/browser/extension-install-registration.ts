@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
@@ -41,6 +43,14 @@ function nativeMessagingRoot(): string {
   return path.join(resolveInstallStateDir(), "browser", "native-messaging");
 }
 
+function isEmbeddedNativeHost(target: string): boolean {
+  return (
+    path.isAbsolute(target) &&
+    path.basename(target) === "native-host-entry.js" &&
+    resolveRuntimeWorkerEnv(pathToFileURL(target), {}).BUN_BE_BUN === "0"
+  );
+}
+
 export async function resolveNativeHostPath(pluginRoot: string): Promise<string> {
   const resolvedPluginRoot = path.resolve(pluginRoot);
   const candidates = [path.join(resolvedPluginRoot, "native-host-entry.js")];
@@ -52,6 +62,10 @@ export async function resolveNativeHostPath(pluginRoot: string): Promise<string>
       break;
     }
     cursor = parent;
+  }
+  const embedded = candidates.find(isEmbeddedNativeHost);
+  if (embedded) {
+    return embedded;
   }
   for (const candidate of candidates) {
     if (await lstatIfExists(candidate, "ENOENT")) {
@@ -104,7 +118,14 @@ function parseOwnedLauncher(params: {
   manifestPath: string;
   launcherPath: string;
   origins: string[];
-}): { targets: string[]; context: NativeHostLaunchContext; browserProfile?: string } | undefined {
+}):
+  | {
+      targets: [string, string];
+      embedded: boolean;
+      context: NativeHostLaunchContext;
+      browserProfile?: string;
+    }
+  | undefined {
   const quotedValue = String.raw`'(?:[^'\r\n]|'"'"')*'`;
   const command = [
     `(${quotedValue})`,
@@ -120,10 +141,10 @@ function parseOwnedLauncher(params: {
   ].join(" ");
   const profileArgument = `(?: ${escapeRegExp(shellQuote("--browser-profile"))} (${quotedValue}))?`;
   const pattern = new RegExp(
-    `^#!/bin/sh\\n${escapeRegExp(OWNED_LAUNCHER_MARKER)}\\nexport OPENCLAW_STATE_DIR=(${quotedValue})\\n(?:export OPENCLAW_CONFIG_PATH=(${quotedValue})\\n)?exec ${command}${profileArgument} "\\$@"\\n$`,
+    `^#!/bin/sh\\n${escapeRegExp(OWNED_LAUNCHER_MARKER)}\\nexport OPENCLAW_STATE_DIR=(${quotedValue})\\n(?:export OPENCLAW_CONFIG_PATH=(${quotedValue})\\n)?(export BUN_BE_BUN=0\\n)?exec ${command}${profileArgument} "\\$@"\\n$`,
     "u",
   );
-  const [stateDir, configPath, nodePath, nativeHostPath, savedProfile] =
+  const [stateDir, configPath, embedded, nodePath, nativeHostPath, savedProfile] =
     pattern.exec(params.content)?.slice(1) ?? [];
   if (stateDir === undefined || nodePath === undefined || nativeHostPath === undefined) {
     return undefined;
@@ -135,6 +156,7 @@ function parseOwnedLauncher(params: {
   }
   return {
     targets: [decode(nodePath), decode(nativeHostPath)],
+    embedded: embedded !== undefined,
     context: {
       stateDir: decode(stateDir),
       configPath: configPath === undefined ? undefined : decode(configPath),
@@ -162,7 +184,10 @@ async function resolveLauncherInstall(params: {
   const nodePath = await fs.realpath(process.execPath);
   const nativeHostPath = await resolveNativeHostPath(params.pluginRoot);
   await assertNativeHostTarget(nodePath, fs.constants.X_OK);
-  await assertNativeHostTarget(nativeHostPath, fs.constants.R_OK);
+  const embedded = isEmbeddedNativeHost(nativeHostPath);
+  if (!embedded) {
+    await assertNativeHostTarget(nativeHostPath, fs.constants.R_OK);
+  }
   const command = [
     nodePath,
     nativeHostPath,
@@ -189,6 +214,7 @@ async function resolveLauncherInstall(params: {
     ...(context.configPath !== undefined
       ? [`export OPENCLAW_CONFIG_PATH=${shellQuote(context.configPath)}`]
       : []),
+    ...(embedded ? ["export BUN_BE_BUN=0"] : []),
     `exec ${command.map(shellQuote).join(" ")} "$@"`,
     "",
   ].join("\n");
@@ -295,8 +321,14 @@ export async function inspectRegistration(
         "registered native host origins require a supported path migration; run openclaw browser extension install";
     }
     try {
-      for (const [index, target] of parsedLauncher.targets.entries()) {
-        await assertNativeHostTarget(target, index === 0 ? fs.constants.X_OK : fs.constants.R_OK);
+      const [runtime, entry] = parsedLauncher.targets;
+      await assertNativeHostTarget(runtime, fs.constants.X_OK);
+      if (parsedLauncher.embedded) {
+        if (runtime !== (await fs.realpath(process.execPath)) || !isEmbeddedNativeHost(entry)) {
+          throw new Error("native host entry is not embedded in this runtime");
+        }
+      } else {
+        await assertNativeHostTarget(entry, fs.constants.R_OK);
       }
     } catch {
       issue ??=

@@ -27,6 +27,19 @@ async function listenOnTestPort(skip: TestContext["skip"], host: string = loopba
   return address.port;
 }
 
+it.each(["EADDRNOTAVAIL", "EAFNOSUPPORT"])("skips %s only for optional probes", async (code) => {
+  using listen = vi.spyOn(net.Server.prototype, "listen").mockImplementation(function (
+    this: net.Server,
+  ) {
+    process.nextTick(() => this.emit("error", Object.assign(new Error(code), { code })));
+    return this;
+  });
+  const hosts = ["192.0.2.1"];
+  await expect(probePortUsage(18789, hosts)).resolves.toBe("free");
+  await expect(probePortUsage(18789, { requiredHosts: hosts })).resolves.toBe("unknown");
+  expect(listen).toHaveBeenCalledTimes(2);
+});
+
 it.each(["bind", "probe"] as const)("cancels an aborted %s before binding", async (operation) => {
   const signal = AbortSignal.abort(new Error("probe cancelled"));
   using bind = vi.spyOn(net, "createServer");
@@ -97,6 +110,22 @@ it("rejects when the port is already in use", async ({ skip }) => {
     syscall: "listen",
   });
 });
+it("detects a busy required loopback alias after a free primary bind", async ({ skip }) => {
+  const port = await listenOnTestPort(skip);
+  const primary = "127.0.0.2";
+  try {
+    await tryListenOnPort({ port, host: primary });
+  } catch (err) {
+    if (isErrno(err) && err.code === "EADDRNOTAVAIL") {
+      skip("secondary loopback unavailable");
+    }
+    throw err;
+  }
+  await expect(probePortUsage(port, { requiredHosts: [primary, loopback.host] })).resolves.toBe(
+    "busy",
+  );
+});
+
 it.for(["127.0.0.1", "127.0.0.2"])(
   "probes only the requested interface: %s",
   async (host, { skip }) => {

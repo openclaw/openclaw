@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import noForcedProcessExit from "../../scripts/lib/no-forced-process-exit.mjs";
 import {
   ADMISSION_FILES,
@@ -16,6 +16,7 @@ import {
   OWNER_PRODUCER_FILES,
   TURN_FLAG_FILES,
 } from "../../scripts/lib/no-turn-authority-derivation.mjs";
+import boundaryGuards from "../../scripts/oxlint-boundary-guards.mjs";
 
 const FIXTURES = "test/fixtures/oxlint-boundary-guards";
 const forcedExit = "no-forced-process-exit";
@@ -292,4 +293,81 @@ it("does no scope or listener work when the source cannot mention readdir", () =
       },
     }),
   ).toEqual({});
+});
+
+it("resolves assertion references once per file without losing unresolved references", () => {
+  const program = { type: "Program", parent: null };
+  const variable = {
+    defs: [
+      {
+        type: "Variable",
+        node: {
+          type: "VariableDeclarator",
+          id: {
+            type: "Identifier",
+            typeAnnotation: { typeAnnotation: { type: "TSUnknownKeyword" } },
+          },
+          init: { type: "ObjectExpression" },
+          end: 1,
+          parent: { type: "VariableDeclaration", kind: "const", parent: program },
+        },
+      },
+    ],
+    references: [],
+  };
+  const expressions = Array.from({ length: 256 }, (_, index) => ({
+    type: "Identifier",
+    name: "value",
+    start: 10 + index * 2,
+    end: 11 + index * 2,
+  }));
+  for (const resolved of [variable, null]) {
+    let scopeReads = 0;
+    let referenceReads = 0;
+    const references = [
+      { identifier: expressions[0]!, resolved: null },
+      ...expressions.map((identifier) => ({
+        get identifier() {
+          referenceReads++;
+          return identifier;
+        },
+        resolved,
+      })),
+    ];
+    const report = vi.fn();
+    const listener = boundaryGuards.rules["no-widen-then-assert"].create({
+      cwd: "/fixture",
+      physicalFilename: "/fixture/src/assertions.ts",
+      sourceCode: {
+        text: "",
+        scopeManager: {
+          get scopes() {
+            scopeReads++;
+            return [{ references }];
+          },
+        },
+      },
+      report,
+    });
+    const checkAssertion = listener.TSAsExpression;
+    if (!checkAssertion) {
+      throw new Error("The assertion rule must provide its listener for an in-scope file");
+    }
+    const assertion = (expression: { type: string; start?: number; end?: number }) => ({
+      type: "TSAsExpression",
+      expression,
+      start: expression.start ?? 0,
+      typeAnnotation: { type: "TSTypeLiteral", members: [] },
+      parent: program,
+    });
+    checkAssertion(assertion({ type: "Literal" }));
+    expect(scopeReads).toBe(0);
+    for (const expression of expressions) {
+      checkAssertion(assertion({ ...expression }));
+    }
+    expect(report).toHaveBeenCalledTimes(resolved ? expressions.length - 1 : 0);
+    expect(scopeReads).toBe(1);
+    expect(referenceReads).toBeGreaterThan(0);
+    expect(referenceReads).toBeLessThanOrEqual(expressions.length * 2);
+  }
 });

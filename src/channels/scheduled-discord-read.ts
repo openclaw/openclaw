@@ -8,10 +8,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 
 export type DiscordReadAccountFor = (target: string) => string | undefined;
 
-export function isDashboardDiscordRead(
-  policy?: ScheduledToolPolicyContext,
-  restoredDashboard = false,
-): boolean {
+export function isDashboardDiscordRead(policy?: ScheduledToolPolicyContext): boolean {
   if (policy?.mode !== "account" || policy.ownerAccountId !== DEFAULT_ACCOUNT_ID) {
     return false;
   }
@@ -19,11 +16,7 @@ export function isDashboardDiscordRead(
   return (
     origin?.kind === "control-ui" ||
     (origin?.kind === "local" &&
-      parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true) ||
-    (restoredDashboard &&
-      (origin === undefined ||
-        origin.kind === "unknown" ||
-        (origin.kind === "external" && origin.channel === "webchat")))
+      parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true)
   );
 }
 

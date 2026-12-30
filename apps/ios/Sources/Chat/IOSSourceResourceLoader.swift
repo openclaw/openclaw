@@ -26,6 +26,10 @@ actor IOSSourceResourceLoader {
         await self.loader(ifCurrentRoute: route)?.loadContext()
     }
 
+    func loadEmbedScriptsPermission(ifCurrentRoute route: GatewayNodeSessionRoute) async -> Bool {
+        await self.loader(ifCurrentRoute: route)?.loadEmbedScriptsPermission() ?? false
+    }
+
     func loadFavicon(host: String, ifCurrentRoute route: GatewayNodeSessionRoute) async -> CGImage? {
         await self.loader(ifCurrentRoute: route)?.loadFavicon(host: host)
     }
@@ -68,12 +72,20 @@ actor IOSSourceResourceLoader {
     /// A plugin's artwork from the route the Control UI Plugins page reads it from. The Gateway
     /// serves a PNG of at most 256 px for bundled and installed plugins.
     func pluginIcon(pluginID: String, route: GatewayNodeSessionRoute) async -> Data? {
-        guard let connection = await connectionProvider(), !pluginID.isEmpty, pluginID != ".", pluginID != "..",
-              let id = pluginID.addingPercentEncoding(
+        await self.artwork(key: pluginID, catalog: false, route: route)
+    }
+
+    func catalogIcon(_ url: String, route: GatewayNodeSessionRoute) async -> Data? {
+        await self.artwork(key: url, catalog: true, route: route)
+    }
+
+    private func artwork(key: String, catalog: Bool, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), !key.isEmpty, key != ".", key != "..",
+              let id = key.addingPercentEncoding(
                   withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
               let url = AuthenticatedControlUI.pageURL(
                   config: connection.config,
-                  path: "__openclaw__/plugin-icon/" + id,
+                  path: "__openclaw__/" + (catalog ? "catalog-icon/" : "plugin-icon/") + id,
                   queryItems: []),
               let (data, response) = try? await request(
                   url: url,

@@ -3,6 +3,7 @@ import { buffer } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
 import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
+import { openModelSetup } from "./model-setup.test-support.ts";
 import { respondAsReasoningModel } from "./reasoning-upstream.test-support.js";
 
 let inferenceRequests = 0;
@@ -63,8 +64,12 @@ suite.define(() => {
         inferenceRequests = 0;
         const dialog = page.getByRole("dialog", { name: "Set up a model" });
         const startCheck = async () => {
-          await page.goto(await open("chat"));
-          const test = page.getByRole("button", { name: "Test & use", exact: true });
+          await page.goto(await open("settings/model-setup"));
+          await openModelSetup(page);
+          const test = page.getByRole("button", {
+            name: "Test & use for this agent",
+            exact: true,
+          });
           await page
             .locator("li, article, section, div")
             .filter({ hasText: "Saved Tencent TokenHub sign-in", has: test })
@@ -86,14 +91,10 @@ suite.define(() => {
 
         upstreamMode = "reason";
         await startCheck();
-        await dialog.waitFor();
-        const failure = dialog.getByText(/Your sign-in is saved/);
-        await expect
-          .poll(async () => (await failure.isVisible()) || !(await dialog.isVisible()), {
-            timeout: 30_000,
-          })
-          .toBe(true);
-        expect(await failure.isVisible()).toBe(false);
+        const success = page.getByRole("dialog", { name: "Model verified", exact: true });
+        await success.waitFor({ timeout: 30_000 });
+        await success.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
+        expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
       },
     );

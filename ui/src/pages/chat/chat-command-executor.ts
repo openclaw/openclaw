@@ -49,8 +49,12 @@ import {
 import { requestSessionUsage } from "../../lib/sessions/usage.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import { normalizeChatSendAckStatus } from "./chat-send-ack.ts";
-import { patchChatCommandSessionSettings, selectedGlobalScope } from "./chat-settings-patches.ts";
+import { normalizeChatSendAck } from "./chat-send-ack.ts";
+import {
+  formatChatSettingError,
+  patchChatCommandSessionSettings,
+  selectedGlobalScope,
+} from "./chat-settings-patches.ts";
 
 registerChatCommandResultsEnglish();
 
@@ -58,6 +62,7 @@ type SlashCommandResult = {
   content?: string;
   action?: "refresh";
   trackRunId?: string;
+  pendingInputRunId?: string;
   failed?: boolean;
 };
 
@@ -114,7 +119,7 @@ async function patchSession(
     await patchChatCommandSessionSettings(context, sessionKey, patch, options);
     return { ...success(), action: "refresh" };
   } catch (err) {
-    return commandFailure(failureKey, err);
+    return { content: formatChatSettingError(failureKey, err), failed: true };
   }
 }
 
@@ -726,6 +731,7 @@ async function executeRunCommand(
       };
     }
     assertCurrentSlashCommand(context);
+    const runId = context.runRequest?.runId ?? generateUUID();
     const response = await client.request<{ runId?: unknown; status?: unknown }>(
       "chat.send",
       {
@@ -736,7 +742,7 @@ async function executeRunCommand(
         ...(command === "steer"
           ? { deliver: false, queueMode: "steer" }
           : { queueMode: "interrupt" }),
-        idempotencyKey: context.runRequest?.runId ?? generateUUID(),
+        idempotencyKey: runId,
       },
       {
         timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
@@ -744,7 +750,7 @@ async function executeRunCommand(
         retainSentResultOnAbort: true,
       },
     );
-    const ackStatus = normalizeChatSendAckStatus(response?.status);
+    const { status: ackStatus, runId: pendingInputRunId } = normalizeChatSendAck(response, runId);
     if (ackStatus === "timeout" || ackStatus === "error") {
       return {
         content: t(
@@ -753,15 +759,16 @@ async function executeRunCommand(
         failed: true,
       };
     }
-    const result: SlashCommandResult = {
-      content: t(
-        `chat.commandResults.${command}.${ackStatus === "ok" ? "succeeded" : "requested"}`,
-      ),
-    };
-    if (command === "redirect" && (ackStatus === "started" || ackStatus === "in_flight")) {
-      result.trackRunId = typeof response?.runId === "string" ? response.runId : undefined;
+    if (ackStatus === "ok") {
+      return { content: t(`chat.commandResults.${command}.succeeded`) };
     }
-    return result;
+    if (command === "steer") {
+      return { pendingInputRunId };
+    }
+    return {
+      content: t("chat.commandResults.redirect.requested"),
+      trackRunId: typeof response?.runId === "string" ? response.runId : undefined,
+    };
   } catch (err) {
     return commandFailure(`chat.commandResults.${command}.requestFailed`, err);
   }

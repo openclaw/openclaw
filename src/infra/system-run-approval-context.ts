@@ -20,6 +20,8 @@ export type PreparedRunExecPolicy = {
 
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
+  execHost?: "app";
+  appSupportsCwdArgvV2?: boolean;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: {
     complete: boolean;
@@ -90,6 +92,12 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(raw.execHost === "app"
+      ? {
+          execHost: raw.execHost,
+          appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
+        }
+      : {}),
     ...(execPolicy ? { execPolicy } : {}),
     ...(allowAlwaysCoverage ? { allowAlwaysCoverage } : {}),
   };

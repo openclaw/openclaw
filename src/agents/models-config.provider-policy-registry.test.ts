@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { ProviderConfig } from "./models-config.providers.secrets.js";
 
 vi.mock("./model-auth-env-vars.js", () => ({
@@ -11,10 +12,7 @@ vi.mock("./model-auth-env-vars.js", () => ({
     authEvidenceMap: {},
   }),
 }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("reuses prepared metadata while resolving an alias-owned provider policy", async () => {

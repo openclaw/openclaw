@@ -160,8 +160,8 @@ const failover = (options: Partial<ConstructorParameters<typeof FailoverError>[1
     provider: "openai",
     ...options,
   });
-const retryPresentation = (message: string, status?: number, retryable = true) =>
-  Object.assign(new Error(message), { oauthRefreshFailure: { status, retryable } });
+const retryPresentation = (message: string, status?: number) =>
+  Object.assign(new Error(message), { oauthRefreshFailure: { status, retryable: true } });
 
 const typedIdentity = { provider: typedFailure.provider, profileId: typedFailure.profileId };
 it.each(

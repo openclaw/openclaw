@@ -14,6 +14,7 @@ const SHELL_INSTALLER_INPUTS = [
   ".github/workflows/ci.yml",
   ".github/workflows/openclaw-cross-os-release-checks-reusable.yml",
   "scripts/e2e/install-cli-stopped-systemd.sh",
+  "scripts/e2e/install-npm-resident-systemd.sh",
   "scripts/install-policy.sh",
   "scripts/install.sh",
   "scripts/lib/standalone-installers.mjs",

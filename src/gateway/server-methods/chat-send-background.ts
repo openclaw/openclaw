@@ -1,20 +1,44 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  stripReplyMediaFailureFallback,
+  stripReplyPayloadResponsePrefix,
+} from "../../auto-reply/reply-payload.js";
+import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
+import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
+import { AsyncWorkScopeClosedError, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import {
   buildDashboardSessionTitleSource,
   isDashboardSessionTitleCandidate,
   maybeGenerateDashboardSessionTitle,
 } from "../dashboard-session-title.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
+import { projectSessionDisplayMessage } from "../session-display-projection.js";
 import { sessionTitleRequests, hasExplicitSessionName } from "../session-title-state.js";
 import { formatForLog } from "../ws-log.js";
+import {
+  readChatSendReplyPayload,
+  type DeliveredChatSendReply,
+} from "./chat-send-command-replies.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { emitSessionTitleChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type DashboardSessionTitleRequest = {
+  confirmedRecording?: boolean;
+  trackTitle?: (work: Promise<unknown>) => void;
   admittedSessionId: string;
+  admittedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+  recordedInputStorePath?: string;
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -59,6 +83,10 @@ export function scheduleCreatedDashboardSessionTitle(
   }
   scheduleChatDashboardSessionTitle({
     admittedSessionId: created.entry.sessionId,
+    admittedOccurrence: {
+      sessionId: created.entry.sessionId,
+      lifecycleRevision: created.entry.lifecycleRevision,
+    },
     agentId: created.agentId,
     cfg,
     context,
@@ -68,29 +96,102 @@ export function scheduleCreatedDashboardSessionTitle(
   });
 }
 
+function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
+  let text = "";
+  let blockIndex: number | undefined;
+  for (const { input, kind } of replies ?? []) {
+    const payload = readChatSendReplyPayload(input);
+    const metadata = getReplyPayloadMetadata(payload);
+    if (
+      !isReplyPayloadTerminalContent(payload) ||
+      isHostNoticePayload(payload) ||
+      metadata?.commandReply ||
+      metadata?.sourceReplyFinal === false ||
+      metadata?.continuationStatus ||
+      metadata?.runFailureReply ||
+      metadata?.terminalProviderError ||
+      metadata?.rewrittenFailure
+    ) {
+      continue;
+    }
+    const delivered = stripReplyPayloadResponsePrefix(payload, payload.text ?? "").trimStart();
+    const usage = metadata?.responseUsageLine && `\n${metadata.responseUsageLine}`;
+    const textContent = stripReplyMediaFailureFallback(
+      usage && delivered.endsWith(usage) ? delivered.slice(0, -usage.length) : delivered,
+      metadata?.assistantMediaFailures ?? [],
+    );
+    if (!textContent) {
+      continue;
+    }
+    const message = projectSessionDisplayMessage(
+      { ...payload, role: "assistant", text: textContent, content: textContent },
+      { maxChars: 800 },
+    );
+    if (message?.role === "assistant" && message.text) {
+      const index = metadata?.assistantMessageIndex;
+      text =
+        kind === "block" && index === blockIndex && text
+          ? truncateUtf16Safe(`${text}\n${message.text}`, 800)
+          : message.text;
+      blockIndex = index;
+    }
+  }
+  return text || undefined;
+}
+
 export function scheduleChatDashboardSessionTitle(
   params: DashboardSessionTitleRequest,
-  retryAfter?: Promise<void>,
+  retryAfter?: Promise<readonly DeliveredChatSendReply[] | void>,
+  inputAnchor?: TranscriptEntryAnchor,
 ): void {
   const titleSource = buildDashboardSessionTitleSource({
     message: params.request.rawMessage,
     attachments: params.request.normalizedAttachments,
   });
+  const openingReply =
+    inputAnchor?.activeMessagePosition === 0 &&
+    ((params.confirmedRecording && !titleSource) ||
+      isThinTitleOpening(stripInboundMetadata(params.request.rawMessage)))
+      ? retryAfter?.then(openingReplyText)
+      : undefined;
   if (
-    !isDashboardSessionTitleCandidate({ sessionKey: params.sessionKey, userMessage: titleSource })
+    !isDashboardSessionTitleCandidate({
+      sessionKey: params.sessionKey,
+      userMessage: titleSource,
+      openingReply,
+    })
   ) {
     return;
   }
-  void runWithGatewayIndependentRootWorkContinuation(async () => {
+  const recorded = params.recordedInputStorePath === undefined ? undefined : inputAnchor;
+  const sessionId = recorded?.sessionId ?? params.admittedSessionId;
+  const storePath = recorded?.storePath ?? params.storePath;
+  const expectedOccurrence =
+    !recorded ||
+    [params.storePath, params.recordedInputStorePath].some(
+      (candidate) =>
+        candidate !== undefined &&
+        matchesSessionTranscriptAddress(recorded, {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: params.admittedSessionId,
+          storePath: candidate,
+        }),
+    )
+      ? selectBySessionId(params.admittedOccurrence, params.admittedSessionId)
+      : undefined;
+  const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,
-      sessionId: params.admittedSessionId,
+      sessionId,
+      expectedOccurrence,
       sessionKey: params.sessionKey,
-      storePath: params.storePath,
+      storePath,
       currentUserMessage: params.request.rawMessage,
       userMessage: titleSource,
       ...(retryAfter ? { retryAfter } : {}),
+      ...(openingReply ? { openingReply } : {}),
       onFallback: () =>
         params.context.logGateway.warn(
           "session title generation exhausted; no model title generated",
@@ -98,13 +199,23 @@ export function scheduleChatDashboardSessionTitle(
       onTitleStateChanged: () =>
         emitSessionTitleChanged(params.context, {
           sessionKey: params.sessionKey,
-          sessionId: params.admittedSessionId,
+          sessionId,
           agentId: params.agentId,
         }),
+    }).catch((error: unknown) => {
+      const signal = getAsyncWorkSignal();
+      const stopped =
+        error === signal?.reason ||
+        error instanceof AsyncWorkScopeClosedError ||
+        isAbortError(error);
+      if (!signal?.aborted || !stopped) {
+        throw error;
+      }
     });
   }, "chat-send:background").catch((err: unknown) => {
     params.context.logGateway.warn(
       `dashboard session title generation failed: ${formatForLog(err)}`,
     );
   });
+  params.trackTitle?.(work);
 }

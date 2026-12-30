@@ -1,33 +1,6 @@
 import { readAssistantStreamSegmentIdentity } from "@openclaw/gateway-client/browser";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  streamSegmentUsesAccumulatedText,
-  type ChatStreamSegment,
-} from "../../lib/chat/chat-types.ts";
-import type { ToolStreamReconciliationState } from "./stream-reconciliation.ts";
 import type { ToolStreamState } from "./tool-stream-contract.ts";
-import {
-  createSegmentToolRefReader,
-  extractToolMessageRefs,
-  resolveLiveToolStreamRefs,
-  resolveMatchingLiveToolIdentity,
-} from "./tool-stream-identity.ts";
-
-function pruneAccumulatedStreamSegments(
-  segments: readonly ChatStreamSegment[],
-  activeRunId: string | null | undefined,
-  shouldPrune: (segment: ChatStreamSegment, index: number) => boolean,
-): ChatStreamSegment[] {
-  return segments.flatMap((segment, index) => {
-    if (!shouldPrune(segment, index)) {
-      return [segment];
-    }
-    const foreignRun = Boolean(segment.runId && activeRunId && segment.runId !== activeRunId);
-    return !foreignRun && streamSegmentUsesAccumulatedText(segment)
-      ? [{ ...segment, persisted: true as const }]
-      : [];
-  });
-}
 
 export function prunePersistedAssistantStreamSegments(
   state: Pick<ToolStreamState, "chatStreamSegments">,
@@ -45,40 +18,4 @@ export function prunePersistedAssistantStreamSegments(
   if (segments.length !== state.chatStreamSegments.length) {
     state.chatStreamSegments = segments;
   }
-}
-
-export function prunePersistedToolStreamMessages(
-  state: ToolStreamReconciliationState,
-  persistedToolIds: Set<string>,
-) {
-  if (persistedToolIds.size === 0) {
-    return;
-  }
-  const liveToolRefs = resolveLiveToolStreamRefs(state);
-  for (const id of persistedToolIds) {
-    state.toolStreamById.delete(id);
-  }
-  state.toolStreamOrder = state.toolStreamOrder.filter((id) => !persistedToolIds.has(id));
-  state.chatToolMessages = state.chatToolMessages.filter((message) => {
-    const refs = extractToolMessageRefs(message);
-    return refs.every((ref) => {
-      const identity = resolveMatchingLiveToolIdentity(ref, liveToolRefs);
-      return identity === undefined || !persistedToolIds.has(identity);
-    });
-  });
-  const readToolRef = createSegmentToolRefReader(liveToolRefs);
-  state.chatStreamSegments = pruneAccumulatedStreamSegments(
-    state.chatStreamSegments,
-    state.chatRunId,
-    (segment) => {
-      if (segment.persisted === true) {
-        return false;
-      }
-      const { callId, runId, indexed } = readToolRef(segment);
-      const toolIdentity = callId
-        ? resolveMatchingLiveToolIdentity({ id: callId, runId }, liveToolRefs)
-        : indexed?.identity;
-      return Boolean(toolIdentity && persistedToolIds.has(toolIdentity));
-    },
-  );
 }

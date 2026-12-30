@@ -27,7 +27,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
-it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
+it.each(["control-ui", "cli", "historical", "historical-channel", "historical-dm"] as const)(
   "requires current write authority for %s scripts and executable edits",
   async (transport) => {
     await withOpenClawTestState(
@@ -51,7 +51,12 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             },
           },
         };
-        const parentKey = "agent:main:discord:direct:script-author";
+        const historicalChannel =
+          transport === "historical-channel" || transport === "historical-dm";
+        const parentKey =
+          transport === "historical-dm"
+            ? "agent:main:discord:direct:script-author"
+            : "agent:main:discord:channel:script-room";
         const parentId = "script-author-session";
         const historical = transport.startsWith("historical");
         const channelRequester = {
@@ -60,7 +65,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
           accountId: "work",
           senderId: "script-author",
         };
-        if (transport === "historical-channel") {
+        if (historicalChannel) {
           replaceSessionEntrySync(
             { sessionKey: parentKey },
             {
@@ -166,7 +171,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
         const add = (job: CronJobCreate) =>
           historical
             ? cron.add(
-                transport === "historical-channel"
+                historicalChannel
                   ? {
                       ...job,
                       owner: { agentId: "main", sessionKey: parentKey, accountId: "work" },
@@ -174,7 +179,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
                     }
                   : job,
                 {
-                  ...(transport === "historical-channel"
+                  ...(historicalChannel
                     ? {
                         sourceConversation: { sessionKey: parentKey, sessionId: parentId },
                         scheduledToolPolicy: {
@@ -206,10 +211,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             payload: { kind: "agentTurn", message: "Unused", toolsAllow: ["probe"] },
             trigger: { script: "await probe({}); return {fire:false};" },
           });
-          expect((await cron.readJob(ordinary.id))?.operatorSource?.source.kind).toBe(
-            historical ? undefined : "gateway",
-          );
-          if (transport === "historical-channel") {
+          if (historicalChannel) {
             expect(
               (await cron.readJob(ordinary.id))?.toolsAllowProvenance?.channelRequester,
             ).toEqual(channelRequester);
@@ -244,7 +246,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             "Your role on this Gateway does not allow it",
           );
           expect(effects.mock.calls).toEqual([["probe"]]);
-          if (transport === "historical-channel") {
+          if (historicalChannel) {
             const sender = {
               channelId: channelRequester.channel,
               accountId: channelRequester.accountId,
@@ -287,23 +289,49 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             unlinkUserChannelIdentity(other.id, sender);
             linkUserChannelIdentity(profile.id, sender);
           }
-          await rpc(reduced, "cron.update", {
-            id: ordinary.id,
-            patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
-          });
+          await expect(
+            rpc(reduced, "cron.update", {
+              id: ordinary.id,
+              patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
+            }),
+          ).rejects.toThrow(/missing scope: operator.admin/);
           await expect(
             rpc(reduced, "cron.update", {
               id: ordinary.id,
               patch: { payload: { ...script, script: "await probe({}); return {changed:true};" } },
             }),
-          ).rejects.toThrow(/Your role on this Gateway does not allow it/);
+          ).rejects.toThrow(/missing scope: operator.admin/);
           await expect(
             rpc(reduced, "cron.update", {
               id: condition.id,
               patch: { trigger: { script: "await probe({}); return {fire:true};" } },
             }),
-          ).rejects.toThrow(/Your role on this Gateway does not allow it/);
-          await rpc(reduced, "cron.update", {
+          ).rejects.toThrow(/missing scope: operator.admin/);
+          config = {
+            ...config,
+            gateway: {
+              ...config.gateway,
+              roles: {
+                ...config.gateway?.roles,
+                definitions: {
+                  ...config.gateway?.roles?.definitions,
+                  author: {
+                    agents: "*",
+                    sessions: { others: "write" },
+                    scopes: ["operator.read", "operator.write"],
+                  },
+                },
+              },
+            },
+          };
+          setRuntimeConfigSnapshot(config);
+          const writer = ui(["operator.read", "operator.write"]);
+          await rpc(writer, "cron.update", {
+            id: ordinary.id,
+            patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
+          });
+          const before = await cron.readJob(ordinary.id);
+          const edit = rpc(writer, "cron.update", {
             id: ordinary.id,
             patch: {
               payload: {
@@ -313,6 +341,15 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               },
             },
           });
+          // The mocked runtime skips account resolution. A linked sender alone cannot
+          // supply a missing DM creator channel when the CLI replaces the tool list.
+          if (transport === "historical-dm") {
+            await expect(edit).rejects.toThrow("This automation needs its creator channel");
+            expect(await cron.readJob(ordinary.id)).toEqual(before);
+            expect(effects.mock.calls).toEqual([["probe"]]);
+            return;
+          }
+          await edit;
           await cron.run(ordinary.id, "force");
           expect((await cron.readJob(ordinary.id))?.state.lastRunStatus).toBe("ok");
           expect(effects.mock.calls).toEqual([["probe"], ["sessions_history"]]);

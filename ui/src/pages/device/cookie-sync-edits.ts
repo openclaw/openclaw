@@ -1,6 +1,6 @@
 import type { NativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
 
-export type CookieSyncEdits = {
+type CookieSyncEdits = {
   domains: string[] | null;
   targetProfile: { value: string; sent: boolean } | null;
 };

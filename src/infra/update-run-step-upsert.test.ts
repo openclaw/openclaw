@@ -5,7 +5,7 @@ import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 describe("update run step retention", () => {
   it("records a post-update plugin advisory per plugin without exceeding the step limit", () => {
-    const record = createUpdateRunRecordFixture("advisories", { status: "running" });
+    const record = createUpdateRunRecordFixture("advisories", {});
     for (let index = 0; index < 140; index += 1) {
       for (const row of updateRunStepsFromResultStep({
         name: `warning:finalize:plugins:${index}`,

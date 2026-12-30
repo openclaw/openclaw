@@ -473,6 +473,53 @@ struct GatewayErrorsTests {
             "The TLS challenge came from a different host or port than the requested Gateway."))
     }
 
+    @Test func `a Gateway command is the fix unless the problem is the network's`() {
+        func problem(_ owner: GatewayConnectionProblem.Owner, command: String?) -> GatewayConnectionProblem {
+            GatewayConnectionProblem(
+                kind: owner == .network ? .connectionRefused : .pairingRequired,
+                owner: owner,
+                title: "Connection problem",
+                message: "Something is wrong.",
+                actionCommand: command,
+                retryable: owner == .network,
+                pauseReconnect: false)
+        }
+
+        #expect(problem(.gateway, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        #expect(problem(.both, command: "openclaw devices approve 7f3k").commandIsTheFix)
+        // A refused port offers a new setup code as an alternate route; retrying stays the fix.
+        #expect(!problem(.network, command: "openclaw qr").commandIsTheFix)
+        #expect(!problem(.gateway, command: nil).commandIsTheFix)
+    }
+
+    @Test(arguments: [
+        ("_openclaw-gw._tcp|local.|studio", "studio.local", true),
+        ("_openclaw-gw._tcp|gw.example.com.|studio", "Studio.GW.example.com.", true),
+        ("_openclaw-gw._tcp|local.|studio", "gateway.example.com", false),
+        ("_openclaw-gw._tcp|gw.example.com.|studio", "gw.example.com.evil.test", false),
+    ])
+    func `discovered pin offers rotation only for a host in its discovery domain`(
+        storeKey: String, host: String, offersRotation: Bool)
+    {
+        let error = GatewayTLSValidationError(
+            failure: GatewayTLSValidationFailure(
+                kind: .pinMismatch,
+                host: host,
+                storeKey: storeKey,
+                expectedFingerprint: "old",
+                observedFingerprint: "new",
+                systemTrustOk: true),
+            context: "connect to gateway")
+
+        let problem = GatewayConnectionProblemMapper.map(error: error)
+
+        #expect(problem?.kind == .tlsPinMismatch)
+        #expect(problem?.canTrustRotatedCertificate == offersRotation)
+        #expect(problem?.tlsStoreKey == storeKey)
+        #expect(problem?.message.contains(
+            offersRotation ? "commonly caused by certificate rotation" : "could not verify") == true)
+    }
+
     @Test func `untrusted TLS mismatch cannot be recovered in app`() {
         let error = GatewayTLSValidationError(
             failure: GatewayTLSValidationFailure(

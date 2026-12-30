@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-updater-size.mts";
 import { resolveCiCheckFamilyScope } from "../../scripts/lib/ci-check-family-scope.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -9,7 +9,11 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const budgetPath = "config/updater-size-budget.txt";
 const gitIdentity = ["-c", "user.name=OpenClaw", "-c", "user.email=test@openclaw.local"];
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 const lines = (count: number, prefix = "line") =>
   Array.from({ length: count }, (_, index) => `${prefix} ${index}\n`).join("");
@@ -47,6 +51,20 @@ it("allows the updater to reach the hard maximum and fails one line past it", ()
   expect(output[0]).toBe("updater production size 6000/6000 (0 headroom; +113 vs base)");
   write("src/update/new-owner.mts", lines(114));
   expect(() => check()).toThrow(/size 6001 exceeds budget 6000 by 1/u);
+});
+
+it("reports and rejects an inherited overage on a main PR until the updater fits", () => {
+  const { root, write, check } = createRepo(5998);
+  const summary = path.join(root, "summary.md");
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+
+  expect(() => check()).toThrow(/size 6001 exceeds budget 6000 by 1/u);
+  expect(fs.readFileSync(summary, "utf8")).toContain("size 6001 exceeds budget 6000 by 1");
+  write("src/update/run.ts", lines(5997));
+  expect(check()).toBe(6000);
 });
 
 it("exempts tests, test support, fixtures and docs from the count", () => {

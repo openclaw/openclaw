@@ -587,14 +587,18 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
     let seq = 0;
     const assistantEntryByCallId = new Map<string, string>();
     for (const entry of branchEntries) {
-      const push = (type: string, data?: Record<string, unknown>) => {
+      const push = (
+        type: string,
+        data?: Record<string, unknown>,
+        timestamp: string | number = entry.timestamp,
+      ) => {
         events.push({
           traceSchema: "openclaw-trajectory",
           schemaVersion: 1,
           traceId: sessionId,
           source: "transcript",
           type,
-          ts: normalizeTimestamp(entry.timestamp),
+          ts: normalizeTimestamp(timestamp),
           seq: 0,
           sourceSeq: (seq += 1),
           sessionId,
@@ -608,12 +612,12 @@ export async function exportTrajectoryBundle(params: BuildTrajectoryBundleParams
 
       switch (entry.type) {
         case "message":
-          for (const [type, data] of transcriptMessageEvents(
+          for (const [type, data, timestamp] of transcriptMessageEvents(
             entry.id,
             entry.message,
             assistantEntryByCallId,
           )) {
-            push(type, data);
+            push(type, data, timestamp);
           }
           break;
         case "compaction":

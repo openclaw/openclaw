@@ -2,10 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
+import { accessProgramLabels } from "../../../shared/model-access-program.js";
 import { recordAccessProgramFallback } from "../../access-program-fallback.js";
 import {
-  assertOperatorAccessProgramAllowed,
-  readRunOperatorAuthority,
+  assertRunAccessProgramAllowed,
+  readRunAccessProgramPolicy,
 } from "../../admitted-run-context.js";
 import type { AuthProfileCredential } from "../../auth-profiles/types.js";
 import { FailoverError } from "../../failover-error.js";
@@ -24,12 +25,6 @@ import {
 import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
-
-const accessProgramLabels = {
-  standard: "Standard",
-  daybreak_blue: "Daybreak Blue",
-  daybreak_red: "Daybreak Red",
-} as const;
 
 function isSameDiscoveredAccount(
   discovered: AuthProfileCredential | undefined,
@@ -263,7 +258,7 @@ export async function prepareEmbeddedAccessProgramGuard(
   );
   const initialPrograms = readPrograms();
   const program = resolveOperatorCompatibleCyberAccessProgram(
-    readRunOperatorAuthority(attempt),
+    readRunAccessProgramPolicy(attempt),
     initialPrograms,
     selected,
   );
@@ -273,8 +268,7 @@ export async function prepareEmbeddedAccessProgramGuard(
       recordAccessProgramFallback(extraParams, selected, program);
     }
   }
-  const assertRole = () =>
-    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
+  const assertRole = () => assertRunAccessProgramAllowed(attempt, program);
   assertRole();
   if (
     program === undefined ||
@@ -283,7 +277,7 @@ export async function prepareEmbeddedAccessProgramGuard(
         initialPrograms.length === 0 ||
         initialPrograms.includes("standard")))
   ) {
-    return assertRole;
+    return undefined;
   }
   const check = () => {
     assertRole();

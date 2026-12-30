@@ -25,7 +25,7 @@ const groupCommand = 'sleep 60 >/dev/null 2>&1 & child=$!; printf "%s %s\\n" "$$
 const secretInput = (createData: () => Buffer) => ({ fd: 3, createData });
 const startNode = (
   script: string,
-  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand"> = {},
+  options: Omit<Parameters<typeof startChildAdapter>[0], "argv" | "anchoredShellCommand">,
 ) =>
   startChildAdapter({
     argv: [process.execPath, "-e", script],
@@ -104,13 +104,17 @@ describeSpawnTransports("POSIX child lifecycle", (transport) => {
       onTestFinished(() => supervisor.shutdown());
       const starting = supervisor.spawn({
         mode: "child",
-        argv: [
-          "/bin/sh",
-          "-c",
-          partial ? "dd bs=1 count=1 2>/dev/null" : 'exec 0<&-; echo "$$" > "$1"; exec sleep 60',
-          "fixture",
-          marker,
-        ],
+        argv: partial
+          ? ["/bin/sh", "-c", "dd bs=1 count=1 2>/dev/null"]
+          : [
+              process.execPath,
+              "-e",
+              `const fs = require("node:fs");
+               fs.closeSync(0);
+               fs.writeFileSync(process.argv[1], String(process.pid));
+               setTimeout(() => {}, 60_000);`,
+              marker,
+            ],
         exactEnv: relay ? undefined : true,
         env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
         input: "x".repeat(1024 * 1024),

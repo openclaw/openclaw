@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
@@ -51,20 +51,13 @@ it.each(["operator.read", "operator.sessions.read"])(
             replaceSessionEntrySync(scope, { ...entry, ...update }),
           );
           duringReplay = replayMutation;
-          const respond = vi.fn();
-          await handleGatewayRequest({
-            req: {
-              type: "req",
-              id: name,
-              method: "sessions.messages.subscribe",
-              params: { key, includeApprovals: true, subscriptionId: name },
-            },
-            client,
-            context,
-            respond,
-            isWebchatConnect: () => false,
-            extraHandlers: sessionSubscriptionHandlers,
-          });
+          const { request, respond } = startExactAuthorizationRequest(
+            "sessions.messages.subscribe",
+            { key, includeApprovals: true, subscriptionId: name },
+            { client, context, extraHandlers: sessionSubscriptionHandlers },
+            name,
+          );
+          await request;
           expect(replayMutation, name).toHaveBeenCalledOnce();
           const payload = allowed
             ? {

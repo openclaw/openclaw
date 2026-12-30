@@ -78,7 +78,7 @@ final class ControlUIDocumentHost {
         self.webView.allowsBackForwardNavigationGestures = true
         nativeAuthHandler.owner = self
         self.registerWindowChromeHandler()
-        self.installWindowChromeScript()
+        self.installDocumentScripts()
         self.installNativeAuthScript()
         self.observeNativeStartupCredentials()
     }

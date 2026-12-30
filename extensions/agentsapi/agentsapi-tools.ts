@@ -71,6 +71,7 @@ export type AgentsApiToolExecutionResult = AgentsApiFunctionResult & {
 
 export type AgentsApiToolSurface = {
   declarations: AgentToolParam.AgentToolConfigParamFunction[];
+  callableToolNames: string[];
   execute: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   delivery: ToolDelivery;
   runtimeFacts: Pick<AgentHarnessAttemptResult, "acceptedSessionSpawns">;
@@ -263,6 +264,9 @@ export async function buildAgentsApiToolSurface(
 
   return {
     declarations,
+    callableToolNames: entries
+      .filter(({ tool }) => readToolExecutionRefusal(tool.execute)?.pureGate !== true)
+      .map(({ tool }) => tool.name),
     delivery,
     runtimeFacts,
     toolMetas,
@@ -573,13 +577,13 @@ export async function buildAgentsApiToolSurface(
           finishPresentation(observed, isError);
           assertCurrent();
           signal.throwIfAborted();
-          dispatchAfterHook(presented);
+          dispatchAfterHook(observed);
           const text = sliceToolResultTextToBudget(
             serializeFunctionOutput(presented.content) || "Tool completed with no text output.",
             maxOutputChars,
           );
           return {
-            transcriptResult: observed,
+            transcriptResult: { ...observed, content: presented.content },
             ...(isError
               ? { success: false as const, error: text }
               : { success: true as const, output: text }),
@@ -588,6 +592,7 @@ export async function buildAgentsApiToolSurface(
         onError: ({
           error,
           message,
+          observerMessage,
           boundary,
           executedArguments,
           rawResult,
@@ -599,13 +604,13 @@ export async function buildAgentsApiToolSurface(
           const disposition =
             getBeforeToolCallFailureDisposition(error) ??
             (signal.aborted ? "cancelled" : resolveToolExecutionErrorKind(error));
-          const failed = textResult(message, { status: disposition, error: message });
-          observeTerminal(rawResult ?? error, "failure", message);
-          finishPresentation(failed, true);
+          const failure = (text: string) => textResult(text, { status: disposition, error: text });
+          observeTerminal(rawResult ?? error, "failure", observerMessage);
+          finishPresentation(failure(observerMessage), true);
           signal.throwIfAborted();
           assertCurrent();
-          dispatchAfterHook(undefined, message);
-          return { transcriptResult: failed, success: false, error: message };
+          dispatchAfterHook(undefined, observerMessage);
+          return { transcriptResult: failure(message), success: false, error: message };
         },
       });
       await recordAgentsApiToolTranscript(

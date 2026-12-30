@@ -917,7 +917,10 @@ suite.define(() => {
         }
         await picker.locator("summary").click();
         const before = receipts.length;
-        const notice = page.getByText(/Access level.*blue.*not available on this model.*standard/);
+        const notice = page.getByText(
+          "This model doesn’t support the previous access level. OpenClaw switched to standard.",
+          { exact: true },
+        );
         const previousNotices = await notice.count();
         const transcriptReply = (index: number) =>
           page

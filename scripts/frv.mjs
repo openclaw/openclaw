@@ -892,6 +892,39 @@ function assertRootRunIdentity(run, source, allowNewerAttempt = false) {
   }
 }
 
+function rootRetryRefusal(plan, rootRunId) {
+  if (plan.candidate?.producer.runId === String(rootRunId)) {
+    return "parent-owned sealed candidate artifacts do not survive parent reruns; start a fresh all-group FRV";
+  }
+  if (plan.rerunGroup !== "all") {
+    return "FRV continuation requires an all-group root";
+  }
+  return undefined;
+}
+
+function artifactRetryRefusal(parentJobs, sourceRunAttempt) {
+  if (
+    parentJobs.some(
+      (job) =>
+        Number(job.run_attempt) === sourceRunAttempt &&
+        job.conclusion !== "skipped" &&
+        /^(?:Prepare release npm artifacts|Prepare release Docker artifacts) \/ /u.test(
+          job.name ?? "",
+        ),
+    )
+  ) {
+    return "parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV";
+  }
+  return undefined;
+}
+
+function missingRetryRefusal(missingChildren) {
+  if (missingChildren.length > 0) {
+    return `selected FRV children did not record exact run IDs and attempts: ${missingChildren.join(", ")}; start a fresh all-group FRV`;
+  }
+  return undefined;
+}
+
 export async function preflightContinuation(
   plan,
   rootRunId,
@@ -899,13 +932,9 @@ export async function preflightContinuation(
   repository = DEFAULT_REPOSITORY,
   options = {},
 ) {
-  if (plan.candidate?.producer.runId === String(rootRunId)) {
-    throw new Error(
-      "parent-owned sealed candidate artifacts do not survive parent reruns; start a fresh all-group FRV",
-    );
-  }
-  if (plan.rerunGroup !== "all") {
-    throw new Error("FRV continuation requires an all-group root");
+  const rootRefusal = rootRetryRefusal(plan, rootRunId);
+  if (rootRefusal) {
+    throw new Error(rootRefusal);
   }
   const source = {
     sourceDisplayTitle: "Full Release Validation",
@@ -924,19 +953,9 @@ export async function preflightContinuation(
   );
   assertRootRunIdentity(sourceRun, source);
   const parentJobs = await client.getParentJobs(source.sourceRunId, options);
-  if (
-    parentJobs.some(
-      (job) =>
-        Number(job.run_attempt) === source.sourceRunAttempt &&
-        job.conclusion !== "skipped" &&
-        /^(?:Prepare release npm artifacts|Prepare release Docker artifacts) \/ /u.test(
-          job.name ?? "",
-        ),
-    )
-  ) {
-    throw new Error(
-      "parent-owned publication artifacts do not survive parent reruns; start a fresh all-group FRV",
-    );
+  const artifactRefusal = artifactRetryRefusal(parentJobs, source.sourceRunAttempt);
+  if (artifactRefusal) {
+    throw new Error(artifactRefusal);
   }
   const waiverPolicy = await readReleaseWaiverPolicy(plan, client);
   const scope = { targetVersion: plan.targetVersion, targetSha: plan.targetSha };
@@ -947,10 +966,9 @@ export async function preflightContinuation(
     .filter((child) => !hasExactChildRunIdentity(child))
     .map(({ key }) => key)
     .toSorted();
-  if (missingChildren.length > 0) {
-    throw new Error(
-      `selected FRV children did not record exact run IDs and attempts: ${missingChildren.join(", ")}; start a fresh all-group FRV`,
-    );
+  const missingRefusal = missingRetryRefusal(missingChildren);
+  if (missingRefusal) {
+    throw new Error(missingRefusal);
   }
   const resolveJobs = parentJobs.filter(
     (job) =>
@@ -1263,6 +1281,14 @@ export async function inspectContinuation(plan, client, options = {}) {
   return continuationStatus(children);
 }
 
+function formatCandidateIdentity(candidate) {
+  return candidate.state === "superseded"
+    ? `candidate ${candidate.sha} is superseded by ${candidate.ref} tip ${candidate.tipSha}; this run does not qualify the current tip`
+    : candidate.state === "current"
+      ? `candidate ${candidate.sha} is the current ${candidate.ref} tip; qualification remains separate`
+      : `candidate ${candidate.sha ?? "identity"}: tip observation unknown; no current-tip qualification claim`;
+}
+
 function releaseCandidateIdentity(plan) {
   const ref =
     plan?.sourceAdmission?.targetContextRef ?? plan?.qualificationInputs?.target_context_ref;
@@ -1410,12 +1436,20 @@ async function inspectQualificationStatus(plan, runId, client) {
   } catch {
     observationErrors.push("Candidate tip observation unavailable");
   }
+  const blocked = qualification.state === "blocked";
+  const retryRefusal = blocked
+    ? (rootRetryRefusal(plan, runId) ??
+      artifactRetryRefusal(jobs, plan.parentRunAttempt) ??
+      missingRetryRefusal(status.missing.map(({ key }) => key).toSorted()))
+    : undefined;
   const nextCommand = `pnpm frv ${
     status.active.length || parent.status !== "completed"
       ? "watch"
-      : qualification.state === "blocked" && plan.rerunGroup !== "build-only"
-        ? "continue --failed --dry-run"
-        : "verify"
+      : retryRefusal && plan.rerunGroup === "all"
+        ? "status --json"
+        : blocked && !retryRefusal
+          ? "continue --failed --dry-run"
+          : "verify"
   } --run ${runId}`;
   return {
     ...status,
@@ -1426,6 +1460,7 @@ async function inspectQualificationStatus(plan, runId, client) {
     decision: decision ?? null,
     candidate,
     observationErrors,
+    retryRefusal,
     nextCommand,
   };
 }
@@ -2261,6 +2296,15 @@ export async function continueFailed(plan, rootRunId, reader, options = {}) {
           ? [{ child: ready[index].key, ...failedPlan }]
           : [],
       );
+      for (const child of ready) {
+        if (child.key === "normalCi") {
+          log(
+            formatProgressEvent("continue", {
+              message: `normalCi run ${child.runId} attempt ${child.effectiveRunAttempt}: a rerun creates a new attempt; even cancelling the rerun can prevent reuse of the current CI receipt and trigger fresh CI.`,
+            }),
+          );
+        }
+      }
       if (options.dryRun) {
         if (target?.name !== undefined) {
           await selectedRerunJob(ready[0], target, client, operationDeadline);
@@ -3566,6 +3610,14 @@ async function mapBounded(values, limit, operation) {
   return results;
 }
 
+function interruptedWatch(state, cause) {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new Error(
+    `Local watch stopped for ${state.repository} run ${state.parentRunId}; hosted outcome unknown: ${detail}. Check GitHub access and resume the same watch with the same state; do not redispatch.`,
+    { cause },
+  );
+}
+
 async function pollRelease(state, client, pending, observation, readOptions) {
   const events = [];
   const failedReads = [];
@@ -3609,7 +3661,7 @@ async function pollRelease(state, client, pending, observation, readOptions) {
         classifyReleaseGhTransportError(error) === "hard" &&
         !/HTTP 404\b/u.test(text)
       ) {
-        throw error;
+        throw interruptedWatch(state, error);
       }
       if (required) {
         failedReads.push(label);
@@ -3859,16 +3911,7 @@ async function pollRelease(state, client, pending, observation, readOptions) {
       state.reported.delete(previous);
     }
   }
-  report(
-    candidateKey,
-    candidate.state === "superseded"
-      ? `candidate ${candidate.sha} is superseded by ${candidate.ref} tip ${candidate.tipSha}; this run does not qualify the current tip`
-      : candidate.state === "current"
-        ? `candidate ${candidate.sha} is the current ${candidate.ref} tip; qualification remains separate`
-        : `candidate ${candidate.sha ?? "identity"}: tip observation unknown; no current-tip qualification claim`,
-    undefined,
-    { candidate },
-  );
+  report(candidateKey, formatCandidateIdentity(candidate), undefined, { candidate });
   const complete =
     parentDone && !dispatchPending && childStates.every(Boolean) && failedReads.length === 0;
   if (complete) {
@@ -3923,8 +3966,11 @@ export async function watchRelease(parentRunId, client, options = {}) {
       return { complete, statePath };
     }
     const remaining = operationDeadline - Date.now();
-    if (options.once || remaining < 1) {
+    if (options.once) {
       return { complete, statePath };
+    }
+    if (remaining < 1) {
+      throw interruptedWatch(state, new Error("watch deadline expired"));
     }
     await sleep(Math.min(Math.max(intervalMs, state.nextCheckAt - Date.now()), remaining));
   }
@@ -3962,7 +4008,10 @@ function print(value, json) {
     console.log(
       `workloads: ${value.failed.length} failed, ${value.active.length} active, ${value.missing.length} missing`,
     );
-    console.log(`candidate: ${value.candidate.sha}; tip: ${value.candidate.state}`);
+    console.log(formatCandidateIdentity(value.candidate));
+    if (value.retryRefusal) {
+      console.log(`retry: ${value.retryRefusal}`);
+    }
     if (value.decision) {
       console.log(
         formatReleaseStateOutcome(value.decision, { observedDrainStatus: value.drain.status }),
@@ -4148,11 +4197,23 @@ async function main() {
         { cause: error },
       );
     }
+    const lines = log.split("\n");
+    let uploaded = false;
+    for (const line of lines) {
+      if (line.includes("Uploading artifact:")) {
+        uploaded = false;
+      } else if (line.includes("Finished uploading artifact content to blob storage!")) {
+        uploaded = true;
+      } else if (uploaded && line.includes("##[error]Failed to FinalizeArtifact:")) {
+        console.error(
+          `[frv logs] Job ${jobId}: byte upload completed; finalization failed. ` +
+            "Do not reuse the upload. Require a verified sealed artifact on replay.",
+        );
+        uploaded = false;
+      }
+    }
     const output = options.grep
-      ? log
-          .split("\n")
-          .filter((line) => line.includes(options.grep))
-          .join("\n")
+      ? lines.filter((line) => line.includes(options.grep)).join("\n")
       : log;
     process.stdout.write(`${output}${output.endsWith("\n") ? "" : "\n"}`);
     return;

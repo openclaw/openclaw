@@ -1109,6 +1109,21 @@ async function command() {
       }
       process.exit(0);
     }
+    if (scenario.startsWith("receive-eof")) {
+      if (attempt === 1 || scenario === "receive-eof-exhausted") {
+        const newline = scenario === "receive-eof-exhausted" ? "\r\n" : "\n";
+        fs.writeSync(
+          2,
+          `fatal: early EOF${newline}fatal: fetch-pack: invalid index-pack output${newline}`,
+        );
+        process.exit(128);
+      }
+      process.exit(0);
+    }
+    if (scenario === "receive-index-pack") {
+      fs.writeSync(2, "fatal: fetch-pack: invalid index-pack output\n");
+      process.exit(128);
+    }
     if (scenario === "git-exit-124") {
       process.exit(124);
     }
@@ -1131,6 +1146,10 @@ async function command() {
       const collector = path.join(cwd, "scripts/ci-collect-checks.sh");
       fs.mkdirSync(path.dirname(collector), { recursive: true });
       fs.copyFileSync(new URL("../../../scripts/ci-collect-checks.sh", import.meta.url), collector);
+      fs.copyFileSync(
+        new URL("../../../scripts/ci-check-shard.sh", import.meta.url),
+        path.join(cwd, "scripts/ci-check-shard.sh"),
+      );
     }
     if (linux || cwd !== workspace) {
       const action = path.join(cwd, ".github/actions/setup-node-env");

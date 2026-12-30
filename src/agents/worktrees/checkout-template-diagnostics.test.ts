@@ -134,7 +134,6 @@ describe("managed template rejection diagnostics", () => {
         worktreeRoot: path.dirname(repo),
         base: "HEAD",
         enabled: true,
-        useWarmPool: false,
         now: Date.now,
         commitGuard: () => {},
         requireSpace: async () => {},
@@ -155,7 +154,7 @@ describe("managed template rejection diagnostics", () => {
   );
 
   it.each(["ignored", "HEAD", "worktree-config", "sparse", "source-only-sparse"] as const)(
-    "rebuilds a template with %s contamination before creating another checkout",
+    "rebuilds a template with %s contamination when the next commit refreshes it",
     async (change) => {
       const sparse = change === "sparse" || change === "source-only-sparse";
       const provisionIgnoredFiles = change !== "source-only-sparse";
@@ -195,6 +194,7 @@ describe("managed template rejection diagnostics", () => {
         );
       }
 
+      await git(repo, "commit", "--allow-empty", "-m", "refresh template");
       const created = await service.create({
         repoRoot: repo,
         name: "replacement",
@@ -213,7 +213,9 @@ describe("managed template rejection diagnostics", () => {
         ...(sparse ? ["included"] : []),
       ]);
       expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
-      expect(await git(created.path, "rev-parse", "HEAD")).toBe(original.sourceCommit);
+      expect(await git(created.path, "rev-parse", "HEAD")).toBe(
+        await git(repo, "rev-parse", "HEAD"),
+      );
       expect(
         await git(created.path, "status", "--porcelain", "--untracked-files=all", "--ignored"),
       ).toBe("");
@@ -327,7 +329,6 @@ describe("managed template rejection diagnostics", () => {
           env,
           now: () => now,
           enabled: true,
-          useWarmPool: false,
           repoRoot: repo,
           commonDir: path.join(repo, ".git"),
           worktreeRoot: original.worktreeRoot,
@@ -343,7 +344,6 @@ describe("managed template rejection diagnostics", () => {
       }
       try {
         if (prepared) {
-          assert(!prepared.warm);
           expect(await git(prepared.record.path, "rev-parse", "HEAD")).toBe(base);
           expect(await fs.readFile(path.join(prepared.record.path, "README.md"), "utf8")).toBe(
             cause === "attributes" ? "advanced\r\n" : "advanced\n",
@@ -383,7 +383,7 @@ describe("managed template rejection diagnostics", () => {
           cause.startsWith("diff-") || ["status", "malformed"].includes(cause) ? 1 : 0,
         );
       } finally {
-        if (prepared && !prepared.warm) {
+        if (prepared) {
           await prepared.record.release();
         }
       }

@@ -41,13 +41,17 @@ import { handleGatewayRequest } from "../server-methods.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
+import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
 import { registerChatHistoryDeliveryCases } from "./chat-send-history-delivery.test-support.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./chat-send-pending-inputs.test-support.js";
+import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { createSessionMutationCatalog } from "./sessions-mutations.native-consent.test-support.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { RespondFn } from "./types.js";
 installGatewayTestHooks();
 const createBrowserFollowupFixture = useBrowserFollowupFixture();
@@ -99,6 +103,41 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("records the admitted Memory sources independently of editable chat text", async () => {
+    await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+    fixture.client.connect.client = {
+      ...fixture.client.connect.client,
+      id: "openclaw-control-ui",
+      mode: "webchat",
+    };
+    fixture.params.queueMode = "followup";
+    const sources = ["memory-md", "lancedb"];
+    fixture.params.message = "- Memory sources: MEMORY.md.";
+    fixture.params.toolBindings = { knowledge_scribe: { kind: "memory", sources } };
+    expectStarted(await fixture.send());
+    const committed = await (await fixture.dispatchedRecorder).persistApproved();
+    expect(committed?.message.content).toEqual(fixture.params.message);
+    const reader = {
+      ...fixture.client,
+      connect: { ...fixture.client.connect, scopes: ["operator.read"] },
+    };
+    const historyContext = await createHistoryReadContext(fixture.context);
+    const history = expectHistorySuccess(
+      await requestHistory(
+        "chat.history",
+        { sessionKey: fixture.scope.sessionKey },
+        historyContext,
+        reader,
+      ),
+    );
+    expect(history.messages).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        __openclaw: expect.objectContaining({ knowledgeMemorySources: sources }),
+      }),
+    );
+  });
+
   it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
     await using fixture = await createBrowserFollowupFixture();
     dispatchInboundMessageMock.mockImplementationOnce(async () => {
@@ -286,16 +325,25 @@ describe("ordinary chat input admission", () => {
         ...selected,
         previous: { provider: "openai", model: autoFallback ? "selected-model" : "previous-model" },
       };
-      const clone = vi.spyOn(globalThis, "structuredClone");
       const { scope, params, context, approvedContent, activeTranscript } = fixture;
+      // A real subscriber needs the projection that owns the private row. Without it the
+      // Gateway can only invalidate the list, which carries no session or send event.
+      await initializeSessionReadContext(context);
+      const clone = vi.spyOn(globalThis, "structuredClone");
       const readPending = () =>
         Promise.allSettled([listSessionPendingInputs(scope)]).then(([result]) => result);
       let transcriptAtAck: ReturnType<typeof loadTranscriptEventsSync> | undefined;
       let pendingAtAck: ReturnType<typeof readPending> | undefined;
       let pendingAtNotification: ReturnType<typeof readPending> | undefined;
       context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
-      vi.spyOn(context, "broadcastToConnIds").mockImplementation((event, payload) => {
-        if (event === "sessions.changed" && isRecord(payload) && payload.reason === "send") {
+      vi.spyOn(context, "broadcastToConnIds").mockImplementation((event, payload, connIds) => {
+        if (
+          event === "sessions.changed" &&
+          connIds.has("observer") &&
+          isRecord(payload) &&
+          payload.reason === "send" &&
+          payload.sessionKey === scope.sessionKey
+        ) {
           pendingAtNotification = readPending();
         }
       });
@@ -330,6 +378,7 @@ describe("ordinary chat input admission", () => {
           status: "fulfilled",
           value: { total: 1, items: [expectedInput] },
         });
+        await flushPendingSessionsChangedEvents(context);
         expect(await pendingAtNotification).toEqual(await pendingAtAck);
         const recorder = await fixture.dispatchedRecorder;
         expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(

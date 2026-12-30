@@ -91,6 +91,10 @@ async function main() {
       },
       tools: {
         profile: "coding",
+        // The mock calls this approved tool directly; discovery is not the cleanup probe.
+        toolSearch: {
+          exclude: [{ source: "mcp", name: "cronCleanupProbe__cleanup_probe" }],
+        },
         alsoAllow: ["bundle-mcp"],
         subagents: {
           tools: {

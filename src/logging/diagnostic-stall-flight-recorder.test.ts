@@ -1,9 +1,14 @@
 import { execFile, spawn } from "node:child_process";
 import { pbkdf2Sync, scryptSync } from "node:crypto";
+import fs from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { withFileLock } from "../infra/file-lock.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createStallFlightRecorder } from "./diagnostic-stall-flight-recorder.js";
 import { formatStallProfile } from "./diagnostic-stall-profile.js";
@@ -492,6 +497,103 @@ it("retains a bounded span of timely interrupted samples until the stall report"
   const report = sampleAt(20_000, { startedAt: 3_001, endedAt: 18_500 });
   expect(report).toContain("samples=2 sampleMode=interrupt");
   expect(sampleAt(20_000, { startedAt: 0, endedAt: 20_000 })).toBeUndefined();
+});
+
+it.each([
+  ["near return", 1_000, 2_050, true],
+  ["requested before the stall", 100, 2_050, false],
+  ["captured too late", 1_000, 2_101, false],
+])("keeps a separate kernel-return stack when %s", (_case, requestedAt, capturedAt, keep) => {
+  const evidence = ' kernel=[{"at":500,"state":"D","wchan":"fuse_chan_send","syscall":"64"}]';
+  native.kernel.mockReturnValue({ take: () => evidence, stop: vi.fn() });
+  const { sampleAt, elapse } = fixture(profile(500, "(idle)", "", capturedAt));
+  const captureStack = Object.getOwnPropertyDescriptor(
+    globalThis,
+    Symbol.for("openclaw.stallFlightRecorder.capture"),
+  )?.value as (at: number, beat: number, kernelBlocked: boolean) => unknown;
+  elapse(capturedAt);
+  captureStack(requestedAt, 1, true);
+  expect(native.start).toHaveBeenCalledTimes(1);
+
+  const stall = { startedAt: 500, endedAt: 2_000 };
+  const report = sampleAt(capturedAt, stall)!;
+  expect(report).toContain(`samples=2 intervalMs=25 truncated=false${evidence}`);
+  expect(report.includes("postReturnStackMode=interrupt-may-be-next-tick")).toBe(keep);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+  expect(sampleAt(5_000, stall)).not.toContain("postReturnStack");
+});
+
+it("redacts private frames and preserves the return stack in a full kernel-only report", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const frames = [
+    { functionName: "privateCallback", url: "file:///private/path.js" },
+    ...Array.from({ length: 10 }, () => ({
+      functionName: "wrapper".repeat(28),
+      url: "node:internal/fs/utils",
+    })),
+    {
+      functionName: "syntheticKernelWriter",
+      url: new URL("../../dist/stall-probe.mjs", import.meta.url).href,
+    },
+  ].map(({ functionName, url }) => ({
+    functionName,
+    url,
+    scriptId: "1",
+    lineNumber: 0,
+    columnNumber: 0,
+  }));
+  const evidence = ` kernel=[${Array.from({ length: 3 }, () =>
+    JSON.stringify({ state: "D", stack: "fuse_chan_send,".repeat(28) }),
+  ).join(",")}]`;
+  const report = formatStallProfile(
+    [],
+    { startedAt: 0, endedAt: 2_000 },
+    root,
+    evidence,
+    [],
+    frames,
+  );
+  expect(report).toContain(`cpuProfile=unavailable truncated=true${evidence}`);
+  expect(report).toContain("reportTruncated=true");
+  expect(report).toContain("postReturnStackMode=interrupt-may-be-next-tick postReturnStack=[");
+  expect(report).toContain('"syntheticKernelWriter@openclaw:dist/stall-probe.mjs:1"');
+  expect(report.endsWith(" self=[] deepest=[]")).toBe(true);
+  expect(report).not.toMatch(/privateCallback|private\/path/);
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+});
+
+it("attributes a sidecar publication to its async OpenClaw caller", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "openclaw-stall-sidecar-"));
+  const evidence = ' kernel=[{"at":500,"state":"D","syscall":"437"}]';
+  native.kernel.mockReturnValue({ take: () => evidence, stop: vi.fn() });
+  const { sampleAt, elapse } = fixture(profile(500, "(idle)", "", 2_000));
+  const captureStack = Object.getOwnPropertyDescriptor(
+    globalThis,
+    Symbol.for("openclaw.stallFlightRecorder.capture"),
+  )?.value as (at: number, beat: number, kernelBlocked: boolean) => unknown;
+  const sync = fs.fsyncSync;
+  const intercept = vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+    intercept.mockRestore();
+    captureStack(1_000, 1, true);
+    sync(fd);
+  });
+  try {
+    elapse(2_000);
+    await withFileLock(
+      join(directory, "test"),
+      { retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 }, stale: 30_000 },
+      async () => {},
+    );
+    const report = sampleAt(2_000)!;
+    expect(report).toContain("postReturnStackMode=interrupt-may-be-next-tick");
+    expect(report).toMatch(
+      /postReturnStack=\[[^\n]+withFileLock@openclaw:src\/plugin-sdk\/file-lock\.ts:/,
+    );
+    expect(Buffer.byteLength(report)).toBeLessThanOrEqual(2_048);
+  } finally {
+    intercept.mockRestore();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it.skipIf(Boolean(process.versions.bun) || Number(process.versions.node.split(".")[0]) >= 26)(

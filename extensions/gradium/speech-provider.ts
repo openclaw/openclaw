@@ -9,6 +9,7 @@ import {
   buildGradiumSpeechRequestBody,
   createSpeechDirectiveParser,
   DEFAULT_GRADIUM_VOICE_ID,
+  resolveGradiumSpeechPlaybackFormat,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
@@ -111,6 +112,7 @@ async function synthesizeGradium(
       ),
     },
     timeoutMs,
+    signal: req.signal,
     requireHttps: true,
     policy: { hostnameAllowlist: [GRADIUM_API_HOSTNAME] },
     auditContext: "gradium.tts",
@@ -162,14 +164,13 @@ export function buildGradiumSpeechProvider(): SpeechProviderPlugin {
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
-      const wantsVoiceNote = req.target === "voice-note";
-      const outputFormat = wantsVoiceNote ? "opus" : "wav";
+      const outputFormat = resolveGradiumSpeechPlaybackFormat(req.target);
       const audioBuffer = await synthesizeGradium(req, outputFormat);
       return {
         audioBuffer,
         outputFormat,
-        fileExtension: wantsVoiceNote ? ".opus" : ".wav",
-        voiceCompatible: wantsVoiceNote,
+        fileExtension: `.${outputFormat}`,
+        voiceCompatible: outputFormat === "opus",
       };
     },
     synthesizeTelephony: async (req) => ({

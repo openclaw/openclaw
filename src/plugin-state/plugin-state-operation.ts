@@ -40,6 +40,18 @@ type Binding = NonNullable<ReturnType<typeof capturePluginStateNativeBindingStor
 
 const MAX_DELETE_KEYS = 50_000;
 
+export async function patchCorePluginStateEntries<T extends object>(
+  store: Pick<PluginStateKeyedStore<T>, "lookup" | "entries">,
+  keys: readonly string[],
+  fields: Partial<T>,
+  assertCurrent: () => void,
+): Promise<void> {
+  const operation = preparePluginStateOperation(store, [store], () => ({ deleteKeys: [] }), {
+    assertCurrent,
+  });
+  await operation.execute({ type: "patchEntries", input: { keys, fields } }, { writeStores: [0] });
+}
+
 export async function deletePluginStateKeys(
   owner: Store,
   keys: readonly string[],
@@ -197,7 +209,7 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
         ? beginPluginStateMutation(
             context.admission.coordinationKey,
             writes,
-            "deleteKeys" in handler ? "command" : "receipt",
+            "module" in handler ? "receipt" : "command",
           )
         : undefined;
       const prior = capturePluginStateMutationSettlement(

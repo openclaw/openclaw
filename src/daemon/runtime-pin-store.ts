@@ -17,11 +17,12 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion, writeSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { GatewayServiceDatabaseCorruptionError } from "../infra/state-repair-message.js";
 import {
   runUpdateSqliteMigration,
   runUpdateSqliteMigrationAsync,
@@ -112,14 +113,20 @@ function withDaemonRuntimePinDatabase<T>(
   writable: boolean,
   operation: (db: DatabaseSync) => T,
 ): T | undefined {
-  using owner = openDaemonRuntimePinDatabase(pathname, writable);
-  return owner
-    ? writable
-      ? runUpdateSqliteMigration(owner.database, owner.path, () => operation(owner.database), {
-          created: owner.created,
-        })
-      : operation(owner.database)
-    : undefined;
+  try {
+    using owner = openDaemonRuntimePinDatabase(pathname, writable);
+    return owner
+      ? writable
+        ? runUpdateSqliteMigration(owner.database, owner.path, () => operation(owner.database), {
+            created: owner.created,
+          })
+        : operation(owner.database)
+      : undefined;
+  } catch (error) {
+    throw isSqliteCorruptionError(error)
+      ? new GatewayServiceDatabaseCorruptionError(pathname, error)
+      : error;
+  }
 }
 
 export function withDaemonRuntimePinStore<T>(
@@ -243,7 +250,6 @@ function admitDaemonRuntimePinStore<T>(
       );
     }
     assertSqliteSchemaContains(db, "Runtime pin store", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
-    assertSqliteIntegrity(db, "Runtime pin store");
     publishSqliteDatabaseAdmission(db, schemaAdmission, true);
   }
   return writable ? runSqliteImmediateTransactionSync(db, () => operation(db)) : operation(db);

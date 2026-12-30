@@ -14,6 +14,7 @@ export type MemoryFlushResult = {
 };
 
 export type MemoryFlushRunParams = {
+  backgroundMaintenance?: true;
   recoveryContextTokenBudget?: number;
   compactionPending?: true;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
@@ -30,5 +31,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  attemptSignal?: AbortSignal;
   beforeFlush?: () => Promise<void>;
 };

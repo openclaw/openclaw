@@ -46,17 +46,30 @@ type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
   return runSqliteReadSnapshotSync(db, () => ({
     cohorts: inspectPluginCohortRecoveryRows(db),
-    recoveries: inspectRecoveryRows(db),
+    recoveries: readRecoveryRows(db, undefined, true).map((row) =>
+      Object.assign(inspectRecoveryRow(row), { runStatus: row.run_status }),
+    ),
   }));
 }
 
-function readRecoveryRows(db: EngineConnection, runId?: string) {
+function readRecoveryRows(db: EngineConnection, runId?: string, withRunStatus = false) {
   if (!tableExists(db, "config_machine_state")) {
     return [];
   }
   const query = getNodeSqliteKysely<RecoveryDatabase>(db)
     .selectFrom("config_machine_state")
-    .select(["state_key", "value_json"]);
+    .select(["state_key", "value_json"])
+    .$if(withRunStatus && tableExists(db, "update_runs"), (rows) =>
+      rows.select((eb) =>
+        eb
+          .selectFrom("update_runs")
+          .select("status")
+          .where("run_id", "=", (key) =>
+            key.fn<string>("substr", ["state_key", key.lit(UPDATE_RECOVERY_KEY_PREFIX.length + 1)]),
+          )
+          .as("run_status"),
+      ),
+    );
   return executeSqliteQuerySync(
     db,
     runId === undefined
@@ -75,10 +88,14 @@ export function readRecovery(
   return row ? decodeUpdateRecovery(row.value_json, runId) : undefined;
 }
 
-export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
-  return readRecoveryRows(db).map(({ value_json, state_key }) =>
-    inspectUpdateRecovery(value_json, state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length)),
+function inspectRecoveryRow(row: { state_key: string; value_json: string }) {
+  return inspectUpdateRecovery(
+    row.value_json,
+    row.state_key.slice(UPDATE_RECOVERY_KEY_PREFIX.length),
   );
+}
+export function inspectRecoveryRows(db: EngineConnection): UpdateRecoveryInspection[] {
+  return readRecoveryRows(db).map(inspectRecoveryRow);
 }
 export function inspectUpdateRecoveries(
   options: OpenClawStateDatabaseOptions = {},

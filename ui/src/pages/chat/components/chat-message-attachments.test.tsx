@@ -9,7 +9,7 @@ import { mediaTicketPayload } from "../../../test-helpers/control-ui-attachment-
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
-import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
 import { stubObjectUrls, ticketResponse } from "./chat-message-media.test-helpers.ts";
@@ -71,6 +71,69 @@ function AttachmentContent(props: AttachmentTestProps) {
     </>
   );
 }
+
+it("retains only the footprint of a local preview while checking the saved video", async () => {
+  stubAttachmentIntersection();
+  const metadata = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => metadata.promise),
+  );
+  const [url, setUrl] = createSignal("blob:survey");
+  const view = mountSolid(() => (
+    <MessageAttachment
+      item={makeAttachment(url(), "local.mp4", "video/mp4", { kind: "video" })}
+      options={{ localSubmission: url().startsWith("blob:") }}
+      presentation="preview"
+      onOpenSidebar={vi.fn()}
+    />
+  ));
+  const play = () => view.container.querySelector(".chat-message-image-button");
+  expect(play()).not.toBeNull();
+  setUrl("media://inbound/local.mp4");
+  flush();
+  expect(view.container.querySelector(".chat-video-preview__content--poster")).not.toBeNull();
+  expect(play()).toBeNull();
+  metadata.resolve(Response.json({ ...mediaTicketPayload("local"), playback: "native" }));
+  await waitForSolid(() => expect(play()).not.toBeNull());
+});
+
+it.each([
+  ["survey.mp4", "video/mp4", "native", "native"],
+  ["unknown.mp4", "video/mp4", undefined, "transcode"],
+  ["capture.mov", "video/quicktime", undefined, "transcode"],
+  ["converted.mp4", "video/mp4", "transcode", "transcode"],
+] as const)(
+  "keeps the presentation of %s through delayed metadata",
+  async (label, mimeType, hint, playback) => {
+    stubAttachmentIntersection();
+    const metadata = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => metadata.promise),
+    );
+    const native = playback === "native";
+    const item = makeAttachment(`media://inbound/${label}`, label, mimeType, {
+      kind: "video",
+      playback: hint,
+    });
+    const view = mountSolid(() => (
+      <MessageAttachment item={item} options={{}} presentation="preview" onOpenSidebar={vi.fn()} />
+    ));
+    const preview = () => view.container.querySelector(".chat-video-preview__content--poster");
+    expect(Boolean(preview())).toBe(native);
+    expect(view.container.querySelector("video, .chat-message-image-button")).toBeNull();
+    metadata.resolve(Response.json({ ...mediaTicketPayload("survey"), playback }));
+    await waitForSolid(() => {
+      expect(Boolean(preview())).toBe(native);
+      expect(
+        view.container.querySelector(
+          native ? ".chat-message-image-button" : ".chat-assistant-attachment-card__expand",
+        ),
+      ).not.toBeNull();
+    });
+  },
+);
 
 function draw(
   content: AssistantAttachmentItem[],
@@ -151,6 +214,96 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  "Bring the map for tomorrow’s hike.",
+  "Leave <map> & compass by the door.",
+  "Line one\nLine two",
+  "集合は駅前です。 👩🏽‍💻",
+  "اتجه شرقًا — café e\u0301",
+])("keeps the saved recording caption when its file is unavailable: %s", async (audioCaption) => {
+  const message = (url: string) => ({
+    role: "user",
+    content: "Typed message",
+    __openclaw: {
+      media: [
+        {
+          url,
+          fileName: "Trail plan.wav",
+          contentType: "audio/wav",
+          nativeAudio: true,
+          audioCaption,
+        },
+      ],
+    },
+  });
+  const available = projectMessageMedia(message("blob:recording-control"), []);
+  const control = mountSolid(() => (
+    <AssistantAttachments attachments={available.attachments} options={{}} inlinePlayback={false} />
+  ));
+  expect(control.container.querySelector("openclaw-chat-audio-player")).toMatchObject({
+    caption: audioCaption,
+    recording: true,
+  });
+  control.unmount();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ available: false, reason: "Recording unavailable", retryable: false }),
+    ),
+  );
+  const missing = projectMessageMedia(message("media://inbound/recording.wav"), []);
+  const view = mountSolid(() => (
+    <AssistantAttachments attachments={missing.attachments} options={{}} inlinePlayback={false} />
+  ));
+  await waitForSolid(() => expect(view.container.textContent).toContain("Recording unavailable"));
+  expect(view.container.querySelector(".chat-voice-clip__caption")?.textContent).toBe(audioCaption);
+  expect(view.container.querySelector(".chat-voice-clip__caption")?.getAttribute("dir")).toBe(
+    "auto",
+  );
+});
+
+it("keeps captions hidden while media reads are paused or availability is checking", async () => {
+  const metadata = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => metadata.promise),
+  );
+  const { attachments } = projectMessageMedia(
+    {
+      role: "user",
+      content: "Typed message",
+      __openclaw: {
+        media: [
+          {
+            url: "media://inbound/pending-recording.wav",
+            contentType: "audio/wav",
+            nativeAudio: true,
+            audioCaption: "Saved words",
+          },
+        ],
+      },
+    },
+    [],
+  );
+  const paused = mountSolid(() => (
+    <AssistantAttachments attachments={attachments} options={{ mediaReadAllowed: false }} />
+  ));
+  expect(paused.container.querySelector(".chat-voice-clip__caption")).toBeNull();
+  paused.unmount();
+  const checking = mountSolid(() => (
+    <AssistantAttachments attachments={attachments} options={{}} />
+  ));
+  expect(checking.container.querySelector(".chat-voice-clip__caption")).toBeNull();
+  metadata.resolve(
+    Response.json({ available: false, reason: "Recording unavailable", retryable: false }),
+  );
+  await waitForSolid(() =>
+    expect(checking.container.querySelector(".chat-voice-clip__caption")?.textContent).toBe(
+      "Saved words",
+    ),
+  );
 });
 
 describe("attachment sidebar source ownership", () => {
@@ -580,17 +733,18 @@ describe("attachment sidebar source ownership", () => {
       code: "unsupported-format",
       label: "settings.toml",
       reason:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
     },
     {
       code: "file-too-large",
       label: "orders-large.zip",
-      reason: "Too large to attach. Look for this file in Files.",
+      reason: "This file is too large to attach.",
     },
     {
       code: "invalid-reference",
       label: "Media not attached",
-      reason: "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+      reason:
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
     },
   ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
     draw(
@@ -643,6 +797,25 @@ describe("attachment sidebar source ownership", () => {
     expect(onOpenSidebar).not.toHaveBeenCalled();
     draw([failure], { sessionKey: options.sessionKey });
     expect(card("__action")).toBeNull();
+    draw([failure], { ...options, sessionKey: undefined });
+    expect(card("__action")).toBeNull();
+    for (const label of ["  ", "Attachment 12"]) {
+      draw([{ ...failure, attachment: { ...failure.attachment, label } }], options);
+      expect(card("__action")).toBeNull();
+    }
+    draw(
+      [{ ...failure, attachment: { ...failure.attachment, label: " Attachment 12.zip " } }],
+      options,
+    );
+    expectDefined(
+      container.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__action"),
+      "Find in Files for an actual filename resembling a placeholder",
+    ).click();
+    expect(onFindWorkspaceFile).toHaveBeenLastCalledWith({
+      name: "Attachment 12.zip",
+      sessionKey: options.sessionKey,
+      agentId: "main",
+    });
     draw([{ ...failure, attachment: { ...failure.attachment, code: "delivery-failed" } }], options);
     expect(card("__action")).toBeNull();
   });

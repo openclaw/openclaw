@@ -24,7 +24,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as checkoutDiff from "../../sessions/session-diff.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { sessionsDiffHandlers } from "./sessions-diff.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -113,15 +113,12 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         client = owner,
       ) => {
         const method = operation === "diff" ? "sessions.diff" : `sessions.files.${operation}`;
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: method, method, params: { sessionKey: key, ...params } },
-          client,
-          context,
-          respond,
-          isWebchatConnect: () => false,
-          extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers },
-        });
+        const { request: pending, respond } = startExactAuthorizationRequest(
+          method,
+          { sessionKey: key, ...params },
+          { client, context, extraHandlers: { ...sessionsFilesHandlers, ...sessionsDiffHandlers } },
+        );
+        await pending;
         return respond.mock.calls.map(([ok, payload, error]) => ({ ok, payload, error }));
       };
       const ok = async (...args: Parameters<typeof request>) => {
@@ -490,20 +487,13 @@ it("lets opted-in sandbox-required members read only their invited owner's works
       await fs.writeFile(path.join(state.workspaceDir, "invited.txt"), "invited workspace bytes");
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const read = async (file: string) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: {
-            type: "req",
-            id: "invited-read",
-            method: "sessions.files.get",
-            params: { ...scope, path: file },
-          },
-          client,
-          context,
-          respond,
-          isWebchatConnect: () => false,
-          extraHandlers: sessionsFilesHandlers,
-        });
+        const { request, respond } = startExactAuthorizationRequest(
+          "sessions.files.get",
+          { ...scope, path: file },
+          { client, context, extraHandlers: sessionsFilesHandlers },
+          "invited-read",
+        );
+        await request;
         return respond.mock.calls.map(([ok, payload, error]) => ({ ok, payload, error }));
       };
       const result = await read("invited.txt");

@@ -73,6 +73,10 @@ function withVoiceCallConfig(params: {
   const config = params.config;
   return {
     ...config,
+    tools: {
+      ...config.tools,
+      alsoAllow: [...new Set([...(config.tools?.alsoAllow ?? []), "voice_call"])],
+    },
     plugins: {
       ...config.plugins,
       enabled: true,

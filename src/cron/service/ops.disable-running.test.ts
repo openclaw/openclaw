@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createDueIsolatedJob,
   setupCronRegressionFixtures,
@@ -8,9 +8,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createTestCronOperatorSource } from "../execution-context.test-support.js";
 import { retireActiveCronTaskRunTracking } from "./active-run-cancellation.js";
-import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { stop } from "./ops-lifecycle.js";
 import { update } from "./ops-mutations.js";
 import { run } from "./ops-run.js";
@@ -77,22 +75,13 @@ it.each([
         if (!offered) {
           throw new Error("offered job missing");
         }
-        const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
         await update(
           state,
           job.id,
           { ownerProfileId: owners.bob },
           {
             expectedOfferedOwner: owners.bob,
-            operatorSourceCaptured: true,
-            operatorSource: {
-              version: 1,
-              kind: "gateway",
-              agentId: "main",
-              sourceRunId: "receiving-run",
-              snapshot: { ...snapshot, profileId: owners.bob },
-            },
-            operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(offered),
+            saver: { profileId: owners.bob },
           },
         );
         expect(await readJob()).toMatchObject({ ownerProfileId: owners.bob, enabled: true });
@@ -100,8 +89,9 @@ it.each([
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);
       await running;
-      expect((await readJob())?.state.runningAtMs).toBeUndefined();
+      expect((await readJob())?.state.runningAtMs).toBeDefined();
       held.release.resolve({ status: "ok" });
+      await vi.waitFor(async () => expect((await readJob())?.state.runningAtMs).toBeUndefined());
       if ("enabled" in patch) {
         const previousRuns = held.runner.mock.calls.length;
         await update(state, job.id, { enabled: true });

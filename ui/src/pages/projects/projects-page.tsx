@@ -262,7 +262,9 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                 ]}
               >
                 <Icon name="users" aria-label={t("projectsPage.sharedWith")} />
-                {shared()}
+                <span class="text-ellipsis" title={shared()}>
+                  {shared()}
+                </span>
               </span>
             </Show>
             <Show when={hasMenu()}>

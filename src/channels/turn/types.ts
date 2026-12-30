@@ -8,7 +8,10 @@ import type {
   DispatchFromConfigResult,
   DispatchReplyFromConfig,
 } from "../../auto-reply/reply/dispatch-from-config.types.js";
-import type { GetReplyFromConfig } from "../../auto-reply/reply/get-reply.types.js";
+import type {
+  GetReplyFromConfig,
+  InternalGetReplyOptions,
+} from "../../auto-reply/reply/get-reply.types.js";
 import type {
   HistoryEntry,
   HistoryEntryRecording,
@@ -67,6 +70,7 @@ export type NormalizedTurnInput = {
 
 export type SenderFacts = {
   id?: string;
+  aliases?: string[];
   name?: string;
   username?: string;
   tag?: string;
@@ -300,6 +304,7 @@ export type AssembledChannelTurn = ChannelTurnContext & {
   >;
   toolsAllow?: string[];
   replyOptions?: Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
+    Pick<InternalGetReplyOptions, "onSessionPrepared"> &
     PluginCommandReplyOptions;
   replyResolver?: GetReplyFromConfig;
   dispatchReplyFromConfig?: DispatchReplyFromConfig;

@@ -1,7 +1,10 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
+import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import {
   maxTranscriptScrollOffset,
+  stickTranscriptBlock,
   transcriptRowLayoutHeight,
+  transcriptViewportTop,
 } from "./chat-transcript-geometry.ts";
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
@@ -14,8 +17,15 @@ type ReadingPositionHost = {
   readonly virtualizer: TranscriptVirtualizer;
   readonly layout: TranscriptLayoutOwner;
   readonly offsetState: TranscriptOffsetState;
-  readonly renderer: Pick<ChatTranscriptRenderer, "columnElement" | "queueAfterCommit">;
-  readonly messageElements: { readonly elements: ReadonlyMap<string, HTMLElement> };
+  measureMountedRows(): void;
+  readonly renderer: Pick<
+    ChatTranscriptRenderer,
+    "columnElement" | "layerElement" | "queueAfterCommit"
+  >;
+  readonly messageElements: {
+    readonly elements: ReadonlyMap<string, HTMLElement>;
+    readonly workingIndicators: ReadonlySet<HTMLElement>;
+  };
   readonly initialRange: {
     readonly pending: boolean;
     readonly rowIndexes: ReadonlyMap<string, number>;
@@ -25,6 +35,7 @@ type ReadingPositionHost = {
   readonly scrollElement: HTMLDivElement | null;
   readonly contentElement: HTMLDivElement | null;
   readonly followsEnd: boolean;
+  readonly canFollowEnd: boolean;
 };
 
 type Anchor = {
@@ -46,11 +57,21 @@ type Anchor = {
 const LATE_CONTENT =
   "img, picture, video, iframe, canvas, .markdown-mermaid, .chat-tool-card__preview, .chat-html-preview";
 
-const inFlow = (row: Element | null | undefined): row is HTMLElement =>
-  row instanceof HTMLElement && row.isConnected && row.dataset.preparedRow !== "true";
+const mounted = (row: Element | null | undefined): row is HTMLElement =>
+  row instanceof HTMLElement && row.isConnected;
 
-const painted = (row: Element | null | undefined): row is HTMLElement =>
-  row instanceof HTMLElement && row.isConnected && row.style.opacity !== "0";
+// Matches the rule in chat/layout.css that holds the indicator still while the column moves.
+const HELD_INDICATOR = ".chat-virtual-row[data-streaming-row] .chat-agent-run-body > :last-child";
+
+const FOLLOW_TIMING = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
+
+function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
+  let element = indicator.previousElementSibling;
+  while (element instanceof HTMLElement && !element.offsetHeight) {
+    element = element.previousElementSibling;
+  }
+  return element instanceof HTMLElement ? element : undefined;
+}
 
 function hasLateContent(element: Element): boolean {
   for (const child of element.children) {
@@ -119,14 +140,6 @@ export class TranscriptReadingPosition {
         return false;
       }
       const row = virtualizer.elementsCache.get(item.key);
-      if (row?.dataset.preparedRow === "true") {
-        if (indexes === undefined) {
-          return true;
-        }
-        if (row.dataset.preparingRow !== "true") {
-          return false;
-        }
-      }
       const height = row && this.host.layout.rowHeights.get(row);
       return (
         row?.isConnected === true &&
@@ -156,11 +169,28 @@ export class TranscriptReadingPosition {
       const rangeSize = range.endIndex - range.startIndex + 1;
       if (endIndex - startIndex + 1 <= 2 * rangeSize) {
         readerRange = { ...range, startIndex, endIndex };
+      } else if (
+        range.startIndex === 0 &&
+        anchor.index === 0 &&
+        anchor.logical === 0 &&
+        element.scrollTop === 0
+      ) {
+        readerRange = {
+          ...range,
+          startIndex: index,
+          endIndex: Math.min(range.count - 1, index + rangeSize - 1),
+        };
       } else {
         retainAnchor = anchor.rowKey;
       }
     }
-    return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
+    const command = this.host.offsetState.scrollCommand;
+    const revealed = command?.target === "message-offset" ? command.anchor?.rowKey : null;
+    return extractTranscriptRange(readerRange, indexes, [
+      this.focusedRowKey,
+      retainAnchor,
+      revealed ?? null,
+    ]);
   }
 
   get ownsReader(): boolean {
@@ -187,20 +217,161 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight) {
       return;
     }
-    if (!this.host.initialRange.pending) {
-      this.host.offsetState.syncNativeOffset?.(true);
+    this.reveal();
+    const { virtualizer, offsetState, layout, initialRange } = this.host;
+    if (!initialRange.pending) {
+      offsetState.syncNativeOffset?.(true);
     }
+    const command = offsetState.scrollCommand;
+    const automaticEnd = command?.target === "end" && command.behavior === "auto";
+    const following =
+      !initialRange.pending &&
+      !offsetState.pendingScrollOffset &&
+      !offsetState.touchActive &&
+      element.scrollTop > 0 &&
+      (command ? automaticEnd : this.host.followsEnd);
+    let resized = false;
+    let streaming = false;
+    const appeared = this.trackContent();
     for (const entry of entries) {
+      const row = entry.target;
       const box = entry.borderBoxSize?.[0];
+      if (!(row instanceof HTMLElement) || !(box ? box.inlineSize : row.offsetWidth)) {
+        continue;
+      }
+      const height = box?.blockSize ?? row.offsetHeight;
+      const previous = layout.rowHeights.get(row);
+      layout.rowHeights.set(row, height);
       if (
-        entry.target instanceof HTMLElement &&
-        (box ? box.inlineSize : entry.target.offsetWidth)
+        !following ||
+        previous === height ||
+        (previous === undefined && !automaticEnd) ||
+        !mounted(row)
       ) {
-        this.host.layout.rowHeights.set(entry.target, box?.blockSize ?? entry.target.offsetHeight);
+        continue;
+      }
+      const key = row.dataset.virtualRowKey ?? "";
+      const index = initialRange.rowIndexes.get(key);
+      if (index === undefined || virtualizer.elementsCache.get(key) !== row) {
+        continue;
+      }
+      offsetState.measuringOffset = true;
+      try {
+        virtualizer.resizeItem(index, Math.max(height, layout.rowMinimum(index)));
+      } finally {
+        offsetState.measuringOffset = false;
+      }
+      resized = true;
+      streaming ||= row.dataset.streamingRow === "true";
+    }
+    if (resized) {
+      this.commitRange();
+      if (!automaticEnd || command.offset !== undefined) {
+        const before = element.scrollTop;
+        this.scrollTo("end");
+        if (streaming) {
+          this.easeGrowth(element.scrollTop - before, appeared);
+        }
       }
     }
     this.reconcile();
   };
+
+  holdEnd(): void {
+    this.commitRange();
+    this.scrollTo("end");
+  }
+
+  private growth?: Animation;
+  private growthOffset = 0;
+  private growthCompanions: Animation[] = [];
+  private readonly tails = new WeakMap<HTMLElement, HTMLElement | undefined>();
+
+  private trackContent(): ReadonlySet<HTMLElement> {
+    const appeared = new Set<HTMLElement>();
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const previous = this.tails.get(indicator);
+      const current = contentAbove(indicator);
+      this.tails.set(indicator, current);
+      if (current && previous?.isConnected && previous !== current) {
+        appeared.add(current);
+      }
+    }
+    return appeared;
+  }
+
+  private easeGrowth(delta: number, appeared: ReadonlySet<Element>): void {
+    const column = this.host.renderer.columnElement;
+    if (
+      !column ||
+      delta < 8 ||
+      resolveScrollBehavior() !== "smooth" ||
+      !document.getSelection()?.isCollapsed
+    ) {
+      this.cancelGrowth();
+      return;
+    }
+    const remaining =
+      this.growth?.playState === "running"
+        ? Number.parseFloat(getComputedStyle(column).top) || 0
+        : 0;
+    this.cancelGrowth();
+    let offset = Math.min(120, remaining + delta * 0.85);
+    const revealed: HTMLElement[] = [];
+    for (const indicator of this.host.messageElements.workingIndicators) {
+      const row = indicator.closest(".chat-virtual-row");
+      if (!row || !indicator.matches(HELD_INDICATOR)) {
+        continue;
+      }
+      // Held indicators stay inside their row. New content slides out from under them; anything
+      // already visible moves only within the free space above its indicator.
+      const above = this.tails.get(indicator);
+      const added = above !== undefined && appeared.has(above);
+      const edge = above
+        ? above.getBoundingClientRect()[added ? "top" : "bottom"]
+        : row.getBoundingClientRect().top;
+      offset = Math.min(offset, Math.max(0, indicator.getBoundingClientRect().top - edge));
+      if (added) {
+        revealed.push(above);
+      }
+    }
+    this.growthOffset = offset;
+    this.growth = this.follow(column);
+    this.growthCompanions = [
+      ...revealed.map((element) =>
+        element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, FOLLOW_TIMING),
+      ),
+      ...Array.from(this.host.messageElements.workingIndicators, (indicator) =>
+        this.follow(indicator),
+      ),
+    ];
+  }
+
+  private follow(element: HTMLElement): Animation {
+    return element.animate(
+      { "--chat-follow-offset": [`${this.growthOffset}px`, "0px"] },
+      FOLLOW_TIMING,
+    );
+  }
+
+  holdIndicator(indicator: HTMLElement): void {
+    if (this.growth?.playState !== "running") {
+      return;
+    }
+    const hold = this.follow(indicator);
+    if (this.growth.startTime !== null) {
+      hold.startTime = this.growth.startTime;
+    }
+    this.growthCompanions.push(hold);
+  }
+
+  private cancelGrowth(): void {
+    this.growth?.cancel();
+    for (const companion of this.growthCompanions) {
+      companion.cancel();
+    }
+    this.growthCompanions = [];
+  }
 
   private overscrolled(): boolean {
     const element = this.host.scrollElement;
@@ -228,13 +399,13 @@ export class TranscriptReadingPosition {
     if (!element?.clientHeight || (this.anchor?.pinned && this.ownsReader)) {
       return;
     }
-    const top = element.getBoundingClientRect().top;
+    const top = transcriptViewportTop(element, this.host.renderer);
     const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
     const current = this.anchor?.rowKey
       ? virtualizer.elementsCache.get(this.anchor.rowKey)
       : undefined;
-    const currentRect = painted(current) ? current.getBoundingClientRect() : undefined;
+    const currentRect = mounted(current) ? current.getBoundingClientRect() : undefined;
     const needsVisibleAnchor =
       !currentRect || currentRect.top >= bottom || currentRect.bottom <= top;
     const unanchored =
@@ -244,11 +415,11 @@ export class TranscriptReadingPosition {
     const rows = [...virtualizer.elementsCache.values()]
       .filter(
         (row) =>
-          painted(row) &&
+          mounted(row) &&
           element.contains(row) &&
           (unanchored ||
             row === current ||
-            (needsVisibleAnchor && inFlow(row)) ||
+            needsVisibleAnchor ||
             virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
             this.rowsMeasured([Number(row.dataset.index)])),
       )
@@ -264,17 +435,10 @@ export class TranscriptReadingPosition {
         return;
       }
     }
-    let fallback: HTMLElement | undefined;
-    for (const row of rows) {
+    const fallback = rows.find((row) => {
       const rect = row.getBoundingClientRect();
-      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
-        if (inFlow(row)) {
-          fallback = row;
-          break;
-        }
-        fallback ??= row;
-      }
-    }
+      return rect.top >= top && rect.top < bottom && rect.height > 0;
+    });
     if (fallback) {
       this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
       return;
@@ -287,15 +451,15 @@ export class TranscriptReadingPosition {
   pin(target: Element): void {
     const element = this.host.scrollElement;
     const row = target.closest<HTMLElement>(".chat-virtual-row");
-    if (!element || !inFlow(row)) {
+    if (!element || !mounted(row)) {
       return;
     }
-    const viewport = element.getBoundingClientRect();
+    const top = transcriptViewportTop(element, this.host.renderer);
     const rect = target.getBoundingClientRect();
-    if (!rect.height || rect.bottom <= viewport.top || rect.top >= viewport.bottom) {
+    if (!rect.height || rect.bottom <= top || rect.top >= top + element.clientHeight) {
       return;
     }
-    this.anchor = { ...this.locate(row, row, viewport.top, element), pinned: "control" };
+    this.anchor = { ...this.locate(row, row, top, element), pinned: "control" };
   }
 
   pinMessage(messageKey: string, rowKey: string | null, top: number): void {
@@ -328,7 +492,10 @@ export class TranscriptReadingPosition {
     }
   }
 
-  release(): void {
+  release(preserveEnd = false): void {
+    if (!preserveEnd) {
+      this.cancelGrowth();
+    }
     if (this.anchor) {
       this.anchor.pinned = false;
     }
@@ -377,7 +544,7 @@ export class TranscriptReadingPosition {
       if (
         bubble.dataset.messageId === key &&
         element.contains(bubble) &&
-        painted(bubble.closest(".chat-virtual-row"))
+        mounted(bubble.closest(".chat-virtual-row"))
       ) {
         return bubble;
       }
@@ -387,7 +554,7 @@ export class TranscriptReadingPosition {
 
   private resolve(anchor: Anchor, element: HTMLDivElement): number | null {
     const live = anchor.element;
-    if (live?.isConnected && element.contains(live) && painted(live.closest(".chat-virtual-row"))) {
+    if (live?.isConnected && element.contains(live) && mounted(live.closest(".chat-virtual-row"))) {
       return live.getBoundingClientRect().top;
     }
     for (const [key, offset] of [
@@ -400,7 +567,24 @@ export class TranscriptReadingPosition {
       }
     }
     const row = anchor.rowKey ? this.host.virtualizer.elementsCache.get(anchor.rowKey) : undefined;
-    return painted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
+    return mounted(row) ? row.getBoundingClientRect().top + anchor.rowOffset : null;
+  }
+
+  hide(): void {
+    const { offsetState } = this.host;
+    offsetState.hiddenOffset ??= offsetState.readNativeOffset?.() ?? null;
+  }
+
+  reveal(): void {
+    const { offsetState, initialRange } = this.host;
+    const offset = offsetState.hiddenOffset;
+    if (offset === null || !this.host.scrollElement?.clientHeight) {
+      return;
+    }
+    offsetState.hiddenOffset = null;
+    if (!initialRange.pending && (!offsetState.hasPendingCommand || this.host.canFollowEnd)) {
+      this.scrollTo(this.host.canFollowEnd ? "end" : offset, offset);
+    }
   }
 
   queueReconcile(): void {
@@ -410,6 +594,23 @@ export class TranscriptReadingPosition {
   readonly reconcile = (): void => {
     const element = this.host.scrollElement;
     if (!element?.clientHeight) {
+      return;
+    }
+    this.reveal();
+    this.host.measureMountedRows();
+    stickTranscriptBlock(element, this.host.renderer);
+    const { offsetState, virtualizer } = this.host;
+    const command = offsetState.scrollCommand;
+    if (command?.target === "message-offset" && command.anchor && command.offset !== undefined) {
+      const bubble = this.bubble(element, command.anchor.messageKey);
+      if (bubble) {
+        const top =
+          bubble.getBoundingClientRect().top - transcriptViewportTop(element, this.host.renderer);
+        const offset = element.scrollTop + top - command.anchor.top;
+        if (Math.abs(virtualizer.getOffsetForAlignment(offset, "start") - command.offset) > 1) {
+          virtualizer.scrollToOffset(offset, { behavior: "instant" });
+        }
+      }
       return;
     }
     if (!this.ownsReader) {
@@ -439,7 +640,7 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
-    const top = element.getBoundingClientRect().top;
+    const top = transcriptViewportTop(element, this.host.renderer);
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
     const measure = () => actual - expected();
     if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
@@ -486,8 +687,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollBy(drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
@@ -497,7 +699,10 @@ export class TranscriptReadingPosition {
   };
 
   syncVirtual(retire = false): void {
-    const { virtualizer, layout } = this.host;
+    const { virtualizer, layout, scrollElement } = this.host;
+    if (!retire && !scrollElement?.clientHeight) {
+      return;
+    }
     const key = this.anchor?.rowKey;
     const row = key ? virtualizer.elementsCache.get(key) : undefined;
     const items = virtualizer.getVirtualItems();
@@ -506,13 +711,13 @@ export class TranscriptReadingPosition {
     let firstItem: (typeof items)[number] | undefined;
     for (const candidate of items) {
       const element = virtualizer.elementsCache.get(candidate.key);
-      if (inFlow(element)) {
+      if (mounted(element)) {
         first = element;
         firstItem = candidate;
         break;
       }
     }
-    if (!inFlow(row) || !item || !first || !firstItem) {
+    if (!mounted(row) || !item || !first || !firstItem) {
       if (retire) {
         this.shiftVirtual(-layout.rowShift);
       }
@@ -547,7 +752,8 @@ export class TranscriptReadingPosition {
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const reachesStart = shift < 0 && offset + shift <= 0;
+    const atRequestedStart = shift > 0 && offset <= 0 && this.host.offsetState.inputTargetsStart;
+    const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
     if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
         !this.host.virtualizer.isScrolling &&
@@ -564,12 +770,14 @@ export class TranscriptReadingPosition {
     this.columnShift = 0;
     this.syncColumn();
     this.syncVirtual(true);
-    if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
-      this.scrollBy(shift);
+    if (!atRequestedStart) {
+      this.scrollTo(offset + shift);
     }
   }
 
   reset(): void {
+    this.cancelGrowth();
+    this.growth = undefined;
     this.settle(true);
     this.shiftVirtual(-this.host.layout.rowShift);
     if (this.settleFrame !== null) {
@@ -603,26 +811,32 @@ export class TranscriptReadingPosition {
   }
 
   private syncColumn(): void {
-    const column = this.host.renderer.columnElement;
+    const { columnElement: column } = this.host.renderer;
     const margin = this.columnShift ? `${-this.columnShift}px` : "";
-    if (column && column.style.marginTop !== margin) {
-      column.style.marginTop = margin;
+    if (!column || column.style.marginTop === margin) {
+      return;
+    }
+    column.style.marginTop = margin;
+    if (this.host.scrollElement) {
+      stickTranscriptBlock(this.host.scrollElement, this.host.renderer);
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollTo(target: number | "end", from?: number): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
-    const before = element.scrollTop;
-    const target = before + delta;
-    if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
+    const before = from ?? element.scrollTop;
+    if (target !== "end" && target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    writeTranscriptScroll(element, target, "instant");
+    writeTranscriptScroll(element, target === "end" ? Number.MAX_SAFE_INTEGER : target, "instant");
+    if (target === "end" && element.scrollTop === before) {
+      return;
+    }
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.();
+    this.host.offsetState.syncNativeOffset?.(target === "end");
   }
 }

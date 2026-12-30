@@ -3,6 +3,7 @@ import { resolveConversationCapabilityProfile } from "../agents/conversation-cap
 import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import type { SessionCapabilityLookup } from "../agents/subagents/spawn/subagent-session-store.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -16,7 +17,9 @@ import { SessionMutationAuthorizationChangedError } from "./session-mutation-aut
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
 
-function denied(message = operatorRefusalText("tool-policy-denies", "run this operation")): never {
+export function refuseSessionResourceToolPolicy(
+  message = operatorRefusalText("tool-policy-denies", "run this operation"),
+): never {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(ErrorCodes.FORBIDDEN, message, {
       details: { code: "SESSION_RESOURCE_TOOL_POLICY" },
@@ -41,7 +44,7 @@ export function resolveSessionResourceToolPolicy(params: {
   const entry = current.entry;
   params.assertNativeRuntimeCurrent?.();
   if (entry.modelSelectionLocked === true && !params.assertNativeRuntimeCurrent) {
-    denied(
+    refuseSessionResourceToolPolicy(
       "Session-scoped resources are unavailable for sessions with locked model selection. Administrator global access remains available.",
     );
   }
@@ -56,7 +59,7 @@ export function resolveSessionResourceToolPolicy(params: {
       ...(parsed.agentId === current.agentId ? { storePath: current.storePath } : {}),
     });
     if (!related) {
-      denied();
+      refuseSessionResourceToolPolicy();
     }
     return related;
   };
@@ -88,7 +91,7 @@ export function resolveSessionResourceToolPolicy(params: {
     sessionId: entry.sessionId,
     preparedSessionEntry: { sessionKey: current.canonicalKey, entry },
     preparedSessionCapabilityStore: store,
-    spawnedBy: entry.spawnedBy,
+    spawnedBy: resolveSessionLimitSource(entry).sessionKey,
     modelProvider: model?.provider,
     modelId: model?.model,
     pluginMetadataSnapshot: metadata,
@@ -105,7 +108,7 @@ export function resolveSessionResourceToolPolicy(params: {
     sandboxToolPolicy: sandbox.sandboxed ? sandbox.toolPolicy : undefined,
   });
   if (!isConversationToolAllowed(capability, params.toolName, params.toolMeta)) {
-    denied();
+    refuseSessionResourceToolPolicy();
   }
   return { sandboxRequired: sandbox.sandboxRequired, sandboxed: sandbox.sandboxed };
 }

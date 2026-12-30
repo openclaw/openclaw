@@ -63,7 +63,14 @@ function createNoticePayload(text: string, params: CompactionNoticeOptions): Rep
   return params.applyReplyToMode ? params.applyReplyToMode(payload) : payload;
 }
 
-function compactionNoticeText(phase: CompactionNoticePhase, summaryRefused?: boolean): string {
+function compactionNoticeText(
+  phase: CompactionNoticePhase,
+  summaryRefused?: boolean,
+  historyDropped?: boolean,
+): string {
+  if (phase === "degraded" && historyDropped) {
+    return "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing.";
+  }
   return phase === "degraded" && summaryRefused
     ? "⚠️ Context trimmed because the summarizer refused. Recent turns were kept verbatim; older messages remain in saved history but are outside active context. Resend essential older details to continue."
     : COMPACTION_NOTICE_TEXT[phase];
@@ -74,10 +81,11 @@ export function createCompactionNoticePayload(
     phase: CompactionNoticePhase;
     text?: string;
     summaryRefused?: boolean;
+    historyDropped?: boolean;
   },
 ): ReplyPayload {
   return createNoticePayload(
-    params.text ?? compactionNoticeText(params.phase, params.summaryRefused),
+    params.text ?? compactionNoticeText(params.phase, params.summaryRefused, params.historyDropped),
     params,
   );
 }

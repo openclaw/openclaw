@@ -438,6 +438,23 @@ describe("inference HTTP transport ownership", () => {
     await Promise.all([upload.closed, waitForUpstreamClose()]);
   });
 
+  it("rejects structurally invalid history even with valid native metadata", async () => {
+    const seen = vi.fn();
+    handle = (_req, res) => {
+      seen();
+      res.end();
+    };
+    const source = Buffer.from(
+      JSON.stringify(child).slice(0, -1) + ',"input":[{"type":"message",}]}',
+    );
+    const upload = post(source);
+    const response = await upload.response;
+    expect(response.statusCode).toBe(502);
+    await readBody(response);
+    expect(seen).not.toHaveBeenCalled();
+    await upload.closed;
+  });
+
   it.each([
     [
       "decodes",

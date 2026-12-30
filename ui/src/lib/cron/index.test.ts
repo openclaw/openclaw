@@ -18,6 +18,7 @@ import {
   startCronClone,
 } from "../../lib/cron/index.ts";
 import type { CronState } from "../../lib/cron/types.ts";
+import { scheduleKindPatch } from "../../pages/cron/schedule-sentence.ts";
 import {
   DEFAULT_CRON_FORM,
   createCronJob,
@@ -58,6 +59,26 @@ it.each(["imperative", "declarative"] as const)(
     );
     expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
     expect(state.cronNotice).toBe(warning);
+    expect(state.cronError).toBeNull();
+  },
+);
+
+it.each(["imperative", "declarative"] as const)(
+  "reports a saved automation's reauthorization requirement with any other %s warning",
+  async (kind) => {
+    const { request, state, submit } = newJob("creator-scheduled");
+    const job = createCronJob("creator-scheduled", "Check the garden", {
+      reauthorizationRequired: true,
+    });
+    const warning = "The delivery target is unavailable.";
+    request.mockResolvedValueOnce(
+      kind === "imperative" ? { ...job, warning } : { created: true, job, warning },
+    );
+
+    expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
+    expect(state.cronNotice).toContain("Reauthorization required");
+    expect(state.cronNotice).toContain("creator’s authenticated turn in the original conversation");
+    expect(state.cronNotice).toContain(warning);
     expect(state.cronError).toBeNull();
   },
 );
@@ -156,10 +177,12 @@ function sent(request: ReturnType<typeof createMethodRequest>, method = "cron.ad
 
 it.each([
   [
-    { model: "openai/gpt-5.5", thinking: "high", timeoutSeconds: 0 },
-    { payloadModel: "", payloadThinking: "", timeoutSeconds: "" },
-    { model: null, thinking: null, timeoutSeconds: null },
+    { model: "openai/gpt-5.5", thinking: "high", timeoutSeconds: 0, tokenBudget: 50_000 },
+    { payloadModel: "", payloadThinking: "", timeoutSeconds: "", tokenBudget: "" },
+    { model: null, thinking: null, timeoutSeconds: null, tokenBudget: null },
   ],
+  [{ tokenBudget: 50_000 }, { tokenBudget: "20,000" }, { tokenBudget: 20_000 }],
+  [{ tokenBudget: 50_000 }, { sessionTarget: "main" }, { tokenBudget: null }],
   [hiddenPolicy, { description: "Metadata changed" }, { lightContext: false }],
 ] as const)(
   "edits payload overrides without copying authority: %j",
@@ -536,7 +559,7 @@ it.each([
   }
 });
 
-it("round-trips hidden delivery destinations through clone and edit", async () => {
+it("clones hidden destinations and leaves failure routing untouched on edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
     enabled: false,
@@ -564,8 +587,10 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
   state.cronForm.deliveryThreadId = "thread-42";
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("enabled");
+  expect(patch.delivery).not.toHaveProperty("failureDestination");
   expect(patch.delivery).toEqual({
     ...sourceJob.delivery,
+    failureDestination: undefined,
     threadId: "thread-42",
   });
 });
@@ -606,11 +631,46 @@ it("omits an unchanged minute but sends a genuinely changed minute", async () =>
 
 it("preserves inherited alert fields while editing a command with hidden alert controls", async () => {
   const { submit } = editFields(
-    { payload: { kind: "command", argv: ["node", "report.mjs"] }, failureAlert: {} },
+    {
+      payload: { kind: "command", argv: ["node", "report.mjs"] },
+      failureAlert: { after: 1, channel: "slack" },
+    },
     { description: "Only metadata changed" },
   );
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("payload");
-  // oxlint-disable-next-line unicorn/prefer-structured-clone -- hidden controls must not materialize defaults on the wire
-  expect(JSON.parse(JSON.stringify(patch.failureAlert))).toEqual({});
+  expect(patch.failureAlert).toEqual({ after: 1, channel: "slack" });
+});
+
+it.each([undefined, true, false])(
+  "copies the effective cleanup value %s",
+  async (deleteAfterRun) => {
+    const source = createCronJob("legacy", "Legacy one-shot", {
+      schedule: { kind: "at", at: "2030-01-02T03:04:00.000Z" },
+      ...(deleteAfterRun === undefined ? {} : { deleteAfterRun }),
+    });
+    const payload = await cloneJob(source).submit();
+    expect(payload.deleteAfterRun).toBe(deleteAfterRun === true);
+  },
+);
+
+it.each([undefined, true, false])(
+  "omits unchanged cleanup %s on an unrelated edit",
+  async (deleteAfterRun) => {
+    const job = makeJob({
+      schedule: { kind: "at", at: "2030-01-02T03:04:00.000Z" },
+      ...(deleteAfterRun === undefined ? {} : { deleteAfterRun }),
+    });
+    const { state, submit } = editJob(job);
+    state.cronForm.name = "Only renamed";
+    expect(patchOf(await submit())).not.toHaveProperty("deleteAfterRun");
+  },
+);
+
+it("keeps the new one-shot cleanup default", async () => {
+  const { state, submit } = newJob("new-one-shot", {
+    scheduleAt: "2030-01-02T03:04",
+  });
+  Object.assign(state.cronForm, scheduleKindPatch(state.cronForm, "at"));
+  expect((await submit()).call.deleteAfterRun).toBe(true);
 });

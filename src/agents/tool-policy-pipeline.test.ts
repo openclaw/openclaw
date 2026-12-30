@@ -176,6 +176,16 @@ describe("tool-policy-pipeline", () => {
   });
 
   test.each([
+    { allow: ["canvas"], unknown: "canvas" },
+    { allow: ["canvas", "browser"], unknown: "canvas, browser" },
+    { allow: ["canvas", "show_widget"], unknown: "canvas, show_widget" },
+  ])("names only configured entries for $allow", ({ allow, unknown }) => {
+    expect(runAllowlistWarningStep({ allow, label: `implied ${unknown}` })).toEqual([
+      expect.stringContaining(`unknown entries (${unknown}).`),
+    ]);
+  });
+
+  test.each([
     ["group:web", false],
     ["group:fs group:web group:warning_case_unknown", true],
   ] as const)("classifies group allowlist entries (%s)", (names, suppress) => {

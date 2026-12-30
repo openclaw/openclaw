@@ -28,7 +28,7 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 ## Operator Admission
 
 - `decideOperatorAdmission` takes prepared facts and committed config. Add new permission facts here. Only `decideTurnGrant` constructs `TurnGrant`. Apply reloads and role edits at next admission. Exclude provenance and turn kind.
-- Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
+- Admit queued, replayed and recovered turns at start under the original authenticated source. Require the recorded durable policy grant if present. Scheduled runs are admitted at start under what the job owner may do then, not under a recorded sign-in. Supported legacy output without requester custody uses [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody).
 - Distinct operations use their own admission, approval or mutation owner. `captureGatewayOperatorContinuation` may narrow scopes under current policy without changing parent admission. Command permission writes bind physical store, session ID and lifecycle revision, including `null`.
 - Resolve command owners from verified sender, channel and account at ingress or admission. `resolveTurnToolSurface` gates owner-only execution. Tools read `grant.owner`.
 - Use `operatorRefusalText` or `OperatorRefusalError` with one next step per cause. Test equivalent source/target requests across entry points in `operator-admission.table.test.ts` and recovered exec in `owed-exec-requester.test.ts`.
@@ -37,7 +37,8 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 
 ## Stop on access loss
 
-- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- After session access loss, role reduction or profile retirement commits, the writer requests `stopWorkStartedBy`. Role reduction also requests `stopAutomationsFor`; removal does not. Stop matches recorded requesters against the writer's decision. Session Stop binds exact agent, physical store and incarnation.
+- On OpenClaw ID v2, removing, expiring or re-keying a device isn't access loss for its person. Accepted work checks the person's grant; device delivery and new requests check the listed device.
 - On definitive durable plugin grant revocation or expiry, request Stop for that grant via [access-policy lifetime](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
 - Report `stopped` or `unconfirmed` separately when the API exposes Stop. Neither reverses access loss.
 
@@ -72,4 +73,4 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 ## Verification
 
 - Creation publication or restart-delivery custody: call public `sessions.create` for an explicit non-main session on an isolated Gateway, then read or run a turn after publication.
-- Time tests only for cost changes. Lazy loading or bundled plugin artifacts: `pnpm build`.
+- For test cost changes, use the [timing budget](../../.agents/skills/openclaw-testing/SKILL.md#cost-budget). Lazy loading or bundled plugin artifacts: `pnpm build`.

@@ -1,5 +1,3 @@
-import fsSync from "node:fs";
-import fs from "node:fs/promises";
 import path from "node:path";
 import {
   createInboundDebouncer,
@@ -17,7 +15,8 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { OpenClawConfig } from "./runtime-api.js";
 
 type Post = {
@@ -83,7 +82,12 @@ export function registerMattermostIngressDebounceTests(harness: {
     }),
   );
   const contexts = () => mockState.dispatchInboundMessage.mock.calls.map(([p]) => p.ctx);
-  function fixture(signal: AbortSignal, debounceMs = 1_000, liveConfig = false) {
+  function fixture(
+    signal: AbortSignal,
+    debounceMs = 1_000,
+    liveConfig = false,
+    mattermost: NonNullable<OpenClawConfig["channels"]>["mattermost"] = {},
+  ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const stateDir = dirs.make("openclaw-mm-batch-");
     const queue = createChannelIngressQueueForTests<{
@@ -105,6 +109,7 @@ export function registerMattermostIngressDebounceTests(harness: {
           ...testConfig.channels?.mattermost,
           allowFrom: ["user-1"],
           groupAllowFrom: ["user-1", "user-2"],
+          ...mattermost,
         },
       },
     };
@@ -341,6 +346,18 @@ export function registerMattermostIngressDebounceTests(harness: {
     },
   );
 
+  it("starts an onchar turn when a prefixed post joins a plain post's batch", async ({
+    signal,
+  }) => {
+    await using f = fixture(signal, 1_000, false, { chatmode: "onchar" });
+    const provider = await f.start();
+    await f.post(provider, { id: "onchar-plain", message: "The deployment failed" });
+    await f.post(provider, { id: "onchar-prefixed", message: "> What went wrong?" });
+    await f.flush("onchar-prefixed");
+    expect(f.bodies()).toEqual(["The deployment failed\nWhat went wrong?"]);
+    await f.expectQueue();
+  });
+
   it("releases channel admission before reply completion", async ({ signal }) => {
     await using f = fixture(signal);
     const firstEntered = createDeferred<void>();
@@ -545,96 +562,31 @@ export function registerMattermostIngressDebounceTests(harness: {
   });
 
   describe("Mattermost debounce fixture cleanup", () => {
-    type Observation = {
-      root: string;
-      databasePath: string;
-      databaseCreated: boolean;
-      monitorStopped: boolean;
-      deliberateFailure: boolean;
-      closedDatabasePaths: string[];
-      removalsAfterClose: boolean[];
-    };
-    const observations: Observation[] = [];
-    const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
-    const remove = fsSync.rmSync;
-
-    beforeAll(() => {
-      vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
-        async (...args) => {
-          const result = await closeDatabase(...args);
-          observations
-            .find((entry) => entry.databasePath === args[0])
-            ?.closedDatabasePaths.push(args[0]);
-          return result;
-        },
-      );
-      vi.spyOn(fsSync, "rmSync").mockImplementation((...args) => {
-        const entry = observations.find(({ root }) => root === args[0]);
-        const closed = entry ? entry.closedDatabasePaths.includes(entry.databasePath) : false;
-        const result = remove(...args);
-        entry?.removalsAfterClose.push(closed);
-        return result;
-      });
-    });
+    const observeFixture = useIngressFixtureCleanup("sync");
 
     async function receiveBeforeCleanup(signal: AbortSignal, fail: boolean) {
       await using f = fixture(signal, 0);
-      const observation: Observation = {
-        root: f.stateDir,
-        databasePath: path.join(f.stateDir, "state", "openclaw.sqlite"),
-        databaseCreated: false,
-        monitorStopped: false,
-        deliberateFailure: false,
-        closedDatabasePaths: [],
-        removalsAfterClose: [],
-      };
-      observations.push(observation);
+      const observation = observeFixture(f.stateDir);
       mockState.dispatchInboundMessage.mockImplementation(async (params) => {
         await params.replyOptions.turnAdoptionLifecycle.onAdopted();
       });
       const provider = await f.start();
       void provider.monitor
         .then(() => {
-          observation.monitorStopped = true;
+          observation.stopped();
         })
         .catch(() => {});
       await f.post(provider, { id: "owned-cleanup", message: "cleanup" });
       await f.drain();
       await f.expectQueue();
-      observation.databaseCreated = (await fs.stat(observation.databasePath)).isFile();
-      if (fail) {
-        observation.deliberateFailure = true;
-        throw new Error("deliberate debounce fixture test failure");
-      }
+      await observation.finish(
+        fail ? new Error("deliberate debounce fixture test failure") : undefined,
+      );
     }
 
     it("closes its database before removing a successful fixture", ({ signal }) =>
       receiveBeforeCleanup(signal, false));
     it.fails("closes its database before removing a failed fixture", ({ signal }) =>
       receiveBeforeCleanup(signal, true));
-
-    afterAll(async () => {
-      try {
-        expect(observations).toHaveLength(2);
-        expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
-        expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([
-          false,
-          true,
-        ]);
-        for (const entry of observations) {
-          expect(entry.databaseCreated).toBe(true);
-          expect(entry.monitorStopped).toBe(true);
-          expect(entry.removalsAfterClose).toEqual([true]);
-          expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
-          await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
-        }
-      } finally {
-        vi.restoreAllMocks();
-        for (const entry of observations) {
-          await closeDatabase(entry.databasePath);
-          remove(entry.root, { recursive: true, force: true });
-        }
-      }
-    });
   });
 }

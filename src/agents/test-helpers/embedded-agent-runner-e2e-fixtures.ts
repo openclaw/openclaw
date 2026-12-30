@@ -41,6 +41,16 @@ function mockModel(id: string, name: string) {
   return { ...catalogModel(id, name), contextWindow: 16_000, maxTokens: 2048 };
 }
 
+export function reasoningRetryCapabilities(retryLevel: "minimal" | "low" = "minimal") {
+  return {
+    reasoning: true,
+    compat: {
+      thinkingLevels: ["off", retryLevel, "high"],
+      supportedReasoningEfforts: ["none", retryLevel, "high"],
+    },
+  };
+}
+
 export function createEmbeddedAgentRunnerOpenAiConfig(modelIds: string[]): OpenClawConfig {
   return {
     agents: { entries: { main: {}, test: {}, "embedded-agent": {} } },

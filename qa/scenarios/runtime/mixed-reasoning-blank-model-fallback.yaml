@@ -15,7 +15,7 @@ scenario:
     - A failed provider response reaches the backup, whose answer is delivered exactly once.
   docsRefs:
     - docs/concepts/model-failover.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/terminal-resolution.ts

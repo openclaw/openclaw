@@ -47,7 +47,7 @@ import {
   getSlackWriteClient,
 } from "./client.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
-import { enrichSlackWebApiError } from "./errors.js";
+import { enrichSlackWebApiError, getSlackWebApiErrorData } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
@@ -779,17 +779,23 @@ export async function sendMessageSlack(
       if (opts.replyBroadcast && opts.mediaUrl) {
         throw new Error("Slack replyBroadcast is only supported for text or block thread replies.");
       }
-      const directUserPostChannelId =
-        !opts.deliveryQueueId && recipient.kind === "user" && !opts.mediaUrl && !opts.threadTs
+      const canPostDirectly =
+        recipient.kind === "user" && !opts.deliveryQueueId && !opts.mediaUrl && !opts.threadTs;
+      let sendIdentity = identity;
+      const channelId =
+        canPostDirectly && !identity
           ? recipient.id
-          : undefined;
-      const channelId = directUserPostChannelId
-        ? directUserPostChannelId
-        : await resolveChannelId(client, recipient, {
-            accountId: account.accountId,
-            token: delivery.credential,
-            ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
-          });
+          : await resolveChannelId(client, recipient, {
+              accountId: account.accountId,
+              token: delivery.credential,
+              ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
+            }).catch((error: unknown) => {
+              if (!canPostDirectly || getSlackWebApiErrorData(error)?.error !== "missing_scope") {
+                throw error;
+              }
+              sendIdentity = undefined;
+              return recipient.id;
+            });
       const deliveredResults: SlackSendResult[] = [];
       const reportDelivery = async (
         result: SlackSendResult,
@@ -847,7 +853,6 @@ export async function sendMessageSlack(
       let lastMessageId = "";
       let deliveredChannelId = channelId;
       let canonicalDeliveredThreadTs: string | undefined;
-      let sendIdentity = identity;
       const postPart = async (
         part: Pick<
           Parameters<typeof postSlackMessageBestEffort>[0],

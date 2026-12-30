@@ -14,6 +14,7 @@ export function cronAgentTurnPayloadSchema<
   TToolsAllow extends TSchema,
   TThinking extends TSchema,
   TTimeout extends TSchema,
+  TTokenBudget extends TSchema,
 >(params: {
   message: TMessage;
   model: TModel;
@@ -21,6 +22,7 @@ export function cronAgentTurnPayloadSchema<
   toolsAllow: TToolsAllow;
   thinking: TThinking;
   timeoutSeconds: TTimeout;
+  tokenBudget: TTokenBudget;
 }) {
   return closedObject({
     kind: Type.Literal("agentTurn"),
@@ -29,6 +31,7 @@ export function cronAgentTurnPayloadSchema<
     fallbacks: Type.Optional(params.fallbacks),
     thinking: Type.Optional(params.thinking),
     timeoutSeconds: Type.Optional(params.timeoutSeconds),
+    tokenBudget: Type.Optional(params.tokenBudget),
     allowUnsafeExternalContent: Type.Optional(Type.Boolean()),
     lightContext: Type.Optional(Type.Boolean()),
     skipIfScratchEmpty: Type.Optional(Type.Boolean()),

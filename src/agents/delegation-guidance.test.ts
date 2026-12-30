@@ -88,7 +88,21 @@ describe("buildSubagentPromptGuidance", () => {
       }).delegationSection.join("\n");
 
     expect(render(true)).toContain("## Session routing");
+    expect(render(true)).toContain("confirmed work outside the current task");
+    expect(render(true)).toContain("proactively use `suggest_task`");
+    expect(render(true)).toContain("only when available this turn");
     expect(render(true)).toBe(render(false));
+  });
+
+  it("omits session routing and suggest_task when no delegation or task-suggestion tools exist", () => {
+    const guidance = buildSubagentPromptGuidance({
+      mode: "suggest",
+      isMinimal: false,
+      availableTools: new Set(["read", "write", "edit", "exec", "process"]),
+      resolveToolName: (name) => name,
+    });
+
+    expect(guidance.delegationSection).toEqual([]);
   });
 });
 
@@ -119,8 +133,13 @@ describe("buildDelegationGuidanceSection", () => {
       const section = buildSection(
         workerPlacement ? { workerPlacement, hiddenDelegationTool: "" } : {},
       ).join("\n");
-      expect(section).toContain("when asked or for independent parallel work");
-      expect(section).toContain("Run your own builds and tests; collect long ones in the parent.");
+      expect(section).toContain(
+        "when asked, for independent parallel work, or if you lack the tool",
+      );
+      expect(section).toContain(
+        "Otherwise run your own builds, tests, and sequential work; collect long ones in the parent.",
+      );
+      expect(section).not.toContain("Run your own builds and tests;");
       expect(section).not.toContain("long builds/test runs");
     },
   );

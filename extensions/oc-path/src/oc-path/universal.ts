@@ -69,9 +69,7 @@ interface InsertionInfo {
 function detectInsertion(path: OcPath, kind: OcAst["kind"]): InsertionInfo | null {
   const slot = path.field !== undefined ? "field" : path.item !== undefined ? "item" : "section";
   const segments =
-    (kind === "jsonc" || kind === "yaml") && !path[slot]?.startsWith("+")
-      ? splitOcPathSlots(path[slot])
-      : [path[slot]];
+    kind !== "md" && !path[slot]?.startsWith("+") ? splitOcPathSlots(path[slot]) : [path[slot]];
   const value = segments.pop();
   if (!value?.startsWith("+")) {
     return null;
@@ -126,7 +124,7 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
       return resolveJsoncInsertion(ast, insertion);
     }
     if (ast.kind === "jsonl") {
-      if (insertion.parentPath.section !== undefined) {
+      if (insertion.parentPath.section !== undefined || insertion.marker !== "+") {
         return null;
       }
       const lastLine = ast.lines.at(-1)?.line ?? 0;
@@ -208,7 +206,12 @@ function jsoncValueToMatch(value: JsoncValue, line: number): OcMatch {
   }
   return {
     kind: "leaf",
-    valueText: value.kind === "null" ? "null" : String(value.value),
+    valueText:
+      value.kind === "null"
+        ? "null"
+        : value.kind === "number"
+          ? (value.raw ?? String(value.value))
+          : String(value.value),
     leafType: value.kind,
     line,
   };

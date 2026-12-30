@@ -102,6 +102,13 @@ describe("lobster plugin tool", () => {
 
   it("cancels a real input checkpoint without executing its remaining steps", async () => {
     const token = resumeToken(await run("ask | state.set should-not-exist"));
+    await expect(
+      tool.execute(
+        "resume",
+        { action: "resume", token, responseJson: '{"decision":"approve"}' },
+        AbortSignal.abort(new Error("caller cancelled")),
+      ),
+    ).rejects.toThrow("caller cancelled");
     expect(await resume(token, { cancel: true })).toMatchObject({ status: "cancelled" });
     await expect(fs.stat(path.join(dir, "should-not-exist.json"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -110,6 +117,45 @@ describe("lobster plugin tool", () => {
       /not found/i,
     );
   });
+
+  it.each(["run", "resume"])(
+    "stops real child processes when the caller aborts %s",
+    async (action) => {
+      const started = path.join(dir, "started");
+      const script = path.join(dir, "wait.cjs");
+      await fs.writeFile(
+        script,
+        `require("node:fs").writeFileSync(${JSON.stringify(started)}, String(process.pid)); setInterval(() => {}, 1000);`,
+      );
+      const pipeline = `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} | state.set after-abort`;
+      const params =
+        action === "resume"
+          ? {
+              action,
+              token: resumeToken(await run(`ask | ${pipeline}`)),
+              responseJson: '{"decision":"approve"}',
+            }
+          : { action, pipeline };
+      const controller = new AbortController();
+      const pending = tool
+        .execute(action, { ...params, timeoutMs: 5000 }, controller.signal)
+        .catch((error: unknown) => error);
+      try {
+        await vi.waitFor(async () => expect(await fs.readFile(started, "utf8")).toMatch(/^\d+$/));
+        const pid = Number(await fs.readFile(started, "utf8"));
+        controller.abort(new Error("caller cancelled"));
+        expect(await pending).toMatchObject({ message: "caller cancelled" });
+        expect(() => process.kill(pid, 0)).toThrow();
+        await expect(fs.stat(path.join(dir, "after-abort.json"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        controller.abort();
+        await pending;
+      }
+    },
+    10_000,
+  );
 
   it("registers ordinary execution without a task runtime and keeps sandbox gating", () => {
     const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();

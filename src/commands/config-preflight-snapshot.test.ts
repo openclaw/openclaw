@@ -5,11 +5,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as retry from "@openclaw/retry";
 import { expect, it, vi } from "vitest";
 import { expectBytesEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { resolveDeferredPluginMigrationConfigPaths } from "../config/deferred-plugin-migration-config.js";
 import { createConfigIO } from "../config/io.factory.js";
@@ -175,6 +172,50 @@ it("projects included legacy config for startup without rewriting source", async
     expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
   });
 });
+
+it.each([false, true])(
+  "reports the plugin blocking legacy roster repair without rewriting config (include=%s)",
+  async (included) => {
+    await withDoctorConfigPreflightHome(async (home) => {
+      const configPath = writeConfig(home, {
+        gateway: included ? { $include: "gateway.json" } : { mode: "local" },
+        agents: {
+          defaults: { model: { primary: "openai/gpt-4.1-mini" } },
+          entries: { main: {}, worker: {} },
+        },
+        plugins: {
+          allow: ["team-reports"],
+          entries: { "team-reports": { enabled: true, config: {} } },
+        },
+      });
+      const includePath = path.join(path.dirname(configPath), "gateway.json");
+      const includedRaw = '{ "mode": "local" }\n';
+      if (included) {
+        fs.writeFileSync(includePath, includedRaw);
+      }
+      const before = fs.readFileSync(configPath, "utf8");
+      await using snapshots = createConfigPreflightSnapshotReader();
+      const result = await readAdmittedConfigSnapshot({
+        env: process.env,
+        readSnapshot: () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
+      });
+      expect(result.snapshot).toMatchObject({
+        valid: false,
+        issues: expect.arrayContaining([
+          expect.objectContaining({ path: "plugins.entries.team-reports.config.github" }),
+          expect.objectContaining({ path: "agents.ownership" }),
+        ]),
+      });
+      expect(result.snapshot.raw).toBe(before);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(before);
+      expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+      if (included) {
+        expect(fs.readFileSync(includePath, "utf8")).toBe(includedRaw);
+        expect(fs.existsSync(`${includePath}.bak`)).toBe(false);
+      }
+    });
+  },
+);
 
 it("preserves a proven schema failure while completing plugin metadata", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
@@ -409,7 +450,7 @@ it.for(["config", "schema"] as const)(
         beforeStatePreparation: guard,
       });
       const waitFor = (gate: Promise<void>, message: string) =>
-        withinTest(awaitGateBeforeSettlement(gate, admission, message), signal);
+        waitForGate(gate, admission, message, signal);
       try {
         await waitFor(configEntered.promise, "Config discovery never began");
         expect(inspect).not.toHaveBeenCalled();

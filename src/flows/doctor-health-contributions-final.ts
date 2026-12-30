@@ -64,6 +64,7 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     const status = await gatherDaemonStatus({
       rpc: { timeout: params.options?.nonInteractive === true ? "3000" : "10000", json: true },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: params.options?.deep === true,
       allowExecSecretRefs: params.options?.allowExec === true,
@@ -452,26 +453,13 @@ export function resolveFinalDoctorHealthContributions(params: {
         await noteBootstrapFileSize(ctx.cfg);
       },
     }),
-    createDoctorHealthContribution("doctor:memory-provenance", "Memory provenance", {
+    createDoctorHealthContribution("doctor:memory-quarantine-removed", "Memory quarantine", {
       pending: "diagnostic-only",
       placement: "after-restart",
-      healthChecks: {
-        description:
-          "Root MEMORY.md and USER.md with untrusted provenance are excluded from automatic context.",
-        defaultEnabled: true,
-        async detect(ctx) {
-          const { collectMemoryProvenanceExclusionFindings } =
-            await import("../commands/doctor-memory-provenance.js");
-          return collectMemoryProvenanceExclusionFindings(ctx.cfg);
-        },
-      },
       async run(ctx) {
-        const { collectMemoryProvenanceExclusionFindings } =
-          await import("../commands/doctor-memory-provenance.js");
-        renderStructuredHealthFindings(
-          ctx,
-          await collectMemoryProvenanceExclusionFindings(ctx.cfg),
-        );
+        const { noteRemovedMemoryQuarantine } =
+          await import("../commands/doctor-memory-quarantine-removed.js");
+        await noteRemovedMemoryQuarantine(ctx.env);
       },
     }),
     createDoctorHealthContribution(
@@ -515,7 +503,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {
@@ -679,9 +667,14 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
-          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir)) {
+          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+            cfg: ctx.cfg,
+            env: ctx.env,
+            agentId,
+          })) {
             note(`${prefix}${suggestion}`, "Workspace");
           }
         }

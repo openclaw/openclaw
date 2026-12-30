@@ -11,6 +11,7 @@ import {
 import {
   finalizeAgentToolAvailability,
   getAgentToolAvailabilityBinding,
+  isAgentToolExecutionAvailable,
 } from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
@@ -26,11 +27,11 @@ import {
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { participationToolMatcher } from "./participation-ceiling.js";
+import { readToolInputHint, readToolOutputHint } from "./published-tool-schema-hints.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { filterToolEntries } from "./tool-operation-policy.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
-import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
 import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
   getToolSearchCatalogDescriptors,
@@ -43,6 +44,7 @@ import {
   type CatalogSource,
   type CatalogVisibilityOptions,
 } from "./tool-search-protocol.js";
+import { bindDispatchRepeatArguments } from "./tool-search-repeat-arguments.js";
 import { disposeToolSearchSchedule } from "./tool-search-scheduling.js";
 import {
   createToolSearchSelectionMatcher,
@@ -99,15 +101,11 @@ function discoveryInputSchema(entry: ToolSearchCatalogDescriptor) {
 }
 
 export function describeToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
-  const {
-    mcp,
-    input: _input,
-    ...descriptor
-  } = compactToolSearchCatalogEntry(entry, {
-    fullInstructions: true,
-  });
+  const { mcp, ...descriptor } = compactCatalogMetadata(entry, entry.mcp?.instructions);
+  const output = toolSearchCatalogOutputHint(entry);
   return {
     ...descriptor,
+    ...(output ? { output } : {}),
     ...(entry.listedMcpInputSchema === null
       ? {
           parameters: null,
@@ -153,6 +151,7 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       (a.label ?? "") === (b.label ?? "") &&
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
+      a.deferredByPin === b.deferredByPin &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
       sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
@@ -260,7 +259,7 @@ export function isDirectVisibleCatalogTool(
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
 export function selectDirectMcpToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
   selection?: ToolSearchSelection,
 ): Set<string> {
@@ -273,7 +272,9 @@ export function selectDirectMcpToolNames(
     const { source, mcp } = classifyAgentToolSource(tool);
     return (
       source === "mcp" &&
-      (explicitPlacement || !mcp?.instructions) &&
+      (explicitPlacement ||
+        !mcp?.instructions ||
+        (pinnedToolNames && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)) &&
       nameCounts.get(tool.name) === 1
     );
   });
@@ -541,12 +542,22 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
       participationCeiling,
       getPluginToolMeta,
     );
-    const entries = filterToolEntries(
-      catalog.entries,
-      (entry) => entry.tool,
-      (entry, tool) => ({ ...entry, tool }),
-      matches,
+    const permitted = new Map(
+      filterToolEntries(
+        catalog.entries,
+        (entry) => entry.tool,
+        (entry, tool) => ({ ...entry, tool }),
+        matches,
+      ).map((entry) => [entry.id, entry]),
     );
+    const entries = catalog.entries.flatMap((entry) => {
+      const allowed = permitted.get(entry.id);
+      return allowed
+        ? [allowed]
+        : entry.source !== "client" && !isAgentToolExecutionAvailable(entry.tool)
+          ? [entry]
+          : [];
+    });
     if (
       entries.length !== catalog.entries.length ||
       entries.some((entry, i) => entry !== catalog.entries[i])
@@ -596,16 +607,15 @@ export function visibleCatalogEntries(
   );
 }
 
-export function compactToolSearchCatalogEntry(
-  entry: ToolSearchCatalogDescriptor,
-  options: { fullInstructions?: boolean } = {},
-) {
-  const output =
-    entry.source === "openclaw" ? compactToolOutputHint(entry.outputSchema) : undefined;
-  const fullInstructions = entry.mcp?.instructions;
-  const instructions = options.fullInstructions
-    ? fullInstructions
-    : compactMcpInstructions(fullInstructions);
+export function toolSearchCatalogInputHint(entry: ToolSearchCatalogDescriptor) {
+  return entry.source === "client" ? "unknown" : readToolInputHint(discoveryInputSchema(entry));
+}
+
+export function toolSearchCatalogOutputHint(entry: ToolSearchCatalogDescriptor) {
+  return entry.source === "openclaw" ? readToolOutputHint(entry.outputSchema) : undefined;
+}
+
+function compactCatalogMetadata(entry: ToolSearchCatalogDescriptor, instructions?: string) {
   const mcp = entry.mcp
     ? {
         serverName: entry.mcp.serverName,
@@ -615,7 +625,6 @@ export function compactToolSearchCatalogEntry(
         ...(instructions ? { instructions } : {}),
       }
     : undefined;
-  const instructionsHint = options.fullInstructions ? undefined : instructionsHintForEntry(entry);
   return {
     id: entry.id,
     source: entry.source,
@@ -624,8 +633,15 @@ export function compactToolSearchCatalogEntry(
     name: entry.name,
     label: entry.label,
     description: entry.description,
-    input:
-      entry.source === "client" ? "unknown" : compactToolInputHint(discoveryInputSchema(entry)),
+  };
+}
+
+export function compactToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
+  const output = toolSearchCatalogOutputHint(entry);
+  const instructionsHint = instructionsHintForEntry(entry);
+  return {
+    ...compactCatalogMetadata(entry, compactMcpInstructions(entry.mcp?.instructions)),
+    input: toolSearchCatalogInputHint(entry),
     ...(instructionsHint ? { instructionsHint } : {}),
     ...(output ? { output } : {}),
   };
@@ -717,8 +733,9 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
+      const defaultDirect = isDirectVisible(tool);
       const directVisible =
-        isDirectVisible(tool) ||
+        (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
           !controlToolNames.has(tool.name) &&
           (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
@@ -726,7 +743,12 @@ export function applyToolCatalogCompaction(
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
       }
+      // A complete saved listing cannot grow mid-session. Keep newly
+      // available direct tools discoverable in the turn's deferred list.
       entry.directVisible = directVisible;
+      if (defaultDirect && !directVisible) {
+        entry.deferredByPin = true;
+      }
       catalog.push(entry);
       if (!directVisible) {
         continue;
@@ -746,6 +768,7 @@ export function applyToolCatalogCompaction(
   const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
   if (dispatcher) {
     dispatcher.repeatable = dispatchRepeatable(catalog);
+    bindDispatchRepeatArguments(dispatcher, catalogRef);
   }
   return {
     tools: visible,

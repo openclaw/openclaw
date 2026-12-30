@@ -16,7 +16,7 @@ scenario:
     - Typed and fragmented Unicode input reaches the backend unchanged.
     - Terminal navigation recalls submitted input history.
     - Literal keyboard shortcuts mutate editor state before submission.
-    - Bracketed paste submits normally and is rejected while a run is busy.
+    - Bracketed paste submits normally and waits in the queue during a busy run before reaching the backend.
     - Fragmented IME text and Kitty AltGr printable bytes reach the backend unchanged.
   codeRefs:
     - src/tui/tui-pty-harness.e2e.test.ts
@@ -25,7 +25,7 @@ scenario:
     - src/tui/tui-submit.ts
   execution:
     kind: script
-    parallelSafe: true
+    parallelSafe: false
     path: test/e2e/qa-lab/tui/tui-pty-evidence-producer.ts
     summary: Runs independently matched real-PTY editor assertions and authenticates their fresh Vitest results.
     timeoutMs: 180000
@@ -38,7 +38,7 @@ scenario:
       tuiPtyCases:
         - coverageId: tui.message-composition
           testFile: src/tui/tui-pty-harness.e2e.test.ts
-          testNamePattern: ^TUI PTY harness > drives the real TUI terminal loop through typed and fragmented Unicode input$
+          testNamePattern: ^TUI PTY harness > drives the real TUI terminal loop through fragmented Unicode input$
         - coverageId: tui.input-history
           testFile: src/tui/tui-pty-harness.e2e.test.ts
           testNamePattern: ^TUI PTY harness > recalls submitted input history through literal terminal navigation$
@@ -47,7 +47,7 @@ scenario:
           testNamePattern: ^TUI PTY harness > applies literal terminal shortcuts before submitting editor input$
         - coverageId: tui.paste-and-busy-submit-handling
           testFile: src/tui/tui-pty-harness.e2e.test.ts
-          testNamePattern: ^TUI PTY harness > handles bracketed paste and rejects the pasted submit while busy$
+          testNamePattern: ^TUI PTY harness > handles bracketed paste and queues the pasted submit while busy$
         - coverageId: tui.ime-and-altgr-handling
           testFile: src/tui/tui-pty-harness.e2e.test.ts
           testNamePattern: ^TUI PTY harness > submits fragmented IME text and Kitty AltGr printable bytes$
