@@ -369,7 +369,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    Selected,
+    Selected { global_first: bool },
     Repair,
     RecoverXdg,
 }
@@ -562,7 +562,8 @@ fn saved_registration(
     } else {
         Registration::Repair
     };
-    let mut selected = false;
+    let mut selected = None;
+    let mut higher_default = false;
     let mut check_association = true;
     let mut offline_choice = false;
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -600,7 +601,7 @@ fn saved_registration(
                 }
                 check_association = !lists("Added Associations");
             }
-            if selected && others.is_empty() {
+            if selected.is_some() && others.is_empty() {
                 continue;
             }
             // GLib can load the key file but reject an escape in this
@@ -611,7 +612,7 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };
-            if selected {
+            if selected.is_some() {
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
@@ -625,6 +626,7 @@ fn saved_registration(
             }
             let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
             if first.as_str() != generated && !fallback {
+                higher_default = true;
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
@@ -644,7 +646,11 @@ fn saved_registration(
                 offline_choice = true;
                 continue;
             }
-            selected = true;
+            selected = Some(Registration::Selected {
+                global_first: !higher_default
+                    && name == "mimeapps.list"
+                    && first.as_str() == generated,
+            });
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
             // XDG and GIO can both skip a missing desktop-specific first
             // choice and report the generic default. That fallback has
@@ -658,14 +664,14 @@ fn saved_registration(
         if legacy.is_some() {
             check_association = false;
         }
-        if selected && others.is_empty() && !check_association {
+        if selected.is_some() && others.is_empty() && !check_association {
             break;
         }
     }
     // A saved selection already outranks the cache. Restoring its command
     // must not promote it in other desktops that share the same index.
-    if selected {
-        return Ok(Registration::Selected);
+    if let Some(action) = selected {
+        return Ok(action);
     }
     // Repair an indexed fallback behind offline choices. A custom or
     // shadowed package ID can belong to another app on a missing drive.
@@ -912,9 +918,19 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    // The saved desktop ID resolves directly. Adding it to the user
-    // index can displace a system router on every other desktop.
-    if matches!(action, Registration::Selected) {
+    if let Registration::Selected { global_first } = action {
+        // Generic xdg-mime can skip a quoted Exec and send links to the
+        // system index. Only a global first choice may fill an empty slot.
+        // A per-desktop choice must not displace another desktop's router.
+        if global_first && exec.starts_with('"') && prior_order.is_empty() {
+            update_cached_handler(
+                &applications.join("mimeinfo.cache"),
+                &mime,
+                &generated,
+                Some(0),
+                &[],
+            )?;
+        }
         return Ok(());
     }
     let refresh = !cached || matches!(action, Registration::RecoverXdg);

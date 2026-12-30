@@ -303,14 +303,14 @@ class GatewaySwitchFixture(GatewayFixture):
             if not result.endswith(" " + expected):
                 raise RuntimeError(f"Expected {expected} for openclaw://, got {result!r}")
 
-        def restart_for_registration():
+        def restart_for_registration(executable=binary):
             from gi.repository import Gio, GLib
 
             # Setup claims the panel bridge after synchronous registration.
             # Match this process before checking the launcher. WebKit readiness
             # only matters for the dashboard and storage tests below.
             bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            app = restart()
+            app = restart(executable=executable)
 
             def owns_bridge():
                 if app.poll() is not None:
@@ -333,9 +333,9 @@ class GatewaySwitchFixture(GatewayFixture):
         applications = Path(os.environ["XDG_DATA_HOME"]) / "applications"
         generated = applications / f"{binary.name}-handler.desktop"
 
-        def expect_current_handler():
+        def expect_current_handler(executable=binary):
             expect_handler(generated.name)
-            commands = {f'Exec="{binary}" %u', f"Exec={binary} %u"}
+            commands = {f'Exec="{executable}" %u', f"Exec={executable} %u"}
             fields = generated.read_text().splitlines()
             if commands.isdisjoint(fields):
                 raise RuntimeError("The link handler does not forward the URL to the current executable")
@@ -972,28 +972,30 @@ class GatewaySwitchFixture(GatewayFixture):
             write_launcher(command)
             generated.unlink()
             cache.unlink(missing_ok=True)
+            executable = binary
             if saved is None:
                 preferences.unlink()
             else:
                 preferences.write_bytes(saved)
+                # Generic xdg-utils can skip a saved ID when Exec is quoted.
+                executable = Path.home() / "Moved app" / binary.name
+                executable.parent.mkdir()
+                shutil.copy2(binary, executable)
             if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
                 raise RuntimeError("The system cache did not retain the unavailable launcher")
             if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
                 raise RuntimeError("GIO still resolved the unavailable launcher")
-            app = restart_for_registration()
-            expect_current_handler()
+            app = restart_for_registration(executable)
+            expect_current_handler(executable)
             if saved is not None and preferences.read_bytes() != saved:
                 raise RuntimeError("Restoring the missing handler replaced the fallback order")
-            if saved is None:
-                if f"{mime}={generated.name};" not in cache.read_text().splitlines():
-                    raise RuntimeError("The implicit fallback was not indexed")
-            elif cache.exists():
-                raise RuntimeError("Repairing the selected handler created a shared index")
+            if f"{mime}={generated.name};" not in cache.read_text().splitlines():
+                raise RuntimeError("The system index can displace the restored command")
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("xdg-open still points to the unavailable package")
         (installed / binary.name).symlink_to(binary)
-        if not cache.exists():
-            cache.write_bytes(saved_cache)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("The returning package displaced a quoted global selection")
         record("restart recovers from a stale package cache with and without saved defaults")
 
         # The saved apps are both offline. Only the existing cached

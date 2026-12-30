@@ -163,13 +163,13 @@ def exercise(app, Atspi, GLib, *, remote_only, inline_fixture, binary, gateway_s
 
     if inline_fixture is not None:
         if gateway_switch:
-            def restart(*arguments):
+            def restart(*arguments, executable=binary):
                 nonlocal app
                 app.terminate()
                 app.wait(timeout=10)
                 with Path("app.log").open("ab") as log:
                     app = subprocess.Popen(
-                        [str(binary), *arguments], stdin=subprocess.DEVNULL,
+                        [str(executable), *arguments], stdin=subprocess.DEVNULL,
                         stdout=log, stderr=subprocess.STDOUT,
                     )
                 inline_fixture.restarted_app = app
