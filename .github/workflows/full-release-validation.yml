@@ -211,10 +211,12 @@ jobs:
       target_version: ${{ steps.release_inputs.outputs.target_version }}
       hosted_watchers: >-
         ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
-        (inputs.target_context_ref == 'release/2026.12.24' || inputs.target_context_ref == 'refs/heads/release/2026.12.24') &&
         ((inputs.release_profile == 'beta' && steps.resolve.outputs.sha == github.sha &&
+        (inputs.target_context_ref == 'release/2026.12.24' || inputs.target_context_ref == 'refs/heads/release/2026.12.24') &&
         (steps.release_inputs.outputs.target_version == '2026.12.24-beta.2' || steps.release_inputs.outputs.target_version == '2026.12.24-beta.3')) ||
-        (inputs.release_profile == 'stable' && steps.release_inputs.outputs.target_version == '2026.12.24' &&
+        (inputs.release_profile == 'stable' &&
+        (((inputs.target_context_ref == 'release/2026.12.24' || inputs.target_context_ref == 'refs/heads/release/2026.12.24') && steps.release_inputs.outputs.target_version == '2026.12.24') ||
+        ((inputs.target_context_ref == 'release/2026.12.25' || inputs.target_context_ref == 'refs/heads/release/2026.12.25') && steps.release_inputs.outputs.target_version == '2026.12.25')) &&
         inputs.expected_sha != '' && steps.resolve.outputs.sha == inputs.expected_sha &&
         steps.publication_dispatch.outputs.qualification_admission_json != '' && steps.tooling_identity.outcome == 'success' &&
         fromJSON(steps.tooling_identity.outputs.json).sha == github.sha && fromJSON(steps.tooling_identity.outputs.json).fullRef == github.ref)) }}
