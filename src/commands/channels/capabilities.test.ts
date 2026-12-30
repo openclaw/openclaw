@@ -174,6 +174,30 @@ describe("channelsCapabilitiesCommand", () => {
     expect(JSON.parse(logs[0] ?? "{}").channels[0].threadActions).toEqual(example.expected);
   });
 
+  it("reports the operator directory without a native thread handler", async () => {
+    const plugin = selectPlugin();
+    plugin.actions = undefined;
+    const prepareThreadListing = vi.fn(async () => {
+      throw new Error("Do not read threads during discovery");
+    });
+    plugin.directory = { prepareThreadListing };
+    plugin.threading = { discovery: { source: "known", scope: "parent" } };
+    const read = async () => {
+      await channelsCapabilitiesCommand({ channel: plugin.id, json: true }, runtime);
+      return JSON.parse(logs.at(-1) ?? "{}").channels[0];
+    };
+    expect(await read()).toMatchObject({
+      threadActions: { list: "thread-list" },
+      threadDiscovery: { source: "known", scope: "parent" },
+    });
+    plugin.config.isConfigured = () => false;
+    expect((await read()).threadActions).toEqual({});
+    plugin.config.isConfigured = () => true;
+    plugin.config.isEnabled = () => false;
+    expect((await read()).threadActions).toEqual({});
+    expect(prepareThreadListing).not.toHaveBeenCalled();
+  });
+
   it("reports a validated outbound-only thread reply without granting listing or overriding an action gate", async () => {
     const plugin = selectPlugin();
     plugin.actions = undefined;

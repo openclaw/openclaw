@@ -276,7 +276,7 @@ export async function resolveMessageActionDiscoveryForPluginAsync(
 export async function resolveAccountMessageActions(
   plugin: AnyChannelPlugin,
   params: ChannelMessageActionDiscoveryParams & { accountId: string },
-  directOperator: boolean,
+  operator?: { includeThreadDirectory: boolean },
 ): Promise<{
   account: unknown;
   configured: boolean;
@@ -304,8 +304,13 @@ export async function resolveAccountMessageActions(
   if (!plugin.actions && hasChannelMessageSender(plugin)) {
     actions.push("send");
   }
-  if (directOperator) {
+  if (operator) {
     actions.push(...(plugin.actions?.describeOperatorThreadActions?.(context) ?? []));
+    // A scoped Gateway directory does not require a native listing action.
+    // Guild queries and delegated reads must still use the native adapter.
+    if (operator.includeThreadDirectory && plugin.directory?.prepareThreadListing) {
+      actions.push("thread-list");
+    }
   }
   return { ...status, actions };
 }

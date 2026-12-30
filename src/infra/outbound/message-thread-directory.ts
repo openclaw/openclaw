@@ -8,6 +8,7 @@ import { readPositiveIntegerParam, readToolStringParam } from "../../agents/tool
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import type { MessageActionResult, ResolvedActionContext } from "./message-action-contracts.js";
+import { executeMessagePlugin } from "./message-action-execution.js";
 import {
   loadMessageGatewayRuntime,
   resolveOutboundMessageGatewayOptions,
@@ -30,6 +31,11 @@ export async function listKnownThreads(
       message: "Choose a thread limit between 1 and 100.",
     }) ?? 50;
   const pageToken = readToolStringParam(params, "pageToken");
+  // Validate the same request for previews, then return the standard action
+  // preview before a directory read can show or acknowledge a notice.
+  if (ctx.dryRun) {
+    return executeMessagePlugin(ctx);
+  }
   const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
   const call = async (notice?: "show" | "acknowledge") => {
     const request: ConversationListParams = {

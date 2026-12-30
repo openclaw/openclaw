@@ -127,6 +127,169 @@ describe("channel thread operations", () => {
     });
   });
 
+  it.each(["messageId", "message_id"] as const)(
+    "keeps a translated %s resource until the typed adapter supplies a root",
+    (field) => {
+      const other = field === "messageId" ? "message_id" : "messageId";
+      const adapt = (messageId?: string, dryRun = true, secondId?: string) =>
+        resolveCliThreadAction(
+          {
+            threading: {
+              operations: {
+                reply: {
+                  action: "thread-reply",
+                  resolveTarget: () => ({ target: "room/001", messageId }),
+                },
+              },
+            },
+            actions: {
+              describeMessageTool: () => ({ actions: [] }),
+              resolveCliActionRequest: ({ action }) => ({
+                action,
+                args: {
+                  conversationId: "room",
+                  [field]: "005",
+                  ...(secondId ? { [other]: secondId } : {}),
+                },
+              }),
+              messageActionTargetAliases: {
+                "thread-reply": {
+                  aliases: ["conversationId", field, other],
+                  deliveryTargetAliases: ["conversationId"],
+                },
+              },
+            },
+          },
+          "thread-reply",
+          { target: "room", replyTo: "005", dryRun },
+        );
+      expect(adapt().args).toStrictEqual({ target: "room/001", [field]: "005" });
+      expect(adapt(" 007 ")).toStrictEqual({
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+        rootMessageId: "007",
+      });
+      expect(adapt(" 007 ", false)).toStrictEqual({
+        action: "thread-reply",
+        args: { target: "room/001", messageId: "007" },
+      });
+      for (const dryRun of [true, false]) {
+        expect(adapt(undefined, dryRun, "009")).toStrictEqual({
+          action: "thread-reply",
+          args: { target: "room/001", [field]: "005", [other]: "009" },
+        });
+        expect(adapt(undefined, dryRun, "005").args).toStrictEqual({
+          target: "room/001",
+          messageId: "005",
+          message_id: "005",
+        });
+        expect(adapt(" 007 ", dryRun, "009")).toStrictEqual(adapt("007", dryRun));
+      }
+    },
+  );
+
+  it.each(["callback", "resource"] as const)(
+    "distinguishes a %s alias without a delivery list",
+    (kind) => {
+      const callback = vi.fn(({ args }: { args: Record<string, unknown> }) =>
+        typeof args.conversationId === "string" ? args.conversationId : undefined,
+      );
+      const delivery = kind === "callback";
+      const field = delivery ? { conversationId: "room" } : { postId: "resource" };
+      const result = resolveCliThreadAction(
+        {
+          threading: {
+            operations: {
+              reply: { action: "send", resolveTarget: () => ({ target: "room/001" }) },
+            },
+          },
+          actions: {
+            describeMessageTool: () => ({ actions: [] }),
+            resolveCliActionRequest: ({ action, args }) => ({
+              action,
+              args: { ...args, ...field },
+            }),
+            messageActionTargetAliases: {
+              send: delivery
+                ? { aliases: ["conversationId"], resolveDeliveryTarget: callback }
+                : { aliases: ["postId"] },
+            },
+          },
+        },
+        "thread-reply",
+        { target: "room", threadId: "001", replyTo: "quote" },
+      );
+      expect(result).toEqual({
+        action: "send",
+        args: { target: "room/001", replyTo: "quote", ...(delivery ? {} : field) },
+      });
+      expect(callback).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["send", "thread-reply"] as const)(
+    "adapts typed reply options once without replacing the resolved %s address",
+    (action) => {
+      const args = { target: "room", threadId: "001", media: "note", replyTo: "quote" };
+      const resolveCliActionRequest = vi.fn(() => ({
+        action: "thread-create" as const,
+        args: {
+          ...args,
+          target: "wrong",
+          channel_id: "other",
+          to: "other",
+          thread_id: "002",
+          messageId: "stale",
+          conversationId: "room",
+          postId: "resource",
+          media: "note.txt",
+        },
+      }));
+      const reply = { action, resolveTarget: () => ({ target: "room/001" }) };
+      const result = resolveCliThreadAction(
+        {
+          threading: { operations: { reply } },
+          actions: {
+            describeMessageTool: () => ({ actions: [] }),
+            resolveCliActionRequest,
+            messageActionTargetAliases: {
+              [action]: {
+                aliases: ["conversationId", "postId"],
+                deliveryTargetAliases: ["conversationId"],
+              },
+            },
+          },
+        },
+        "thread-reply",
+        args,
+      );
+      expect(resolveCliActionRequest).toHaveBeenCalledExactlyOnceWith({
+        action: "thread-reply",
+        args,
+      });
+      expect(result).toEqual({
+        action,
+        args: { target: "room/001", replyTo: "quote", media: "note.txt", postId: "resource" },
+      });
+    },
+  );
+
+  it("propagates plugin option validation on typed replies", () => {
+    const actions = {
+      describeMessageTool: () => ({ actions: [] }),
+      resolveCliActionRequest: () => {
+        throw new Error("Unsupported quote");
+      },
+    };
+    expect(() =>
+      resolveCliThreadAction({ threading, actions }, "thread-reply", {
+        target: "room",
+        threadId: "001",
+        replyTo: "002",
+      }),
+    ).toThrow("Unsupported quote");
+  });
+
   it("still calls the shipped CLI hook for adapters without an operation declaration", () => {
     const resolveCliActionRequest = vi.fn(() => ({
       action: "send" as const,

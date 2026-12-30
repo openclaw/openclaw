@@ -406,7 +406,7 @@ export async function prepareMessageRoute(params: {
       action === "topic-create" ||
       (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))
   ) {
-    if (action !== "send" && !channelPlugin.actions?.handleAction) {
+    if (!threadDirectoryGateway && action !== "send" && !channelPlugin.actions?.handleAction) {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }
     accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
@@ -426,7 +426,7 @@ export async function prepareMessageRoute(params: {
         requesterSenderId: input.requesterSenderId,
         senderIsOwner: input.senderIsOwner,
       },
-      directOperator,
+      directOperator ? { includeThreadDirectory: Boolean(threadDirectoryGateway) } : undefined,
     );
     if (!available.includes(action)) {
       throw new Error(

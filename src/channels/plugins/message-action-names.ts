@@ -75,7 +75,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "read", ...TARGETED_RETRIEVAL },
   { name: "edit", ...PROVIDER_WRITE },
   { name: "unsend", ...CONVERSATION_READ },
-  { name: "reply", ...MARKED_CONTENT },
+  { name: "reply", ...MARKED_CONTENT, threadTarget: "delivery" },
   { name: "sendWithEffect", ...CONTENT_SEND },
   { name: "renameGroup", ...TARGETED_ACTION },
   { name: "setGroupIcon", ...TARGETED_ACTION },
