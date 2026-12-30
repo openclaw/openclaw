@@ -470,10 +470,10 @@ class GatewaySwitchFixture(GatewayFixture):
                     visible = old_entry.replace("NoDisplay=true\n", visibility)
                     generated.write_text(visible.replace(str(previous), str(wrapper)))
                     app = restart_with_receiver(generated.name, offline=wrapper)
-                # Edit only Exec in the actual registration, then remove
-                # the wrapper while the native application starts.
+                # A quoted same-name command also matches Tauri's old format.
+                # Only the saved command distinguishes this offline edit.
                 generated.write_text("".join(
-                    f"Exec={wrapper} %u\n" if line.startswith("Exec=") else line for line in registered
+                    f'Exec="{wrapper}" %u\n' if line.startswith("Exec=") else line for line in registered
                 ))
                 app = restart_with_receiver(generated.name, offline=wrapper)
             if name == "OpenClaw.AppImage":

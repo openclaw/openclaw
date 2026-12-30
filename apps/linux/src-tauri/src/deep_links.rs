@@ -130,7 +130,9 @@ fn can_repair_target(
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
         let Some(current) = calendar_release_key(running) else {
-            return false;
+            // Local builds have no calendar version. An exact match can
+            // recover a move, but cannot rank competing installations.
+            return !other_copy && named.is_none() && recorded.as_deref() == Some(running);
         };
         return named.into_iter().chain(recorded.as_deref()).all(|version| {
             calendar_release_key(version)
@@ -743,7 +745,14 @@ mod tests {
         let updated = versions.map(|v| upgrade(&image, v));
         std::fs::rename(&image, &renamed).unwrap();
         let moved = versions.map(|v| upgrade(&renamed, v));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "0.1.0");
+        let live_local = upgrade(&renamed, "0.1.0");
         std::fs::remove_file(&renamed).unwrap();
+        assert!(!live_local);
+        assert!(upgrade(&renamed, "0.1.0"));
+        assert!(!upgrade(&renamed, "0.1.1"));
+        assert!(!upgrade(&image, "0.1.0"));
+        entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.23-1");
         let detached = versions.map(|v| upgrade(&renamed, v));
         let native_offline = repair(&renamed, None);
         entry.set_string("Desktop Entry", IMAGE_VERSION, "unknown");
