@@ -25,6 +25,26 @@ struct ChatAssistantRunGroupTests {
     }
 
     @Test
+    func `a steer the reply has read keeps the rest of that reply below it`() {
+        let user = Self.message("user", at: 1)
+        let narration = Self.message("assistant", at: 2, phase: "commentary")
+        let steer = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Leave out the docs")],
+            timestamp: 3, idempotencyKey: "steer:user", steerTargetRunID: "run")
+        let live = ChatAssistantRunGroup.build(
+            ChatTranscriptRow.build(from: [user, narration, steer]),
+            liveRunID: "run", hasLiveContent: true, searchActive: false)
+        #expect(live.count == 4)
+        #expect(live.last?.includesLive == true)
+        let answer = Self.message("assistant", at: 4, phase: "final_answer")
+        let settled = ChatAssistantRunGroup.build(
+            ChatTranscriptRow.build(from: [user, narration, steer, answer]),
+            liveRunID: nil, hasLiveContent: false, searchActive: false)
+        #expect(settled.map(\.id) == live.map(\.id))
+        #expect(settled.last?.answerID == answer.id)
+    }
+
+    @Test
     func `one frame survives narration tools and completed work`() throws {
         let user = Self.message("user", at: 1)
         let narration = Self.message("assistant", at: 2, phase: "commentary")

@@ -95,6 +95,7 @@ export async function readChatHistoryPageKernel(
     const direction = pageCursor?.direction;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
+      historical: pageCursor?.historical,
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
       direction,
       allowResetArchiveFallback: true,
@@ -103,7 +104,13 @@ export async function readChatHistoryPageKernel(
     const source = readPage.displaySource
       ? createTranscriptDisplaySource([readPage.displaySource])
       : undefined;
-    if (pageCursor && (!readPage.found || readPage.windowReset || source !== pageCursor.source)) {
+    if (
+      pageCursor &&
+      (!readPage.found ||
+        readPage.windowReset ||
+        source !== pageCursor.source ||
+        (pageCursor.historical && !readPage.historical))
+    ) {
       return { messages: [], windowReset: true };
     }
     if (!readPage.found) {
@@ -190,6 +197,7 @@ export async function readChatHistoryPageKernel(
         readScope,
         readers: options.readers,
         displaySource: readPage.displaySource,
+        historical: readPage.historical,
         maxBytes: maxHistoryBytes,
         readOnly: options.readOnly,
         sessionStartedAt: entry?.sessionStartedAt,
@@ -218,6 +226,7 @@ export async function readChatHistoryPageKernel(
             anchor: {
               sessionId,
               source,
+              ...(readPage.historical ? { historical: true } : {}),
               direction,
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,

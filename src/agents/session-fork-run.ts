@@ -157,6 +157,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyModelAccount?: boolean;
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
@@ -1095,6 +1096,9 @@ async function runSessionForkInner(
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
+        ...(params.onlyModelAccount
+          ? { onlyAccount: { authProfileId: params.model.authProfileId } }
+          : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
