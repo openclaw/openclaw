@@ -13,3 +13,12 @@ export function resolvePersonalCronProfileId(authority: AdmittedRunOperatorAutho
     ? id
     : undefined;
 }
+
+export function readPersonalScopes(
+  profileId: string | undefined,
+  authority: AdmittedRunOperatorAuthority | undefined,
+) {
+  return profileId && authority?.canonicalIdentity?.profileId === profileId
+    ? authority.scopes
+    : undefined;
+}

@@ -9,7 +9,7 @@ const { createSessionStoreDir, openClient } = setupPersistentSessionListTestHarn
 
 test("publishes committed private topic titles to a connected session-list subscriber", async () => {
   const { storePath } = await createSessionStoreDir();
-  const sessionKey = "agent:main:telegram:direct:42001:thread:42001:77";
+  const sessionKey = "agent:main:main:thread:42001:77";
   const updatedAt = 123;
   await writeSessionStore({
     entries: {
@@ -18,8 +18,10 @@ test("publishes committed private topic titles to a connected session-list subsc
         chatType: "direct",
         displayName: "New Chat",
         topicName: "Before reply",
-        modelProvider: "openai",
+        modelProvider: "acp-antigravity",
         model: "synthetic-test-model",
+        agentRuntimeOverride: "acp-antigravity",
+        agentRuntimeOverrideSource: "user",
         totalTokens: 17,
       }),
     },
@@ -88,6 +90,7 @@ test("publishes committed private topic titles to a connected session-list subsc
     expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
       sessionId: "private-topic-after-reply",
       topicName: "After reply",
+      agentRuntimeOverride: "acp-antigravity",
       updatedAt,
       totalTokens: 17,
     });

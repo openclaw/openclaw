@@ -13,9 +13,8 @@ export function bindDashboardDiscordRead(
   cfg: OpenClawConfig,
   agentId: string,
   policy: ScheduledToolPolicyContext,
-  restoredDashboard = false,
 ): DiscordReadAccountFor | undefined {
-  if (!isDashboardDiscordRead(policy, restoredDashboard)) {
+  if (!isDashboardDiscordRead(policy)) {
     return undefined;
   }
   return (target) => {

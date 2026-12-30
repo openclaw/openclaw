@@ -17,7 +17,11 @@ import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
-import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
+import {
+  assertRunModelAllowed,
+  bindOperatorModelExecution,
+  readRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-rows.js";
@@ -185,6 +189,7 @@ async function runCliAgentInternal(
     if (hookResult) {
       return hookResult;
     }
+    assertRunModelAllowed(params, params.requesterModel);
     modelExecution = bindOperatorModelExecution(
       readRunOperatorAuthority(params),
       params.requesterModel,

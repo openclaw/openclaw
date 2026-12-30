@@ -14,6 +14,15 @@ export class MissingCronCreatorChannelError extends Error {
   }
 }
 
+export function cronCreatorChannelRefusal(error: unknown) {
+  return error instanceof MissingCronCreatorChannelError
+    ? {
+        error: error.message,
+        errorClassification: { kind: "missing-creator-channel" } as const,
+      }
+    : undefined;
+}
+
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
   | { kind: "local" }

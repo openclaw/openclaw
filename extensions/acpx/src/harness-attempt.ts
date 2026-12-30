@@ -187,6 +187,8 @@ function stripAgyCompletionMarker(text: string, streaming = false): string {
 }
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
+const AGY_INDIVIDUAL_QUOTA =
+  /^Individual quota reached\.(?: Please upgrade your subscription to increase your limits\.)?(?: Resets in ((?=\d)(?:(\d{1,4})d)?(?:(\d{1,4})h)?(?:(\d{1,4})m)?(?:(\d{1,4})s)?)\.)?$/;
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
 
@@ -1261,6 +1263,11 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      params.agent === "antigravity" &&
+      toolNames.includes("dispatch_action") &&
+      targetToolNames.some((name) => !toolNames.includes(name))
+        ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
+        : undefined,
       // Other runtimes get this from the core tool-call style section; ACP agents bring
       // native tools unless contained, so ask for the same pre-tool commentary.
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
@@ -2030,10 +2037,11 @@ export async function runAcpHarnessAttempt(params: {
       const notice = AGY_NOTICE.exec(text);
       const body = notice?.[1] ?? "";
       const backend = AGY_BACKEND_ERROR.exec(body);
+      const quota = AGY_INDIVIDUAL_QUOTA.exec(body);
       if (
         !notice ||
         (!backend &&
-          (body !== AGY_VERIFICATION_REQUIRED ||
+          ((!quota && body !== AGY_VERIFICATION_REQUIRED) ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {
@@ -2043,6 +2051,29 @@ export async function runAcpHarnessAttempt(params: {
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (quota) {
+        const [, countdown, days, hours, minutes, seconds] = quota;
+        const retryAfterSeconds =
+          Number(days ?? 0) * 86_400 +
+          Number(hours ?? 0) * 3_600 +
+          Number(minutes ?? 0) * 60 +
+          Number(seconds ?? 0);
+        return {
+          retry: false,
+          error: Object.assign(
+            new Error(
+              `429 Antigravity individual quota reached.${countdown ? ` Resets in ${countdown}.` : ""}`,
+            ),
+            {
+              status: 429,
+              code: "RESOURCE_EXHAUSTED",
+              ...(retryAfterSeconds > 0
+                ? { headers: { "retry-after": String(retryAfterSeconds) } }
+                : {}),
+            },
+          ),
+        };
       }
       if (!backend) {
         return {

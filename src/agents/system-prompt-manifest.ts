@@ -322,5 +322,5 @@ export const PROMPT_BUDGET_BYTES = {
   gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
   configuredAgentSystemPrompt: 13_056,
-  configuredAgentTools: 22_272,
+  configuredAgentTools: 21_760,
 } as const;
