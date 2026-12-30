@@ -112,6 +112,13 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     expect((await fs.stat(path.join(root, "locked"))).ino).not.toBe(256);
     await fs.rm(`${index}.lock`);
 
+    const external = path.join(root, "attributes");
+    await fs.writeFile(external, "kept text eol=crlf\n");
+    git(repo, "config", "core.attributesFile", external);
+    expect(agentGit("worktree", "add", "--detach", "../external", second).status).toBe(0);
+    expect(await fs.readFile(path.join(root, "external", "kept"), "utf8")).toBe("kept\r\n");
+    git(repo, "config", "--unset", "core.attributesFile");
+
     await fs.writeFile(path.join(repo, ".gitattributes"), "kept text eol=crlf\n");
     git(repo, "add", ".gitattributes");
     git(repo, "commit", "-qm", "line endings");

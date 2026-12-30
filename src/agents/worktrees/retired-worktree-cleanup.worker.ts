@@ -51,44 +51,6 @@ function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
   }
 }
 
-async function deleteSubvolume(target: string): Promise<void> {
-  await run("btrfs", ["subvolume", "delete", "--", target], {
-    env: { ...process.env, LC_ALL: "C" },
-    maxBuffer: 64 * 1024,
-  });
-}
-
-async function removeNestedSubvolumes(root: string, dev: number): Promise<boolean> {
-  const deadline = performance.now() + 30_000;
-  const pending = [root];
-  const nested: string[] = [];
-  let scanned = 0;
-  for (let parent = pending.pop(); parent !== undefined; parent = pending.pop()) {
-    if (performance.now() >= deadline) {
-      return false;
-    }
-    if (++scanned % 1_024 === 0) {
-      await pause(100);
-    }
-    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
-      if (!entry.isDirectory()) {
-        continue;
-      }
-      const target = path.join(parent, entry.name);
-      const stat = fs.lstatSync(target);
-      if (stat.dev === dev) {
-        pending.push(target);
-      } else if (stat.ino === 256) {
-        nested.push(target);
-      }
-    }
-  }
-  for (const target of nested) {
-    await deleteSubvolume(target);
-  }
-  return nested.length > 0;
-}
-
 async function cleanup(): Promise<void> {
   const hasIoPressure = createHostIoPressureProbe(directory, process.argv[3] === "resume");
   let entries = 0;
@@ -118,9 +80,13 @@ async function cleanup(): Promise<void> {
     ) {
       return false;
     }
-    for (let retry = true; ; retry = false) {
+    for (const recursive of [true, false]) {
       try {
-        await deleteSubvolume(subvolume.path);
+        await run(
+          "btrfs",
+          ["subvolume", "delete", ...(recursive ? ["--recursive"] : []), "--", subvolume.path],
+          { maxBuffer: 64 * 1024 },
+        );
         break;
       } catch (error) {
         const remaining = fs.lstatSync(subvolume.path, { throwIfNoEntry: false });
@@ -130,12 +96,7 @@ async function cleanup(): Promise<void> {
         if (remaining.dev !== current.dev || remaining.ino !== current.ino) {
           throw error;
         }
-        const nestedRemain = error instanceof Error && error.message.includes("not empty");
-        if (
-          !retry ||
-          !nestedRemain ||
-          !(await removeNestedSubvolumes(subvolume.path, current.dev).catch(() => false))
-        ) {
+        if (!recursive) {
           return false;
         }
       }

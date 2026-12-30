@@ -149,35 +149,23 @@ it.each([
   }
 });
 
-it.skipIf(process.platform === "win32").each([false, true])(
-  "finishes a verified subvolume deletion under sustained I/O pressure (nested: %s)",
-  async (hasNested) => {
+it.skipIf(process.platform === "win32").each([true, false])(
+  "finishes a verified subvolume deletion under sustained I/O pressure (recursive: %s)",
+  async (supportsRecursive) => {
     vi.resetModules();
     const root = await fs.realpath(directories.make("retired-subvolume-pressure-"));
     const retired = path.join(root, "retired");
     await fs.mkdir(retired);
-    await fs.writeFile(path.join(root, "btrfs"), '#!/bin/sh\nrmdir "$4"\n', { mode: 0o755 });
-    const nested = path.join(retired, "scratch", "copy");
-    if (hasNested) {
-      await fs.mkdir(nested, { recursive: true });
-      await fs.writeFile(
-        path.join(root, "btrfs"),
-        `#!/bin/sh
-case $4 in
-  */copy) rmdir "$4" ;;
-  *)
-    if [ -e "$4/scratch/copy" ]; then echo "Directory not empty" >&2; exit 1; fi
-    rmdir "$4/scratch" "$4" ;;
-esac
-`,
-      );
-    }
+    await fs.writeFile(
+      path.join(root, "btrfs"),
+      supportsRecursive
+        ? '#!/bin/sh\n[ "$3" = --recursive ] && rmdir "$5"\n'
+        : '#!/bin/sh\n[ "$3" = -- ] && rmdir "$4"\n',
+      { mode: 0o755 },
+    );
     const lstat = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = lstat(...args);
-      if (stat && args[0] === nested) {
-        return Object.assign(stat, { ino: 256, dev: Number(stat.dev) + 1 });
-      }
       return stat && args[0] === retired ? Object.assign(stat, { ino: 256 }) : stat;
     });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");

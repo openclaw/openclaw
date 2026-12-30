@@ -1250,7 +1250,7 @@ check_local_prefetch() {
 }
 worktree_destination() {
   case $global_count:$1 in 0:*) worktree_base= ;; 2:-C) worktree_base=$2 ;; *) return 1 ;; esac
-  [ -z "\${GIT_DIR-}\${GIT_WORK_TREE-}\${GIT_COMMON_DIR-}\${GIT_INDEX_FILE-}" ] || return 1
+  [ -z "\${GIT_DIR-}\${GIT_WORK_TREE-}\${GIT_COMMON_DIR-}\${GIT_INDEX_FILE-}\${GIT_ATTR_SOURCE-}" ] || return 1
   shift "$((global_count + 1))"
   [ "\${1-}" = add ] || return 1
   shift
@@ -1291,7 +1291,7 @@ worktree_template() {
   case $(command -p stat -f -c %T "$template" 2>/dev/null):$(command -p stat -c %i "$template" 2>/dev/null) in
     btrfs:256) ;; *) return 1 ;;
   esac
-  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|attributesfile)|filter[.].*)$' 2>/dev/null)
+  template_settings=$("$git" -C "$template" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol)|filter[.].*)$' 2>/dev/null)
   case $template_settings in
     '') ;;
     *core.*) return 1 ;;
@@ -1299,6 +1299,10 @@ worktree_template() {
       "$git" -C "$template" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
+  for attributes in GIT_ATTR_GLOBAL GIT_ATTR_SYSTEM; do
+    attributes=$("$git" -C "$template" var "$attributes" 2>/dev/null)
+    case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
+  done
   [ ! -s "$common/info/attributes" ]
 }
 fill_worktree() {
