@@ -282,6 +282,14 @@ def drive(binary, *, remote_only, local_start_failure, inline_browser, window_ch
 
         inline_fixture = GatewaySwitchFixture(artifacts_dir)
         inline_fixture.start()
+        # Keep GTK resources available without importing the host's desktop
+        # entries or MIME preferences into the app or the test's URL openers.
+        share = Path.home() / "system-share"
+        share.mkdir()
+        for name in ("glib-2.0", "icons", "mime", "themes"):
+            (share / name).symlink_to(Path("/usr/share") / name)
+        os.environ["XDG_DATA_DIRS"] = str(share)
+        os.environ["XDG_CONFIG_DIRS"] = str(Path.home() / "system-config")
     elif gateway_onboarding or local_start_failure:
         from gateway_switch import GatewayOnboardingFixture
 

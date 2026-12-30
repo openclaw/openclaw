@@ -249,6 +249,15 @@ pub(crate) fn register_linux(
     if current.is_some() && current_id.is_none() {
         return Ok(());
     }
+    // GIO skips entries with missing executables. A working launcher in a
+    // later data directory can have the same ID as the stale file we read.
+    let matches_if_selected = |id: &str, command: &OsStr| {
+        current_id.as_deref() != Some(id)
+            || current
+                .as_ref()
+                .and_then(|info| info.commandline())
+                .is_some_and(|resolved| resolved.as_os_str() == command)
+    };
     // A remaining package entry can still win xdg-mime after the program
     // leaves PATH. Verify its command on disk, even when GIO skips it.
     let has_bare_launcher = {
@@ -265,6 +274,7 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", "Exec")
                 .is_ok_and(|command| OsStr::new(command.as_str()) == name)
+            && matches_if_selected(&launcher, name)
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
     };
     let active = current_id.as_deref() == Some(generated.as_str());
@@ -304,6 +314,7 @@ pub(crate) fn register_linux(
         let command = entry.string("Desktop Entry", "Exec")?;
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            || !matches_if_selected(&generated, OsStr::new(command.as_str()))
             || generated_target(&command, name, product, target).is_none()
         {
             return Ok(());

@@ -345,6 +345,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # A moved AppImage leaves its registration in the user cache. GIO
         # skips the missing executable and finds the installed launcher.
         installed = Path.home() / "installed"
+        system_data = os.environ["XDG_DATA_DIRS"]
         launcher = installed / "applications" / "OpenClaw.desktop"
         launcher.parent.mkdir(parents=True)
         (installed / binary.name).symlink_to(binary)
@@ -357,7 +358,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # that advertises the scheme but discards the URL.
         preferences.unlink(missing_ok=True)
         cache.unlink(missing_ok=True)
-        os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         launcher.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
         expect_handler(launcher.name)
         app = restart()
@@ -374,8 +375,39 @@ class GatewaySwitchFixture(GatewayFixture):
             f"Terminal=false\nMimeType={mime}\nNoDisplay=true\n"
         )
 
+        # GIO can skip a stale Exec and use a working launcher with the same
+        # desktop ID. Check actual delivery since the ID can stay unchanged.
+        (installed / binary.name).unlink()
+        generated.write_text(old_entry)
+        alternate = Path(system_data) / "applications"
+        alternate.mkdir()
+        receiver = installed / "link-receiver"
+        receiver.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/link-received"\n')
+        receiver.chmod(0o700)
+        received = Path.home() / "link-received"
+        for stale in (launcher, generated):
+            working = alternate / stale.name
+            working.write_text(
+                f"[Desktop Entry]\nType=Application\nName=Link Router\nExec={receiver.name} %u\nMimeType={mime};\n"
+            )
+            selected = f"[Default Applications]\n{mime}={stale.name};\n".encode()
+            preferences.write_bytes(selected)
+            expect_handler(stale.name)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            if preferences.read_bytes() != selected or generated.read_text() != old_entry:
+                raise RuntimeError(f"Restart displaced the working copy of {stale.name}")
+            self.chrome.command("gio", "open", "openclaw://dashboard")
+            self.chrome.until(lambda: received.exists() and received.read_text() == "openclaw://dashboard\n",
+                              f"URL delivered to the working copy of {stale.name}")
+            received.unlink()
+            working.unlink()
+        (installed / binary.name).symlink_to(binary)
+        record("restart preserves working launchers shadowed by stale copies of the same ID")
+
         def stale_registration():
-            os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+            os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
             generated.write_text(old_entry)
             # Seed the same cache bytes even on systems without desktop-file-utils.
             for entry in (generated, launcher):
@@ -470,15 +502,17 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # A generic user default created in one session would mask a
         # different desktop's system preference on the next login.
-        del os.environ["XDG_DATA_DIRS"]
+        os.environ["XDG_DATA_DIRS"] = system_data
         cache.unlink()
         generated.write_text(old_entry)
         preferences.unlink()
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
-        os.environ["XDG_CONFIG_DIRS"] = f"{installed}:/etc/xdg"
+        system_config = Path(os.environ["XDG_CONFIG_DIRS"])
+        system_config.mkdir()
         desktop = preferences.with_name("xfce-mimeapps.list")
         desktop.write_bytes(single_default)
-        (installed / "gnome-mimeapps.list").write_text(f"[Default Applications]\n{mime}={handler.name};\n")
+        gnome = system_config / "gnome-mimeapps.list"
+        gnome.write_text(f"[Default Applications]\n{mime}={handler.name};\n")
         expect_handler(generated.name)
         app = restart()
         wait("Studio Gateway", "heading")
@@ -517,7 +551,7 @@ class GatewaySwitchFixture(GatewayFixture):
         generated.unlink()
         cache.unlink()
         (installed / binary.name).unlink()
-        os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         expect_handler(handler.name)
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
@@ -533,11 +567,12 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Package recovery must only restore the launcher")
         record("restart keeps another desktop's selection when the package is unavailable")
         (installed / binary.name).symlink_to(binary)
-        del os.environ["XDG_DATA_DIRS"]
+        os.environ["XDG_DATA_DIRS"] = system_data
 
         # The router advertises the scheme but was never selected here.
         # GIO chooses it automatically while the preferred copy is missing.
-        del os.environ["XDG_CURRENT_DESKTOP"], os.environ["XDG_CONFIG_DIRS"]
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        gnome.unlink()
         previous.unlink()
         generated.write_text(old_entry)
         preferences.write_bytes(single_default)
