@@ -138,8 +138,10 @@ Gateway and run `openclaw doctor --fix`. It backs up and merges the sessions.
 | `resetTriggers`  | `["/new", "/reset"]` | Messages that reset the session. Matching ignores case. Text after the trigger is kept.                                                                      |
 
 `/new` and `/reset` work in every mode and clear earlier conversation history.
-Automatic resets can carry over recent messages. Heartbeats, automations, and
-other background events do not count as activity.
+Automatic resets can carry over recent messages. If no recent user message can
+be carried over, a daily reset can keep up to six final assistant replies, so a
+short answer still has context. Heartbeats, automations, and other background
+events do not count as activity.
 
 ### Maintenance
 

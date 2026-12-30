@@ -16,18 +16,17 @@ import {
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { ensureTranscriptHeader } from "./session-accessor.sqlite-transcript-header.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { cancelWaitingResultsForReset } from "./session-participation-queue.kernel.js";
 import {
   buildSessionResetBoundaryEvent,
   createSessionResetBoundaryEvent,
+  selectResetTailStart,
+  type ResetEventReader,
 } from "./session-reset-boundary-event.js";
 import { resolveResetBoundaryHeaderCwd } from "./transcript-header.js";
-import {
-  DEFAULT_REPLAY_MAX_MESSAGES,
-  replayableTranscriptRole,
-  selectRecentUserAssistantReplayRecords,
-} from "./transcript-replay.js";
+import { DEFAULT_REPLAY_MAX_MESSAGES, replayableTranscriptRole } from "./transcript-replay.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -36,6 +35,7 @@ const RESET_TAIL_ENTRIES = 64;
 function planOrdinaryResetTail(
   newestFirst: readonly unknown[],
   reason: SessionResetBoundaryWrite["reason"],
+  readEvent: ResetEventReader,
 ): { firstKeptEntryId?: string } | undefined {
   const tail: unknown[] = [];
   let messages = 0;
@@ -61,8 +61,7 @@ function planOrdinaryResetTail(
       messages += replayableTranscriptRole(entry) ? 1 : 0;
     }
     if (endsSession || messages === DEFAULT_REPLAY_MAX_MESSAGES) {
-      const [firstKept] = selectRecentUserAssistantReplayRecords(tail);
-      return { firstKeptEntryId: readNonBlankString(asOptionalRecord(firstKept)?.id) };
+      return { firstKeptEntryId: selectResetTailStart(tail, reason, readEvent) };
     }
   }
   return undefined;
@@ -72,6 +71,8 @@ function createIndexedBoundaryEvent(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   boundary: SessionResetBoundaryWrite,
+  readIdentity: ReturnType<typeof createTranscriptIdentityReader>,
+  readEvent: ResetEventReader,
 ) {
   const event = readCurrentProjectionSnapshot(database, scope, (projection) => {
     const { activeEventCount, indexedSeq, leafEventId } = projection.state;
@@ -99,11 +100,11 @@ function createIndexedBoundaryEvent(
               projection: "reset-tail",
             }).toReversed(),
             boundary.reason,
+            readEvent,
           );
     if (!kept) {
       return undefined;
     }
-    const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
     return createSessionResetBoundaryEvent({
       ...kept,
       boundaryId: boundary.boundaryId,
@@ -131,12 +132,20 @@ export function appendSessionResetBoundary(
     resolveResetBoundaryHeaderCwd(previousEntry, boundary.cwd),
     projection,
   );
+  const readIdentity = createTranscriptIdentityReader(database, scope.sessionId);
+  const readEvent: ResetEventReader = (id) => {
+    const seq = readIdentity(id)?.seq;
+    return seq === undefined
+      ? undefined
+      : readTranscriptEventAtSeqInTransaction(database, scope.sessionId, seq)?.event;
+  };
   const event =
-    createIndexedBoundaryEvent(database, scope, boundary) ??
+    createIndexedBoundaryEvent(database, scope, boundary, readIdentity, readEvent) ??
     buildSessionResetBoundaryEvent({
       events: loadTranscriptEventsFromDatabase(database, scope.sessionId, {
         projection: "reset-boundary",
       }),
+      readEvent,
       ...boundary,
     });
   if (appendTranscriptEventInTransaction(database, scope, event, projection) === false) {

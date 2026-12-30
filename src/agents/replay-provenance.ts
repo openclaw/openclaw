@@ -4,6 +4,7 @@ import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
+import { inheritSessionHistoryPrelude } from "../shared/session-history-prelude.js";
 import {
   isOpenClawAutomationResultMessage,
   SUBAGENT_COMPLETION_RESULT_KIND,
@@ -48,13 +49,13 @@ export function annotateCrossSessionMessage(message: AgentMessage): AgentMessage
         ? [{ type: "text", text: message.content }]
         : message.content.filter((block): block is TextContent => block.type === "text");
     const [first, ...rest] = blocks;
-    return {
+    return inheritSessionHistoryPrelude<AgentMessage>(message, {
       role: "user",
       content: first
         ? [{ ...first, text: `${label}\n\n${first.text}` }, ...rest]
         : [{ type: "text", text: label }],
       timestamp: message.timestamp,
-    };
+    });
   }
   if (message?.role !== "user") {
     return message;

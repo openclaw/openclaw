@@ -198,4 +198,52 @@ describe("reset boundary planning", () => {
       buildSessionResetBoundaryEvent({ events, context: "preserve-tail", reason: "idle" }),
     ).toMatchObject({ firstKeptEntryId: firstKept });
   });
+
+  it.each([
+    ["older replies over the size limit", 20_000, 5_000, "last"],
+    ["a last reply that is over it alone", 10, 24_001, undefined],
+  ])("does not carry over %s", (_name, olderSize, lastSize, firstKept) => {
+    const events = [
+      message("ask", null, "user", "ask", 0),
+      ...Array.from({ length: 6 }, (_, index) =>
+        message(
+          "old-" + index,
+          index ? "old-" + (index - 1) : "ask",
+          "assistant",
+          "x".repeat(olderSize),
+          index + 1,
+        ),
+      ),
+      message("last", "old-5", "assistant", "y".repeat(lastSize), 7),
+    ];
+    const boundary = buildSessionResetBoundaryEvent({
+      events,
+      context: "preserve-tail",
+      reason: "daily",
+    });
+    expect(boundary.firstKeptEntryId).toBe(firstKept);
+  });
+
+  it("carries over a short question that follows long reasoning", () => {
+    const thinking = { type: "thinking", thinking: "", thinkingSignature: "s".repeat(30_000) };
+    const steps = Array.from({ length: 6 }, (_, index) =>
+      message(
+        "step-" + index,
+        index ? "step-" + (index - 1) : "ask",
+        "assistant",
+        "NO_REPLY",
+        index + 1,
+      ),
+    );
+    const last = message("last", "step-5", "assistant", "", 7);
+    const content = [thinking, { type: "text", text: "Save it as is?" }];
+    const events = [
+      message("ask", null, "user", "ask", 0),
+      ...steps,
+      { ...last, message: { role: "assistant", content } },
+    ];
+    expect(
+      buildSessionResetBoundaryEvent({ events, context: "preserve-tail", reason: "daily" }),
+    ).toMatchObject({ firstKeptEntryId: "last" });
+  });
 });

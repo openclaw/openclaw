@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { projectPlacedBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  isPendingBackgroundResultMessage,
+  projectPlacedBackgroundResultMessage,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import {
   collectSessionContextEntryFact,
   iterateSessionContextEntryFacts,
   type SessionContextEntryFact,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
-import { selectRecentUserAssistantReplayRecords } from "./transcript-replay.js";
+import {
+  selectRecentUserAssistantReplayRecords,
+  selectTrailingAssistantReplies,
+} from "./transcript-replay.js";
 import { selectSessionTranscriptLeafControlledPath } from "./transcript-tree.js";
 
 type SessionResetBoundaryReason = "new" | "reset" | "idle" | "daily" | "cron-stale";
@@ -49,6 +55,7 @@ export function createSessionResetBoundaryId(): string {
 function projectLatestBoundaryWindow(
   entries: readonly unknown[],
   currentSessionOnly: boolean,
+  withExcluded = false,
 ): unknown[] {
   const currentEntryIds = currentSessionOnly
     ? new Set(
@@ -61,7 +68,8 @@ function projectLatestBoundaryWindow(
   for (const entry of entries) {
     if (recordId(entry) && typeof asOptionalRecord(entry)?.type === "string") {
       const row = entry as SessionTreeEntry;
-      rows.set(collectSessionContextEntryFact(row), row);
+      const fact = collectSessionContextEntryFact(row);
+      rows.set(withExcluded ? { ...fact, excluded: false } : fact, row);
     }
   }
   const projected = Array.from(
@@ -72,6 +80,7 @@ function projectLatestBoundaryWindow(
         ? {
             ...rows.get(placement),
             type: "message",
+            resultEntryId: row.id,
             message: projectPlacedBackgroundResultMessage(row.message),
           }
         : row;
@@ -82,28 +91,64 @@ function projectLatestBoundaryWindow(
     : projected;
 }
 
+/** Reads a stored event with its message content, which reset reads leave out. */
+export type ResetEventReader = (id: string) => unknown;
+
+/**
+ * The first entry an automatic reset carries over. Scheduled results or a long tool turn can push
+ * the last user message out of the recent tail, which then keeps nothing. A daily reset can fall
+ * between a question and its answer, so it carries over the replies that close the chat instead.
+ * The carried range brings back messages excluded from context, so closingRecords must show them.
+ */
+export function selectResetTailStart(
+  records: readonly unknown[],
+  reason: SessionResetBoundaryReason,
+  readEvent?: ResetEventReader,
+  closingRecords: () => readonly unknown[] = () => records,
+): string | undefined {
+  const [recent] = selectRecentUserAssistantReplayRecords(records);
+  if (recent || reason !== "daily") {
+    return recordId(recent);
+  }
+  return recordId(
+    selectTrailingAssistantReplies(closingRecords(), (record) => {
+      if (!readEvent) {
+        return record;
+      }
+      // A placed background result carries its marker's ID; its text is in the result entry.
+      const resultId = readNonBlankString(asOptionalRecord(record)?.resultEntryId);
+      const event = asOptionalRecord(readEvent(resultId ?? recordId(record)!));
+      return resultId && isPendingBackgroundResultMessage(event?.message)
+        ? { ...event, message: projectPlacedBackgroundResultMessage(event.message) }
+        : event;
+    })[0],
+  );
+}
+
 export function buildSessionResetBoundaryEvent(
   params: {
     events: readonly unknown[];
     boundaryId?: string;
+    readEvent?: ResetEventReader;
   } & SessionResetBoundaryRequest,
 ): SessionResetBoundaryEvent {
   const entries = params.events.filter((event) => isRecord(event) && event.type !== "session");
   const activeEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
-  const keptEntries =
+  const currentSessionOnly = params.reason === "idle" || params.reason === "daily";
+  const firstKeptEntryId =
     params.context === "preserve-tail"
-      ? selectRecentUserAssistantReplayRecords(
-          projectLatestBoundaryWindow(
-            activeEntries,
-            params.reason === "idle" || params.reason === "daily",
-          ),
+      ? selectResetTailStart(
+          projectLatestBoundaryWindow(activeEntries, currentSessionOnly),
+          params.reason,
+          params.readEvent,
+          () => projectLatestBoundaryWindow(activeEntries, currentSessionOnly, true),
         )
-      : [];
+      : undefined;
   return createSessionResetBoundaryEvent({
     boundaryId: params.boundaryId,
     reason: params.reason,
     parentId: recordId(activeEntries.at(-1)) ?? null,
-    firstKeptEntryId: recordId(keptEntries[0]),
+    firstKeptEntryId,
     hasEntry: (id) => params.events.some((event) => recordId(event) === id),
   });
 }

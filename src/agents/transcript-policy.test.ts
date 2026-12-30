@@ -157,6 +157,15 @@ describe("resolveTranscriptPolicy", () => {
   });
 
   it.each([
+    ["anthropic-messages", true],
+    ["bedrock-converse-stream", true],
+    ["openai-responses", false],
+  ])("repairs assistant-first history on %s when the provider policy does not", (api, expected) => {
+    const env = { OPENCLAW_TEST_TRANSCRIPT_POLICY: "loose" };
+    expect(resolve("env-sensitive", "model", api, { env }).applyGoogleTurnOrdering).toBe(expected);
+  });
+
+  it.each([
     [
       "custom-openai-proxy",
       "demo-model",
