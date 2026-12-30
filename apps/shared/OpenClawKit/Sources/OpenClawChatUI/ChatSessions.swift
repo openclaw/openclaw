@@ -150,12 +150,16 @@ public struct OpenClawChatFastModeProfile: Sendable, Equatable {
         self.supportsFastMode || self.override != nil
     }
 
+    private static func supportsFastMode(_ model: OpenClawChatModelChoice) -> Bool {
+        model.supportsFastMode ?? ["anthropic", "openai", "xai"].contains(model.provider.lowercased())
+    }
+
     public static func resolve(
         session: OpenClawChatSessionEntry?,
         model: OpenClawChatModelChoice?) -> Self
     {
         Self(
-            supportsFastMode: model?.supportsFastMode == true,
+            supportsFastMode: model.map(self.supportsFastMode) ?? false,
             override: session?.fastMode,
             effective: session?.effectiveFastMode ?? session?.fastMode ?? model?.effectiveFastMode)
     }
@@ -297,7 +301,7 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
     }
 }
 
-public struct OpenClawChatSessionSettingsPatch: Sendable, Equatable {
+public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
     /// Outer optional means unchanged; inner optional clears the override.
     public let expectedSessionID: String?
     public let expectedPermissionMode: OpenClawChatPermissionMode??
@@ -384,6 +388,7 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     public let queueMode: OpenClawChatQueueMode?
     /// The recorded message this one replies to.
     public internal(set) var replyToId: String?
+    public internal(set) var expectedLeafEntryID: String?
     /// People the message names, picked in the composer; only a live send carries them.
     public internal(set) var mentions: [OpenClawChatHumanMention] = []
 
@@ -692,7 +697,12 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
     var lastRunId: String?
+    var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
+    var awaitsPromisedResult: Bool {
+        self.yieldWaitReasons?.contains { $0 != "message" } == true
+    }
+
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?

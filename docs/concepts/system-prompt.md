@@ -49,6 +49,7 @@ Native Codex threads use OpenClaw's policy sections instead of Codex's model pro
 | Key                                         | Default                                            | Effect                                                                                       |
 | ------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `agents.defaults.workspace`                 | `~/.openclaw/workspace`                            | Where your agent's files are.                                                                |
+| `agents.entries.*.sharedAgentsDir`          | Off                                                | Loads a shared `AGENTS.md`, such as `~/.agents/AGENTS.md`, along with the workspace one.     |
 | `agents.defaults.userTimezone`              | The Gateway host's time zone                       | Time zone for dates. See [Timezones](/concepts/timezone).                                    |
 | `agents.defaults.subagents.delegationMode`  | `"prefer"` in main sessions, `"suggest"` elsewhere | `"prefer"` adds a section about when to delegate. It changes guidance only, not tool access. |
 | `tools.updatePlan`                          | On                                                 | Enables the progress card and its guidance.                                                  |
@@ -60,9 +61,10 @@ agent can spawn them.
 To change the voice of your agent, edit `SOUL.md`; see the
 [SOUL.md personality guide](/concepts/soul).
 
-Provider plugins can add their own guidance above or below the cached part of the prompt,
-and replace the `interaction_style`, `tool_call_style`, and `execution_bias` sections. For a
-change that applies to every model, use the `before_prompt_build` hook.
+Provider plugins can add guidance above or below the cached part of the prompt and replace
+`interaction_style`, `execution_bias`, and the narration in `tool_call_style`. OpenClaw
+keeps its approval instructions when a provider replaces tool narration. For a change that
+applies to every model, use the `before_prompt_build` hook.
 
 ## Workspace bootstrap injection
 

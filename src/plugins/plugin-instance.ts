@@ -29,6 +29,7 @@ import {
   type PluginInstanceOwner,
   type PluginInstanceCall,
   type PluginInstanceConsumerState,
+  type PluginInvocationContext,
 } from "./plugin-instance-scope.js";
 import { waitForPluginInstanceSettlement } from "./plugin-instance-settlement.js";
 import type {
@@ -46,9 +47,10 @@ import type {
 import { createPluginReplacementReservation } from "./plugin-replacement-operation.js";
 import { PluginReferenceDiagnostics } from "./plugin-retention-diagnostics.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
-import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
+import { isPluginRegistryRetired, releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 const { values: valueInstances } = pluginInstanceState;
@@ -81,7 +83,7 @@ export class PluginInstance {
   private captureModuleRecovery?: Parameters<PluginInstance["bindModuleLoaderRecovery"]>[0];
   private moduleSourceExists?: false | ((source: string) => boolean);
   private accepting = true;
-  private readonly retainedWork = new Set<object>();
+  private readonly retainedWork = new Set<{ canHandOver?: () => boolean }>();
   private readonly referenceDiagnostics = new PluginReferenceDiagnostics();
   private readonly calls = new Map<object, PluginInstanceCall>();
   private callsExpired = false;
@@ -270,8 +272,11 @@ export class PluginInstance {
     return this.consumers.size > 0;
   }
 
-  retainWork(reason: PluginRetentionReason = "unknown"): PluginWorkRelease {
-    const token = {};
+  retainWork(
+    reason: PluginRetentionReason = "unknown",
+    canHandOver?: () => boolean,
+  ): PluginWorkRelease {
+    const token = { canHandOver };
     this.retainedWork.add(token);
     return this.referenceDiagnostics.workRelease(token, this.activeCall()?.token, reason, () => {
       if (this.retainedWork.delete(token)) {
@@ -301,6 +306,20 @@ export class PluginInstance {
   get ordinaryCallCount(): number {
     return [...this.calls.values()].filter((call) => !call.cleanup && blocksServiceStop(call))
       .length;
+  }
+
+  get pinnedWorkCount(): number {
+    const ownedByTurn = ({ context }: { context?: PluginInvocationContext }) =>
+      context?.canHandOver?.() === true && context.retainedInstances?.includes(this) === true;
+    return (
+      [...this.retainedWork].filter(({ canHandOver }) => !canHandOver?.()).length +
+      [...this.consumers.values()].filter(
+        (consumer) => consumer.kind === "work" && !ownedByTurn(consumer),
+      ).length +
+      [...this.calls.values()].filter(
+        (call) => !call.cleanup && blocksServiceStop(call) && !ownedByTurn(call),
+      ).length
+    );
   }
 
   get admittedWorkCount(): number {
@@ -335,6 +354,17 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
+  waitForCurrentWork(signal: AbortSignal): Promise<void> {
+    const pending = () => [
+      ...this.retainedWork,
+      ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
+      ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
+    ];
+    const admitted = new WeakSet(pending());
+    const settled = () => !pending().some((token) => admitted.has(token));
+    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
+  }
+
   private refuseFreshCall(accepting: boolean): PluginInstanceUnavailableError {
     return createPluginInstanceCallRefusal(this.pluginId, accepting, this.replacement.settled);
   }
@@ -351,7 +381,9 @@ export class PluginInstance {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
-    const token = { active: true, registry, kind };
+    const scope = pluginInvocationContext.getStore();
+    const context = scope?.retainedInstances?.includes(this) ? scope : undefined;
+    const token = { active: true, registry, kind, context };
     this.consumers.set(token, token);
     const reference = this.referenceDiagnostics.record(
       token,
@@ -483,15 +515,29 @@ export class PluginInstance {
     }
     const { record } = this.owner;
     const generation = getPluginRuntimeGenerationRegistry();
+    const lease = this.calls.get(token);
+    const prepared =
+      lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
+    const descendant = lease !== undefined && this.activeCall(current) !== undefined;
+    const fresh =
+      call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
+    const redirected = fresh && prepared !== undefined && isPluginRegistryRetired(prepared);
     const registry =
       this.consumers.get(token)?.registry ??
-      this.calls.get(token)?.registry ??
-      (generation?.plugins.includes(record) ? generation : this.owner.registry);
+      (prepared && !redirected ? prepared : this.owner.registry);
     if (!registry) {
       throw new PluginInstanceUnavailableError(record.id);
     }
+    if (redirected && lease) {
+      lease.registry = registry;
+    }
     if (held) {
       held.registry = registry;
+    }
+    if (generation && fresh && isPluginRegistryRetired(generation)) {
+      return runOutsidePluginRuntimeGenerationScope(() =>
+        withPluginRuntimePluginScope(this.runtimeScope, run, registry, call),
+      );
     }
     return withPluginRuntimePluginScope(this.runtimeScope, run, registry, call);
   }
@@ -522,6 +568,7 @@ export class PluginInstance {
       cleanup,
       ownerJoined: !cleanup && !joinDisposal,
       ownerLifetime: options.ownerLifetime,
+      context: pluginInvocationContext.getStore(),
     });
     const trace =
       areDiagnosticsEnabledForProcess() &&

@@ -39,6 +39,7 @@ async function renderControlledStrip(
     onSelect: vi.fn(),
     onClose: vi.fn(),
     onNew: vi.fn(),
+    ariaLabel: "Panels",
     newLabel: "New tab",
     ...options,
   };

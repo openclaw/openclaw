@@ -250,6 +250,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 - **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
+- **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
 - **Locations** render as coordinates. Location labels, contact cards, and ad details appear as fenced untrusted metadata.
 - **Read receipts** are sent for accepted messages. Turn them off with `channels.whatsapp.sendReadReceipts: false` or `channels.whatsapp.accounts.<id>.sendReadReceipts`.
 
@@ -269,9 +270,9 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 | `mediaMaxMb`                    | `50`      | Cap for inbound saves and outbound sends. Per account: `channels.whatsapp.accounts.<id>.mediaMaxMb`                       |
 
 - Images, video, audio, and documents can come from HTTP(S), `file://`, or a local path.
-- Audio sends as a push-to-talk voice note. Formats other than Ogg/Opus are transcoded with `ffmpeg`.
+- Audio sends as a push-to-talk voice note. Formats other than Ogg/Opus are transcoded with `ffmpeg`. To send the original audio file instead, set `forceDocument`/`asDocument`.
 - Captions go on the first media item. Voice notes send their caption as a separate text message.
-- `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, and videos as documents to avoid compression; otherwise images are resized to fit limits.
+- `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, videos, and audio as documents, unchanged; otherwise images are resized to fit limits.
 - `/tts latest` sends the latest reply as one voice note. `/tts chat on|off|default` controls auto-TTS for the chat.
 - Inbound downloads stop after 4 minutes; the message arrives with `[whatsapp attachment unavailable]`. A failed outbound media send becomes a text warning.
 - A message-tool send to the current chat counts as the reply, so the agent can finish with `NO_REPLY`.
@@ -288,7 +289,7 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 | `"all"`     | Quote every outbound reply chunk                               |
 | `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
 
-If the original message is no longer cached, the reply sends unquoted.
+If the original message is not cached when the reply prepares its quote, the reply sends unquoted. Normal cache expiry does not discard a quote already prepared for that send. For direct messages, OpenClaw omits a deleted quote if it processes the deletion before handing the reply to WhatsApp. A reply already handed off cannot be changed.
 
 ## Reactions and typing
 
@@ -318,6 +319,8 @@ If the original message is no longer cached, the reply sends unquoted.
 
 The default scope is `"group-mentions"`; in a group with `always` activation it acks every message.
 
+With the default scope and `messages.ackReaction` set, a message that joins a running task gets 👍 if it has no ack or status reaction from OpenClaw. This includes DMs, but not broadcasts or chats where the agent replies only through the message tool. Any other scope, or `reactionLevel: "off"`, turns it off.
+
 ### Lifecycle status reactions
 
 Set `messages.statusReactions.enabled: true` to replace the ack reaction with turn states such as queued, thinking, tool activity, compaction, done, and error. `messages.ackReactionScope` still applies. A failure, a Stop, a queue-cap drop, or a turn with no visible reply shows the error state. Unconfirmed delivery clears the reaction.
@@ -332,7 +335,7 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 - **Inheritance:** named accounts resolve settings from the account, then `accounts.default`, then the channel root. The default account's `authDir`, `enabled`, `name`, and `selfChatMode` are not inherited.
 - **Credentials:** stored in `~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (backup: `creds.json.bak`) unless you set `authDir`.
 - **Legacy credentials:** `openclaw doctor --fix` moves default auth from `~/.openclaw/credentials/` into the account directory and keeps `.migrated` backups. If current and legacy credentials differ, Doctor warns and changes neither.
-- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
+- **Logout:** `openclaw channels logout --channel whatsapp [--account <id>]` stops the listener and clears its auth state. Logout clears nothing if a nonblank `--account` matches no configured account and can't form an account ID. `openclaw channels remove --channel whatsapp` stops the listener, then disables or deletes the config. Credential directories outside the managed account tree are left in place.
 
 ## Tools, actions, and config writes
 

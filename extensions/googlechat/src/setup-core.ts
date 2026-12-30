@@ -4,6 +4,7 @@ import {
   createPatchedAccountSetupAdapter,
   createSetupInputPresenceValidator,
 } from "openclaw/plugin-sdk/setup-runtime";
+import { validateServiceAccountJson } from "./accounts.js";
 
 const channel = "googlechat" as const;
 
@@ -22,9 +23,12 @@ export const googlechatSetupAdapter = createPatchedAccountSetupAdapter<GoogleCha
     whenNotUseEnv: [
       {
         someOf: ["token", "tokenFile"],
-        message: "Google Chat requires --token (service account JSON) or --token-file.",
+        message:
+          "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
       },
     ],
+    validate: ({ input }) =>
+      input.useEnv || input.tokenFile ? null : validateServiceAccountJson(input.token),
   }),
   buildPatch: (setupInput) => {
     const patch = setupInput.useEnv

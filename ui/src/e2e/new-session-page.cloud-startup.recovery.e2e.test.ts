@@ -63,12 +63,10 @@ function activePlacement(id: string, remoteWorkspaceDir: string) {
 
 function readRecovery(page: Page) {
   return page.evaluate(() => {
-    const key = Object.keys(sessionStorage).find((candidate) =>
-      candidate.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
+    const row = [...Object.entries(localStorage), ...Object.entries(sessionStorage)].find(([key]) =>
+      key.startsWith("openclaw.new-session.session-placement-recovery.v1:"),
     );
-    return key
-      ? (JSON.parse(sessionStorage.getItem(key) ?? "null") as SessionPlacementRecovery)
-      : null;
+    return row ? (JSON.parse(row[1]) as SessionPlacementRecovery) : null;
   });
 }
 
@@ -221,7 +219,12 @@ suite.define(() => {
         idempotencyKey: messageId,
       });
       await expect
-        .poll(() => page.evaluate((key) => sessionStorage.getItem(key), storageKey))
+        .poll(() =>
+          page.evaluate(
+            (key) => localStorage.getItem(key) ?? sessionStorage.getItem(key),
+            storageKey,
+          ),
+        )
         .toBeNull();
       await pollCount(alert).toBe(0);
       await pollCount(retry).toBe(0);
@@ -594,7 +597,7 @@ suite.define(() => {
     await gateway.rejectDeferred("chat.send", unavailableError("send outcome unknown"));
     await page.clock.runFor(400);
 
-    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Waiting to send");
+    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Restoring…");
     await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
     expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
     expect(await readRecovery(page)).toMatchObject({

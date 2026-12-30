@@ -54,6 +54,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
+  "openai/gpt-6.2-cyber": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "openai/gpt-6.1-terra": {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
@@ -568,4 +572,51 @@ it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptiv
       ).toBe(expectedDefault);
     }
   }
+});
+
+it("honors a saved High model profile on Gemini Neon without overriding explicit thinking", () => {
+  const provider = "google";
+  const model = "gemini-4-neon";
+  const profileId = "openclaw/google-gemini-4-high";
+  const loaded = loadPluginManifest(path.join(repoRoot, "extensions/google"));
+  if (!loaded.ok) {
+    throw new Error(`failed to load google manifest: ${loaded.error}`);
+  }
+  const row = expectDefined(
+    loaded.manifest.modelCatalog?.providers?.google?.models?.find((entry) => entry.id === model),
+    model,
+  );
+  const candidate = {
+    provider,
+    modelId: model,
+    wireModelId: row.id,
+    selectedModel: row,
+    runtime: "openclaw",
+  };
+  const prepared = prepareCandidateModelProfile({
+    ...candidate,
+    config: { agents: { defaults: { modelProfile: profileId } } },
+  });
+  expect(prepared.modelProfile.resolved.profileId).toBe(profileId);
+  const query = {
+    provider,
+    model,
+    catalog: [{ ...row, provider }],
+    agentRuntime: "openclaw",
+  };
+  expect(
+    resolveThinkingSelectionForModel({
+      ...query,
+      preparedModelProfile: prepareCandidateModelProfile(candidate),
+    }),
+  ).toEqual({ requestedLevel: "medium", level: "medium", supported: true });
+  expect(
+    resolveThinkingSelectionForModel({ ...query, preparedModelProfile: prepared, level: "low" }),
+  ).toEqual({ requestedLevel: "low", level: "low", supported: true });
+  expect(resolveThinkingSelectionForModel({ ...query, preparedModelProfile: prepared })).toEqual({
+    requestedLevel: "high",
+    level: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
 });

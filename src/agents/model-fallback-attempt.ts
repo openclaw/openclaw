@@ -22,7 +22,10 @@ import {
 } from "./failover-error.js";
 import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+} from "./failover/error.js";
 import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
@@ -293,6 +296,7 @@ export async function runFallbackAttempt<T>(
           reason: "local_runtime_coordination",
           ...context,
           error: err,
+          pluginGenerationFailure: fallbackError.pluginGenerationFailure,
         });
         throw err;
       }
@@ -539,6 +543,11 @@ function buildFailedCandidateAttempt(
     reason: described.reason ?? "unknown",
     timeout: described.timeout,
     cliTimeout: described.cliTimeout,
+    ...(described.reason === "rate_limit" &&
+      described.provider &&
+      described.provider !== candidate.provider && {
+        rateLimitProvider: described.provider,
+      }),
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
     ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,
@@ -649,6 +658,7 @@ export function throwFallbackFailureSummary(params: {
   soonestCooldownExpiry?: number | null;
   rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   attribution?: FailoverAttribution;
+  onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   cfg?: OpenClawConfig;
   agentId?: string;
   agentDir?: string;
@@ -660,7 +670,7 @@ export function throwFallbackFailureSummary(params: {
       : toErrorObject(error, "Non-Error thrown");
   }
   if (params.attribution?.sessionId) {
-    void suspendSession({
+    const suspension: SessionSuspensionParams = {
       cfg: params.cfg,
       agentId: params.agentId,
       agentDir: params.agentDir,
@@ -668,7 +678,19 @@ export function throwFallbackFailureSummary(params: {
       reason: "circuit_open",
       failedProvider: params.attempts.at(-1)?.provider ?? "unknown",
       failedModel: params.attempts.at(-1)?.model ?? "unknown",
-    });
+    };
+    if (
+      params.onCliSlotSuspension &&
+      params.attempts.some(({ code }) => code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE) &&
+      params.attempts.every(
+        ({ code }) =>
+          code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE || code === MODEL_FALLBACK_SKIPPED_CODE,
+      )
+    ) {
+      params.onCliSlotSuspension(suspension);
+    } else {
+      void suspendSession(suspension);
+    }
   }
   const summary =
     params.attempts.length > 0 ? params.attempts.map(params.formatAttempt).join(" | ") : "unknown";

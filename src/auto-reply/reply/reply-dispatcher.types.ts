@@ -52,6 +52,8 @@ export type ReplyDispatchRuntimeInfo = {
   participant?: { agentId: string; name: string };
   /** @internal Claim direct-send custody immediately before recipient-visible platform I/O. */
   onPlatformSendDispatch?: () => Promise<void>;
+  /** @internal Return custody after the platform definitely refused the claimed send. */
+  onPlatformSendRejected?: () => Promise<void>;
   /** @internal Synchronously fence custody after claiming it and before provider I/O. */
   assertPlatformSendAuthorized?: () => void;
   /** @internal Bind this delivery's host-owned completion to a transformed payload. */
@@ -96,6 +98,8 @@ export type ReplyDispatcherOptions = {
   onIdle?: () => Promise<void> | void;
   onError?: (err: unknown, info: ReplyDispatchRuntimeInfo) => Promise<void> | void;
   propagateRetryableNoSendFailure?: boolean;
+  /** The channel tells the person itself when a final answer fails; core sends no failure notice. */
+  handlesFinalDeliveryFailure?: true;
   onSkip?: (
     payload: ReplyPayload,
     info: ReplyDispatchRuntimeInfo & { reason: NormalizeReplySkipReason },

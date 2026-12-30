@@ -298,6 +298,7 @@ function PanelView(
             <header class="rail-header bp-header lr-tab-header">
               <openclaw-panel-tab-strip style={{ display: "contents" }}>
                 <PanelTabStrip
+                  ariaLabel={t("linkReader.title")}
                   focusOwner={tabFocus}
                   tabs={tabStripTabs()}
                   activeId={view().state.activeId}

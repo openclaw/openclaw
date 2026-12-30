@@ -22,8 +22,11 @@ vi.mock("../plugins/status.js", async (importOriginal) => ({
   },
 }));
 
-function findings(pluginVersionReadiness: PluginVersionRestartReadiness) {
-  return collectWorkspaceStatusHealthFindings({}, { pluginVersionReadiness });
+function findings(
+  pluginVersionReadiness: PluginVersionRestartReadiness,
+  env: NodeJS.ProcessEnv = {},
+) {
+  return collectWorkspaceStatusHealthFindings({}, { pluginVersionReadiness, env });
 }
 
 it("reports unresolved restart readiness", () => {
@@ -66,8 +69,12 @@ type Drift = PluginVersionDriftReport["drifts"][number];
 const gatewayVersion = "2026.9.4";
 const packageName = "@openclaw/whatsapp";
 const target = { packageName, requestedTarget: gatewayVersion };
-function report(source: Drift["source"], targetResolution: Drift["targetResolution"]) {
-  return findings({
+function report(
+  source: Drift["source"],
+  targetResolution: Drift["targetResolution"],
+  env?: NodeJS.ProcessEnv,
+) {
+  const readiness: PluginVersionRestartReadiness = {
     status: "resolved",
     report: {
       gatewayVersion,
@@ -84,7 +91,8 @@ function report(source: Drift["source"], targetResolution: Drift["targetResoluti
         },
       ],
     },
-  });
+  };
+  return findings(readiness, env);
 }
 
 it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (source) => {
@@ -97,8 +105,8 @@ it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (sou
       message: expect.stringContaining("confirmed plugin target is 2026.9.4"),
       fixHint:
         source === "npm"
-          ? "openclaw gateway stop && openclaw plugins update @openclaw/whatsapp@2026.9.4 && openclaw gateway start"
-          : "openclaw gateway stop && openclaw plugins update whatsapp && openclaw gateway start",
+          ? "Stop the Gateway, run `openclaw plugins update @openclaw/whatsapp@2026.9.4`, then start the Gateway again, even if the update fails."
+          : "Stop the Gateway, run `openclaw plugins update whatsapp`, then start the Gateway again, even if the update fails.",
     }),
   ]);
 });
@@ -111,6 +119,35 @@ it("explains registry lag without offering an unavailable update", () => {
   expect(result[0]?.message).toContain("No plugin update can reach 2026.9.4");
   expect(result[0]?.fixHint).toContain("No plugin repair is available");
 });
+
+it.each([
+  [undefined, undefined, "openclaw"],
+  ["default", undefined, "openclaw --profile default"],
+  ["work", undefined, "openclaw --profile work"],
+  ["work", "box", "openclaw --container box"],
+] as const)(
+  "scopes restart and retry hints for profile %s and container %s",
+  (profile, container, cli) => {
+    const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    const restart = findings(
+      {
+        status: "resolved",
+        runningGatewayVersion: "2026.5.30",
+        report: { gatewayVersion: "2026.6.1", drifts: [] },
+      },
+      env,
+    );
+    expect(restart[0]?.fixHint).toBe(`${cli} gateway restart`);
+    const unavailable = findings({ status: "unresolved", reason: "offline" }, env);
+    expect(unavailable[0]?.fixHint).toContain(`rerun ${cli} doctor before restarting`);
+    const unresolved = report(
+      "clawhub",
+      { ...target, status: "unresolved", error: "offline" },
+      env,
+    );
+    expect(unresolved[0]?.fixHint).toContain(`retry ${cli} doctor after checking`);
+  },
+);
 
 it("reports incompatible targets without an install command", () => {
   const result = report("clawhub", {

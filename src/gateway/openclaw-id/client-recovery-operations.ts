@@ -14,6 +14,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
+  canRequestEnrollment,
   completeClientRecovery,
   prepareClientRecovery,
   type EnrollmentSelection,
@@ -46,6 +47,7 @@ export type ClientRecoveryTrustSource = {
   binding?: LocalBindingOwner;
   publication?: GrantPublisher;
   resetOwner?: PublicationResetOwner;
+  stopPredecessorWork?: (lineage: GenerationLineage) => Promise<void>;
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
@@ -64,9 +66,16 @@ export type ClientRecoveryTrustSource = {
   notifyOwners(clawId: string, notice: ClientTrust["notices"][number]): Promise<boolean>;
 };
 
-export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
+function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
   return { v: 2, clawId, generation };
 }
+
+/** Sent to the browser that asked, so none of these describes another account or device. */
+export type EnrollmentRefusal =
+  | "already_set_up"
+  | "device_limit"
+  | "no_recovery_kit"
+  | "not_available";
 
 function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
   return { clawId, generation, rootPin, bindingDigest };
@@ -116,6 +125,18 @@ export async function recoveryMembership(
   return { membership, digest };
 }
 
+function unchangedPending(previous: ClientTrust | undefined, next: Omit<Subject, "pending">) {
+  const before = previous?.subjects.find(
+    (s) => s.registration.accountId === next.registration.accountId,
+  );
+  return before?.pending &&
+    isDeepStrictEqual(before.registration, next.registration) &&
+    isDeepStrictEqual(before.member, next.member) &&
+    isDeepStrictEqual(before.devices, next.devices)
+    ? before.pending
+    : null;
+}
+
 export async function advance(
   previous: ClientTrust | undefined,
   binding: Binding,
@@ -151,7 +172,9 @@ export async function advance(
     ...(previous?.delivery?.pending
       ? { stagedGrantDigest: previous.delivery.pending.target.checkpoint.grantDigest }
       : {}),
-    subjects: membership.map((subject) => Object.assign({ pending: null }, subject)),
+    subjects: membership.map((subject) =>
+      Object.assign({ pending: unchangedPending(previous, subject) }, subject),
+    ),
     notices: previous?.notices ?? [],
   };
 }
@@ -232,6 +255,22 @@ export function createClientRecoveryOperations(owner: {
       !trust.subjects.some(({ devices }) => devices.some((device) => device.peerKey === peerKey))
     );
   }
+  /**
+   * The device that a recovery kit replaces: the same account's entry for the same connection key,
+   * whose browser lost its device keys. It keeps its place, so it does not count as another device.
+   */
+  function replacedDevice(
+    subject: Subject,
+    { peerKey, method }: Pick<EnrollmentSelection, "peerKey" | "method">,
+  ) {
+    return method === "kit" ? subject.devices.find((d) => d.peerKey === peerKey) : undefined;
+  }
+  function hasRoom(trust: ClientTrust, subject: Subject, selection: EnrollmentSelection) {
+    return Boolean(
+      replacedDevice(subject, selection) ||
+      (!deviceLimitReached(subject) && availablePeer(trust, selection.peerKey)),
+    );
+  }
   function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
     return (
       trust.publicBinding?.ownerKey !== mlDsa87 &&
@@ -265,6 +304,8 @@ export function createClientRecoveryOperations(owner: {
     }
     const local = trustSource.resetOwner;
     const publisher = trustSource.publication;
+    await trustSource.stopPredecessorWork?.(intent.lineage);
+    signal.throwIfAborted();
     const { accepted, registered } = await reconcileReset(
       resetting,
       trustSource,
@@ -538,44 +579,62 @@ export function createClientRecoveryOperations(owner: {
         return true;
       });
     },
-    prepare(
+    async prepare(connection: object, pair: BrowserDeviceKeys, selection: EnrollmentSelection) {
+      const decided = await this.decide(connection, pair, selection);
+      return "request" in decided ? decided.request : null;
+    },
+    /** Prepares a request, or says why not. A null refusal can still pass without a change to access. */
+    decide(
       connection: object,
       pair: BrowserDeviceKeys,
-      { peerKey, method, askOwner }: EnrollmentSelection,
-    ) {
+      selection: EnrollmentSelection,
+    ): Promise<{ request: ClientRecoveryRequest } | { refusal: EnrollmentRefusal | null }> {
+      const { peerKey, method } = selection;
       const keys = { ed25519: pair.ed25519, mlDsa87: pair.mlDsa87 };
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
-        if (
-          !current ||
-          !trust ||
-          trust.pendingReset ||
-          !availablePeer(trust, peerKey) ||
-          !available(trust, keys.mlDsa87, keys.ed25519)
-        ) {
-          return null;
+        const registered = trust && registrationFor(trust.binding);
+        if (!current || !trust || trust.pendingReset || !registered) {
+          return { refusal: null };
         }
-        const registered = registrationFor(trust.binding);
-        if (!registered) {
-          return null;
-        }
+        // Accounts can't be told apart until Discovery confirms this Gateway's first publication.
         const id = source?.authenticatedAccount(connection);
+        if (!id) {
+          return { refusal: null };
+        }
         const subject = trust.subjects.find((s) => s.registration.accountId === id);
+        const replaced = subject && replacedDevice(subject, selection);
         if (
-          !subject ||
-          deviceLimitReached(subject) ||
-          (method === "kit" && !subject.registration.recoveryKey)
+          subject?.devices.some(
+            (device) =>
+              (device.peerKey === peerKey && device !== replaced) ||
+              device.keys.ed25519 === keys.ed25519 ||
+              device.keys.mlDsa87 === keys.mlDsa87,
+          )
         ) {
-          return null;
+          return { refusal: "already_set_up" };
+        }
+        if (!subject || !canRequestEnrollment(subject.registration.role, selection)) {
+          return { refusal: "not_available" };
+        }
+        if (!replaced && deviceLimitReached(subject)) {
+          return { refusal: "device_limit" };
+        }
+        if (method === "kit" && !subject.registration.recoveryKey) {
+          return { refusal: "no_recovery_kit" };
+        }
+        // Checked last, so a blocked account can't learn whether someone else holds these keys.
+        if (!hasRoom(trust, subject, selection) || !available(trust, keys.mlDsa87, keys.ed25519)) {
+          return { refusal: "not_available" };
         }
         const pending = prepareClientRecovery(
           readAttempt(trust, connection, subject).authority,
           keys,
-          { peerKey, method, askOwner },
+          selection,
         );
         if (!pending) {
-          return null;
+          return { refusal: null };
         }
         const subjects = trust.subjects.map((s) => (s === subject ? { ...subject, pending } : s));
         await commit({ ...current, client_trust: { ...trust, subjects } }, () => {
@@ -592,7 +651,7 @@ export function createClientRecoveryOperations(owner: {
             throw new Error("Expired recovery request");
           }
         });
-        return structuredClone(pending);
+        return { request: structuredClone(pending) };
       });
     },
     deny(request: ClientRecoveryRequest, guard: () => void) {
@@ -639,8 +698,7 @@ export function createClientRecoveryOperations(owner: {
         const subject = trust.subjects.find((s) => s.pending?.operationId === operationId);
         if (
           !subject?.pending ||
-          deviceLimitReached(subject) ||
-          !availablePeer(trust, subject.pending.peerKey) ||
+          !hasRoom(trust, subject, subject.pending) ||
           !available(trust, subject.pending.keys.mlDsa87, subject.pending.keys.ed25519)
         ) {
           return false;
@@ -658,16 +716,28 @@ export function createClientRecoveryOperations(owner: {
             if (!request) {
               return false;
             }
+            const replaced = replacedDevice(subject, request);
             const device = {
+              ...(replaced?.label ? { label: replaced.label } : {}),
               keys: request.keys,
               peerKey: request.peerKey,
               scopeDigest: request.scopeDigest,
               operationId,
               enrolledAtMs: Date.now(),
-              approvedBy: approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner"),
+              // Removing the device that approved this browser must still remove it.
+              approvedBy: isIrohEndpointKey(replaced?.approvedBy)
+                ? replaced.approvedBy
+                : (approval?.approvedBy ?? (request.method === "kit" ? "kit" : "owner")),
             };
             const subjects = trust.subjects.map((s) =>
-              s === subject ? { ...s, devices: [...s.devices, device] } : s,
+              s === subject
+                ? {
+                    ...s,
+                    devices: replaced
+                      ? s.devices.map((d) => (d === replaced ? device : d))
+                      : [...s.devices, device],
+                  }
+                : s,
             );
             const next = await advance(trust, trust.binding, subjects);
             if (request.method === "kit") {
@@ -678,7 +748,7 @@ export function createClientRecoveryOperations(owner: {
             }
             await commit({ ...current, client_trust: next }, () => {
               assertSame(registered(), true);
-              assertSame(deviceLimitReached(subject), false);
+              assertSame(hasRoom(trust, subject, request), true);
               assertSame(decide(read()), request);
             });
             return true;
@@ -816,7 +886,7 @@ export function createClientRecoveryOperations(owner: {
         }
         const lineage = scheduleLineageOfBinding(trust.binding);
         const cron = owner.scheduler?.();
-        const inventory = cron?.openClawIdResetImpact?.(lineage);
+        const inventory = cron?.openClawIdResetImpact?.();
         if (
           !cron?.suspendOpenClawIdJobs ||
           !inventory ||
@@ -847,7 +917,7 @@ export function createClientRecoveryOperations(owner: {
         };
         await commit({ ...current, client_trust: next }, () => {
           assertOwner(cron, storeKey);
-          assertSame(cron.openClawIdResetImpact?.(lineage), inventory);
+          assertSame(cron.openClawIdResetImpact?.(), inventory);
           signed.signal.throwIfAborted();
           assertSame(plan === resetPlan, true);
           plan.guard();

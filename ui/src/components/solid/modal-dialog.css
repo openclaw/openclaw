@@ -112,22 +112,53 @@ openclaw-modal-dialog {
   overflow-wrap: anywhere;
 }
 
+.oc-modal-dialog openclaw-modal-actions > [role="status"] {
+  flex: 9999 1 0;
+}
+
 .oc-modal-dialog openclaw-modal-actions > * {
   min-width: 0;
   max-width: 100%;
 }
 
 .oc-modal-dialog openclaw-modal-actions :is(button, .btn, a) {
-  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
+.oc-modal-dialog openclaw-modal-actions :is(button, .btn, :has(> .btn)) {
+  flex: auto;
+}
+
+@media not all and (max-width: 640px) {
+  .oc-modal-dialog openclaw-modal-actions {
+    width: fit-content;
+    margin-inline-start: auto;
+
+    &:is(.modal-actions--wide, :has(> [role="status"])) {
+      width: auto;
+      margin-inline-start: 0;
+    }
+
+    &.modal-actions--wide > * {
+      flex-grow: 0;
+    }
+  }
+}
+
 .oc-modal-dialog openclaw-modal-actions.confirm-dialog-actions--stacked {
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
+}
+
+openclaw-modal-dialog:has(.chat-provider-review-dialog .btn:nth-child(4)) {
+  --openclaw-modal-width: 720px;
+
+  openclaw-modal-actions {
+    width: 100%;
+  }
 }
 
 .oc-modal-dialog .confirm-dialog-choice-actions {
@@ -221,7 +252,15 @@ openclaw-modal-dialog {
   z-index: 1;
   inset-block-end: 0;
   padding-block: var(--space-3) var(--overlay-modal-padding);
-  background: var(--overlay-modal-surface);
+
+  &::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    inset-inline: -100vw 0;
+    background: var(--overlay-modal-surface);
+  }
 }
 
 openclaw-modal-dialog.fullscreen {
@@ -325,11 +364,9 @@ openclaw-modal-dialog.drawer--floating > .oc-modal-dialog {
   }
 }
 
-@supports (corner-shape: superellipse(1.5)) {
-  .oc-modal-dialog,
-  .oc-modal-dialog__body {
-    corner-shape: superellipse(1.5);
-  }
+.oc-modal-dialog,
+.oc-modal-dialog__body {
+  corner-shape: superellipse(1.5);
 }
 
 @media (forced-colors: active) {
@@ -345,6 +382,10 @@ openclaw-modal-dialog.drawer--floating > .oc-modal-dialog {
 
   openclaw-modal-dialog.drawer--floating {
     --openclaw-drawer-inset: 12px;
+  }
+
+  .oc-modal-dialog openclaw-modal-actions > [role="status"] {
+    flex-basis: 100%;
   }
 
   .oc-modal-dialog {

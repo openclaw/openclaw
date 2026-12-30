@@ -21,6 +21,7 @@ import {
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -120,6 +121,24 @@ describe("ordinary session event execution", () => {
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
   });
 
+  it("tells a queued scheduled turn when its workspace was recreated", async () => {
+    const workspace = await import("../../cron/run-workspace.js");
+    using prepare = vi.spyOn(workspace, "prepareCronSessionWorktree").mockResolvedValueOnce({
+      workspaceDir: "/tmp/recreated-workspace",
+      notice: "The workspace was recreated.",
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({
+        followupRun: createFollowupRun({ scheduledAutomation: createScheduledAutomation() }),
+      }),
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(
+      JSON.stringify(state.runEmbeddedAgentMock.mock.lastCall?.[0].currentInboundContext),
+    ).toContain("The workspace was recreated.");
+  });
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,
@@ -169,6 +188,41 @@ describe("ordinary session event execution", () => {
       expect(context).toBeDefined();
       expect(context?.execSourceRunId).toBeUndefined();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
+    "requests a final update without lifting privacy for the next command on a marked %s exec wake",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          deliver: false,
+          privateParentCompletion: true,
+          replyOnExit: true,
+        },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
+      );
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("The user is waiting for this command");
+      expect(turn?.prompt).not.toContain("message(action=send");
+      expect(turn?.prompt).not.toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("Stay silent for routine output");
+      expect(turn?.prompt).toContain("must end with a visible result");
+      expect(turn?.terminalReplyExpectation).toBe("result-required");
     },
   );
 
@@ -245,6 +299,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
+      expect(prompt).not.toContain("The user is waiting for this command");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -420,6 +475,7 @@ describe("ordinary session event execution", () => {
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
     { delivery: "progress" as const, expectsRequired: true },
+    { delivery: "waiting" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -480,7 +536,12 @@ describe("ordinary session event execution", () => {
         );
       } else {
         for (const payload of payloads) {
-          ledger.sendQueued("final", payload);
+          ledger.sendQueued(
+            "final",
+            delivery === "waiting"
+              ? setReplyPayloadMetadata(payload, { continuationStatus: true })
+              : payload,
+          );
         }
         dispatcher.markComplete();
         await ledger.settleQueued();
@@ -690,6 +751,61 @@ describe("ordinary session event execution", () => {
     });
     expect(redeemed[0]).toMatchObject({ sourceReplySessionKey: "main", deliveryAttempt: {} });
     expect(redeemed.slice(1)).toEqual([undefined, undefined]);
+  });
+
+  it("limits an event automation to its owner's tools without granting scheduled messaging", async () => {
+    const runId = "limited-event";
+    const ownerSender = { messageProvider: "webchat", senderId: "bob" };
+    const automation = createScheduledAutomation();
+    automation.job.payload = { kind: "systemEvent", text: "Check the queue" };
+    automation.occurrence = { ...TEST_SCHEDULED_OCCURRENCE, ownerSender: () => ownerSender };
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
+    const { resolveReplyScheduledToolPolicy } = await import("./agent-runner-run-params.js");
+    expect(resolveReplyScheduledToolPolicy({ scheduledAutomation: automation })).toEqual({
+      version: 1,
+      mode: "trusted",
+      ownerSender,
+    });
+    expect(
+      resolveReplyScheduledToolPolicy({ scheduledAutomation: automation, config: {} }),
+    ).toBeUndefined();
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          agents: {
+            entries: { work: { tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+        agentId: "work",
+      }),
+    ).toMatchObject({ ownerSender });
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          channels: {
+            telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+      }),
+    ).toMatchObject({ ownerSender });
+    const followupRun = createFollowupRun();
+    followupRun.run.scheduledAutomation = automation;
+    let authorization: ReturnType<typeof resolveMessageActionTurnAuthorization>;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
+      authorization = resolveMessageActionTurnAuthorization({
+        token: run.messageActionTurnCapability,
+        agentId: "main",
+        runId,
+        sessionKey: "main",
+        sessionId: "session",
+      });
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }));
+    expect(authorization).toMatchObject({ deliveryAttempt: {} });
+    expect(authorization?.scheduled).toBeUndefined();
   });
 
   const declared = ["openai/gpt-5.4"];

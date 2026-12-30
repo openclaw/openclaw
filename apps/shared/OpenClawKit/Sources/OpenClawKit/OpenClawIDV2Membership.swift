@@ -50,7 +50,7 @@ extension OpenClawIDV2Channel {
                   case let .string(action) = fields["action"] else { throw Failure.notAdmitted }
             try self.checkDashboardChange(action, params: params, target: target)
         case "openclawId.enrollment.approve":
-            try self.checkDeviceApproval(params: params, target: target, revision: revision, digest: digest)
+            try self.checkDeviceApproval(params: params, target: target)
         default: throw Failure.notAdmitted
         }
         let authorization = try self.membershipAuthorization(
@@ -100,7 +100,7 @@ extension OpenClawIDV2Channel {
               fields["bindingDigest"] == .string(self.route.bindingDigest) else { throw Failure.notAdmitted }
     }
 
-    private func checkDeviceApproval(params: JSON, target: JSON, revision: Int64, digest: String) throws {
+    private func checkDeviceApproval(params: JSON, target: JSON) throws {
         let fields = try params.fields(["operationId", "code"], optional: ["deny"])
         guard fields["deny"] == nil || fields["deny"] == .bool(true) else { throw Failure.notAdmitted }
         let review = try target.fields(["request", "code"])
@@ -114,8 +114,6 @@ extension OpenClawIDV2Channel {
         let code = try OpenClawIDV2Enrollment.comparisonCode(OpenClawIDV2Device.enrollmentDigest(request))
         guard request["method"] == .string("approval"), request["rootPin"] == .string(self.context.rootPin),
               request["role"] == .string("owner") || request["role"] == .string("member"),
-              request["predecessorRevision"] == .integer(revision),
-              request["predecessorDigest"]?.encoded == JSON.string(digest).encoded,
               let expires = try request["expiresAtMs"]?.number(), expires > Int64(Date().timeIntervalSince1970 * 1000),
               request["operationId"]?.encoded == fields["operationId"]?.encoded,
               fields["code"] == .string(code), review["code"] == .string(code) else { throw Failure.notAdmitted }

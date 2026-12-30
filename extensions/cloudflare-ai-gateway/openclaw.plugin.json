@@ -1,6 +1,9 @@
 {
   "id": "cloudflare-ai-gateway",
   "categories": ["models"],
+  "homepage": "https://www.cloudflare.com/products/ai-gateway/",
+  "privacyPolicyUrl": "https://www.cloudflare.com/privacypolicy/",
+  "termsOfServiceUrl": "https://www.cloudflare.com/service-specific-terms-developer-platform/#cloudflare-workers-ai-ai-gateway",
   "activation": {
     "onStartup": false
   },

@@ -75,6 +75,9 @@ describe("legacy config migrate validation", () => {
     });
     expect(result.partiallyValid).toBeUndefined();
     expect(result.config?.agents?.defaults?.systemAgent?.agentId).toBe("main");
+    expect(result.changes).toContain(
+      "Set agents.defaults.systemAgent.agentId to main for background tasks. Messages with no matching binding can now go to main without asking you to choose an agent. To route them to a different agent, add a matching rule in bindings.",
+    );
     expect(result.config).not.toHaveProperty("agents.defaults.heartbeat");
   });
 

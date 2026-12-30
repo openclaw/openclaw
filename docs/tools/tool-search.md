@@ -19,6 +19,11 @@ replies without a Gateway restart.
 With only a few tools, Tool Search can cost more than it saves. Set
 `tools.toolSearch: false` to send all schemas directly.
 
+To send all allowed schemas directly for one agent, set
+`agents.entries.<id>.tools.toolSearch: false`. Set it to `true` to enable Tool Search
+even when it's off globally. Omit it to inherit the global behavior. This switch
+doesn't change permissions, global selectors or limits. Code Mode still takes precedence.
+
 Other runtimes:
 
 - **Codex harness** uses its own code mode, tool search, and deferred tools, independent of `tools.toolSearch`.
@@ -31,10 +36,26 @@ Other runtimes:
 - The structured controls `tool_search`, `tool_describe`, and `dispatch_action`.
 - Full schemas for direct-only tools (`catalogMode: "direct-only"`), core coding primitives, and tools the run's delivery policy requires.
 - `web_search`, when configured, enabled, and allowed. Local models on the native Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
-- `progress_card` on the default runner, and the `message` tool, when enabled.
+- `progress_card` on the default runner, and the `message` tool, when enabled. On the default runner, `message` lists its everyday fields and names the rest; `tool_describe` returns its full schema. Calls are checked against the full schema. If `tools.toolSearch` selectors keep `message` out of the catalog, its full schema is listed.
 - In `tools` mode, a separate [MCP tool directory](#mcp-tool-directory).
 
 Client-provided tools can only be found by search.
+
+OpenClaw applies the `web_search` and native Ollama defaults above only while
+`tools.toolSearch` is unset. An explicit `tools.toolSearch` setting takes precedence:
+`true` restores normal deferral, an object applies its mode and selectors, and `false`
+presents admitted tools directly. To keep `web_search` direct with an explicit setting,
+exclude it:
+
+```json
+{
+  "tools": {
+    "toolSearch": {
+      "exclude": [{ "source": "openclaw", "name": "web_search" }]
+    }
+  }
+}
+```
 
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools in both directories. It is off by
@@ -118,7 +139,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+When `tools.toolSearch` sets `include`, plugin hints are ignored. With only `exclude`,
+native plugin tools keep their hints and excluded tools stay loaded as well. Marked tools
+from a plugin's MCP servers stay deferred unless excluded.
 
 ## MCP tool directory
 
@@ -236,6 +259,7 @@ outside the effective policy.
 | Key                                   | Type                       | Default   | Description                                                        |
 | ------------------------------------- | -------------------------- | --------- | ------------------------------------------------------------------ |
 | `tools.toolSearch`                    | boolean or object          | unset     | Unset or `true`: structured `tools` mode. `false`: direct schemas. |
+| `agents.entries.*.tools.toolSearch`   | boolean                    | inherited | Override Tool Search activation for one agent.                     |
 | `tools.toolSearch.mode`               | `"tools"` \| `"directory"` | `"tools"` | Model-facing surface.                                              |
 | `tools.toolSearch.searchDefaultLimit` | integer                    | `8`       | Default results per query. Clamped to 1..`maxSearchLimit`.         |
 | `tools.toolSearch.maxSearchLimit`     | integer                    | `20`      | Maximum results per query. Clamped to 1-50.                        |

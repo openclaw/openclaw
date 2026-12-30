@@ -23,6 +23,7 @@ import {
   sessionWorkspaceRoot,
 } from "./session-workspace.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
+import { hasAppliedWorkspaceSave } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -43,6 +44,7 @@ import {
   hasWorkerWorkspaceResultRef,
   isWorkerWorkspaceResultCleanupRef,
   preparedWorkerWorkspaceResultRef,
+  publishAppliedWorkerWorkspaceResult,
   restoreStagedWorkerWorkspaceResultFromCleanup,
   workerWorkspaceResultRef,
 } from "./workspace-result-staging.js";
@@ -215,22 +217,30 @@ export async function recoverPendingWorkspaceResults(
             );
             const canonicalStagedResultRef = workerWorkspaceResultRef(turnClaim.claimId);
             let stagedResultRef = pending.stagedResultRef;
+            const appliedResultRef =
+              !stagedResultRef &&
+              workspace.kind === "local" &&
+              (await hasAppliedWorkspaceSave(placements, pending))
+                ? await publishAppliedWorkerWorkspaceResult({
+                    root,
+                    claimId: turnClaim.claimId,
+                    assertCurrent: recovery.assertCurrent,
+                  })
+                : undefined;
+            const publishedResultRef = appliedResultRef ?? canonicalStagedResultRef;
             if (
               !stagedResultRef &&
-              (await hasWorkerWorkspaceResultRef({
-                root,
-                stagedResultRef: canonicalStagedResultRef,
-              }))
+              (await hasWorkerWorkspaceResultRef({ root, stagedResultRef: publishedResultRef }))
             ) {
               recovery.assertCurrent();
               await placements.recordStagedWorkspaceResult(
                 turnClaim,
-                canonicalStagedResultRef,
+                publishedResultRef,
                 workspace.kind === "repository" ? workspace.repository.workspaceId : undefined,
                 recovery.assertCurrent,
               );
               recovery.assertCurrent();
-              stagedResultRef = canonicalStagedResultRef;
+              stagedResultRef = publishedResultRef;
               stagedResultOwners.add(pending.sessionId);
             }
             if (
@@ -399,6 +409,18 @@ export async function recoverPendingWorkspaceResults(
               recovery.assertCurrent();
               await environments.stopTunnel(active.environmentId, active.activeOwnerEpoch);
               assertPreservedEnvironment();
+            }
+            if (
+              reclaimResult &&
+              !stagedResultRef &&
+              pending.workspaceAcceptedAtMs === null &&
+              deps.runnerAvailability.read(active)?.status === "offline"
+            ) {
+              throw new WorkerTunnelOwnerDisconnectedError(
+                getRuntimeConfig().cloudWorkers?.requiredProfile
+                  ? "The device is disconnected. Reconnect it to save this chat's files."
+                  : "The device is disconnected. Reconnect it to save this chat's files, or choose Continue on Gateway.",
+              );
             }
             const teardownRequired =
               !preserveEnvironment &&
@@ -684,7 +706,13 @@ export async function recoverPendingWorkspaceResults(
                 );
               }
             } finally {
-              await reportPendingWorkspaceResultFailure({ placements, pending, recovery, error });
+              await reportPendingWorkspaceResultFailure({
+                placements,
+                environments,
+                pending,
+                recovery,
+                error,
+              });
             }
           }
         },

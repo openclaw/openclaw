@@ -3,7 +3,13 @@ import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  actionOpacity,
+  actionPointerEvents,
+  waitForMobileSidebarDrawerOpen,
+} from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "OpenCode and Pi external session catalogs",
@@ -328,6 +334,41 @@ suite.define(() => {
       expect(await gateway.getRequests("beam.owned.resolve")).toHaveLength(1);
     });
   });
+  it("keeps catalog menus reachable without hovering in the mobile drawer", async () => {
+    await suite.withPage({ viewport: { width: 400, height: 844 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods,
+        methodResponses: {
+          "sessions.catalog.list": {
+            catalogs: [
+              makeCatalog("beam", "Beam", "shared", "Product review", {
+                hostId: "gateway",
+                label: "Shared transcripts",
+                kind: "gateway",
+              }),
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await navigationDrawerToggle(page).click();
+      await waitForMobileSidebarDrawerOpen(page);
+      await page.mouse.move(399, 843);
+      const trigger = page.getByRole("button", { name: "Open session menu: Product review" });
+      expect(await actionOpacity(trigger)).toBe("1");
+      expect(await actionPointerEvents(trigger)).toBe("auto");
+      await trigger.click();
+      const menu = page.locator("openclaw-catalog-session-menu").getByRole("menu");
+      await menu.waitFor();
+      expect(await trigger.getAttribute("aria-expanded")).toBe("true");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      await expect
+        .poll(() => trigger.evaluate((node) => node === document.activeElement))
+        .toBe(true);
+    });
+  });
+
   it.each(["Riley"])(
     "keeps external transcript authors independent of viewer %s",
     async (viewer) => {
@@ -484,6 +525,10 @@ suite.define(() => {
         const activePane = page.locator(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
+        const talkKeys = async () =>
+          (await gateway.getRequests("talk.catalog")).map(
+            ({ params }) => (params as { sessionKey?: string }).sessionKey,
+          );
         const composer = () => activePane.locator(".agent-chat__composer-combobox > textarea");
         const navigate = async (agentId: string, catalog = true) => {
           await evaluateControlUiContext(
@@ -529,6 +574,18 @@ suite.define(() => {
         );
         await exactText(activePane, "other native transcript").waitFor();
         await assertOwner("other");
+        await activePane.getByRole("button", { name: "Dictation" }).click();
+        await page
+          .getByText("Dictation isn’t available in external sessions.", { exact: true })
+          .waitFor();
+        await activePane.getByRole("button", { name: "Microphone input" }).click();
+        await page.getByText("Microphone input", { exact: true }).last().waitFor();
+        expect(
+          await page.getByText(/No (realtime voice|transcription) provider is configured/).count(),
+        ).toBe(0);
+        await page.keyboard.press("Escape");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        expect((await talkKeys()).some((key) => key?.includes(":catalog:"))).toBe(false);
         await expect
           .poll(() =>
             sidebar
@@ -613,6 +670,7 @@ suite.define(() => {
           text: "Other continuation completed",
         });
         await exactText(activePane.locator("p"), "Other continuation completed").waitFor();
+        await expect.poll(talkKeys).toContain("agent:other:adopted-native");
         const adoptedRow = sidebar.locator('[data-session-key="agent:other:adopted-native"]');
         await navigate("other", false);
         await adoptedRow.locator("a").click();

@@ -590,12 +590,12 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
       };
     }
   }
-  const windowChange = resolveHistoryReadWindowChange(
-    projection,
-    history,
-    options.expectedReadWindow,
-  );
-  const anchorSeq = anchor && resolveHistoryEventSequence(projection, history, anchor);
+  const windowChange = options.historical
+    ? undefined
+    : resolveHistoryReadWindowChange(projection, history, options.expectedReadWindow);
+  const anchorSeq = options.historical
+    ? undefined
+    : anchor && resolveHistoryEventSequence(projection, history, anchor);
   if (windowChange && anchorSeq === undefined) {
     return {
       ...readSessionTranscriptHistoryEventPageFromProjection(projection, {

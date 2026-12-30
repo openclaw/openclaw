@@ -73,8 +73,9 @@ const mocks = vi.hoisted(() => ({
   })),
   loadProviderUsageSummary: vi.fn(async (): Promise<UsageSummary> => emptyUsageSummary()),
   listProviderUsagePluginDescriptors: vi.fn(() => [
-    { provider: "anthropic", displayName: "Claude" },
-    { provider: "deepseek", displayName: "DeepSeek" },
+    { provider: "anthropic", displayName: "Claude", profileTypes: ["oauth"] },
+    { provider: "legacy", displayName: "Legacy" },
+    { provider: "deepseek", displayName: "DeepSeek", profileTypes: ["api_key"] },
     { provider: "openai", displayName: "OpenAI" },
   ]),
 }));
@@ -99,7 +100,8 @@ vi.mock("../../agents/auth-profiles.js", async (importOriginal) => ({
   setAuthProfileOrder: mocks.setAuthProfileOrder,
 }));
 
-vi.mock("../../commands/models/auth-api-key.js", () => ({
+vi.mock("../../commands/models/auth-api-key.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/auth-api-key.js")>()),
   saveModelProviderApiKey: mocks.saveModelProviderApiKey,
 }));
 
@@ -534,6 +536,7 @@ describe("models.authStatus", () => {
       source: "saved",
     });
     const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    expect(result).not.toHaveProperty("sharedApiKeyProviders");
     for (const field of [
       "email",
       "displayName",
@@ -544,6 +547,70 @@ describe("models.authStatus", () => {
       expect(result.providers[0]?.profiles[0]).not.toHaveProperty(field);
     }
     expect(mocks.buildAuthHealthSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("only offers usage on the exact credential kinds an active plugin can read", async () => {
+    await useRealHealth();
+    setPreparedAuthStore({
+      version: 1,
+      profiles: {
+        plan: oauthCredential("anthropic"),
+        admin: { type: "api_key", provider: "anthropic", key: "fixture" },
+        credits: { type: "api_key", provider: "deepseek", key: "fixture" },
+        inactive: {
+          type: "api_key",
+          provider: "deepseek",
+          key: "fixture-inactive",
+          setup: { modelRef: "deepseek/chat", configJson: "{}", replacement: true },
+        },
+        unsupported: oauthCredential("no-usage"),
+        providerOnly: oauthCredential("legacy"),
+      },
+    });
+    const options = createOptions({ agentId: "main" });
+    await handler(options);
+    const result = firstRespondCall(options)?.[1] as ModelAuthStatusResult;
+    const profiles = result.providers.flatMap((provider) => provider.profiles);
+    expect(profiles.find((profile) => profile.profileId === "inactive")).toMatchObject({
+      reasonCode: "setup_inactive",
+    });
+    expect(
+      profiles
+        .filter((profile) => profile.accountUsage)
+        .map((profile) => profile.profileId)
+        .toSorted(),
+    ).toEqual(["credits", "plan"]);
+  });
+
+  it("reports rejection only for the effective setup key without exposing account details", async () => {
+    await useRealHealth();
+    const key = {
+      type: "api_key",
+      provider: "anthropic",
+      key: "rejected",
+      setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+    } as const;
+    setPreparedAuthStore({
+      version: 1,
+      profiles: {
+        saved: key,
+        other: { type: "api_key", provider: key.provider, key: "working" },
+        excluded: { ...key, key: "other" },
+      },
+      order: { anthropic: ["saved"] },
+      usageStats: { saved: { signInRejected: true }, excluded: { signInRejected: true } },
+    });
+    const reader = createOptions({ agentId: "main" }, ["operator.read"]);
+    await handler(reader);
+    const result = firstRespondCall(reader)?.[1] as ModelAuthStatusResult;
+    const account = result.providers.find((entry) => entry.provider === key.provider);
+    expect(account?.status).toBe("missing");
+    const saved = account?.profiles.find((entry) => entry.profileId === "saved");
+    expect(saved?.status).toBe("missing");
+    expect(saved).not.toHaveProperty("reconnectRequired");
+    expect(account?.profiles.find((entry) => entry.profileId === "excluded")?.status).toBe(
+      "static",
+    );
   });
 
   it("marks externally supplied profiles and configuration-owned priority", async () => {
@@ -573,6 +640,7 @@ describe("models.authStatus", () => {
         providers: {
           alpha: { baseUrl, apiKey: "alpha:primary", models: [] },
           beta: { baseUrl, apiKey: "alpha:studio", models: [] },
+          Unbound: { baseUrl, models: [] },
         },
       },
     });
@@ -582,12 +650,47 @@ describe("models.authStatus", () => {
     });
     await useRealHealth();
 
-    const alpha = (await readAuthStatus()).providers.find((entry) => entry.provider === "alpha");
+    const status = await readAuthStatus();
+    expect(status.sharedApiKeyProviders).toContain("unbound");
+    const alpha = status.providers.find((entry) => entry.provider === "alpha");
     const primary = alpha?.profiles.find((profile) => profile.profileId === "alpha:primary");
     const studio = alpha?.profiles.find((profile) => profile.profileId === "alpha:studio");
     expect(primary).toMatchObject({ source: "config", configuredForProvider: true });
     expect(studio?.source).toBe("config");
     expect(studio?.configuredForProvider).toBeUndefined();
+  });
+
+  it("preserves stored provider identity when an endpoint alias uses another provider", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({
+      models: { providers: { arcee: { baseUrl: "https://openrouter.ai/api/v1", models: [] } } },
+    });
+    setPreparedProfiles({
+      "arcee:a": { type: "api_key", provider: "arcee", key: "synthetic-direct" },
+      "openrouter:b": { type: "api_key", provider: "openrouter", key: "synthetic-b" },
+      "openrouter:c": { type: "api_key", provider: "openrouter", key: "synthetic-c" },
+    });
+    setPreparedMetadataSnapshot(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "arcee",
+            providerAuthAliases: {
+              arcee: { provider: "openrouter", baseUrls: ["https://openrouter.ai/api/v1"] },
+            },
+          },
+        ],
+      }),
+    );
+    await useRealHealth();
+    const status = await readAuthStatus();
+    expect(status.providers.find((provider) => provider.provider === "arcee")).toMatchObject({
+      authProvider: "openrouter",
+      profiles: [{ profileId: "arcee:a", provider: "arcee" }],
+    });
+    expect(status.providers.find((provider) => provider.provider === "openrouter")).toMatchObject({
+      authProvider: "openrouter",
+      profiles: [{ profileId: "openrouter:b" }, { profileId: "openrouter:c" }],
+    });
   });
 
   it("locks alias priority to the configured credential", async () => {

@@ -1,4 +1,4 @@
-import { restoreCronOperatorSource } from "../../gateway/cron-operator-source.js";
+import { isPreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
@@ -15,7 +15,15 @@ export async function prepareCronRunContext(
     runPrepared?: (context: PreparedCronRunContext) => Promise<RunCronAgentTurnResult>;
   },
 ) {
-  const resolved = await resolveCronRunPreparation(params);
+  const resolved = await resolveCronRunPreparation(params).catch((error: unknown) => {
+    if (
+      !isPreparedModelRuntimePublicationSupersededError(error) ||
+      (params.input.abortSignal ?? params.input.signal)?.aborted
+    ) {
+      throw error;
+    }
+    return resolveCronRunPreparation(params);
+  });
   if (!resolved.ok) {
     return resolved;
   }
@@ -23,22 +31,7 @@ export async function prepareCronRunContext(
   await using runtimeResources = new AsyncDisposableStack();
   const prepareSession = () =>
     withCronSessionPreparation(resolved.admission, async (signal) => {
-      let operator: Awaited<ReturnType<typeof restoreCronOperatorSource>>;
-      using _ = { [Symbol.dispose]: () => operator?.release() };
-      const prepared = await resolved.prepare(signal, async (wait) => {
-        if (wait) {
-          operator?.release();
-          operator = undefined;
-          await wait();
-        }
-        operator = await restoreCronOperatorSource({
-          job: params.input.job,
-          target: resolved.admission,
-          signal,
-          deliveryAttemptFence: params.input.deliveryAttemptFence,
-        });
-        return operator?.authority;
-      });
+      const prepared = await resolved.prepare(signal);
       const runPrepared = params.runPrepared;
       if (!prepared.ok) {
         return prepared;

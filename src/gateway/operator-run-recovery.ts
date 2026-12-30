@@ -2,13 +2,19 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  SessionAccessRefusedError,
+} from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
 } from "../shared/operator-scope-compat.js";
 import { retainGatewayDeviceRevocation } from "./device-revocation.js";
 import {
+  assertProfileSignInRemains,
   decideChannelOwnerPrincipal,
   decideOperatorAdmission,
   decideTurnGrant,
@@ -26,10 +32,14 @@ import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import {
   decodeQueuedOperatorRecoverySource,
   type OperatorRunRecoverySnapshot,
+  type QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
-import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type {
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "./server-methods/types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
 import { prepareRecoveredParticipation } from "./session-participation-recovery.js";
 
@@ -44,7 +54,9 @@ type RestoredOperatorAdmission = RestoredGatewayOperatorAuthority & { config: Op
 type QueuedRecoveryParams = {
   source: unknown;
   liveAuthority?: AdmittedRunOperatorAuthority;
+  held?: boolean;
   agentId?: string;
+  session?: { agentId: string; sessionKey: string };
   context: OperatorAdmissionContext;
   assertCurrent: () => void;
 };
@@ -111,6 +123,30 @@ export async function restoreScheduledAutomationOperator(
   }
 }
 
+export async function admitPluginCommandRequester(
+  params: Omit<QueuedRecoveryParams, "source"> & { source: QueuedOperatorRecoverySource },
+) {
+  const { source } = params;
+  if (source.kind !== "gateway" || source.snapshot.sourceIngress === "principal") {
+    return restoreScheduledAutomationOperator(params);
+  }
+  await assertProfileSignInRemains(source.snapshot.profileId, params.context);
+  const snapshot = {
+    ...source.snapshot,
+    openclawIdPrincipal: undefined,
+    sharedGeneration: undefined,
+    device: undefined,
+    aliasBindingIds: [],
+    authPolicy: {
+      generation: "",
+      grantGeneration: "person",
+      role: "operator",
+      authMethod: "device-token",
+    },
+  };
+  return restoreScheduledAutomationOperator({ ...params, source: { kind: "gateway", snapshot } });
+}
+
 export async function restoreWorkerProvisionOperator(
   params: QueuedRecoveryParams & { committed: boolean },
 ) {
@@ -139,7 +175,9 @@ async function admitStart(
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action });
   }
-  return admitted;
+  return params.session && !admitted.authority.participationCeiling
+    ? admitToSession(admitted, params.session, params)
+    : admitted;
 }
 
 async function admitQueuedSource(
@@ -160,7 +198,9 @@ async function admitQueuedSource(
     }
     live = captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: getConfig });
   }
-  const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
+  const capturedFacts = live
+    ? ({ kind: "live", authority: live, held: params.held } as const)
+    : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
     throw new OperatorRefusalError("requester-source-unavailable", {
       action: "run your saved work",
@@ -182,11 +222,48 @@ async function admitQueuedSource(
       : facts.kind === "live"
         ? facts.authority.participationCeiling
         : undefined;
-  if (!ceiling) {
-    return admitted;
+  return ceiling
+    ? admitParticipation(admitted, ceiling, params.context.resolveGatewayContext?.(), params.held)
+    : admitted;
+}
+
+export async function admitCronGuest(
+  agentId: string,
+  ceiling: BoundParticipationCeiling,
+  context: GatewayRequestContext | undefined,
+  startScope: "operator.cron" | "operator.write",
+  scopeLimit: readonly string[] | undefined,
+) {
+  if (!context) {
+    throw new GatewayOperatorAccessUnavailableError();
   }
+  const facts = { kind: "person", snapshot: { profileId: ceiling.profileId }, agentId } as const;
+  const admitted = decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
+  if (
+    ![admitted.authority.scopes, scopeLimit ?? admitted.authority.scopes].every((scopes) =>
+      operatorScopeSatisfied(startScope, scopes),
+    )
+  ) {
+    admitted.release();
+    throw new OperatorRefusalError("role-denies", { action: "run this automation" });
+  }
+  return admitParticipation(admitted, ceiling, context, false, scopeLimit).catch(
+    (error: unknown) => {
+      throw error instanceof SessionAccessRefusedError
+        ? new OperatorRefusalError("invitation-ended", { action: "run this automation" })
+        : error;
+    },
+  );
+}
+
+async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
+  admitted: T,
+  ceiling: BoundParticipationCeiling,
+  context: GatewayRequestContext | undefined,
+  held?: boolean,
+  scopeLimit?: readonly string[],
+) {
   try {
-    const context = params.context.resolveGatewayContext?.();
     if (!context) {
       throw new OperatorRefusalError("sign-in-ended");
     }
@@ -197,17 +274,44 @@ async function admitQueuedSource(
     });
     return {
       ...admitted,
-      ...retainGatewayOperatorInvocation(admitted, {
-        participationCeiling: participation.ceiling,
-        assertCurrent: participation.assertCurrent,
-        assertFenceCurrent: participation.assertCurrent,
-        release: participation.release,
-      }),
+      ...retainGatewayOperatorInvocation(
+        admitted,
+        {
+          participationCeiling: participation.ceiling,
+          scopeLimit,
+          assertCurrent: participation.assertCurrent,
+          assertFenceCurrent: participation.assertCurrent,
+          release: participation.release,
+        },
+        held,
+      ),
     };
   } catch (error) {
     admitted.release();
     throw error;
   }
+}
+
+async function admitToSession(
+  admitted: RestoredOperatorAdmission,
+  session: { agentId: string; sessionKey: string },
+  params: QueuedRecoveryParams,
+) {
+  const context = params.context.resolveGatewayContext?.();
+  if (!context) {
+    admitted.release();
+    throw new GatewayOperatorAccessUnavailableError();
+  }
+  const access = await import("./session-sharing-authorization-async.js");
+  const { authority, release } = await access.prepareSessionPrincipalRunAuthority({
+    ...session,
+    context,
+    profileId: admitted.authority.profileId,
+    retainForRun: true,
+    restored: admitted,
+    assertCurrent: params.assertCurrent,
+  });
+  return { ...admitted, authority, release };
 }
 
 export async function captureManualWakeRequester(

@@ -49,6 +49,11 @@ export const ChatHistoryParamsSchema = closedObject({
       pendingInputs: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       sessionInfo: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       commands: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+      messages: Type.Optional(
+        Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+          maxItems: CHAT_HISTORY_MAX_ENTRIES,
+        }),
+      ),
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
@@ -129,6 +134,7 @@ export const ChatPendingInputsPageSchema = closedObject({
   ),
   total: Type.Integer({ minimum: 0 }),
   hasQueuedInput: Type.Optional(Type.Boolean()),
+  waitingFor: Type.Optional(stringLiteralUnion(["automation", "background"])),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });

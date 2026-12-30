@@ -450,6 +450,7 @@ Each `SessionTranscriptMessageEntry` contains:
 
     - `getSessionEntryAsync(...)` and `getSessionEntryByIdAsync(...)` are also exported from `openclaw/plugin-sdk/session-store-runtime`. They return `undefined` for a missing entry; the by-ID result is `{ sessionKey, entry }`. An explicit `storePath` selects that store. Metadata does not authorize a later effect.
     - By-ID lookup returns the first exact match in session-key order, then trimmed IDs. Pass `orderBy: "updatedAt"` for the most recently updated match across both.
+    - For delayed metadata such as a generated title, import `getSessionEntryAsync` and `recordSessionMetaFromInbound` directly from `openclaw/plugin-sdk/session-store-runtime`. Pass `expectedOccurrence: { sessionId, lifecycleRevision }` from the original entry to both calls and `readConsistency: "latest"` to the read. A reset can keep the same session ID. A mismatch returns no entry on read and skips the metadata write at commit. This checks freshness, not permission.
     - For metadata scans, use `listSessionEntriesAsync(...)`, or `listSessionCatalogEntries(...)` from `openclaw/plugin-sdk/session-catalog`. Both omit `skillsSnapshot`, `systemPromptReport`, and `sessionDiffBaseline`. The deprecated synchronous `listSessionEntries(...)` accepts `projection: "list"` (default `"full"`). Never write a projected entry back as a complete replacement.
     - `getSessionEntry(...)` and `readSessionUpdatedAt(...)` are deprecated, supported through 2026-12-31, and removed in the first January 2027 stable release. Use `getSessionEntryAsync(...)` and `readSessionUpdatedAtAsync(...)`.
     - In optional-read error handlers, call `rethrowIncognitoSessionError(error)` so incognito-session refusals are not swallowed.
@@ -491,9 +492,9 @@ Each `SessionTranscriptMessageEntry` contains:
 
     **Running work.** Use `runWithWorkAdmission(...)` when a plugin starts work on a persisted session. It rejects archived or replaced sessions, holds archive, reset, and delete until the callback completes, and passes an `AbortSignal` that you must forward to the agent run. A harness can name trusted execution delegates with the experimental `delegatedExecutionPluginIds` registration field. See [Agent harness plugins](/plugins/sdk-agent-harness#delegated-execution).
 
-    **Deleting entries.** Maintenance and repair plugins may use `deleteSessionEntry(...)` for one entry and `cleanupSessionLifecycleArtifacts(...)` for scratch sessions. These are not a general deletion API.
+    **Deleting entries.** Maintenance and repair plugins can use `deleteSessionEntry(...)` for one entry. For temporary sessions, `cleanupSessionLifecycleArtifacts({ agentId, sessionKey, storePath })` removes that key and its unreferenced history without archiving it.
 
-    - Pass `backupDir` to write a standalone SQLite backup, including cold transcripts, before deletion. When deleting several entries in one store, pass it on the first deletion only. Use a fresh directory; existing files are never overwritten. `resolveSessionStoreBackupPaths(...)` lists artifacts but is not a safe copy method.
+    - For `deleteSessionEntry`, pass a fresh `backupDir` on the first deletion per store for a standalone SQLite backup including cold transcripts. Existing files are never overwritten. `resolveSessionStoreBackupPaths(...)` only lists artifacts.
     - Pass `expectedSessionId` and `expectedUpdatedAt` to avoid racing a concurrent update. Use `expectedSessionId: null` when the earlier snapshot had no session ID.
 
     **Person-filtered disclosure.** Use `api.runtime.agent.session.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys }], involvingProfileId, profileRelation, env }, consume)`.

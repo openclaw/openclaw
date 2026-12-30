@@ -338,7 +338,13 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
             aria-haspopup="dialog"
             aria-controls="sidebar-pages-menu"
             aria-expanded={pagesMenuOpen() ? "true" : "false"}
-            onClick={() => (pagesMenuOpen() ? pagesMenu?.hide() : pagesMenu?.show())}
+            onClick={(event) => {
+              if (pagesMenuOpen()) {
+                pagesMenu?.hide();
+              } else if (pagesMenu?.show() && event.detail === 0) {
+                pagesMenu.overlay.surface.focus({ preventScroll: true });
+              }
+            }}
           >
             <Icon name="moreHorizontal" />
           </button>
@@ -622,6 +628,8 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
   const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(props.session.yieldWaitReasons));
   const awaitingMessage = () =>
     !ownRunActive() && props.session.yieldWaitReasons?.includes("message");
+  const running = () =>
+    ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()));
   const runningLabel = () => {
     const label = waitLabel();
     return !ownRunActive() && label ? t(label) : undefined;
@@ -645,12 +653,14 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
           </span>
         )
       }
-      running={
-        ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()))
-      }
+      running={running()}
       runningLabel={runningLabel()}
       queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
-      badge={props.session.unread ? renderSessionUnreadBadge() : undefined}
+      badge={
+        props.session.unread && !ownRunActive() && (awaitingMessage() || !waitLabel())
+          ? renderSessionUnreadBadge()
+          : undefined
+      }
     />
   );
 }

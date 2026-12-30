@@ -17,7 +17,7 @@ import { CommandLane } from "../process/lanes.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import * as clocks from "../test-utils/gateway-scheduler-clock.js";
-import { createTestCronOperatorSource } from "./execution-context.test-support.js";
+import { noteActiveCronJobOperator, requestActiveCronJobCancellationsFor } from "./active-jobs.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
 import {
@@ -208,67 +208,55 @@ it("keeps a queued condition check pending through a graceful shutdown and resta
   }
 });
 
-it.each([true, false])(
-  "checks other watchers while in-conversation watchers wait for their busy conversation (operator source: %s)",
-  async (withOperatorSource) => {
-    let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
-    const dueAtMs = nowMs + 1_000;
-    const conversation = "agent:main:busy-conversation";
-    const jobs = ["c1", "c2", "c3", "free"].map((id) =>
-      Object.assign(dueJob(id, nowMs, dueAtMs), {
-        schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
-        trigger: { script: "return { fire: false }" },
-        ...(id === "free"
-          ? {}
-          : {
-              sessionTarget: `session:${conversation}`,
-              ...(withOperatorSource
-                ? { operatorSource: createTestCronOperatorSource(conversation) }
-                : {}),
-            }),
-      }),
-    );
-    const store = await seedJobs(jobs);
-    const turn = createReplyOperation({
-      sessionKey: conversation,
-      sessionId: "parent-session",
-      resetTriggered: false,
-      turnKind: "visible",
-    });
-    const evaluated: string[] = [];
-    const state = cron.createCronRegressionState({
-      storePath: store.storePath,
-      nowMs: () => nowMs,
-      cronConfig: { triggers: { enabled: true } },
-      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-      evaluateCronTrigger: async ({ job }) => {
-        evaluated.push(job.id);
-        return { kind: "evaluated", fire: false };
-      },
-    });
-    const running = await captureCronSchedulerWakeForTest(() => start(state));
-    try {
-      nowMs = dueAtMs;
-      await running.wake(state);
-      await vi.waitFor(() => expect(evaluated).toEqual(["free"]));
-      const waiting = (await loadCronStore(store.storePath)).jobs.filter(
-        (job) => job.id !== "free",
-      );
-      expect(waiting.map((job) => job.state.runningAtMs)).toEqual([
-        undefined,
-        undefined,
-        undefined,
-      ]);
+it("checks other watchers while in-conversation watchers wait for their busy conversation", async () => {
+  let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
+  const dueAtMs = nowMs + 1_000;
+  const conversation = "agent:main:busy-conversation";
+  const jobs = ["c1", "c2", "c3", "free"].map((id) =>
+    Object.assign(dueJob(id, nowMs, dueAtMs), {
+      schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: dueAtMs },
+      trigger: { script: "return { fire: false }" },
+      ...(id === "free"
+        ? {}
+        : {
+            sessionTarget: `session:${conversation}`,
+          }),
+    }),
+  );
+  const store = await seedJobs(jobs);
+  const turn = createReplyOperation({
+    sessionKey: conversation,
+    sessionId: "parent-session",
+    resetTriggered: false,
+    turnKind: "visible",
+  });
+  const evaluated: string[] = [];
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    cronConfig: { triggers: { enabled: true } },
+    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
+    evaluateCronTrigger: async ({ job }) => {
+      evaluated.push(job.id);
+      return { kind: "evaluated", fire: false };
+    },
+  });
+  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    nowMs = dueAtMs;
+    await running.wake(state);
+    await vi.waitFor(() => expect(evaluated).toEqual(["free"]));
+    const waiting = (await loadCronStore(store.storePath)).jobs.filter((job) => job.id !== "free");
+    expect(waiting.map((job) => job.state.runningAtMs)).toEqual([undefined, undefined, undefined]);
 
-      turn.complete();
-      await vi.waitFor(() => expect(evaluated.toSorted()).toEqual(["c1", "c2", "c3", "free"]));
-    } finally {
-      turn.complete();
-      await waitForCronRunQueue(state);
-      stop(state);
-    }
-  },
-);
+    turn.complete();
+    await vi.waitFor(() => expect(evaluated.toSorted()).toEqual(["c1", "c2", "c3", "free"]));
+  } finally {
+    turn.complete();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
 
 it("queues a source-less one-shot for its busy session before launching the session event", async () => {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
@@ -625,6 +613,7 @@ it("moves an extra slot to the fallback provider and limits new runs on that pro
     runIsolatedAgentJob: async ({ job, providerRunSlot, onExecutionStarted, abortSignal }) => {
       const provider = job.id === "waiting-destination" ? "destination" : "source";
       if (providerRunSlot && !providerRunSlot.tryStart(provider)) {
+        noteActiveCronJobOperator(job.id, "owner");
         await providerRunSlot.wait(provider, expectDefined(abortSignal, "cron run abort signal"));
       }
       started.push(job.id);
@@ -663,6 +652,7 @@ it("moves an extra slot to the fallback provider and limits new runs on that pro
     await advance(1_000);
     await vi.waitFor(() => expect(started).toContain("fresh-source"));
     expect(started).not.toContain("waiting-destination");
+    requestActiveCronJobCancellationsFor("owner", "role lowered");
     finishFallback.resolve();
     await vi.waitFor(() => expect(started).toContain("waiting-destination"));
   } finally {

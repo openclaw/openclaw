@@ -31,6 +31,7 @@ import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { isNodeHostLauncherChild } from "./launcher-client.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
@@ -176,7 +177,8 @@ export async function prepareNodeHostRuntime(params?: {
       : null;
   let workerRunsEnabled =
     !commandAllowlist &&
-    (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+    (params?.forceWorkerRuns === true ||
+      (config.nodeHost?.workerRuns?.enabled ?? platform !== "win32"));
   const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
   const dedicatedNodeExecution =
     workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
@@ -292,6 +294,7 @@ export async function prepareNodeHostRuntime(params?: {
       installedAppsSharingEnabled,
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
+      selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
       pathEnv,
     });
   const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
@@ -631,7 +634,14 @@ export async function prepareNodeHostRuntime(params?: {
                 signal: controller.signal,
                 pluginCommandIo,
                 localMcp,
-                flushPluginCommandIo: framedIo?.drain,
+                ...(framedIo && progress
+                  ? {
+                      flushPluginCommandIo: async () => {
+                        await framedIo.drain();
+                        await progress.flush();
+                      },
+                    }
+                  : {}),
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
                   error === active.framedFailure &&
@@ -714,9 +724,14 @@ export async function prepareNodeHostRuntime(params?: {
           return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
+        localAgentSessionConfig: () =>
+          resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
-        updateGatewayConnection(connection?: typeof gatewayConnection) {
+        updateGatewayConnection(connection?: NodeWorkerTransferGateway & { bootId?: string }) {
           gatewayConnection = connection;
+          if (connection && workerWorkspace) {
+            workerWorkspace.quiescence.gatewayBootId = connection.bootId;
+          }
         },
         close(): Promise<void> {
           if (closePromise) {

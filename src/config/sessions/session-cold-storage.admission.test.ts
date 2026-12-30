@@ -5,10 +5,14 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { statIfExists } from "../../infra/path-existence.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
-import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
@@ -422,4 +426,69 @@ it("releases only the idle archive carrier under pressure across two stores", as
     clock.mockReturnValue(11_000);
     pressure.publish(false);
     await vi.waitFor(() => expect(pressureRetirements()).toBe(retired + 2));
+  }));
+
+it("leaves WAL truncation to maintenance and owner shutdown across a cold batch and restore", async () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const fixture = await createSessionColdStorageFixture(state.statePath("cold-close-wal.sqlite"));
+    const expected = fixture.snapshot();
+    const walBytes = async () => (await statIfExists(`${fixture.options.path}-wal`))?.size ?? 0;
+    const input = { config: maintenanceConfig(fixture.options.path) };
+    const writerScope = { ...fixture.scope, sessionId: currentId };
+    const trace = createTrajectoryEvent({
+      type: "concurrent-after-cold-batch",
+      sessionId: currentId,
+      seq: 0,
+    });
+    trace.sessionKey = writerScope.sessionKey;
+
+    const write = sessionScope.runExclusiveSqliteSessionWrite;
+    let concurrentWrite: Promise<void> | undefined;
+    let walBytesAfterColdBatch = -1;
+    vi.spyOn(sessionScope, "runExclusiveSqliteSessionWrite").mockImplementation(
+      async (scope, run, operation, diagnostics, ...rest) => {
+        if (diagnostics?.kind !== "cold-batch" || concurrentWrite) {
+          return write(scope, run, operation, diagnostics, ...rest);
+        }
+        return write(
+          scope,
+          async () => {
+            concurrentWrite = withOpenClawAgentDatabaseWrite(
+              fixture.options,
+              () => {
+                appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+              },
+              fixture.database(),
+            );
+            const result = await run();
+            walBytesAfterColdBatch = await walBytes();
+            return result;
+          },
+          operation,
+          diagnostics,
+          ...rest,
+        );
+      },
+    );
+
+    const archived = await runSessionColdStorageMaintenance(input);
+    await concurrentWrite;
+    expect(archived.archivedTranscripts).toBe(1);
+    expect(walBytesAfterColdBatch).toBeGreaterThan(0);
+    expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual([
+      "concurrent-after-cold-batch",
+    ]);
+
+    // Subsequent automatic cold maintenance shrinks the WAL to 0 without any manual checkpoint.
+    const maintained = await runSessionColdStorageMaintenance(input);
+    expect(maintained.archivedTranscripts).toBe(0);
+    expect(await walBytes()).toBe(0);
+
+    await restoreSessionColdTranscript(fixture.scope);
+    expect(await walBytes()).toBeGreaterThan(0);
+    expect(fixture.snapshot()).toEqual(expected);
+
+    expect(await closeOpenClawAgentDatabaseByPathAsync(fixture.options.path)).toBe(true);
+    expect(await walBytes()).toBe(0);
+    expect(fixture.snapshot()).toEqual(expected);
   }));

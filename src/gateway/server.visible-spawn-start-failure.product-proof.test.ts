@@ -169,10 +169,6 @@ describe("visible sessions_spawn start failure through the Gateway", () => {
         const dashboardChildren = sessions
           .map(({ key }) => key)
           .filter((key) => key.startsWith("agent:main:dashboard:"));
-        console.info(
-          JSON.stringify({ spawnToolOutput: provider.spawnOutput, dashboardChildren }, null, 2),
-        );
-
         expect(provider.spawnOutput).toContain("send blocked by session policy");
         expect(dashboardChildren).toEqual([]);
       },

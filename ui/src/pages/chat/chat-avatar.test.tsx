@@ -100,6 +100,7 @@ function expectBearerFetch(
 
 function nativeSender(accountId = "sample-bot") {
   return {
+    nativeDirectThreadId: null,
     name: "Riley Adams",
     identity: {
       type: "observation" as const,
@@ -152,7 +153,7 @@ function mountChatImage(
   return mountSolid(() => <ChatAvatar role="user" sender={sender} />);
 }
 
-function renderNativeAvatar(sender: ReturnType<typeof nativeSender>) {
+function renderNativeAvatar(sender: NonNullable<ChatAvatarProps["sender"]>) {
   const viewer = { name: "Viewer", avatar: "/api/users/gateway-owner/avatar" };
   const view = mountSolid(() => (
     <ChatAvatar role="user" user={viewer} sender={sender} channelAvatar={channelPortrait()} />
@@ -237,6 +238,16 @@ it("renders a source-bound native portrait without borrowing the viewer's profil
   expect(image?.routeUrl).toContain("provider=telegram&account=sample-bot&sender=1000000001");
   expect(avatar?.getAttribute("aria-label")).toBe("Riley Adams");
   expect(sender.identity).toEqual(identity);
+});
+
+it("uses the Reef friend’s initial while keeping the agent label", () => {
+  const name = "@mira's agent";
+  const avatar = renderNativeAvatar({
+    name,
+    identity: { ...nativeSender().identity, pluginId: "reef", id: "mira" },
+  });
+  expect(avatar?.textContent?.trim()).toBe("M");
+  expect(avatar?.getAttribute("aria-label")).toBe(name);
 });
 
 it("keeps sender initials when a channel portrait belongs to another account", () => {

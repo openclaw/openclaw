@@ -3,9 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isAgentDeletionBlocked } from "../agents/agent-lifecycle-registry.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -15,10 +14,8 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareWorkspaceSkillEntries } from "../skills/loading/workspace-skill-loader.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
-import {
-  closeOpenClawAgentDatabasesForTest,
-  runOpenClawAgentWriteTransaction,
-} from "../state/openclaw-agent-db.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
   beginAgentDeletionJournal,
@@ -45,11 +42,11 @@ type TemplateConfiguredAgentCheckpoint = Parameters<
   NonNullable<StatelessTemplateAddOptions["onAgentConfigured"]>
 >[0];
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => clearRuntimeConfigSnapshot());
-afterEach(() => vi.unstubAllEnvs());
-afterEach(() => vi.restoreAllMocks());
-afterEach(() => closeOpenClawAgentDatabasesForTest());
+const tempDirs = useAgentDatabaseDirectories(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  clearRuntimeConfigSnapshot();
+});
 
 describe("stateless Template Add", () => {
   let stateDir: string;

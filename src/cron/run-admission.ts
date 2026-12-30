@@ -65,6 +65,7 @@ export function prepareCronRunAdmission(params: {
 }) {
   const { runId, scheduledToolPolicy } = params;
   const { result } = params.scheduledExecution;
+  const operatorAuthority = params.operatorAuthority ?? params.scheduledExecution.operatorAuthority;
   if (result.status !== "ready") {
     throw new Error(result.status === "fail" ? result.error : SCHEDULED_PARENT_UNAVAILABLE_ERROR);
   }
@@ -82,7 +83,7 @@ export function prepareCronRunAdmission(params: {
     operationalRunInstance,
     admissionSource: params.admissionSource,
     assertSourceCurrent: params.assertSourceCurrent,
-    operatorAuthority: params.operatorAuthority,
+    operatorAuthority,
     executionGrant: params.executionGrant,
     cfg: params.cfg,
     facts: {
@@ -131,6 +132,7 @@ export function prepareCronRunAdmission(params: {
             ? scheduledToolPolicy.ownerAccountId
             : undefined,
         deliveryAttempt: {
+          prepare: deliveryAttemptFence.prepare,
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
           assertCurrent: composeSessionSourceAssertion([
             assertAdmittedRun,
@@ -142,14 +144,9 @@ export function prepareCronRunAdmission(params: {
               scheduled: {
                 policy: scheduledToolPolicy,
                 discordReadAccountFor:
-                  params.channelRequester || params.operatorAuthority?.participationCeiling
+                  params.channelRequester || operatorAuthority?.participationCeiling
                     ? undefined
-                    : bindDashboardDiscordRead(
-                        params.cfg,
-                        params.agentId,
-                        scheduledToolPolicy,
-                        params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                      ),
+                    : bindDashboardDiscordRead(params.cfg, params.agentId, scheduledToolPolicy),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

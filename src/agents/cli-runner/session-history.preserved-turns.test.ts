@@ -137,9 +137,10 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
 
+    const request = "Review the notes. ".padEnd(3_000, "x") + "Delegate the ORCHID-123 lookup";
     const requester = await append(31, {
       ...makeUserMessage("Delegate the lookup", 31_000),
-      __openclaw: { modelPromptProjection: { version: 1, text: "Delegate the ORCHID-123 lookup" } },
+      __openclaw: { modelPromptProjection: { version: 1, text: request } },
       idempotencyKey: "channel-message-42",
     });
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -177,26 +178,38 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { type: "image", data: png.toString("base64"), mimeType: "image/png" },
     ]);
     const child = await forkFrom(requester.messageId);
-    const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
+    const rootInput = { role: "user", content: request };
     expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
-    const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
-    for (const sessionId of [forkBinding.sessionId, "native-child"]) {
-      const leaf = await preserved({
-        nativeSessionId: sessionId,
-        forkRequesterUserEntryId: task.messageId,
-        cliSessionBinding: { ...forkBinding, sessionId },
-        liveForkRequester: {
-          runId: "child-run",
-          opening: child.forkReplay && {
-            ...child.forkReplay,
-            sourceSessionId: forkBinding.sessionId,
-            successorSessionId: "native-child",
+    const taskInstruction = "Report NOTEBOOK-321";
+    for (const [index, content] of [
+      "Inspect the notebook",
+      "Inspect the notebook. ".padEnd(10_289 - taskInstruction.length, "y") + taskInstruction,
+    ].entries()) {
+      const tick = 32.125 + index / 16;
+      const task = await append(tick, makeUserMessage(content, tick * 1000));
+      for (const sessionId of [forkBinding.sessionId, "native-child"]) {
+        const leaf = await preserved({
+          nativeSessionId: sessionId,
+          forkRequesterUserEntryId: task.messageId,
+          cliSessionBinding: { ...forkBinding, sessionId },
+          liveForkRequester: {
+            runId: "child-run",
+            opening: child.forkReplay && {
+              ...child.forkReplay,
+              sourceSessionId: forkBinding.sessionId,
+              successorSessionId: "native-child",
+            },
           },
-        },
-      });
-      expect(leaf).toContain(
-        JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
-      );
+        });
+        if (index === 0) {
+          expect(leaf).toContain(JSON.stringify([rootInput, { role: "user", content }]));
+        } else {
+          expect(leaf).toContain(JSON.stringify({ role: "user", content }));
+          expect(leaf).toContain("Review the notes.");
+          expect(leaf).toContain("…[truncated]");
+          expect(leaf).not.toContain(request);
+        }
+      }
     }
     await append(32.25, {
       ...makeUserMessage("Stopped question", 32_250),
@@ -221,8 +234,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
         { role: "assistant", content: `Stopped partial\n${STOPPED_PARTIAL_MODEL_TAG}` },
       ]),
     );
+    const guidance = "Review the notes. ".padEnd(3_000, "x") + "Use the confirmed guidance";
     const opening = await append(33, {
-      ...makeUserMessage("Use the confirmed guidance", 33_000),
+      ...makeUserMessage(guidance, 33_000),
       idempotencyKey: "channel-user:v1:spawning-input",
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
@@ -249,7 +263,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     const fork = await forkContext("spawning-run");
     expect(fork).toContain(
       JSON.stringify([
-        { role: "user", content: "Use the confirmed guidance" },
+        { role: "user", content: guidance },
         ...[2, 3, 4, 5, 6, 7, 8].map((i) => ({ role: "user", content: `Use notebook ${i}` })),
       ]),
     );

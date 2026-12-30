@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
+import { accessPageView } from "../../lib/openclaw-id/access-page-view.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
@@ -118,8 +119,16 @@ export function bindJoinRequestPrompt(
   let disposed = false;
   let prompt: {
     key: string;
+    signatures: ReadonlySet<string>;
     view: ReturnType<typeof showJoinRequestPrompt>;
   } | null = null;
+  const needsPrompt = (request: JoinRequest) => {
+    if (!request.v2 || request.action?.kind !== "navigate") {
+      return true;
+    }
+    const view = accessPageView.requestView(request.action.search ?? "");
+    return view === "hidden" || (view === "loading" && prompt?.signatures.has(request.signature));
+  };
   const sync = () => {
     const key = promptedKey(context.gateway);
     if (prompt && prompt.key !== key) {
@@ -134,12 +143,16 @@ export function bindJoinRequestPrompt(
       savePrompted(key, kept);
     }
     const fresh = requests.filter(
-      (request) => !kept.includes(request.signature) && !shown.has(`${key}\n${request.signature}`),
+      (request) =>
+        !kept.includes(request.signature) &&
+        !shown.has(`${key}\n${request.signature}`) &&
+        needsPrompt(request),
     );
     if (prompt) {
       if (fresh.length === 0) {
         prompt.view.close();
       } else {
+        prompt.signatures = new Set(fresh.map((request) => request.signature));
         prompt.view.update(fresh);
       }
       return;
@@ -147,7 +160,11 @@ export function bindJoinRequestPrompt(
     if (!key || fresh.length === 0) {
       return;
     }
-    const opened = { key, view: showJoinRequestPrompt(fresh) };
+    const opened = {
+      key,
+      signatures: new Set(fresh.map((request) => request.signature)),
+      view: showJoinRequestPrompt(fresh),
+    };
     prompt = opened;
     void opened.view.outcome.then((outcome) => {
       if (prompt === opened) {
@@ -169,7 +186,11 @@ export function bindJoinRequestPrompt(
       }
     });
   };
-  const stops = [context.sidebarAttention.subscribe(sync), context.gateway.subscribe(sync)];
+  const stops = [
+    context.sidebarAttention.subscribe(sync),
+    context.gateway.subscribe(sync),
+    accessPageView.subscribe(sync),
+  ];
   sync();
   return () => {
     disposed = true;

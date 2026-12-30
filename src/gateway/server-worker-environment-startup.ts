@@ -328,13 +328,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     log: workerEnvironmentLog,
     onObservationChange: installProgress.changed,
   });
-  const currentWorkerBundleArtifact = async () => {
-    const artifact = await prepareInstallation("bundle");
-    if (artifact.install !== "bundle") {
-      throw new Error("Node worker retention requires a bundle artifact");
-    }
-    return artifact;
-  };
   const checkNodeArtifactTarget = async (
     profileSnapshot: WorkerProfile,
     signal?: AbortSignal,
@@ -354,7 +347,10 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         "Cloud node bootstrap requires the running build and plugin inventory; build OpenClaw and restart the Gateway",
       );
     }
-    const [{ collectNodeBootstrapDependencyTargets }, { readPackageManifest }] = await Promise.all([
+    const [
+      { collectNodeBootstrapDependencyTargets, includesNodeBootstrapTarget },
+      { readPackageManifest },
+    ] = await Promise.all([
       import("./worker-environments/node-bootstrap-dependencies.js"),
       import("./worker-environments/node-bootstrap-package.js"),
     ]);
@@ -363,12 +359,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       await readPackageManifest(packageRoot),
     );
     signal?.throwIfAborted();
-    if (
-      !platforms.some(
-        ({ platform, arch }) =>
-          platform === target.platform && (target.arch === undefined || arch === target.arch),
-      )
-    ) {
+    if (!includesNodeBootstrapTarget(platforms, target)) {
       const label = target.arch ? `${target.platform}/${target.arch}` : target.platform;
       throw new Error(
         `Cloud worker runtime has no prepared dependencies for ${label}; prepare the matching runtime on the Gateway before provisioning`,
@@ -436,18 +427,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   };
   const nodeWorkerBundleRetention: NodeWorkerBundleRetention = {
     isEnvironmentOwnedNode,
-    currentBuild: currentWorkerBundleArtifact,
-    prefetch: async (node, signal, assertCurrent) => {
-      const artifact = await currentWorkerBundleArtifact();
-      assertCurrent();
-      await nodeWorkerBundleInstaller({
-        deviceId: node.nodeId,
-        artifact,
-        reason: "prefetch",
-        signal,
-        assertCurrent,
-      });
-    },
+    currentBuild: () => prepareInstallation("bundle"),
   };
   const nodeEnrollment = createWorkerNodeEnrollmentManager({
     store: params.startup.store,
@@ -799,6 +779,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     },
     bindDeviceNodeControl: (transport) => {
       deviceRuntime.bindNodeTransport(transport);
+      transport.bindEnvironmentOwnership?.(isEnvironmentOwnedNode);
       if (workerNodeDesktopStreamBroker) {
         workerNodePortalCarrier?.bindRuntime({
           transport,

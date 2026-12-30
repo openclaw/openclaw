@@ -1,8 +1,11 @@
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveModelRefWithConfiguredAliases } from "../../src/agents/model-selection-shared.js";
 import { resolveThinkingSelection } from "../../src/agents/model-thinking-default.js";
 import { applyModelDefaults } from "../../src/config/defaults.js";
@@ -117,14 +120,26 @@ it.each(flashes)("selects the exact embedded Google $modelId leaf", (flash) => {
   }
 });
 
-it.each(flashes)("declines stale or unsupported defaults and honors $modelId policy", (entry) => {
+it.each(flashes)("honors supported $modelId defaults and preserves fallbacks", (entry) => {
   const { query, model, candidate } = prepareFlash(entry);
   const preparedModelProfile = prepareThinkingProfileFixture({
     ...candidate,
     runtime: "embedded",
     level: "high",
   });
-  expect(resolveThinkingSelection({ ...query, catalog: [model], preparedModelProfile })).toEqual({
+  const input = { ...query, catalog: [model], preparedModelProfile };
+  expect(resolveThinkingSelection(input)).toEqual({
+    level: "high",
+    requestedLevel: "high",
+    supported: true,
+    requestedProfileDefault: true,
+  });
+  expect(
+    resolveThinkingSelection({
+      ...input,
+      catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
+    }),
+  ).toEqual({
     level: "medium",
     requestedLevel: "medium",
     supported: true,
@@ -201,12 +216,14 @@ it.each(requests)("sends $entry.modelId via $baseUrl with $api", async (params) 
     const thinkingLevel = selected.level;
     assert(thinkingLevel === expected);
     const initial = { ...route, config, requested, model, agentRuntime: query.agentRuntime };
-    expect(resolveInitialThinkLevel(initial)).toBe(expected);
+    expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(initial))).toBe(expected);
     expect(
-      resolveInitialThinkLevel({
-        ...initial,
-        preparedModelProfile: query.preparedModelProfile,
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...initial,
+          preparedModelProfile: query.preparedModelProfile,
+        }),
+      ),
     ).toBe(thinkingLevel);
     const wrapped = google.wrapStreamFn?.({ ...route, model, streamFn, thinkingLevel });
     assert(wrapped);

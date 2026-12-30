@@ -13,7 +13,7 @@ import type {
   SkillsLibraryReadResult,
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
-import { MODEL_REF, PROOF_TIMEOUT_MS, waitFor } from "./cloud-worker-midturn-loss-fixture.js";
+import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import {
   closeWireServer,
   createPublishedWireWorkspace,
@@ -78,19 +78,6 @@ function expectBundle(
   expect(read.content).toBe(content);
   expect(decodedSkillLibraryFiles(read.files)).toEqual(decodedSkillLibraryFiles(bundle.files!));
 }
-
-const waitRun = (client: SkillLibraryWireClient, runId: string) => {
-  const deadline = Date.now() + PROOF_TIMEOUT_MS;
-  return waitFor(`skill library run ${runId}`, async () => {
-    const remainingMs = Math.max(0, deadline - Date.now());
-    const observation = await client.request<{ status: string }>(
-      "agent.wait",
-      { runId, timeoutMs: remainingMs },
-      remainingMs + 5_000,
-    );
-    return observation.status === "pending" ? undefined : observation;
-  });
-};
 
 const expectAssistantText = (client: SkillLibraryWireClient, key: string, ...parts: string[]) =>
   vi.waitFor(
@@ -233,7 +220,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
         marker: string,
         runId: string,
       ) => {
-        const waitResult = await waitRun(client, runId);
+        const waitResult = await client.waitForRun(runId, PROOF_TIMEOUT_MS);
         expect(waitResult, waitMessage(waitResult, key, marker)).toMatchObject({
           status: "ok",
         });
@@ -382,7 +369,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
           idempotencyKey: authorRunId,
         }),
       ).resolves.toMatchObject({ runId: authorRunId, status: "started" });
-      const authorWait = await waitRun(bob, authorRunId);
+      const authorWait = await bob.waitForRun(authorRunId, PROOF_TIMEOUT_MS);
       expect(authorWait, waitMessage(authorWait, remoteKey, "bob-worker-author")).toMatchObject({
         status: "ok",
       });
@@ -514,7 +501,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       );
       const removedDefaultKey = await createSession("after-remove");
       const removedRunId = await startTurn(alice, removedDefaultKey, "removed-default");
-      const removedWait = await waitRun(alice, removedRunId);
+      const removedWait = await alice.waitForRun(removedRunId, PROOF_TIMEOUT_MS);
       expect(
         removedWait,
         waitMessage(removedWait, removedDefaultKey, "removed-default"),
@@ -530,7 +517,7 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
           alice.request("chat.abort", { sessionKey: remoteKey, runId: cancelledId }),
         ).resolves.toMatchObject({ aborted: true });
         cancellationStage = "cancellation-result";
-        const cancelled = await waitRun(alice, cancelledId);
+        const cancelled = await alice.waitForRun(cancelledId, PROOF_TIMEOUT_MS);
         expect(cancelled.status).not.toBe("timeout");
         provider.release("cancelled-worker");
         cancellationStage = "cancelled-workspace-settlement";

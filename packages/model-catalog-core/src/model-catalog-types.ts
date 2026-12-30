@@ -155,6 +155,14 @@ export function resolveOpenAIThinkingApi(api: unknown): string | undefined {
   return OPENAI_THINKING_APIS.has(sourceApi) ? sourceApi : undefined;
 }
 
+export const THINKING_PROFILE_COMPAT_FIELDS = [
+  "defaultThinkingLevel",
+  "thinkingLevels",
+  "adaptiveThinking",
+  "thinkingRequired",
+  "thinkingLevelLabels",
+] as const satisfies readonly (keyof ModelCatalogCompatConfig)[];
+
 export function ownsThinkingProfile(
   compat: { defaultThinkingLevel?: string; thinkingLevels?: readonly string[] } | null | undefined,
 ): boolean {
@@ -225,6 +233,14 @@ export function listMappedModelThinkingLevels(model: {
     ),
   );
   return MODEL_CATALOG_THINKING_LEVELS.filter((level) => mapped.has(level));
+}
+
+export function listMappedAdvancedThinkingLevels(
+  model: Parameters<typeof listMappedModelThinkingLevels>[0],
+) {
+  return listMappedModelThinkingLevels(model).filter(
+    (level) => level === "xhigh" || level === "max",
+  );
 }
 
 export type ModelCatalogDiscovery = "static" | "refreshable" | "runtime";

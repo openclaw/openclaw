@@ -66,7 +66,9 @@ current task status instead of starting a second generation.
 
 Videos are saved in OpenClaw-managed media storage. The default cap is 16MB;
 `agents.defaults.mediaMaxMb` raises it. If a file is too large to save but the provider also
-returned a hosted URL, OpenClaw delivers that URL.
+returned a hosted URL, OpenClaw delivers that URL. In web chat, you get an
+**Open video** link if the provider's link opens without a sign-in and doesn't contain a key.
+Provider links can expire, so download any video you want to keep.
 
 ### Task lifecycle
 
@@ -227,7 +229,10 @@ OpenClaw resolves the model in this order:
    configured. The current default provider comes first, then the others
    alphabetically.
 
-If a provider fails, the next one is tried.
+If generation fails, the next provider is tried. If a download error identifies a
+completed provider task, OpenClaw stops instead of generating another video. Use
+the task ID in the error to look up and download the existing output through the
+provider’s API.
 
 <a id="configuration" />
 

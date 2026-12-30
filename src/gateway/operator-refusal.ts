@@ -12,8 +12,6 @@ export function gatewayInputOriginScopeError(
     : `${fields} fields require admin scope`;
 }
 
-const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
-
 const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
@@ -40,9 +38,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent can do that when its owner asks directly.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+      "Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -104,14 +102,6 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
-  "automation-script-source-required": {
-    why: "This copy needs the permissions of the person who made it.",
-    nextStep: makeNewScriptCopy,
-  },
-  "automation-script-sign-in-ended": {
-    why: "The sign-in used to make this copy is no longer valid.",
-    nextStep: makeNewScriptCopy,
-  },
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
@@ -127,6 +117,10 @@ const refusalCauses = {
   "automation-host-command-admin-only": {
     why: "Running, enabling, or changing a host command requires administrator access.",
     nextStep: "Ask an administrator with operator.admin to perform this action.",
+  },
+  "automation-owner-account-run": {
+    why: "This automation runs on its owner's personal account.",
+    nextStep: "Ask its owner or an administrator to run it.",
   },
   "automation-shared-owner-required": {
     why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
@@ -144,6 +138,11 @@ const refusalCauses = {
     why: "This chat can only create automations for the agent you’re talking to.",
     nextStep:
       "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
+  },
+  "automation-turn-limited": {
+    why: "This turn has limited access to automations.",
+    nextStep:
+      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
   },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
@@ -253,16 +252,16 @@ function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
 }
 
 const automationEditMessages = {
-  reviewHere:
-    "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
-  askOwner:
-    "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
-  transfer:
-    "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
-  changed:
-    "This automation changed after it was approved. Create a new one with the instructions you want.",
-  device:
-    "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
+  ownerOnPage: "Change the automation’s owner on the Automations page.",
+  notTransferable:
+    "This automation can’t be handed over because it uses its owner’s access. Keep its current owner. If they’ve left, an administrator can create it again.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownAuthorization:
+    "Only this automation’s owner can change what it does. Ask them to make the change.",
 };
 
 export class AutomationEditError extends TypeError {
@@ -275,6 +274,9 @@ export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
+
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -285,7 +287,19 @@ export class OperatorRefusalError extends Error {
   }
 }
 
+export class GatewaySecretChangedRefusal extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
+  }
+}
+
 export class CronPermissionRefusal extends OperatorRefusalError {}
+
+export function refuseCronOwnerAccountRun(): CronPermissionRefusal {
+  return new CronPermissionRefusal("automation-owner-account-run", {
+    action: "run this automation",
+  });
+}
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {

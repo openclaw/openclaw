@@ -21,7 +21,6 @@ import {
   type ResolvedWhatsAppAccount,
 } from "./accounts.js";
 import { getWhatsAppConnectionController } from "./connection-controller-runtime-context.js";
-import { resolveWhatsAppDocumentFileName } from "./document-filename.js";
 import {
   mergeWhatsAppAcceptedSendError,
   requireWhatsAppAcceptedSendResult,
@@ -190,7 +189,9 @@ export async function sendMessageWhatsApp(
       let forceDocumentDelivery = false;
       let media: PreparedWhatsAppOutboundMedia | undefined;
       if (mediaPayload) {
-        media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
+        media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl, {
+          forceDocument: options.forceDocument,
+        });
       } else if (primaryMediaUrl) {
         const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
           maxBytes: resolveWhatsAppMediaMaxBytes(account),
@@ -207,25 +208,18 @@ export async function sendMessageWhatsApp(
             ? { ...mediaWithRequestedType, fileName: options.fileName }
             : mediaWithRequestedType,
           primaryMediaUrl,
+          { forceDocument: options.forceDocument },
         );
       }
       if (media) {
         mediaBuffer = media.buffer;
         mediaType = media.mimetype;
         forceDocumentDelivery =
-          Boolean(options.forceDocument && (media.kind === "image" || media.kind === "video")) ||
-          (media.kind === "document" &&
-            (media.mimetype.startsWith("image/") || media.mimetype.startsWith("video/")));
+          media.kind === "document" && /^(?:audio|image|video)\//u.test(media.mimetype);
         documentFileName = media.kind === "document" ? media.fileName : undefined;
         if (media.kind === "audio" && text) {
           visibleTextAfterVoice = text;
           text = "";
-        }
-        if (forceDocumentDelivery) {
-          documentFileName ??= resolveWhatsAppDocumentFileName({
-            fileName: media.fileName,
-            mimetype: media.mimetype,
-          });
         }
       }
       if (!isWhatsAppNewsletterJid(jid)) {
@@ -273,18 +267,25 @@ export async function sendMessageWhatsApp(
             : await active.sendMessage(to, part, buffer, mime),
         );
         acceptedResults.push(accepted);
+        const receipt =
+          options.quotedMessageKey &&
+          accepted.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+            ? accepted.receipt
+            : undefined;
         const result = {
           messageId: accepted.messageId,
           toJid: await resolveSentChatJid(accepted, jid, account),
         };
         return {
           ...result,
-          ...(reportProgress
+          ...(reportProgress || receipt
             ? {
                 receipt: createMessageReceiptFromOutboundResults({
-                  results: [{ channel: "whatsapp", ...result }],
+                  results: [{ channel: "whatsapp", ...result, ...(receipt ? { receipt } : {}) }],
                   kind: buffer ? "media" : "text",
-                  replyToId,
+                  replyToId: receipt?.parts.every((receiptPart) => receiptPart.nativeReplyAbsent)
+                    ? undefined
+                    : replyToId,
                 }),
               }
             : {}),
@@ -296,7 +297,9 @@ export async function sendMessageWhatsApp(
         const trailingResult = await sendPart(trailingText);
         await reportProgress?.(trailingResult);
       }
-      return { messageId: result.messageId, toJid: result.toJid };
+      return result.receipt?.parts.some((receiptPart) => receiptPart.nativeReplyAbsent)
+        ? result
+        : { messageId: result.messageId, toJid: result.toJid };
     } catch (err) {
       logger.error({ err: String(err), to, hasMedia }, "failed to send via web session");
       const firstAccepted = acceptedResults[0];

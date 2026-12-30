@@ -13,6 +13,7 @@ import {
   type TextFilter,
   type TextProjection,
 } from "../shared/text/text-projection.js";
+import { cleanDeferredFinalText } from "../tts/captioned-final.js";
 import {
   inlineDirectiveDisplayTextFilter,
   stripInlineDirectiveTagsForDisplay,
@@ -41,6 +42,10 @@ export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   return capped;
 }
 
+function stripLiveSpeech(text: string): string {
+  return text.includes("[[") ? cleanDeferredFinalText(text) : text;
+}
+
 export function normalizeLiveAssistantBufferedText(
   text: string,
   options?: {
@@ -48,7 +53,8 @@ export function normalizeLiveAssistantBufferedText(
     managedMediaUrls?: readonly string[];
   },
 ): string {
-  const normalized = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const stripped = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const normalized = stripLiveSpeech(stripped);
   return stripAssistantMediaDirectivesForDisplay(
     options?.final ? normalized : stripPendingLiveAssistantTail(normalized),
     options?.managedMediaUrls ?? [],
@@ -119,6 +125,7 @@ export function createLiveAssistantTextProjection(options?: {
       ],
       transform: stripInternalRuntimeContext,
     },
+    { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...(options?.final ? [] : [pendingLiveAssistantTailFilter]),
     ...(managedMediaUrls.length
       ? [

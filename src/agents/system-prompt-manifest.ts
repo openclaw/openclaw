@@ -10,6 +10,13 @@ export type SystemPromptSectionSpec = {
 
 export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
 
+export const MODEL_PROFILE_PROMPT_BUDGET_BYTES = {
+  instructions: 8_192,
+  runtimeInstructions: PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES,
+  interaction_style: 4_096,
+  execution_bias: 704,
+} as const;
+
 export const SYSTEM_PROMPT_SECTIONS = [
   {
     id: "identity",
@@ -30,14 +37,14 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (sectionOverrides.interaction_style)",
     region: "stable",
     includedWhen: "the provider contributes it",
-    budgetBytes: 4_096,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.interaction_style,
   },
   {
     id: "execution_bias",
     owner: "system-prompt-policy-sections.ts",
     region: "stable",
     includedWhen: "full prompt, or a provider override",
-    budgetBytes: 704,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.execution_bias,
   },
   {
     id: "promised_work",
@@ -51,7 +58,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "provider contribution (stablePrefix)",
     region: "stable",
     includedWhen: "the provider contributes it",
-    budgetBytes: 8_192,
+    budgetBytes: MODEL_PROFILE_PROMPT_BUDGET_BYTES.instructions,
   },
   {
     id: "runtime_context",
@@ -205,7 +212,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "exec_approval",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "exec tool without a provider tool_call_style override",
+    includedWhen: "exec tool is available",
     budgetBytes: 320,
   },
   {
@@ -293,6 +300,13 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 4_096,
   },
   {
+    id: "automations",
+    owner: "automations-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt in a private chat whose user has active automations",
+    budgetBytes: 98_304,
+  },
+  {
     id: "runtime",
     owner: "system-prompt.ts, system-prompt-runtime.ts",
     region: "runtime",
@@ -315,5 +329,5 @@ export const PROMPT_BUDGET_BYTES = {
   gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
   configuredAgentSystemPrompt: 13_056,
-  configuredAgentTools: 22_272,
+  configuredAgentTools: 21_760,
 } as const;

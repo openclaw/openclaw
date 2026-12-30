@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
+import { setGatewayRequestTracer } from "../../api/gateway-request-trace.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -14,7 +16,7 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { requestCalls, makeChatHost, findChatSendPayload } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { resolveChatPaneFollowUpMode } from "./chat-pane-state.ts";
@@ -30,7 +32,9 @@ import {
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { splitUnreadSteers } from "./chat-unread-steers.ts";
 import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -45,11 +49,53 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setGatewayRequestTracer(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("chat submission handoff", () => {
+  it("reserves the send trace before attachment storage yields to another click", async () => {
+    const storing = createDeferred();
+    const allowStorage = createDeferred();
+    const writePayload = payloadStore.writeOutboxPayload;
+    vi.spyOn(payloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
+      storing.resolve();
+      await allowStorage.promise;
+      return writePayload(...args);
+    });
+    const release = vi.fn();
+    const capture = vi.fn((_runId: string) => release);
+    setGatewayRequestTracer({
+      request: () => undefined,
+      chatReply: () => {},
+      captureChatSend: capture,
+    });
+    const host = makeChatHost({
+      chatMessage: "Read the attachment",
+      chatAttachments: [
+        { id: "trace-attachment", dataUrl: "data:text/plain;base64,aQ==", mimeType: "text/plain" },
+      ],
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    const sending = handleSendChat(host);
+    try {
+      await awaitGateBeforeSettlement(
+        storing.promise,
+        sending,
+        "submission did not store its attachment",
+      );
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(release).not.toHaveBeenCalled();
+      document.body.appendChild(document.createElement("button")).click();
+    } finally {
+      allowStorage.resolve();
+      await sending;
+    }
+    expect(capture).toHaveBeenCalledExactlyOnceWith(findChatSendPayload(host).idempotencyKey);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["opener", "inherited", "steer"] as const)(
     "retains the original display target for a %s across outbox recovery without sending it",
     async (mode) => {
@@ -75,16 +121,13 @@ describe("chat submission handoff", () => {
       const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored input");
       ack.resolve({ runId: stored.sendRunId, status: "started" });
       await sending;
-      expect(stored).toMatchObject({ displayTargetRunId: mode === "opener" ? null : "working" });
-      expect(findChatSendPayload(host)).not.toHaveProperty("displayTargetRunId");
-      if (mode === "inherited") {
-        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
-      }
+      expect(stored.waitingForInjection).toBe(mode === "opener" ? undefined : true);
+      expect(findChatSendPayload(host).queueMode).toBe(mode === "opener" ? undefined : "steer");
     },
   );
 
   it.each([{ ids: [] }, { ids: ["one"] }, { ids: ["one", "two"] }])(
-    "remembers a session-level steer without guessing its target ($ids)",
+    "marks a session-level steer as unread until the agent takes it ($ids)",
     async ({ ids }) => {
       const dispatched = createDeferred();
       const ack = createDeferred<unknown>();
@@ -111,12 +154,9 @@ describe("chat submission handoff", () => {
       const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored steer");
       ack.resolve({ runId: stored.sendRunId, status: "started" });
       await sending;
-      expect(stored).toMatchObject({
-        displayTargetRunId: ids.length === 1 ? "one" : null,
-        waitingForInjection: true,
-      });
+      expect(stored.waitingForInjection).toBe(true);
       expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
-      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
+      expect(readPendingSendStatus(host.chatMessages.at(-1))?.state).toBe("sending");
     },
   );
 
@@ -151,7 +191,9 @@ describe("chat submission handoff", () => {
     const rows = () =>
       buildChatItems(
         createProps({
-          messages: host.chatMessages,
+          messages: splitUnreadSteers(host.chatMessages, {
+            runId: host.chatRunId,
+          }).read,
           queue: host.chatQueue,
           pendingInputs: getChatPendingInputs(host)?.page.items,
           runId: host.chatRunId,
@@ -167,7 +209,7 @@ describe("chat submission handoff", () => {
     const steer = expectDefined(host.chatQueue.at(-1), "steer submission");
     ack.resolve({ runId: steer.sendRunId, status: "accepted" });
     try {
-      expect(rows()).toEqual(["Original request", "Later steer"]);
+      expect(rows()).toEqual(["Original request"]);
     } finally {
       await sending;
     }
@@ -379,18 +421,34 @@ describe("chat submission handoff", () => {
     host.sessions.dispose();
   });
 
-  it("leaves inherited steering to the server when another view may have sent first", async () => {
+  it("sends Steer as Steer when it is the inherited default", async () => {
     const host = makeChatHost({
       chatRunId: "active-run",
       chatFollowUpMode: "steer",
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, "Ordinary send");
-    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+    expect(findChatSendPayload(host)).toHaveProperty("queueMode", "steer");
+  });
+
+  it("steers past a message that waits for the end of the turn when Steer is the default", async () => {
+    const host = makeChatHost({
+      chatRunId: "active-run",
+      chatFollowUpMode: "steer",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "After the turn", { followUpMode: "queue" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    await handleSendChat(host, "Read this now");
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Read this now",
+      queueMode: "steer",
+    });
+    expect(host.chatQueue.map((item) => item.text)).toContain("After the turn");
   });
 
   it.each(["server", "reconnect", "startup"] as const)(
-    "keeps ordinary sends separate from explicit Steer during %s",
+    "keeps the default at Steer while another message waits (%s)",
     (source) => {
       const host = createTestPageState(makeChatHost({ chatRunId: "active-run" }));
       host.chatEffectiveQueueMode = "steer";
@@ -427,7 +485,7 @@ describe("chat submission handoff", () => {
         ];
       }
       expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe(
-        source === "startup" ? undefined : "followup",
+        source === "startup" ? undefined : "steer",
       );
       host.settings.chatFollowUpMode = "steer";
       expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");

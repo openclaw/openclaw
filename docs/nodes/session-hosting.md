@@ -10,41 +10,46 @@ sidebarTitle: "Session hosting"
 
 ## Host OpenClaw sessions
 
-The macOS menu bar app and the headless node host can host full OpenClaw sessions. Set this on the node, then restart the app or node host:
+The macOS menu bar app and the headless node host can host full OpenClaw sessions. This is on by default, except on Windows and on nodes that offer only [some commands](/cli/connect#offer-only-some-commands).
+
+To use a node only for commands, turn hosting off on the node, then restart the app or node host:
 
 ```json5
 {
   nodeHost: {
-    workerRuns: { enabled: true },
+    workerRuns: { enabled: false },
   },
 }
 ```
 
 <Warning>
-Only enable session hosting on a machine you trust as shared Gateway infrastructure. Hosting consent applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
+Pair only machines you trust as shared Gateway infrastructure, or turn session hosting off on them. Hosting applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
 </Warning>
+
+<Note>
+In older versions, hosting was off until you turned it on. After an update, a node without a saved `nodeHost.workerRuns.enabled` setting starts hosting sessions. This includes nodes that were added with **Command access only**, because that choice was not saved. Set it to `false` to keep a node for commands only.
+</Note>
 
 Do not start a second CLI node on a Mac that runs the app.
 
-- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node.
-- **Already-paired headless node:**
+- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node; this saves `nodeHost.workerRuns.enabled: false`, unless the setting is already `true` on that machine. Nodes added with an [OpenClaw ID invitation](/cli/connect#openclaw-id-invitations) use the default.
+- **Paired headless node where hosting was turned off:**
 
   ```bash
   openclaw config set nodeHost.workerRuns.enabled true
   openclaw node install --force
   ```
 
-- **Foreground process:** run `openclaw connect <join-url> --session-host`. The join URL is single-use; later, use `openclaw node run --session-host`. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
+- **Foreground process:** run `openclaw connect <join-url>`. The join URL is single-use; later, use `openclaw node run`. Add `--session-host` to host sessions for one run on a node where hosting is turned off. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
 
-The node downloads the worker build from its Gateway. It does not install packages or run lifecycle scripts. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
+A paired node can host a chat as soon as it connects. It runs its own installed OpenClaw, and the Gateway never sends it a build. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
 
 ### Node and Gateway versions
 
-| Device status                          | Action                                                                            |
-| -------------------------------------- | --------------------------------------------------------------------------------- |
-| **Update required** in the picker      | Run `openclaw update` and `openclaw node restart` on the node, then reconnect it. |
-| **worker missing** on the Devices page | Start an explicit new session; it installs the current worker bundle.             |
-| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.      |
+| Device status                          | Action                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Update required** in the picker      | [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), or select **Update** if the picker offers it. |
+| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.                                                        |
 
 Update the node and Gateway to the same release where you can. Older combinations keep working without some newer features.
 
@@ -97,6 +102,8 @@ After a turn, a node can keep up to two idle workers for up to two minutes so fo
 ### Offline devices
 
 When a host disconnects, its sessions stay assigned to it. Control UI shows **Device offline**, and `sessions.list` and `sessions.describe` show `runner: { kind: "device", status: "offline" }`. Retry the turn after the device returns.
+
+If the device disconnects while its workspace is still being copied, the chat shows **Waiting for the device to reconnect**. The copy starts again when the device returns, and then your message runs. To cancel the message instead, choose **Stop**. In a new chat, setup still finishes when the device returns, and you can then send a message as usual. In a chat whose device session was stopped earlier, choose **Restart session…** once the device is back. A Gateway restart while the chat waits also cancels the message; choose **Restart session…** once the device is back. If the device was cloning a repository instead of receiving a copy, setup does not repeat. Choose **Restart session…** once it is back.
 
 <Warning>
 **Continue on Gateway…** is destructive. It continues from the last Gateway-synced workspace without replaying the interrupted turn, so unsynced device files and in-flight work may be lost.

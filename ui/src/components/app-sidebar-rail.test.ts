@@ -169,6 +169,14 @@ function drag(
 }
 
 describe("personal navigation rail", () => {
+  it("moves keyboard focus into Pages when the links are still loading", async () => {
+    const { sidebar } = await fixture();
+    const button = sidebar.querySelector<HTMLButtonElement>("[data-rail-more]")!;
+    button.focus();
+    button.click();
+    expect(document.activeElement).toBe(sidebar.querySelector("#sidebar-pages-menu"));
+  });
+
   it("shows only running or unread on rail Home, even with a draft and held inputs", async () => {
     const key = "agent:main:main";
     const { sidebar, publish, dom } = await fixture({
@@ -385,6 +393,33 @@ describe("personal navigation rail", () => {
     expect(
       rail(sidebar, "session-rail:agent:main:mine")!.querySelector(".session-glyph__ring"),
     ).toBeNull();
+  });
+
+  it("marks a shortcut unread only once nothing is due to wake its agent", async () => {
+    const key = "agent:main:mine";
+    const { sidebar, publish } = await fixture({ sidebarEntries: [`session-rail:${key}`] });
+    for (const [yieldWaitReasons, labels] of [
+      [["background-command"], ["Waiting for a background command"]],
+      [["children"], ["Waiting for subagents"]],
+      [["message"], ["Waiting for a message", "Unread"]],
+      [undefined, ["Unread"]],
+    ] as const) {
+      publish(
+        {
+          status: "done",
+          unread: true,
+          hasActiveRun: false,
+          yieldWaitReasons: yieldWaitReasons && [...yieldWaitReasons],
+        },
+        key,
+      );
+      await sidebar.updateComplete;
+      expect(
+        [...rail(sidebar, `session-rail:${key}`)!.querySelectorAll('[role="img"]')].map((element) =>
+          element.getAttribute("aria-label"),
+        ),
+      ).toEqual(labels);
+    }
   });
 
   it("supports native page drop, direct pin reordering, and context-menu unpin with unloaded refs retained", async () => {

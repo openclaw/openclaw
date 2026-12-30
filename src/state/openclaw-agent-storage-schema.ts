@@ -3,6 +3,7 @@ import { TRANSCRIPT_FTS_ROW_SCHEMA_VERSION } from "./openclaw-agent-db-contract.
 import { withoutSessionEntrySnapshotsSchema } from "./openclaw-agent-session-snapshots-schema.js";
 import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
 import { withDeployedTranscriptFtsRowSchema } from "./openclaw-agent-transcript-fts-schema-source.js";
+import { withoutAgentTranscriptReportRuns } from "./openclaw-agent-transcript-report-runs-schema.js";
 
 const LEGACY_STORAGE_TABLES = {
   transcript_events: `CREATE TABLE IF NOT EXISTS transcript_events (
@@ -45,8 +46,10 @@ export function withoutAgentOptionalReferencesIndex(schema: string): string {
 }
 
 export function withLegacyAgentStorageSchema(schema: string, version = 21): string {
-  let historicalSchema = withoutAgentColdCleanupMarks(
-    withoutAgentOptionalReferencesIndex(withoutSessionEntrySnapshotsSchema(schema)),
+  let historicalSchema = withoutAgentTranscriptReportRuns(
+    withoutAgentColdCleanupMarks(
+      withoutAgentOptionalReferencesIndex(withoutSessionEntrySnapshotsSchema(schema)),
+    ),
   );
   for (const [table, legacySchema] of Object.entries(LEGACY_STORAGE_TABLES)) {
     historicalSchema = historicalSchema.replace(

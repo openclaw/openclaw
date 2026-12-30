@@ -12,12 +12,17 @@ import {
   matchesSessionTranscriptAddress,
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
-import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
+import {
+  isCronJobActive,
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
   type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -42,7 +47,7 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
 import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
-import { accessLossStopText } from "./operator-refusal.js";
+import { accessLossStopText, AUTOMATION_ROLE_LOWERED_TEXT } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
@@ -53,6 +58,8 @@ import {
   type AccessLossSelector,
   type RunningWorkerProcess,
 } from "./worker-environments/stop-requester-processes.js";
+
+const log = createSubsystemLogger("gateway/chat-abort");
 
 export type OperatorStopResult = GatewayAccessGrantTerminationResult & {
   runningProcesses?: RunningWorkerProcess[];
@@ -97,6 +104,36 @@ export function stopWorkStartedBy(
   return stopOperatorWork(...args);
 }
 
+export async function stopScheduledWorkAndWait(selector: ScheduledWorkSelector) {
+  const active = new Set(
+    selector.scheduledJobs.filter(({ id }) => isCronJobActive(id)).map(({ id }) => `cron:${id}`),
+  );
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && active.has(runId),
+    { includeIndependentServices: true },
+  );
+  const result = stopWorkStartedBy(selector);
+  commands.cancel(undefined, createChatAbortSignalReason("access-removed", "authority-revoked"));
+  await commands.settle();
+  return result;
+}
+
+export async function stopAutomationsFor(profileId: string): Promise<void> {
+  const runIds = requestActiveCronJobCancellationsFor(profileId, AUTOMATION_ROLE_LOWERED_TEXT);
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && runIds.has(runId),
+    { includeIndependentServices: true },
+  );
+  commands.cancel(undefined, createChatAbortSignalReason("access-reduced", "authority-revoked"));
+  await commands.settle().catch((error: unknown) => {
+    log.warn(
+      `Could not confirm that automation commands stopped after a role change: ${formatErrorMessage(error)}`,
+    );
+  });
+}
+
 async function stopOperatorWork(
   context: GatewayRequestContext,
   params: OperatorStopParams,
@@ -117,12 +154,24 @@ async function stopOperatorWork(
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
-  const runs = registered.filter(
+  const owned = registered.filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
+  const canWait = (entry: RpcSourceRef) =>
+    isEnqueuedRpcSource(entry) || entry.input.injection !== undefined;
+  const runs = owned.filter(([, entry]) => !canWait(entry));
+  for (const [, entry] of owned) {
+    if (canWait(entry)) {
+      if (entry.input.injection) {
+        entry.input.injection.withdrawal.abort();
+      } else {
+        entry.input.steer = undefined;
+        entry.input.steerNow = undefined;
+      }
+    }
+  }
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({
@@ -137,11 +186,15 @@ async function stopOperatorWork(
     );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
+    (identity) =>
+      startedBy(identity, identity.initiatingPersonalOperator) ||
+      (selectedSession === undefined &&
+        !("openclawIdLineage" in params) &&
+        matchesOperatorStartedWork(params, identity.workerRequester)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
     [

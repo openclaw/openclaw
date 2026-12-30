@@ -1,6 +1,9 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as normalizeLabelPart } from "@openclaw/normalization-core/string-coerce";
 import type { SessionParticipantIdentity } from "../../../../packages/gateway-protocol/src/schema/session-participant.js";
+import { formatConversationRef } from "../../../../src/shared/conversation-ref.ts";
 import { readTranscriptSenderIdentity } from "./sender-identity.ts";
 
 const OPAQUE_ID_LABEL_SUFFIX_RE =
@@ -8,6 +11,8 @@ const OPAQUE_ID_LABEL_SUFFIX_RE =
 
 export type SenderIdentity = {
   identity?: SessionParticipantIdentity;
+  /** Verified direct turn: null for the root, a string for a topic, absent without evidence. */
+  nativeDirectThreadId?: string | null;
   id?: string;
   name?: string;
   username?: string;
@@ -58,13 +63,45 @@ export function resolveMessageSender(
   metadata: Record<string, unknown> | undefined,
 ): SenderIdentity | null {
   const identity = readTranscriptSenderIdentity(metadata?.senderIdentity);
-  return normalizeSenderIdentity({
+  const sender = normalizeSenderIdentity({
     identity,
     id: metadata?.senderId,
     name: metadata?.senderName,
     username: metadata?.senderUsername,
     profileAvatarUrl: identity?.type === "profile" ? metadata?.senderProfileAvatarUrl : undefined,
   });
+  if (
+    sender &&
+    identity?.type === "observation" &&
+    sender.id === identity.id &&
+    identity.senderKind === "human" &&
+    identity.pluginId &&
+    identity.accountId
+  ) {
+    const transport = asOptionalRecord(metadata?.transport);
+    const threadId = transport?.threadId;
+    if (
+      transport?.channel === identity.pluginId &&
+      (transport.accountId === undefined || transport.accountId === identity.accountId) &&
+      (threadId === undefined ||
+        (typeof threadId === "string" && threadId.length > 0 && threadId.trim() === threadId)) &&
+      typeof transport.conversationRef === "string" &&
+      transport.conversationRef ===
+        formatConversationRef(
+          {
+            channel: identity.pluginId,
+            accountId: identity.accountId,
+            kind: "direct",
+            peerId: identity.id,
+            threadId,
+          },
+          (input, length) => bytesToHex(sha256(new TextEncoder().encode(input))).slice(0, length),
+        )
+    ) {
+      sender.nativeDirectThreadId = threadId ?? null;
+    }
+  }
+  return sender;
 }
 
 export function resolveMessageSenderLabel(

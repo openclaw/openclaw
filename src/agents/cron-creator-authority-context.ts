@@ -1,9 +1,11 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readPersonalScopes } from "../cron/personal-management.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import {
-  CRON_MANAGEMENT_METHODS,
+  CRON_MANAGEMENT_GRANT_METHODS,
+  CRON_MANAGEMENT_ONLY_METHODS,
   createCronCreatorAuthorityRunScope,
   hasCronAuthenticatedRequester,
   isCronModelManagementAllowed,
@@ -30,9 +32,9 @@ import type {
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 type CronCreatorAuthorityResolver = NonNullable<CronToolOptions["resolveCreatorToolAuthority"]>;
-type CronCreatorAuthorityMaterializer = (options?: {
-  signal?: AbortSignal;
-}) => Promise<CronCreatorToolAuthorityMaterialization>;
+type CronCreatorAuthorityMaterializer = (
+  options?: Parameters<CronCreatorAuthorityResolver>[0],
+) => Promise<CronCreatorToolAuthorityMaterialization>;
 
 type CronCreatorAuthorityResolverScope = {
   resolve: CronCreatorAuthorityMaterializer;
@@ -46,7 +48,10 @@ export function createCronCreatorAuthorityCapability(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+  >,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -134,6 +139,7 @@ export function captureActiveCronManagementAuthority(params: {
       lifecycleGeneration: string;
       managementEntitlement?: CronManagementEntitlement;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       isActive: () => boolean;
     }
   | undefined {
@@ -176,6 +182,9 @@ export function captureActiveCronManagementAuthority(params: {
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
         personalProfileId: scope.personalProfileId,
+        personalScopes:
+          scope.personalScopes ??
+          readPersonalScopes(scope.personalProfileId, caller.operatorAuthority),
         isActive,
       }
     : undefined;
@@ -202,21 +211,20 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
   const allowsMethod = (method: string) =>
     !managementOnly ||
-    CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method) ||
+    CRON_MANAGEMENT_ONLY_METHODS.some((allowed) => allowed === method) ||
     (Boolean(scope.personalProfileId) && (method === "cron.plan" || method === "cron.add"));
   return {
     managementOnly,
     allowsMethod,
     mint: (method: string, signal?: AbortSignal) => {
-      if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
-        if (!allowsMethod(method)) {
-          throw new Error(
-            "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
-          );
-        }
-        return undefined;
+      if (!allowsMethod(method)) {
+        throw new Error(
+          "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
+        );
       }
-      return mintCronCreatorAuthorityGrant(scope, signal, undefined, { method, authority });
+      return CRON_MANAGEMENT_GRANT_METHODS.some((allowed) => allowed === method)
+        ? mintCronCreatorAuthorityGrant(scope, signal, undefined, { method, authority })
+        : undefined;
     },
   };
 }
@@ -370,7 +378,7 @@ export function bindActiveCronCreatorAuthorityResolver(
     const signal = operationSignal
       ? AbortSignal.any([authority.signal, operationSignal])
       : authority.signal;
-    const snapshot = await resolve({ signal });
+    const snapshot = await resolve({ ...options, signal });
     authority.signal.throwIfAborted();
     operationSignal?.throwIfAborted();
     if (!authority.active) {

@@ -12,6 +12,11 @@ import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v2.j
 import { authenticateExtension } from "./extension-relay/relay-http.test-support.js";
 import { runExtensionRelayDaemon } from "./relay-daemon.js";
 
+// mock-isolation: Loading the real logging-core module would defeat the cold-start import guard.
+vi.mock("openclaw/plugin-sdk/logging-core", () => {
+  throw new Error("Standalone relay startup must not load Gateway diagnostic heartbeats");
+});
+
 const TOKEN = relayTestKey(1);
 
 const tempStateDirs = useAutoCleanupTempDirTracker(afterEach);

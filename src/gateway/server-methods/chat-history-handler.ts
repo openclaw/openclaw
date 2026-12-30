@@ -74,6 +74,7 @@ import {
   buildUnsavedHistoryRow,
   prepareChatHistorySessionRead,
   readChatHistoryRequestPage,
+  referenceKnownHistoryRows,
 } from "./chat-history-session-read.js";
 import { handleChatMetadataRequest } from "./chat-metadata-handler.js";
 import { withChatStartupDiagnostics } from "./chat-server-timing.js";
@@ -305,7 +306,16 @@ export async function handleChatHistoryRequest({
           client?.connect.caps,
           GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
         );
+      const rowReferences =
+        projected.messages &&
+        cursor === undefined &&
+        !offset &&
+        !messageId &&
+        !("deltaCursor" in projected)
+          ? referenceKnownHistoryRows(projected.messages, knownState.messages)
+          : undefined;
       const stateRevision = {
+        messages: rowReferences?.digests,
         commands:
           startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
@@ -315,6 +325,7 @@ export async function handleChatHistoryRequest({
       };
       return {
         ...projected,
+        ...(rowReferences && { messages: rowReferences.messages }),
         stateRevision,
         ...(deferCommands ||
         (stateRevision.commands && knownState.commands === stateRevision.commands)
@@ -346,7 +357,7 @@ export async function handleChatHistoryRequest({
           entries: [{ agentId: sessionAgentId, sessionKey: canonicalKey, entry: undefined }],
         });
     type PreparedPage = NonNullable<Awaited<ReturnType<typeof readPage>>>;
-    let preambleReserve = 0;
+    let runReserve = 0;
     let preambleSource: TranscriptPreambleSource | undefined;
     const presentRead = (read: SessionRowReadView, { historyPage, responsePage }: PreparedPage) => {
       const { messages, messagesBytes, responseHistoryBytes, omission, ...responseFields } =
@@ -542,17 +553,25 @@ export async function handleChatHistoryRequest({
                 return "run-changed" as const;
               }
             }
-            if (!hasCompatibleQueue(sessionInfo)) {
+            if (!hasCompatibleQueue(sessionInfo.hasActiveRun, selection.currentRecord?.entry)) {
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
+            let wakeOmitted = false;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
               snapshot: inFlightRun,
               messages: delta.messages,
               messagesBytes: delta.messagesBytes,
               encodeSnapshot: encodeResponse,
               maxBytes: maxResponseBytes - delta.activityBytes,
+              onBudgetMiss: (_bytes, miss) => {
+                wakeOmitted ||= miss === "wake";
+              },
             });
+            if (wakeOmitted) {
+              respond(true, createChatHistoryReset("too-large"));
+              return undefined;
+            }
             const payload = {
               kind: "delta",
               messages: delta.messages,
@@ -572,7 +591,10 @@ export async function handleChatHistoryRequest({
       // A successor can replace its live buffer while the recorded generation is read.
       // Keep transcript ownership, sharing and run binding checks at publication below.
       const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
-      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+      if (
+        inFlightRun === "run-changed" ||
+        !hasCompatibleQueue(sessionInfo?.hasActiveRun, selection.currentRecord?.entry)
+      ) {
         return "run-changed" as const;
       }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
@@ -582,20 +604,20 @@ export async function handleChatHistoryRequest({
         encodeSnapshot: encodeResponse,
         maxBytes: maxResponseBytes,
         preambleSource,
-        onPreambleBudgetMiss: (bytes, source) => {
+        onBudgetMiss: (bytes, miss) => {
           if (
             !messageId &&
             !offset &&
             isCurrentSession &&
             responseHistoryBytes === maxResponseBytes &&
-            bytes + 2 <= maxResponseBytes
+            runReserve + bytes + 2 <= maxResponseBytes
           ) {
-            preambleReserve = bytes;
-            preambleSource = source;
+            runReserve += bytes;
+            preambleSource = miss === "wake" ? preambleSource : miss;
           }
         },
       });
-      if (preambleReserve) {
+      if (runReserve) {
         return undefined;
       }
       if (omission) {
@@ -675,12 +697,12 @@ export async function handleChatHistoryRequest({
         selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
-    if (preambleReserve) {
-      const page = await readPage(maxResponseBytes - preambleReserve);
+    if (runReserve) {
+      const page = await readPage(maxResponseBytes - runReserve);
       if (!page) {
         return;
       }
-      preambleReserve = 0;
+      runReserve = 0;
       publish = await presentPage(page);
     }
     return typeof publish === "function" ? publish() : publish;

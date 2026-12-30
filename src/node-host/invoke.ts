@@ -35,7 +35,9 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import {
@@ -62,10 +64,7 @@ import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
-import {
-  buildSystemRunApprovalPlan,
-  buildSystemRunPrepareCoverageEnv,
-} from "./invoke-system-run-plan.js";
+import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
 import { NodeHostMcpError, type NodeHostMcpManager } from "./mcp.js";
@@ -220,7 +219,7 @@ async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string
     for (const dir of directories) {
       for (const ext of extensions) {
         const candidate = path.join(dir, bin + ext);
-        if (fs.existsSync(candidate)) {
+        if (process.platform === "win32" ? fs.existsSync(candidate) : isExecutableFile(candidate)) {
           found[bin] = candidate;
           continue bins;
         }
@@ -276,6 +275,10 @@ export async function handleInvoke(
   const invocationClient = createNodeHostInvocationClient(client, runtime.signal);
   try {
     const command = frame.command ?? "";
+    const deadline =
+      frame.timeoutMs && frame.timeoutMs > 0
+        ? { at: performance.now() + frame.timeoutMs, timeoutMs: frame.timeoutMs }
+        : undefined;
     const response = createNodeInvokeResponder(invocationClient, frame);
     if (
       (command === NODE_WORKER_DESKTOP_COMPUTER_COMMAND && !runtime.workerComputer) ||
@@ -307,6 +310,9 @@ export async function handleInvoke(
         : undefined;
     if (result) {
       if (result.ok) {
+        if (!runtime.signal?.aborted) {
+          await runtime.flushPluginCommandIo?.();
+        }
         await response.json(result.payload);
       } else {
         await response.error(result.code, result.message);
@@ -566,7 +572,14 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
-        const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
+        const prepared = await buildSystemRunApprovalPlan(
+          params,
+          bindApproval,
+          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
+            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
+            ? execPolicy.approvals.allowlist
+            : undefined,
+        );
         if (!prepared.ok) {
           await response.error(
             "INVALID_REQUEST",
@@ -574,14 +587,6 @@ export async function handleInvoke(
               ? `${prepared.message}\nNo approval request was created for this attempt; this is not a user denial. Retry a supported single executable with an absolute path through the normal approval flow. This node approval path cannot bind script/interpreter payloads nested in its shell wrapper.`
               : prepared.message,
           );
-          return;
-        }
-        const prepareEnv = buildSystemRunPrepareCoverageEnv({
-          argv: prepared.plan.argv,
-          env: params.env ?? undefined,
-        });
-        if (!prepareEnv.ok) {
-          await response.error("INVALID_REQUEST", prepareEnv.message);
           return;
         }
         const plan = {
@@ -593,7 +598,18 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
-          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
+          ...(preferMacAppExecHost
+            ? {
+                execHost: "app",
+                appSupportsCwdArgvV2:
+                  bindApproval &&
+                  (await supportsExecHostApprovalFormat(
+                    execPolicy.approvals,
+                    runtime.signal,
+                    deadline,
+                  )),
+              }
+            : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,
@@ -603,7 +619,7 @@ export async function handleInvoke(
                 argv: prepared.plan.argv,
                 rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
                 cwd: prepared.plan.cwd,
-                env: prepareEnv.env,
+                env: prepared.env,
                 strictInlineEval: params.strictInlineEval === true,
               })
             : { complete: false, patterns: [] },
@@ -641,6 +657,7 @@ export async function handleInvoke(
     await handleSystemRunInvoke({
       params,
       skillBins,
+      deadline,
       signal: runtime.signal,
       runCommand,
       sendNodeEvent: async (event, payload) => {

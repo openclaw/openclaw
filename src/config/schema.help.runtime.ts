@@ -122,8 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "tools.exec.allowMachines":
+    'Saved SSH machines that agents can use by default. List machine names, matching capital letters exactly, or use ["*"] for all saved machines, including ones added later. Unset or [] allows none. An agent’s own list replaces this one. Does not restrict paired nodes. Command rules still apply.',
   "agents.entries.*.tools.exec.allowMachines":
-    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+    'Saved SSH machines this agent can use, replacing tools.exec.allowMachines. List machine names, matching capital letters exactly, or use ["*"] for all saved machines. Use [] to allow none. Leave unset to use the default for all agents. Does not restrict paired nodes. Command rules still apply.',
   "gateway.nodes.ssh":
     "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
@@ -240,7 +242,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.controlUi.experimental":
     "Web app experiments and retained advanced overrides. Experiments are disabled by default unless their setting documents otherwise.",
   "gateway.controlUi.experimental.audioRecordings":
-    "Use the Chat and New Session microphone to record audio for the model instead of dictating text (default: false).",
+    "Send microphone recordings instead of dictating text in Chat and New Session, and let agents use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model (default: false). This setting does not affect file drops.",
   "gateway.controlUi.experimental.customPlugins":
     "Allow enabled user-installed plugins to execute native JavaScript in the web app (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Bundled plugin views are unaffected. Native UI shares the signed-in operator's Gateway permissions; install only trusted plugins. Changes apply without a Gateway restart. After disabling, reload open web app pages to clear previously loaded plugin code.",
   "gateway.controlUi.experimental.templates":
@@ -356,9 +358,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.agentRuns.claude.enabled":
     "Advertise paired-node Claude session continuation when the local claude binary is available (default: false). Runs still require node exec approval.",
   "nodeHost.workerRuns":
-    "Opt in to full OpenClaw worker session hosting from Gateway-managed bundles. Disabled by default.",
+    "Full OpenClaw session hosting on this paired node. Enabled by default, except on Windows.",
   "nodeHost.workerRuns.enabled":
-    "Allow this paired node to host sessions from exact bundles installed by its Gateway (default: false).",
+    "Allow this paired node to host sessions (default: true, except on Windows). Set false for a node that only runs commands.",
   "nodeHost.workerRuns.folders":
     "Optional directory roots restricting in-place sessions to those roots and their subdirectories. Unset allows any existing directory except filesystem roots and private worker storage; [] disables device-folder sessions. Use absolute or ~/ paths. Existing files stay on the device; session deletion never removes these folders. Requires workerRuns.enabled.",
   "nodeHost.workerRuns.capacity":
@@ -473,6 +475,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.httpTraceparentProxies":
+    "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
+  "diagnostics.otel.postgresTraceComment":
+    "Prefix traced PostgreSQL store queries with a traceparent SQL comment (default: false). This exposes trace IDs in database logs and bypasses prepared statement reuse for these queries.",
   "diagnostics.otel.controlUi":
     "Opt-in Control UI browser tracing (default: false). When true and traces are enabled, the Control UI loads Grafana Faro and relays its click, request and Gateway RPC spans, JS errors and web vitals through this exporter, so one trace links a click to the Gateway work it started. Browser sessions are sampled at diagnostics.otel.sampleRate; errors and web vitals also need diagnostics.otel.logs.",
   "diagnostics.cacheTrace.enabled":
@@ -512,6 +518,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-agent override for tool profile selection when one agent needs a different capability baseline. Use this sparingly so policy differences across agents stay intentional and reviewable.",
   "agents.entries.*.tools.alsoAllow":
     "Per-agent additive allowlist for tools on top of global and profile policy. Keep narrow to avoid accidental privilege expansion on specialized agents.",
+  "agents.entries.*.tools.toolSearch":
+    "Enable or disable Tool Search for this agent. Omit to inherit the global setting. Sending all allowed tool schemas directly can increase prompt size.",
   "agents.entries.*.tools.codeMode":
     "Per-agent Code Mode options. Explicit enabled overrides the shared model and global activation defaults; an agent-specific model codeMode override wins. Other options merge over tools.codeMode without changing activation.",
   "agents.entries.*.tools.swarm":

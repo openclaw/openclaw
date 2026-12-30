@@ -19,7 +19,7 @@ import {
   assertQaPerformanceAnswer,
   QA_PERFORMANCE_EXPECTED_ANSWER as expectedAnswer,
 } from "./performance-answer.js";
-import { compressQaPerformanceTraces } from "./performance-artifacts.js";
+import { compressQaPerformanceTraces, qaPerformanceTraceArgs } from "./performance-artifacts.js";
 import {
   QA_PERFORMANCE_METHOD,
   QA_PERFORMANCE_SCHEMA,
@@ -124,15 +124,7 @@ async function targetCommand(root: string, profileDir?: string): Promise<QaGatew
     return {
       executablePath: process.execPath,
       argsPrefix: [
-        ...(profileDir
-          ? [
-              "--trace-events-enabled",
-              "--trace-event-categories",
-              "v8,node",
-              "--trace-event-file-pattern",
-              path.join(profileDir, "trace-${pid}.json"),
-            ]
-          : []),
+        ...(profileDir ? qaPerformanceTraceArgs(profileDir) : []),
         path.join(root, entry),
       ],
       cwd: root,
@@ -254,7 +246,10 @@ async function runQaPerformanceCell(
       const value = await operation();
       phase = sampler.stop(metrics?.(value));
       const endedAtEpochMs = sampler.startedAtEpochMs + phase.durationMs;
-      candidateTransport?.sync();
+      if (role === "gateway-tree") {
+        candidateTransport?.sync();
+      }
+      const phasePids = new Set(phase.resources.map((row) => row.rootPid));
       const runtimeText = await fs.readFile(runtimeSamplesPath, "utf8").catch((error: unknown) => {
         if (extractErrorCode(error) === "ENOENT") {
           return "";
@@ -269,7 +264,8 @@ async function runQaPerformanceCell(
         .filter(isRecord)
         .filter(
           (row) =>
-            row.pid === currentPid &&
+            typeof row.pid === "number" &&
+            phasePids.has(row.pid) &&
             typeof row.atEpochMs === "number" &&
             row.atEpochMs >= sampler.startedAtEpochMs &&
             row.atEpochMs <= endedAtEpochMs,

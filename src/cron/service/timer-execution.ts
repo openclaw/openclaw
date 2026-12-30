@@ -3,12 +3,12 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { cronHostRefusal } from "../host-refusal.js";
 import {
   assertCronOccurrenceHumanOwner,
   CronHumanOwnerUnavailableError,
-  resolveCronOwnerTransferRecoveryError,
+  resolveCronOwnerTransferError,
 } from "../human-owner.js";
-import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
@@ -17,7 +17,7 @@ import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import { resolveCronToolsAllowExecTargetRecoveryError } from "../scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "../scratch-contract.js";
 import { readCronScratchSnapshotByKey } from "../scratch-read.js";
-import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
+import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../script-failure.js";
 import { resolveCronSessionTargetSessionKey } from "../session-target.js";
 import { ownsCronSource } from "../source-schedule.js";
 import { appendCronPayloadText } from "../stream-schedule.js";
@@ -31,7 +31,11 @@ import type {
 } from "../types.js";
 import { abortErrorMessage, cronAbortErrorClassification } from "./execution-errors.js";
 import { waitForCronExecutionIdle } from "./execution-idle.js";
-import { admitCronOccurrence, resolvePausedOccurrence } from "./occurrence-admission.js";
+import {
+  admitCronOccurrence,
+  refuseGuestOccurrence,
+  resolvePausedOccurrence,
+} from "./occurrence-admission.js";
 import {
   describeCronHostExecutionRestriction,
   type CronServiceState,
@@ -60,9 +64,13 @@ export async function executeJobCore(
   if (abortSignal?.aborted) {
     return resolveAbortError();
   }
-  const ownerTransferError = resolveCronOwnerTransferRecoveryError(job);
-  if (ownerTransferError) {
-    return { status: "error", error: ownerTransferError, executionStarted: false };
+  if (job.openClawIdSuspension) {
+    return {
+      status: "error",
+      error:
+        "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
+      executionStarted: false,
+    };
   }
   const executionBlockReason = describeCronHostExecutionRestriction(
     job,
@@ -279,6 +287,7 @@ export async function executeJobCore(
     }
     try {
       await assertCronOccurrenceHumanOwner(job);
+      occurrence = await admitCronOccurrence(state, job, agentId);
     } catch (error) {
       if (!(error instanceof CronHumanOwnerUnavailableError)) {
         throw error;
@@ -294,10 +303,22 @@ export async function executeJobCore(
         },
       };
     }
-    occurrence = await admitCronOccurrence(state, job, agentId);
     const paused = resolvePausedOccurrence(job, occurrence);
     if (paused) {
       return paused;
+    }
+    const transferError =
+      (options?.manualRun && !job.enabled) ||
+      job.payload.kind === "agentTurn" ||
+      job.payload.kind === "systemEvent"
+        ? resolveCronOwnerTransferError(job)
+        : undefined;
+    if (transferError) {
+      return { status: "error", error: transferError, executionStarted: false };
+    }
+    const refused = job.guestLimit && (await refuseGuestOccurrence(occurrence, agentId!));
+    if (refused) {
+      return refused;
     }
     assertCurrent();
     let effectiveJob = job;
@@ -320,7 +341,7 @@ export async function executeJobCore(
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,
-      }).catch(cronOperatorSourceRefusal);
+      }).catch(cronHostRefusal);
       sessionPreparation?.notices.assertCurrent();
       if (abortSignal?.aborted) {
         return resolveAbortError();
@@ -330,9 +351,7 @@ export async function executeJobCore(
       }
       if (evaluation.kind === "error") {
         return {
-          status: "error",
-          error: formatCronScriptFailure("trigger", evaluation.code, evaluation.error),
-          ...cronScriptFailureMetadata("trigger", evaluation.code),
+          ...cronScriptFailureOutcome("trigger", evaluation),
           triggerEval: { fired: false, stateChanged: false },
         };
       }
@@ -454,7 +473,7 @@ export async function executeJobCore(
       occurrence,
       abortSignal,
       options,
-    ).catch(cronOperatorSourceRefusal);
+    ).catch(cronHostRefusal);
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
     occurrence?.release();
@@ -629,6 +648,7 @@ async function executeDetachedCronJob(
   if (abortSignal?.aborted) {
     return {
       ...interrupted(),
+      conflictNotice: res.conflictNotice,
       usage: res.usage,
       hadPotentialSideEffects: res.hadPotentialSideEffects,
       sessionId: res.sessionId,
@@ -651,6 +671,7 @@ async function executeDetachedCronJob(
     deliveryState: res.deliveryState,
     nextCheck: res.nextCheck,
     summary: res.summary,
+    conflictNotice: res.conflictNotice,
     result: res.result,
     checks: res.checks,
     delivered: res.delivered,

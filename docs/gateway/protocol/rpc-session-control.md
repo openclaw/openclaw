@@ -92,9 +92,11 @@ before pagination, within the sessions the caller may see.
 The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the full
 owner picker.
 
-In `ownerSessionCounts`, `open` counts sessions that are not archived. `running` counts sessions
-that are working or waiting for a command or subagent; queued work does not count. A profile that
-is not in the array has zero. If the whole array is missing, the counts are unknown. For sidebar
+In `ownerSessionCounts`, `open` counts unarchived conversations, including interactive child
+sessions (`dashboard:`). Subagents (`subagent:`) do not count toward either total. `running`
+counts each open conversation once if it is working or waiting for a background command or
+one or more subagents. Queued work does not count. A profile missing from the array has zero
+counts. If the whole array is missing, the counts are unknown. For sidebar
 totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
 out the global and unknown entries.
 
@@ -177,14 +179,14 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `execNode`                                 | Node host for session exec (`operator.admin`).                                                                                                                                                            |
 | `deviceFolder`                             | See [Existing folders on paired devices](#existing-folders-on-paired-devices).                                                                                                                            |
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
-| `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
+| `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
-| `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
+| `sidebarRoot: true`                        | Lists new sessions at the top level of the sidebar. `parentSessionKey` still supplies settings and hooks. Ignored when adopting existing sessions; rejected for hidden subagent runs.                     |
+| `idempotencyKey`                           | Replays creation for five minutes. Reuse only with identical parameters.                                                                                                                                  |
 
-- If the session is created but its first message is refused, the result has `runStarted: false` and `runError`. Keep the prompt and send it to the returned key.
-- If you use the key of a running session, the message is queued.
-- `creationReplayed: true` means the session already existed and this call started nothing. The first call may have started the work, so check before you send it again.
-- An `idempotencyKey` cannot be reused with other parameters.
+- `runStarted: false` with `runError`: creation succeeded but the first message was refused. Resend it to the returned key.
+- Running sessions queue the message.
+- `creationReplayed: true`: the session already existed. This call started nothing; check the original request before resending.
 
 `sessions.title.prepare`
 (`{ agentId, message, model?, catalogId?, incognito? }`, `operator.write`)
@@ -211,10 +213,11 @@ is removed.
 
 ### Update a session
 
-`sessions.patch` changes one session. `sessions.patchMany` takes several targets
-and returns ordered per-target results; successful targets stay committed when
-others fail. `sessions.patch` returns the session as `entry`, and its model and runtime, when known,
-in `resolved`.
+`sessions.patch` returns `entry` and, when known, the model and runtime in `resolved`.
+`sessions.patchMany` returns ordered results and preserves successful changes.
+
+Model refusals leave sessions unchanged. Retry temporary outages (`UNAVAILABLE`) later.
+For unsupported models (`INVALID_REQUEST`), choose another.
 
 | Fields                                                                                                                                                                     | Requirement                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -287,10 +290,11 @@ These do not stop an interactive child chat. Stop that chat itself.
 - **Delete:** `archivedOnly: true` requires an archived session. A missing session
   succeeds with `deleted: false`. A failed `expectedSessionId`,
   `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
-  `INVALID_REQUEST` with `session-changed`.
+  `INVALID_REQUEST` with `session-changed`. Deleted long transcripts
+  are removed after the reply. Their session IDs can't be reused until then.
 - **Purge:** administrators can add `purge: true` with an exact
   `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
-  `already-absent`.
+  `already-absent` once the history is removed. On `UNAVAILABLE`, retry.
 
 <Warning>
 Purge removes the session, its transcript, and its search rows, and makes no backup
@@ -355,8 +359,8 @@ scheme, protocol-relative URLs, and fragments are unsupported.
 - `sessions.catalog.list` lists session catalogs outside OpenClaw. `metadataOnly: true` leaves out the hosts.
 - `sessions.catalog.import` (`operator.write`) copies a transcript into a session: `{ catalogId, hostId, threadId, agentId?, sourceHomeId?, displayName? }`. It returns `{ sessionKey, importedItems, totalItems, complete, created }`.
 
-An import holds the most recent 50,000 items or 64 MiB. `complete: false` means older history was
-left out. Import again to add new items. See
+An import holds the most recent 50,000 items or 64 MiB; `complete: false` means older history was
+left out. Import again for new items. See
 [Import transcripts](/nodes/session-catalogs#import-transcripts).
 
 ### GitHub publication methods
@@ -364,7 +368,7 @@ left out. Import again to add new items. See
 Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.status`, and
 `sessions.github.confirm` with `sessionKey` and the session's `agentId`.
 
-- `stale: true` in `sessions.github.options` means the account details are from a cache.
+- `stale: true` in `sessions.github.options` means cached account details.
 - If publish or confirm cannot start, `error.details.leaseAcquisition` says why:
 
 | Value               | Code                         | Action                                                                                             |
@@ -375,48 +379,49 @@ Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.stat
 
 If the workspace is busy with a turn, the call also returns retryable `UNAVAILABLE`.
 
-If a publication fails after several automatic attempts, the conversation shows a message. The
-publication may still have succeeded: check the branch and pull request before you try again. See
+If a publication fails after several automatic attempts, the conversation says so. It may still
+have succeeded: check the branch and pull request before retrying. See
 [GitHub identity](/gateway/config-tools/github-identity).
 
 ### Activity recaps
 
 `sessions.activitySummary.ensure` (`{ sessions: [{ key, agentId? }] }`, 1–20 entries,
 `operator.write`) asks for a short recap of each session. Call it only when
-`activitySummary.canEnsure` is true. It returns at once; `activitySummary.state` is `current`,
+`activitySummary.canEnsure`. It returns at once; `activitySummary.state` is `current`,
 `stale`, `updating`, or `unavailable`, with optional `text` and `updatedAt`. `sessions.changed` tells you when a recap is ready.
 
 ## Chat history
 
-`chat.history` returns messages that are ready to display. Control tokens, text tool calls, and
-answers that are only `NO_REPLY` are removed. User text is never hidden.
+`chat.history` returns display-ready messages without control tokens, text tool calls, or
+`NO_REPLY`-only answers. User text is never hidden.
 
-`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
-it has no model details, load `models.list` separately.
+`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation;
+without model details, load `models.list`.
 
-Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
-`cursor`, instead of `offset` or `messageId`:
+Pages hold up to 512 KiB of messages by default; `maxBytes` sets 1 KiB to 6 MiB. Empty
+thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
-- An oversized message arrives as a reference with its `__openclaw.id` and
-  `truncated: true`. Read it with `chat.message.get` (`sessionKey`, `agentId?`,
-  `messageId`, and the page's `sessionId`). `maxChars` allows up to 8,000,000
-  characters per text field, within the WebSocket payload limit.
-- Reading the transcript of a deleted session needs `operator.admin`.
-- Fork and Rewind can restore saved videos on clients that advertise
-  `session-editor-inline-video`. Check `editorAttachmentsIncomplete` for files missing
-  from the restored draft.
+- With `knownState`, a latest page (no `cursor`, `messageId` or nonzero `offset`) of at most 1,000
+  rows without `deltaCursor`, as in Claude Code chats, adds per-message check values in
+  `stateRevision.messages`. Send them back as `knownState.messages`; a number is the row at that
+  index in your list. Pages without the list arrive in full.
+- An oversized message arrives as a `truncated: true` reference with its `__openclaw.id`. Read it
+  with `chat.message.get` (`sessionKey`, `agentId?`, `messageId`, the page's `sessionId`).
+  `maxChars` allows 8,000,000 characters per text field within the WebSocket payload limit.
+- Reading a deleted session's transcript needs `operator.admin`.
+- Fork and Rewind restore saved videos on clients advertising `session-editor-inline-video`.
+  `editorAttachmentsIncomplete: true` means files are missing from the restored draft.
 - `chat.toolTitles` is deprecated and returns no titles.
 
 ## Chat input reconciliation
 
-Use this to find out whether the agent has read a message you sent. It needs the
-`chat-input-custody-v1` capability on the Gateway, which also means that `chat.send` accepts
-`queueMode`.
+This shows whether the agent read a message you sent. It needs the Gateway capability
+`chat-input-custody-v1`, which also means `chat.send` accepts `queueMode`.
 
 Send the submission IDs as `chat.history.inputRunIds`:
 
@@ -427,17 +432,17 @@ Send the submission IDs as `chat.history.inputRunIds`:
 | `inputConsumptions`                                                 | Consumed-only view for existing v4 clients. |
 
 Keep a message and its `idempotencyKey` until a receipt settles it. A missing receipt proves
-nothing, and `started` does not mean the message was read.
+nothing; `started` does not mean the message was read.
 
 Advertise `chat-history-queue-observation` in `connect.params.caps` to get
-`pendingInputs.hasQueuedInput`, which says whether any message is still queued. If the field is
-missing, the answer is unknown. `queuedCount` counts the live queue.
+`pendingInputs.hasQueuedInput`: whether any message is still queued, unknown when missing.
+`queuedCount` counts the live queue.
 
 ### Steer queued input
 
 `chat.steerNow` makes the agent read a waiting message sooner. Send
 `{ sessionKey, sessionId, runId, agentId? }` with the pending input's `runId`. It
-needs `operator.write`, or `operator.sessions.write` for the caller's own session.
+needs `operator.write`, or `operator.sessions.write` for your own session.
 
 Without `retryQueued`, it asks the tools that delay the input to stop and returns
 `{ status, tools }` (`ChatSteerNowResultSchema`):
@@ -453,10 +458,10 @@ Without `retryQueued`, it asks the tools that delay the input to stop and return
 Pending history items carry
 `steerNow: { status: "available" | "blocked", tools: string[] }`. Offer **Send now**
 only for `available`. `sessions.changed` with reason
-`agent.input.steering` means it changed.
+`agent.input.steering` signals a change.
 
-With `retryQueued: true`, a queued followup joins the current reply (**Steer**). It
-uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
+With `retryQueued: true`, a queued followup joins the current reply (**Steer**),
+using that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
 
 | `status`   | Meaning                                                                                                                                                                                       |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

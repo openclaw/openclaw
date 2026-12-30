@@ -1,17 +1,19 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
-import { isSessionRouteId } from "../app-route-paths.ts";
+import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
+import { activeElement } from "../components/focus-navigation.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { subscribeI18n } from "../lib/reactive/i18n.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import {
   isUiGlobalSessionKey,
@@ -273,16 +275,53 @@ export class ShellOwner
           .catch(() => undefined);
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
+      const cancelDraftFocus = () => {
+        context.newSessionFocus = undefined;
+      };
       const updateRoute = () => {
-        const next = selectShellRouteState(runtime.router.getState());
+        const state = runtime.router.getState();
+        const next = selectShellRouteState(state);
+        const destination = state.pendingMatches[0] ?? state.matches[0];
+        if (
+          destination?.routeId !== "new-session" ||
+          (typeof context.newSessionFocus === "object" &&
+            context.newSessionFocus.composerSearch !== destination.location.search) ||
+          destination.status === "error" ||
+          destination.status === "notFound"
+        ) {
+          cancelDraftFocus();
+        }
         if (!equalShellRouteState(this.routeState, next)) {
+          if (
+            next.routeId === "new-session" &&
+            !next.routeFailed &&
+            next.routeId !== this.routeState.routeId &&
+            this.routeState.committedRouteId &&
+            !this.navDrawerOpen &&
+            activeElement(this.element) !== document.body
+          ) {
+            context.newSessionFocus ??= () => {
+              if (
+                !this.navDrawerOpen &&
+                !document.openClawModalLayers?.size &&
+                activeElement(this.element) === document.body
+              ) {
+                this.shellChrome.restoreFocusTo(this.contentElement);
+              }
+            };
+          }
           this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
         }
       };
-      this.cleanups.push(runtime.router.subscribe(updateRoute));
+      this.cleanups.push(
+        cancelDraftFocus,
+        runtime.router.subscribe(updateRoute),
+        listen(document, "focusin", cancelDraftFocus, { capture: true }),
+        listen(this.element, "click", cancelDraftFocus, { capture: true }),
+      );
       this.shellNavigation.updateRouteState(selectShellRouteState(runtime.router.getState()));
       for (const source of [context.plugins, context.agentIdentity, context.nativeDeviceSettings]) {
         if (source) {
@@ -400,6 +439,14 @@ export class ShellOwner
   readonly toggleNavigationSurface = this.shellChrome.toggleNavigationSurface;
 
   readonly closeNavDrawer = this.shellChrome.closeNavDrawer;
+
+  readonly openAssistantSheet = () => {
+    const trigger = this.navDrawerOpen ? this.navDrawerTrigger : activeElement(this.element);
+    if (this.navDrawerOpen) {
+      this.closeNavDrawer();
+    }
+    return () => this.shellChrome.restoreFocusTo(trigger);
+  };
 
   readonly handleNativeNewSession = this.shellChrome.handleNativeNewSession;
   get pendingDebugOverlayMode() {
@@ -544,9 +591,12 @@ export class ShellOwner
   }
 
   private syncNavigationPresentation(state: ShellView): void {
-    this.context?.sessions.setNavigationRosterVisible(
-      !usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden,
-    );
+    if (this.routeState.routeId !== undefined) {
+      this.context?.sessions.setNavigationRosterVisible(
+        navigationUsesSessionRoster(state.activeRoute) &&
+          (!usesBrowserDrawer(state.mobileNavLayout) || !state.navigationSurfaceHidden),
+      );
+    }
     this.mobileGatewayStatus = state.mobileGatewayStatus;
     const shell = this.shellElement?.isConnected === true ? this.shellElement.classList : undefined;
     syncControlUiSystemChrome(false, {

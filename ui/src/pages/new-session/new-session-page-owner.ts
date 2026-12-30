@@ -8,6 +8,7 @@ import { closeMenusWithin } from "../../components/solid/menu.tsx";
 import { t } from "../../i18n/index.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
+import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
@@ -250,6 +251,12 @@ export class NewSessionPageOwner {
   focusComposer(): void {
     const context = this.context;
     const owner = this.routeOwnerKey();
+    if (typeof context?.newSessionFocus === "object") {
+      if (owner !== catalog.routeKeyFromSearch(context.newSessionFocus.composerSearch)) {
+        return;
+      }
+      context.newSessionFocus = undefined;
+    }
     const previousFocus = document.activeElement;
     void this.host.updateComplete.then(() => {
       if (
@@ -328,6 +335,12 @@ export class NewSessionPageOwner {
     }
   }
 
+  ensureAgentIdentities() {
+    void this.context?.agentIdentity.ensure([
+      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
+    ]);
+  }
+
   synchronize() {
     this.draft.synchronize();
     const panel = this.attachmentPanel;
@@ -348,9 +361,7 @@ export class NewSessionPageOwner {
       this.connectMachine.close();
     }
     this.gateway.retryPendingCatalogTarget();
-    void this.context?.agentIdentity.ensure([
-      ...new Set([this.place.agentId, ...this.readAgentIdentityTargets()]),
-    ]);
+    this.ensureAgentIdentities();
     const agentsReady = this.draft.agentsReady();
     this.place.modelControl.loadCatalogTargets(
       this.context,
@@ -378,7 +389,13 @@ export class NewSessionPageOwner {
         ownedMessage,
         ownedMentions,
       );
-      this.focusComposer();
+      const focus = this.context?.newSessionFocus;
+      if (typeof focus === "object" || !isMobileBrowserPlatform()) {
+        this.focusComposer();
+      } else if (focus && this.context) {
+        this.context.newSessionFocus = undefined;
+        focus();
+      }
       return;
     }
     if (this.openedGroupDefaults !== groupDefaults) {

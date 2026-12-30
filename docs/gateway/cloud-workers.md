@@ -11,12 +11,17 @@ Cloud workers run a session's commands and file edits on a disposable machine. T
 
 ## Quick start
 
-1. Configure a [Crabbox backend](#requirements) on the Gateway host.
+1. Sign in to Crabbox on the Gateway host: `crabbox login` for a hosted coordinator, or your [backend's own credentials](#requirements).
 2. Open **New Session** and select a repository or **New workspace**.
-3. Choose **Cloud**. If you have no profile, OpenClaw suggests one from your Crabbox backend. Selecting it saves it, which needs administrator access.
-4. Send your message. It waits while the machine starts.
+3. Open the environment picker. **Cloud** lists your saved profiles and every Crabbox backend you can use, such as AWS, Azure, Google Cloud, or Hetzner.
+4. Point at a backend and choose its operating system and machine size. This saves a profile named after the backend, for example `aws`. A backend with nothing to choose is saved when you select it.
+5. Send your message. It waits while the machine starts.
 
-The suggested `cloud` profile uses Linux, the smallest standard machine class, a 4-hour lifetime, a 45-minute idle timeout and suspend, and warm images. Edit it in **Settings → Connections → Cloud environments**.
+Only administrators see and save suggested backends. Opening the picker does not save configuration or allocate a machine.
+
+A backend shows **Checking backend…** until its read-only `crabbox doctor` check finishes. Your saved profiles stay usable meanwhile. A backend that is not ready stays visible with Crabbox's reason, such as missing sign-in. After you fix the cause, wait a minute and open **New Session** again. A ready result does not prove that allocation will succeed.
+
+A saved backend profile uses the operating system and size you chose, a 4-hour lifetime, a 45-minute idle timeout and suspend, and warm images. It uses `install: "bundle"` when the Gateway has [prepared runtime dependencies](/gateway/cloud-workers/setup-and-bundle-installation) for that platform, and `install: "npm"` otherwise. It saves `readyWorkers: 0`, so no spare machine runs between sessions; see [Ready workers](/gateway/cloud-workers/warm-images#ready-workers) to change that. Edit it in **Settings → Connections → Cloud environments**.
 
 ### First session
 
@@ -72,7 +77,7 @@ See the [cloud worker configuration reference](/gateway/config-cloud-workers) fo
 
 - An application that calls a model API itself needs its own credentials. On a dedicated Linux lease, [`openclaw crabbox run`](/gateway/secrets/secret-store-and-egress#model-credentials-for-crabbox-commands) lets it use a configured key without copying the key to the machine.
 - The `portal` tool is not available on a worker. Move the session to the Gateway to use a [portal](/gateway/portals).
-- If an older session is recorded as `worker-turn`, run `openclaw doctor --fix` before its next turn.
+- The Gateway updates sessions recorded as `worker-turn` by older releases when it starts, or on the next message if the session no longer has a machine. If it leaves one with a machine unchanged at start, its log names the session and the next step; see [Older placements](/gateway/config-cloud-workers#older-placements).
 
 ### Make the Gateway reachable
 
@@ -130,6 +135,5 @@ After **Stop cloud device…**, the machine can stay `destroying` for a while, a
 - [Sandboxing](/gateway/sandboxing) — limiting the damage local tools can cause
 - [Sessions CLI](/cli/sessions) — inspecting stored sessions
 - [Configuration reference](/gateway/configuration-reference)
-- [`openclaw worker`](/cli/worker) — the runtime entry point used inside a worker
 - [Gateway RPC methods](/gateway/protocol/rpc-methods) — RPC method families and events
 - [Operator scopes](/gateway/operator-scopes) — the scopes worker calls need

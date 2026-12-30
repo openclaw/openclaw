@@ -1,4 +1,5 @@
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { setScheduledRunAccessPolicy } from "../agents/scheduled-run-access-policy.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
@@ -14,9 +15,11 @@ export function bindScheduledExecutionContext(
   context: ScheduledExecutionContext,
 ): () => void {
   contextsByRun.set(run, context);
+  setScheduledRunAccessPolicy(run, context.requesterAccess);
   return () => {
     if (contextsByRun.get(run) === context) {
       contextsByRun.delete(run);
+      setScheduledRunAccessPolicy(run, undefined);
     }
   };
 }
@@ -26,6 +29,7 @@ export type ScheduledToolTargets = Readonly<{
   boardSessionKey: string;
   assertCurrent: () => void;
   assertOwnerCurrent?: () => void;
+  verifiedJobOwner?: boolean;
   placement?: ScheduledExecutionFacts["placement"];
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
   sessionReadAgentOnly?: true;
@@ -47,7 +51,9 @@ export function readScheduledToolTargets(
     boardSessionKey: context.resources.boardSessionKey,
     telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
-    ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
+    ...(ownerRecheck
+      ? { assertOwnerCurrent: ownerRecheck, verifiedJobOwner: context.verifiedJobOwner }
+      : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),
     ...(sessionReadAgentOnly ? { sessionReadAgentOnly } : {}),
@@ -113,6 +119,22 @@ export function readScheduledMemoryParent(
   return memoryParentOf(run ? contextsByRun.get(run)?.resources.memory : undefined);
 }
 
+export function readScheduledOwnerRun(
+  run: OperationalRunInstanceRef | undefined,
+): { creatorSessionKey?: string } | undefined {
+  const context = run ? contextsByRun.get(run) : undefined;
+  if (!context?.authority.owner) {
+    return undefined;
+  }
+  const { principal, authority } = context;
+  if (principal.kind === "parent" && principal.requester.kind !== "unknown") {
+    return { creatorSessionKey: principal.parent.sessionKey };
+  }
+  return principal.kind === "operator" && authority.admissionSource === "operator-schedule"
+    ? {}
+    : undefined;
+}
+
 export function resolveScheduledRunMemoryReceipt(
   result: ScheduledExecutionContextResult,
 ): ScheduledMemoryParent | undefined {
@@ -125,7 +147,8 @@ function senderBitOf(
   facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">,
   sessionTurn = true,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
-  if (facts.authority.basis === "operator-source" && !facts.authority.owner) {
+  const { basis, owner } = facts.authority;
+  if ((basis === "profile-role" || basis === "channel-owner") && !owner) {
     return { senderIsOwner: false };
   }
   if ((sessionTurn && facts.placement === "in-session") || facts.principal.kind === "ingress") {
@@ -138,6 +161,12 @@ export function resolveScheduledSenderBit(
   result: ScheduledExecutionContextResult,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   return result.status === "ready" ? senderBitOf(result.facts) : undefined;
+}
+
+export function resolveScheduledRunOwner(
+  result: ScheduledExecutionContextResult,
+): Readonly<{ senderIsOwner: boolean }> {
+  return { senderIsOwner: result.status === "ready" && result.facts.authority.owner };
 }
 
 export function readScheduledSenderBit(
@@ -154,6 +183,28 @@ export function readScheduledScriptSenderBit(
   const run = owner?.operationalRunInstance;
   const context = run ? contextsByRun.get(run) : undefined;
   return context ? senderBitOf(context, false) : undefined;
+}
+
+export function readSignedInRequester(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  const context = run && contextsByRun.get(run);
+  return context?.signedIn ? context : undefined;
+}
+
+export function isScheduledOwnerChecked(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return Boolean(run && contextsByRun.get(run)?.ownerChecked);
+}
+
+export function readScheduledRequesterProfileId(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.requesterProfileId : undefined;
 }
 
 export function readScheduledRequesterCeiling(

@@ -18,8 +18,8 @@ Custom `session.mainKey` values are ignored.
 ## Home
 
 In the web app, the main session is the **Home** page, the first entry in the sidebar.
-Chats that branch off it appear under **Threads**, group chats under **Groups**, and
-coding or CLI sessions under **Coding**. **New Session** opens a separate chat.
+Chats that branch off it follow your [sidebar grouping](/web/control-ui/sessions-and-sidebar).
+**New Session** opens a separate chat.
 
 ### Talk to Home while working
 
@@ -28,10 +28,10 @@ Select **Talk to your Home agent** in the sidebar footer, or press
 as the Home page, and you can dock it on the right or bottom. It uses the agent
 selected in the agent switcher.
 
-Your next message can include what you are working on: the current page, session,
-workspace, and file path. Expand **Working on** to check it, or use
-**Remove work context** to leave it out. To quote something, select text and use
-**Attach selected text**. This does not give the Home agent extra access.
+Messages you send there tell the agent which page or session is open beside it,
+including the session's title, workspace, and open file. The conversation doesn't show
+this. To quote something, select text and use **Add to Home agent**. This does not give
+the Home agent extra access.
 
 For system setup and repair, open **Settings → Ask OpenClaw**.
 
@@ -69,8 +69,9 @@ isolate DMs. See
   full history stays saved.
 - `/new` and `/reset` clear the active context and end public sharing. The end of the
   conversation is saved to the daily notes, and earlier history stays searchable.
-- When an agent's sessions use more than `session.maintenance.maxDiskBytes` (default
-  `10gb`), the oldest history moves to a compressed archive. See
+- When an agent's sessions exceed `session.maintenance.maxDiskBytes` (default
+  `10gb`), disk cleanup can permanently delete old history and eligible archived
+  sessions. See
   [Session maintenance](/reference/session-management-compaction/maintenance).
 
 ## When you want isolation instead

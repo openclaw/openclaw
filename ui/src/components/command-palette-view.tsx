@@ -11,9 +11,10 @@ import {
   type Accessor,
 } from "solid-js";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
-import { isMobileBrowserPlatform, keepMobileReturnNative } from "../lib/browser-platform.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
 import { preserveComposerActionTarget } from "../lib/composer-input.ts";
+import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -21,6 +22,7 @@ import {
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
+import { resolveKnownSessionChannelLabel } from "../lib/session-display.ts";
 import {
   resolveSessionPreferredFace,
   sessionNavigationTarget,
@@ -51,8 +53,9 @@ import {
   CommandPaletteHint,
   CommandPaletteInput,
 } from "./command-palette-input.tsx";
-import { createPaletteResults, matchesFilter } from "./command-palette-matches.ts";
+import { createPaletteResults } from "./command-palette-matches.ts";
 import { createModeGlide } from "./command-palette-mode-glide.ts";
+import { keepPaletteReturnNative } from "./command-palette-mode.ts";
 import { pageDestination, selectItem } from "./command-palette-navigation.ts";
 import { CommandPaletteResult } from "./command-palette-result.tsx";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -82,7 +85,7 @@ function handleKeydown(
   if (event.defaultPrevented) {
     return;
   }
-  if (props.composing || event.isComposing || event.keyCode === 229) {
+  if (props.composing || isComposingKeyboardEvent(event)) {
     event.stopPropagation();
     return;
   }
@@ -92,7 +95,7 @@ function handleKeydown(
   ) {
     return;
   }
-  if (keepMobileReturnNative(event)) {
+  if (keepPaletteReturnNative(event, props.mode)) {
     return;
   }
   if (event.key === "Enter" && event.repeat) {
@@ -195,8 +198,19 @@ function PaletteSearch(props: {
     return null;
   };
   const results = () => props.results;
+  const sessionsByTitle = createMemo(() =>
+    Map.groupBy(
+      results().items.filter((item) => item.session),
+      (item) => item.label,
+    ),
+  );
+  const channelLabel = (item: CommandPaletteItem) =>
+    item.session && (sessionsByTitle().get(item.label)?.length ?? 0) > 1
+      ? resolveKnownSessionChannelLabel(item.session)
+      : undefined;
   const showInventoryNotices = () =>
     current().filter === "all" && Boolean(current().searchQuery.trim());
+  const automationSearchFailed = () => showInventoryNotices() && current().automationSearchFailed;
   const skillSearchFailed = () => showInventoryNotices() && current().skillSearchFailed;
   const pluginSearchFailed = () => showInventoryNotices() && current().pluginSearchFailed;
   const notices = () =>
@@ -204,6 +218,7 @@ function PaletteSearch(props: {
       current().remoteSearchOffline ? t("palette.searchOffline") : null,
       skillSearchFailed() ? t("palette.skillSearchFailed") : null,
       pluginSearchFailed() ? t("palette.pluginSearchFailed") : null,
+      automationSearchFailed() ? t("palette.automationSearchFailed") : null,
       current().sessionSearchFailed
         ? t("palette.searchFailed")
         : current().sessionSearchPartial
@@ -223,8 +238,10 @@ function PaletteSearch(props: {
     !current().modelSearchError &&
     !skillSearchFailed() &&
     !pluginSearchFailed() &&
+    !automationSearchFailed() &&
     !current().sessionSearchFailed &&
     !current().sessionSearchPartial &&
+    !current().sessionSearchTruncation &&
     !current().sessionSearchIndexing;
   return (
     <>
@@ -242,9 +259,7 @@ function PaletteSearch(props: {
                 onClick={() => props.readCurrentProps().onFilterChange(filter)}
               >
                 {t(`palette.filters.${filter}`)}
-                <span>
-                  {results().matches.filter((item) => matchesFilter(item, filter)).length}
-                </span>
+                <span>{results().forFilter(filter).length}</span>
               </button>
             )}
           </For>
@@ -350,6 +365,7 @@ function PaletteSearch(props: {
                       <CommandPaletteResult
                         item={item()}
                         query={current().searchQuery}
+                        channelLabel={channelLabel(item())}
                         agent={agent()}
                         identity={current().agentIdentity?.get(agentId())}
                         pluginIconUrls={current().pluginIconUrls}
@@ -459,6 +475,9 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
             class={["cmd-palette agent-chat__input", { "cmd-palette--prompt": hideSearch() }]}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => handleKeydown(event, readCurrent, readResults, activeElement)}
+            onKeyUp={clearCompositionEnd}
+            onCompositionEnd={recordCompositionEnd}
+            onFocusOut={clearCompositionEnd}
             onDragEnter={drop.onDragenter}
             onDragLeave={drop.onDragleave}
             onDragOver={drop.onDragover}
@@ -580,8 +599,16 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     <PaletteSessionModel draft={current().draft} revision={current()} />
                   </div>
                   <div class="agent-chat__composer-actions">
-                    <openclaw-tooltip prop:content={reason()} placement="bottom-end">
-                      <Show when={!reason()}>
+                    <openclaw-tooltip
+                      prop:content={
+                        reason() ??
+                        (isMobileBrowserPlatform()
+                          ? t("palette.startSessionBackground")
+                          : undefined)
+                      }
+                      placement="bottom-end"
+                    >
+                      <Show when={!reason() && !isMobileBrowserPlatform()}>
                         <span slot="content">
                           <ShortcutHint
                             label={t("palette.startSessionBackground")}
@@ -638,19 +665,19 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                     shortcut={<Kbd keys={["↑", "↓"]} />}
                     label={t("palette.footer.navigate")}
                   />
-                  <Show when={!isMobileBrowserPlatform()}>
-                    <CommandPaletteHint
-                      shortcut={<Kbd keys="↵" />}
-                      label={t("palette.footer.select")}
-                    />
-                  </Show>
+                  <CommandPaletteHint
+                    shortcut={<Kbd keys="↵" />}
+                    label={t("palette.footer.select")}
+                  />
                 </Show>
               }
             >
-              <CommandPaletteHint
-                shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
-                label={t("palette.footer.send")}
-              />
+              <Show when={!isMobileBrowserPlatform()}>
+                <CommandPaletteHint
+                  shortcut={<KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.modifiedEnter} />}
+                  label={t("palette.footer.send")}
+                />
+              </Show>
             </Show>
           </CommandPaletteDock>
         </div>

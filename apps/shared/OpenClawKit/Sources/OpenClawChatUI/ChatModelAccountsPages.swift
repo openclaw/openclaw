@@ -4,12 +4,9 @@ import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 
-/// Where the model sheet can go: a provider's models, the accounts page, or one provider's account.
 enum ChatModelPickerRoute: Hashable {
-    case provider(String)
     case accounts
     case account(String)
-    case effort
 }
 
 /// The sign-in flow of one model sheet. It takes the connection the first time the accounts page opens and
@@ -781,6 +778,8 @@ enum ChatModelAccountsCopy {
         case .startFailed: String(localized: "Couldn’t start signing in.")
         case let .ended(status, error):
             status == "cancelled" ? nil : error?.trimmedNonEmpty ?? String(localized: "Sign-in didn’t finish.")
+        case .unconfirmed:
+            String(localized: "Couldn’t confirm the last sign-in. If something’s missing, sign in again.")
         case .endedStatusUnknown: String(localized: "Sign-in ended, but OpenClaw couldn’t check the account.")
         default: nil
         }

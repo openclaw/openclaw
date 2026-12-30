@@ -59,6 +59,7 @@ export type TelegramSendPayloadOptions = {
   promptContextSequence?: TelegramPromptContextProjectionSequence;
   textMode?: "html";
   onPlatformSendDispatch?: () => Promise<void>;
+  onPlatformSendRejected?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   onMediaAccepted?: (mediaUrls: readonly string[]) => void;
@@ -128,6 +129,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
     allowStream = true,
     promptContextSequence: suppliedPromptContextSequence,
     onPlatformSendDispatch,
+    onPlatformSendRejected,
     assertPlatformSendAuthorized,
     bindPendingFinalDelivery,
     onMediaAccepted,
@@ -306,6 +308,8 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
           lane.lastPartialText = "";
           lane.hasStreamedMessage = false;
           lane.finalized = false;
+        } else if (!lane.retainedPromptContextPages.length) {
+          await onPlatformSendRejected?.();
         }
         return undefined;
       }
@@ -335,6 +339,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             ...(activeSnapshot.sourceTextMode ? { textMode: activeSnapshot.sourceTextMode } : {}),
             buttons,
           });
+          stream.markButtonsReplaced();
           buttonsAttached = true;
         } catch (err) {
           buttonAttachmentError = err;
@@ -420,10 +425,7 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams): 
             btw: _btw,
             ...rest
           } = payload.audioAsVoice === true ? applyTextToPayload(payload, mediaText) : payload;
-          mediaPayload = copyReplyPayloadMetadata(
-            payload,
-            payload.audioAsVoice === true ? { ...rest, spokenText: mediaText } : rest,
-          );
+          mediaPayload = copyReplyPayloadMetadata(payload, rest);
         }
         if (stripButtons || buttons) {
           const channelData = mediaPayload.channelData ?? {};
