@@ -136,7 +136,6 @@ async function ownWriter() {
       process.send(outcome, () => {});
       if (outcome.code !== 0 || outcome.signal) {
         cancelDeadline ??= performance.now() + graceMs;
-        signaledGroup ??= root.pid;
         void finalizeGroup(root, outcome.signal ?? undefined);
       }
     }
@@ -148,7 +147,7 @@ async function ownWriter() {
         : performance.now() >= cancelDeadline
           ? "SIGKILL"
           : "SIGTERM",
-      signaledGroup,
+      stopSignal === undefined ? child?.pid : signaledGroup,
     )
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
