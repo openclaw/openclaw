@@ -152,7 +152,16 @@ export async function acquireGitSource(params: {
     };
   };
 
-  const probeRun = (argv: string[], cwd?: string) => run(argv, cwd, true);
+  const probeRun = (argv: string[], cwd?: string) => {
+    const command = params.commandEnv?.();
+    // GIT_CONFIG selects a file for `git config` only. Clone ignores it.
+    return runCommandWithTimeout(argv, {
+      ...command,
+      env: { ...command?.env, GIT_CONFIG: undefined },
+      cwd,
+      timeoutMs: workTimeout,
+    });
+  };
   const isGitDir = async (candidate: string) =>
     (await probeRun(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0;
   // Keep native clone untouched. Check all transport URLs plausible across Git
@@ -184,21 +193,15 @@ export async function acquireGitSource(params: {
     }
     const urls = new Map<string, Buffer>();
     await fs.promises.mkdir(params.repoDir, { recursive: true });
-    await fs.promises.mkdir(path.join(params.repoDir, ".git"));
-    try {
-      const init = await probeRun(["git", "init", "--quiet"], params.repoDir);
-      if (init.code !== 0) {
-        return init;
-      }
-      const configured = await probeRun(
-        ["git", "config", "--default", "origin", "--get", "clone.defaultRemoteName"],
-        params.repoDir,
-      );
-      if (configured.code !== 0) {
-        return configured;
-      }
-      const remote = configured.stdout.trim() || "origin";
-      for (const branchless of [false, true]) {
+    for (const branchless of [false, true]) {
+      // Recreate only the private probe: a prior remote can activate hasconfig
+      // includes and a branch switch can change the configured remote name.
+      await fs.promises.mkdir(path.join(params.repoDir, ".git"));
+      try {
+        const init = await probeRun(["git", "init", "--quiet"], params.repoDir);
+        if (init.code !== 0) {
+          return init;
+        }
         if (branchless) {
           const head = await probeRun(
             ["git", "symbolic-ref", "HEAD", "refs/openclaw/clone-probe"],
@@ -208,8 +211,15 @@ export async function acquireGitSource(params: {
             return head;
           }
         }
+        const configured = await probeRun(
+          ["git", "config", "--default", "origin", "--get", "clone.defaultRemoteName"],
+          params.repoDir,
+        );
+        if (configured.code !== 0) {
+          return configured;
+        }
+        const remote = configured.stdout.trim() || "origin";
         for (const input of inputs) {
-          // Like clone, replace any remote URL supplied by the template.
           const set = await probeRun(
             ["git", "config", "--local", "--replace-all", `remote.${remote}.url`, input],
             params.repoDir,
@@ -227,15 +237,15 @@ export async function acquireGitSource(params: {
           }
           urls.set(result.stdout.toString("latin1"), result.stdout);
         }
+      } finally {
+        await removePathWithinRoot({
+          rootDir: params.repoDir,
+          relativePath: ".git",
+          recursive: true,
+        });
       }
-      return { urls };
-    } finally {
-      await removePathWithinRoot({
-        rootDir: params.repoDir,
-        relativePath: ".git",
-        recursive: true,
-      });
     }
+    return { urls };
   };
 
   let origins: GitSourceLocation[] = [];
@@ -278,13 +288,14 @@ export async function acquireGitSource(params: {
         origins.push(await selectLocalGitCheckout(originPath, isGitDir));
       }
     }
-    // An unused relative rewrite may name a retired mirror. Only discard
-    // absent alternatives if another selected local candidate actually exists.
-    if (origins.length > 1) {
+    // A retired mirror cannot supply a successful clone. A remote transport
+    // is another viable candidate even though it has no local path to protect.
+    if (probe.urls.size > 1) {
+      const hasRemote = origins.length < probe.urls.size;
       const existing = origins.filter(({ originPath }) =>
         fs.statSync(originPath, { throwIfNoEntry: false }),
       );
-      if (existing.length > 0) {
+      if (hasRemote || existing.length > 0) {
         origins = existing;
       }
     }

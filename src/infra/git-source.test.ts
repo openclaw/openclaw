@@ -136,7 +136,12 @@ it.each(["remote URL", "template", "home"])(
         repoDir,
         refMode: "resolve-remote",
         commandEnv: () => ({
-          env: { HOME: root, GIT_CONFIG_GLOBAL: config, GIT_TEMPLATE_DIR: template },
+          env: {
+            HOME: root,
+            GIT_CONFIG: path.join(root, "operator-config"),
+            GIT_CONFIG_GLOBAL: config,
+            GIT_TEMPLATE_DIR: template,
+          },
         }),
         resolveOriginPath: (value) =>
           kind === "home" ? path.normalize(value.toString()) : fileURLToPath(value.toString()),
@@ -264,13 +269,15 @@ it.skipIf(process.platform === "win32")(
         ok: true,
         origins: [{ originPath: mirror }, { originPath: source }],
       });
-      await git(root, "config", "--file", config, "clone.defaultRemoteName", "upstream");
-      await git(root, "config", "--file", config, "remote.upstream.url", source);
+      await git(root, "config", "--file", config, "init.defaultBranch", "staging");
+      const branchConfig = path.join(root, "branch-config");
+      await git(root, "config", "--file", config, "includeIf.onbranch:staging.path", branchConfig);
+      await git(root, "config", "--file", branchConfig, "clone.defaultRemoteName", "upstream");
+      await git(root, "config", "--file", branchConfig, "remote.upstream.url", source);
       const configured = await acquire(path.join(root, "configured"));
       expect(configured).toMatchObject({
         ok: true,
-        commit: await git(source, "rev-parse", "HEAD"),
-        origins: [{ originPath: source }],
+        origins: [{ originPath: source }, { originPath: mirror }],
       });
     });
   },
