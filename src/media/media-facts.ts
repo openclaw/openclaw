@@ -31,6 +31,7 @@ export type MediaFact = {
   transcribed?: boolean;
   messageId?: string;
   source?: "quote" | "unknown";
+  forwardedAudio?: true;
   workspaceDir?: string;
   staged?: boolean;
   hydrationSuppressed?: boolean;
@@ -379,6 +380,7 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(input.forwardedAudio === true ? { forwardedAudio: true as const } : {}),
     ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
     ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
     ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),

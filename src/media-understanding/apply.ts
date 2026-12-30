@@ -247,11 +247,20 @@ export async function applyMediaUnderstanding(params: {
         ctx.CommandBody = originalUserText ?? senderTranscript;
         ctx.RawBody = originalUserText ?? senderTranscript;
         const audioCfg = cfg.tools?.media?.audio;
-        if (audioCfg?.echoTranscript && senderTranscript) {
+        const echoTranscript = audioCfg?.echoTranscript
+          ? formatAudioTranscripts(
+              audioOutputs.filter(
+                ({ attachmentIndex }) =>
+                  media[attachmentIndex]?.source !== "quote" ||
+                  media[attachmentIndex]?.forwardedAudio,
+              ),
+            )
+          : "";
+        if (audioCfg?.echoTranscript && echoTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript: senderTranscript,
+            transcript: echoTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }

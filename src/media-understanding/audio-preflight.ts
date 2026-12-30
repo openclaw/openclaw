@@ -150,7 +150,7 @@ async function transcribeAudio(
     const echoTranscript = formatAudioTranscripts(
       audioOutputs.filter((output) => {
         const index = firstOnly ? firstAudio.index : output.attachmentIndex;
-        return facts[index]?.source !== "quote";
+        return facts[index]?.source !== "quote" || facts[index]?.forwardedAudio;
       }),
     ).trim();
     if (audioConfig?.echoTranscript && echoTranscript) {
