@@ -7411,7 +7411,7 @@ class ChatController internal constructor(
           synchronized(gatewayScopeApplyLock) {
             val window = historyWindow?.takeIf { it.owner == owner && owner == currentHistoryOwner() && it.history.deltaCursor != null }
             if (window != null) {
-              val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
+              val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey, liveEvent = true) }.getOrNull()
               if (live != null) {
                 historyWindow = window.copy(liveMessages = live)
                 _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
@@ -8706,6 +8706,7 @@ class ChatController internal constructor(
     messages: List<ChatMessage>,
     payload: JsonObject,
     sessionKey: String,
+    liveEvent: Boolean = false,
   ): List<ChatMessage> {
     if (payload.nonBlankString("sessionKey")?.let { !sameOutboxSession(it, sessionKey) } == true) throw InvalidHistoryCursor()
     val agentId = resolveAgentIdForSessionKey(sessionKey)
@@ -8729,6 +8730,7 @@ class ChatController internal constructor(
       parsed.copy(
         entryId = entryId,
         streamFallbackItemId = parsed.streamFallbackItemId ?: if (parsed.phase == "commentary") singleCommentaryItemId(obj, entryId) else null,
+        isLiveImageGallery = liveEvent && parsed.isUncaptionedGallery(obj),
       )
     return mergeHistoryMessages(messages, listOf(message))
   }
@@ -8741,7 +8743,8 @@ class ChatController internal constructor(
     if (incoming.isEmpty()) return previous
     val previousRows = HistoryRowMatches(previous)
     val reconciled =
-      incoming.map { message ->
+      incoming.mapNotNull { message ->
+        if (message.isLiveImageGallery && message.savedGalleryIn(previous) != null) return@mapNotNull null
         val old =
           previousRows.take(message) ?: previous.firstOrNull {
             (it.privateCommandRedactedContent != null || message.privateCommandRedactedContent != null) &&
@@ -9636,11 +9639,25 @@ private fun parseTextSignature(signature: String): JsonObject? = runCatching { J
 
 private fun isGatewayTrimChar(char: Char): Boolean = char in '\t'..'\r' || char == '\uFEFF' || Character.isSpaceChar(char)
 
+private val internalReasoningTypes = setOf("thinking", "reasoning", "redacted_thinking")
+
+private fun JsonObject.skipsCommentaryProjection(): Boolean = this["stopReason"].asJsonStringOrNull() == "error" || this["errorMessage"].asJsonStringOrNull() != null
+
+private fun ChatMessage.isUncaptionedGallery(obj: JsonObject): Boolean {
+  if (role != "assistant" || isSyntheticDisplay || phase == "final_answer" || privateCommandRedactedContent != null) return false
+  if (obj["display"] != JsonPrimitive(true) || obj.skipsCommentaryProjection() || content.isEmpty()) return false
+  if (!content.all { it.type == "image" && (!it.base64.isNullOrBlank() || !it.url.isNullOrBlank() || !it.artifactId.isNullOrBlank()) }) return false
+  return obj["content"].asArrayOrNull()?.all { block ->
+    val type = block.asObjectOrNull()?.get("type").asJsonStringOrNull()
+    type == "image" || type in internalReasoningTypes
+  } == true
+}
+
 private fun singleCommentaryItemId(
   obj: JsonObject,
   entryId: String,
 ): String? {
-  if (obj["stopReason"].asJsonStringOrNull() == "error" || obj["errorMessage"].asJsonStringOrNull() != null) return null
+  if (obj.skipsCommentaryProjection()) return null
   var projectedId: String? = null
   var groupId: String? = null
   var hasContent = false
@@ -9656,7 +9673,7 @@ private fun singleCommentaryItemId(
   for (element in obj["content"].asArrayOrNull() ?: return null) {
     val block = element.asObjectOrNull() ?: return null
     when (block["type"].asJsonStringOrNull()) {
-      "thinking", "reasoning", "redacted_thinking" -> {
+      in internalReasoningTypes -> {
         continue
       }
 
@@ -10111,12 +10128,33 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
 private val ChatMessage.recapAnchorId: String
   get() = entryId ?: id
 
+private fun ChatMessage.savedGalleryIn(history: List<ChatMessage>): ChatMessage? {
+  var match: ChatMessage? = null
+  for (row in history) {
+    if (row.entryId != entryId || row.content.isEmpty()) continue
+    if (row.streamFallbackItemId == null) return null
+    if (row.content.filterNot { it.type == "text" } != content) continue
+    if (match != null || !row.isSyntheticDisplay || row.phase != "commentary") return null
+    match = row
+  }
+  return match
+}
+
 private class HistoryRowMatches(
   previous: List<ChatMessage>,
 ) {
   private fun key(message: ChatMessage) = message.entryId to message.streamFallbackItemId
 
   private val rows = previous.filter { it.entryId != null }.groupByTo(mutableMapOf(), ::key)
+
+  fun reserveGallery(
+    live: ChatMessage,
+    saved: ChatMessage,
+  ): Boolean {
+    if (key(saved) in rows || rows[key(live)]?.singleOrNull() !== live) return false
+    rows.remove(key(live))
+    return true
+  }
 
   fun take(message: ChatMessage): ChatMessage? = rows[key(message)]?.removeFirstOrNull()
 }
@@ -10132,15 +10170,23 @@ internal fun reconcileMessageIds(
 
   val previousRows = HistoryRowMatches(previous)
   val privateByRun = previous.filter { it.privateCommandRedactedContent != null && it.runId != null }.associateBy { it.runId }
+  val galleries = mutableMapOf<String, ChatMessage>()
   val messagesByKey = LinkedHashMap<String, ArrayDeque<ChatMessage>>()
   for (message in previous) {
+    if (message.isLiveImageGallery) {
+      val saved = message.savedGalleryIn(incoming)
+      if (saved != null && previousRows.reserveGallery(message, saved)) {
+        galleries[saved.id] = message
+        continue
+      }
+    }
     val key = messageIdentityKey(message) ?: continue
     messagesByKey.getOrPut(key) { ArrayDeque() }.addLast(message)
   }
 
   return incoming.map { message ->
     (
-      previousRows.take(message) ?: privateByRun[message.runId]?.takeIf {
+      galleries.remove(message.id) ?: previousRows.take(message) ?: privateByRun[message.runId]?.takeIf {
         message.role == "assistant" && message.phase != "commentary" && !message.isSyntheticDisplay
       }
     )?.let { canonical ->

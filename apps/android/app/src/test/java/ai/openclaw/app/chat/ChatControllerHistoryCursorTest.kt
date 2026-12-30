@@ -433,6 +433,36 @@ class ChatControllerHistoryCursorTest {
     content: String = noteText,
   ) = """{"role":"assistant","content":[$content],"openclawStreamFallback":{"source":"segment","itemId":"$item"},"__openclaw":{"id":"message-1"}}"""
 
+  private val galleryImages = (1..5).map { """{"type":"image","url":"/media/proof-$it.png","mimeType":"image/png"}""" }
+
+  private fun TestScope.resetLiveNote(
+    live: String,
+    history: String,
+    nextDelta: CompletableDeferred<String>? = null,
+  ): Pair<ChatMessage, ChatController> {
+    val reset = CompletableDeferred<String>()
+    val controller =
+      backgroundScope.createChatController { method, params ->
+        if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
+        val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+        when (request["cursor"]?.jsonPrimitive?.content) {
+          null -> if (reset.isCompleted) page(history, """, "deltaCursor":"d2"""") else page("", """, "deltaCursor":"d1"""")
+          "d1" -> reset.await()
+          "d2" -> requireNotNull(nextDelta).await()
+          else -> error("unexpected cursor")
+        }
+      }
+    controller.load(key)
+    runCurrent()
+    controller.handleGatewayEvent("session.message", event(live))
+    runCurrent()
+    val pending = controller.messages.value.single()
+    assertFalse(pending.isSyntheticDisplay)
+    reset.complete("""{"kind":"reset"}""")
+    runCurrent()
+    return pending to controller
+  }
+
   @Test
   fun onlyASingleSignedProgressNoteKeepsItsLiveIdAfterCursorReset() =
     runTest {
@@ -447,25 +477,7 @@ class ChatControllerHistoryCursorTest {
         vararg items: String?,
         extra: String = "",
       ) {
-        val live = displayedNote(blocks, extra)
-        val reset = CompletableDeferred<String>()
-        var snapshot = page("", """, "deltaCursor":"d1"""")
-        val controller =
-          backgroundScope.createChatController { method, params ->
-            if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
-            val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
-            if (request["cursor"] == JsonPrimitive("d1")) reset.await() else snapshot
-          }
-        controller.load(key)
-        runCurrent()
-        controller.handleGatewayEvent("session.message", event(live))
-        runCurrent()
-        val pending = controller.messages.value.single()
-        assertFalse(pending.isSyntheticDisplay)
-
-        snapshot = page(history, """, "deltaCursor":"d2"""")
-        reset.complete("""{"kind":"reset"}""")
-        runCurrent()
+        val (pending, controller) = resetLiveNote(displayedNote(blocks, extra), history)
         val saved = controller.messages.value
         assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
         assertEquals(items.map { it != null }, saved.map { it.isSyntheticDisplay })
@@ -507,7 +519,7 @@ class ChatControllerHistoryCursorTest {
       val gallery = "$first,$image,$secondImage"
       val savedGallery = savedNote("a", "$noteText,$image,$secondImage")
       val thinking = """{"type":"thinking","thinking":"placeholder"}"""
-      val images = (1..5).joinToString(",") { """{"type":"image","url":"/media/proof-$it.png","mimeType":"image/png"}""" }
+      val images = galleryImages.joinToString(",")
       val savedImages = savedNote("a", "$noteText,$images")
       checkHandoff("$thinking,$first,$images", "$savedImages,${displayedNote(thinking, completed)}", "a", null, extra = completed)
       val blankAnswer = """{"type":"text","text":"","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"final_answer\"}"}"""
@@ -532,6 +544,47 @@ class ChatControllerHistoryCursorTest {
       for (extra in listOf(",\"stopReason\":\"error\"", ",\"errorMessage\":\"\"")) {
         checkHandoff(media, displayedNote(media, extra), null, extra = extra)
       }
+    }
+
+  @Test
+  fun imageOnlyEventKeepsItsGalleryWhenHistoryRestoresTheCaption() =
+    runTest {
+      val images = galleryImages.joinToString(",")
+      val live = """{"role":"assistant","display":true,"stopReason":"stop","content":[$images],"__openclaw":{"id":"message-1"}}"""
+      val caption = """{"type":"text","text":"Reading the index."}"""
+      val note = savedNote("a", "$caption,$images")
+
+      fun checkGallery(
+        history: String,
+        match: Int?,
+        vararg items: String,
+      ) {
+        val replay = CompletableDeferred<String>()
+        val (pending, controller) = resetLiveNote(live, history, replay)
+        assertNull(pending.streamFallbackItemId)
+        assertEquals((1..5).map { "/media/proof-$it.png" }, pending.content.map { it.url })
+        val saved = controller.messages.value
+        assertEquals(items.toList(), saved.map { it.streamFallbackItemId })
+        assertEquals(items.size, saved.map { it.id }.distinct().size)
+        if (match == null) {
+          assertTrue(saved.none { it.id == pending.id })
+          return
+        }
+        assertEquals(pending.id, saved[match].id)
+        assertEquals("Reading the index.", saved[match].content.first().text)
+        assertEquals(pending.content, saved[match].content.drop(1))
+        controller.handleGatewayEvent("session.message", event(live))
+        runCurrent()
+        assertEquals(saved, controller.messages.value)
+        replay.complete(delta(""))
+        runCurrent()
+        assertEquals(saved, controller.messages.value)
+      }
+
+      checkGallery(note, 0, "a")
+      checkGallery("${savedNote("b")},$note", 1, "b", "a")
+      checkGallery("$note,${savedNote("b", "$caption,$images")}", null, "a", "b")
+      checkGallery(savedNote("a", "$caption,${galleryImages.reversed().joinToString(",")}"), null, "a")
     }
 
   @Test

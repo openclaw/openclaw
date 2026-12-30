@@ -72,6 +72,7 @@ data class ChatMessage(
   /** Canonical content for cache writes and connection retirement. */
   @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
   internal val streamFallbackItemId: String? = null,
+  @kotlinx.serialization.Transient internal val isLiveImageGallery: Boolean = false,
 ) {
   internal fun retiringPrivateCommandDisplay(): ChatMessage = privateCommandRedactedContent?.let { copy(content = it, privateCommandRedactedContent = null) } ?: this
 
