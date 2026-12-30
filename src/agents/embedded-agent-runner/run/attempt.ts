@@ -380,7 +380,7 @@ async function runEmbeddedAttemptOwned(
     registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
-    const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
+    const { uncompactedEffectiveTools } = preparedBundleTools;
     toolSearchCatalogApplied = toolSearchCatalogRef !== undefined;
     const preparedToolCatalog = await prepare("attempt.tool-catalog", () =>
       prepStages.measure("tool-catalog", () =>
@@ -388,7 +388,7 @@ async function runEmbeddedAttemptOwned(
           attempt: params,
           setup,
           preparedToolBase,
-          bundleTools: { clientTools, uncompactedEffectiveTools },
+          bundleTools: preparedBundleTools,
           abortSignal: runAbortController.signal,
           executeCodeModeTool: (toolParams) => executeCatalogTool(toolParams, "Code Mode"),
         }),

@@ -3754,6 +3754,7 @@
     "native.apple.7b16d7568b44b005": "Sitzung auf dem Gerät beendet",
     "native.apple.7b6cd8b4f8cb3d44": "Kopplungsfenster anzeigen (Demo)",
     "native.apple.7b73622ab746e0d3": "Nutzung der Funktionen dieses Macs erlauben?",
+    "native.apple.7b8d22a9eb6012f6": "Die letzte Anmeldung konnte nicht bestätigt werden. Falls etwas fehlt, melden Sie sich erneut an.",
     "native.apple.7b98fb5e39e7293a": "Tools für diesen Chat zurücksetzen",
     "native.apple.7ba6d37a0b82d0e7": "Bild konnte nicht geladen werden.",
     "native.apple.7bcba17ae138b107": "Wird nur über sichere Verbindungen gesendet. Fügen Sie für ein Cloudflare Access-Diensttoken zwei Header hinzu: den Header-Namen CF-Access-Client-Id mit Ihrer Client-ID als Header-Wert und anschließend den Header-Namen CF-Access-Client-Secret mit Ihrem Client-Geheimnis als Header-Wert.",

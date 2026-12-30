@@ -12,6 +12,7 @@ export type MemoryCheckpointContext = {
   contextTokenBudget: number;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   onlyRoute?: boolean;
+  reuseChatPrompt?: boolean;
   signal?: AbortSignal;
 };
 
@@ -41,15 +42,16 @@ export function buildAttemptMemoryCheckpoint(
   },
   contextTokenBudget: number,
   attemptSignal?: AbortSignal,
-): ((route?: MemoryCheckpointRoute) => Promise<string>) | undefined {
+): ((route?: MemoryCheckpointRoute, reuseChatPrompt?: boolean) => Promise<string>) | undefined {
   const checkpoint = attempt.beforeRecoveryCompaction;
   if (!checkpoint) {
     return undefined;
   }
   const forwardedAuthProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
-  return async (route) =>
+  return async (route, reuseChatPrompt) =>
     await checkpoint({
       sessionId: attempt.sessionId,
+      ...(reuseChatPrompt ? { reuseChatPrompt } : {}),
       ...(route
         ? {
             provider: route.provider,

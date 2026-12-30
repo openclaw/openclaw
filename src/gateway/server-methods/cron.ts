@@ -418,13 +418,11 @@ export const cronHandlers: GatewayRequestHandlers = {
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
-        await assertSharedOwnerAssignment(
-          human,
-          jobToUpdate,
-          patch,
-          cfg,
-          assigningSharedOwner && singleField ? candidate.expectedConfigRevision : undefined,
-        );
+        await assertSharedOwnerAssignment(human, jobToUpdate, patch, cfg, {
+          acceptanceRevision:
+            assigningSharedOwner && singleField ? candidate.expectedConfigRevision : undefined,
+          implicitAdminRewrite: adminRewrite && !ownerChange,
+        });
       }
       assertHumanCronExecutionAccess(
         human,

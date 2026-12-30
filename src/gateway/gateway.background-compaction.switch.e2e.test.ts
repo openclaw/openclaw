@@ -25,6 +25,7 @@ const {
   until,
   start,
   useSharedGateway,
+  expectReusedPrefix,
 } = createBackgroundCompactionHarness();
 
 const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
@@ -190,6 +191,9 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   await start("memory");
   const key = "agent:main:switch-large-notes";
   await fillTasks(key, 300_000);
+  await send(key, "Asked on the previous model", 300_000);
+  const chatRequest = answers.at(-1)!;
+  requests.length = 0;
   const previous = await switchModel(key);
 
   await send(key, "Asked on the new model", 20_000);
@@ -197,6 +201,7 @@ it("has the previous model save notes and summarize a chat the new one has no ro
   expect(notesBodies).toHaveLength(1);
   expect(JSON.parse(notesBodies[0]!)).toMatchObject({ model: previous.model });
   expect(notesBodies[0]).not.toContain("Asked on the new model");
+  expectReusedPrefix(chatRequest, notesBodies[0]!);
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);

@@ -146,6 +146,7 @@ public final class OpenClawChatViewModel {
     /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
     /// the queue from the tap.
     var optimisticSendWaitsForReply = false
+    var optimisticSendQueueMode: OpenClawChatQueueMode?
     /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
     var gatewayHeldInputRunIDs = Set<String>()
     /// Held sends the Gateway already withdrew while the outbox still has to record it.
