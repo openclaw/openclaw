@@ -662,6 +662,14 @@ export function sanitizeChatHistoryMessage(
           entry.phase,
         );
         if (sanitizedPhases !== entry.content) {
+          if (
+            !pending &&
+            entry.openclawSplitAnswer === true &&
+            sanitizedPhases.length < entry.content.length &&
+            sanitizedPhases.length > 1
+          ) {
+            delete entry.openclawSplitAnswer;
+          }
           entry.content = sanitizedPhases;
           changed = true;
         }

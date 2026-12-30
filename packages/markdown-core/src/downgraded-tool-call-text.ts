@@ -145,10 +145,12 @@ function scanDowngradedPattern(
   return { text, pending };
 }
 
+const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\]]*\]/gi;
+
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
   return scanDowngradedPattern(
     text,
-    /\[Tool Result for ID[^\]]*\]\n?[\s\S]*?(?=\n*\[Tool |\n*$)/gi,
+    new RegExp(TOOL_RESULT_HEADER.source + String.raw`\n?[\s\S]*?(?=\n*\[Tool |\n*$)`, "gi"),
     true,
     regions,
   );
@@ -192,20 +194,56 @@ export function stripBlockToolResults(
     }
   }
   let offset = 0;
-  return blocks.map((block, index) => {
-    const start = offset + (separators[index]?.length ?? 0);
-    offset = start + block.length;
-    if (!block.includes("[")) {
-      return block;
+  const ends = blocks.map((block, index) => {
+    offset += (separators[index]?.length ?? 0) + block.length;
+    return offset;
+  });
+  const hidden: Array<{ start: number; end: number }> = [];
+  let index = 0;
+  for (const match of source.matchAll(TOOL_RESULT_HEADER)) {
+    const start = match.index;
+    if (
+      isInsideCode(start, hidden) ||
+      regions.some(
+        (region) =>
+          start >= region.start && start < region.end && !isInsideCode(region.start, hidden),
+      )
+    ) {
+      continue;
     }
-    const local = regions
-      .filter((region) => region.start < offset && region.end > start)
-      .map((region) => ({
-        start: region.start - start,
-        end: region.end - start,
-        block: region.block,
-      }));
-    return scanToolResults(block, local).text;
+    const headerEnd = start + match[0].length;
+    while (index + 1 < ends.length && (ends[index] ?? 0) < headerEnd) {
+      index++;
+    }
+    const end = ends[index] ?? headerEnd;
+    const rest = source.slice(headerEnd, end);
+    const next = rest.search(/\n*\[Tool /i);
+    hidden.push({ start, end: next < 0 ? end : headerEnd + next });
+  }
+  if (!hidden.length) {
+    return blocks;
+  }
+  let hiddenIndex = 0;
+  return blocks.map((block, i) => {
+    const end = ends[i] ?? 0;
+    const start = end - block.length;
+    let cursor = start;
+    let result = "";
+    while (hiddenIndex < hidden.length) {
+      const range = hidden[hiddenIndex];
+      if (!range || range.start >= end) {
+        break;
+      }
+      if (range.start > cursor) {
+        result += block.slice(cursor - start, range.start - start);
+      }
+      if (range.end > end) {
+        return result;
+      }
+      cursor = Math.max(cursor, range.end);
+      hiddenIndex++;
+    }
+    return result + block.slice(cursor - start);
   });
 }
 
