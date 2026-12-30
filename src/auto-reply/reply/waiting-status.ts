@@ -186,7 +186,7 @@ export async function prepareWaitingStatusContinuation(params: {
     execution.result.meta?.continuationPending === true && !owner
       ? (runtimePolicySessionKey ?? sessionKey ?? followupRun.run.sessionKey)
       : undefined;
-  if (payload || opts?.adoptSilentProgressDraft) {
+  if (payload || (!owner && opts?.adoptSilentProgressDraft)) {
     await attachWaitingStatusProgressContinuation({
       payload,
       adoptSilentProgressDraft: opts?.adoptSilentProgressDraft,
@@ -226,13 +226,14 @@ export async function prepareWaitingStatusContinuation(params: {
           const { settleRequesterAfterSessionSpawns } =
             await import("../../agents/subagents/registry/subagent-registry.js");
           assertRequesterCurrent();
+          const requesterYielded =
+            statusDelivered && resolveReplyOperationAbortReason(replyOperation) === undefined;
           const transferred = await settleRequesterAfterSessionSpawns({
             requesterSessionKey,
             requesterAgentId: followupRun.run.agentId,
             requesterTurnRunId: runId,
             acceptedSessionSpawns,
-            requesterYielded:
-              statusDelivered && resolveReplyOperationAbortReason(replyOperation) === undefined,
+            requesterYielded,
             stateContext,
             assertCurrent: assertRequesterCurrent,
           });
@@ -241,6 +242,14 @@ export async function prepareWaitingStatusContinuation(params: {
           }
           try {
             assertRequesterCurrent();
+            if (!payload && requesterYielded && opts?.adoptSilentProgressDraft) {
+              await attachWaitingStatusProgressContinuation({
+                adoptSilentProgressDraft: opts.adoptSilentProgressDraft,
+                runId,
+                acceptedSessionSpawns,
+                operation: replyOperation,
+              });
+            }
           } catch (error) {
             throw new SubagentRegistryWriteError("committed", error, "published");
           }
