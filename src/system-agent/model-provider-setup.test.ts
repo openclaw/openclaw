@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it } from "vitest";
+import {
+  createApiKeyCredential,
+  createAuthProfileStoreFixture,
+} from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { resolveDefaultTokenProfileId } from "../agents/auth-profiles/identity.js";
 import {
   resolveProviderConfigSecretInput,
@@ -7,6 +11,11 @@ import {
   shouldPreferExplicitConfigApiKeyAuth,
 } from "../agents/model-auth-provider-config.js";
 import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
+import {
+  configFor,
+  configForProviders,
+  providerEntry,
+} from "../agents/model-auth.fixtures.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -32,6 +41,8 @@ import { formatModelProviderSetup } from "./model-provider-setup.js";
 import { parseSystemAgentOperation } from "./operations-parse.js";
 
 afterEach(clearRuntimeConfigSnapshot);
+const modelUrl = "https://models.example.test/v1";
+const planUrl = "https://models.example.test/plan";
 
 function guidance(
   provider?: string,
@@ -116,13 +127,7 @@ it("names every eligible sign-in or regional choice without widening an explicit
 it("keeps a different catalog API out of the parent account's sign-in", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config = {
-      models: {
-        providers: {
-          openai: { baseUrl: "https://api.openai.com/v1", models: [], apiKey: "existing-key" },
-        },
-      },
-    };
+    const config = configFor("openai", "https://api.openai.com/v1", { apiKey: "existing-key" });
     setRuntimeConfigSnapshot(config, config);
     const alias = "azure-openai-responses";
     expect(parseSystemAgentOperation(`connect ${alias}`)).toEqual({
@@ -148,13 +153,7 @@ it("keeps a different catalog API out of the parent account's sign-in", async ()
 it("keeps a token connection on its setup-token method", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          anthropic: { auth: "token", baseUrl: "https://models.example.test/v1", models: [] },
-        },
-      },
-    };
+    const config = configFor("anthropic", modelUrl, { auth: "token" });
     setRuntimeConfigSnapshot(config, config);
     const token = formatModelProviderSetup("anthropic/setup-token");
     expect(token).toContain("Anthropic setup-token");
@@ -193,21 +192,16 @@ it.each([true, false])(
     await using cache = createPluginCache();
     const provider = "anthropic";
     const profileId = "anthropic:work";
-    const models = {
-      providers: {
-        [provider]: { baseUrl: "https://models.example.test/v1", models: [], apiKey: profileId },
-      },
-    };
+    const models = { providers: { [provider]: providerEntry(modelUrl, { apiKey: profileId }) } };
     const cfg = listed
       ? applyAuthProfileConfig({ models }, { provider, profileId, mode: "token" })
       : { models };
     const selected = await resolveApiKeyForProviderCore({
       cfg,
       provider,
-      store: {
-        version: 1,
-        profiles: { [profileId]: { type: "token", provider, token: "synthetic-token" } },
-      },
+      store: createAuthProfileStoreFixture({
+        [profileId]: { type: "token" as const, provider, token: "synthetic-token" },
+      }),
     });
     expect(selected.profileId).toBe(profileId);
     withPluginCache(cache, () => {
@@ -226,25 +220,13 @@ it.each(["token", "oauth"] as const)(
     await using cache = createPluginCache();
     const provider = "anthropic";
     const profileId = "anthropic:work";
-    const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          [provider]: {
-            baseUrl: "https://models.example.test/v1",
-            models: [],
-            auth,
-            apiKey: profileId,
-          },
-        },
-      },
-    };
+    const cfg = configFor(provider, modelUrl, { auth, apiKey: profileId });
     const selected = await resolveApiKeyForProviderCore({
       cfg,
       provider,
-      store: {
-        version: 1,
-        profiles: { [profileId]: { type: "api_key", provider, key: "synthetic-bound" } },
-      },
+      store: createAuthProfileStoreFixture({
+        [profileId]: createApiKeyCredential(provider, "synthetic-bound"),
+      }),
     });
     expect(selected.profileId).toBe(profileId);
     withPluginCache(cache, () => {
@@ -273,15 +255,7 @@ it.each(["binding", "config order", "agent order", "agent order without key meta
         },
         models:
           selection === "binding"
-            ? {
-                providers: {
-                  [provider]: {
-                    baseUrl: "https://models.example.test/v1",
-                    models: [],
-                    apiKey: bound,
-                  },
-                },
-              }
+            ? { providers: { [provider]: providerEntry(modelUrl, { apiKey: bound }) } }
             : undefined,
       },
       { provider, profileId: manual, mode: "token" },
@@ -294,7 +268,7 @@ it.each(["binding", "config order", "agent order", "agent order without key meta
         order: selection.startsWith("agent order") ? order : undefined,
         profiles: {
           [manual]: { type: "token", provider, token: "synthetic-token" },
-          [bound]: { type: "api_key", provider, key: "synthetic-bound" },
+          [bound]: createApiKeyCredential(provider, "synthetic-bound"),
         },
       },
     });
@@ -319,13 +293,7 @@ it.each(["binding", "config order", "agent order", "agent order without key meta
 it("retains both account sign-ins for an existing OAuth connection", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          openai: { auth: "oauth", baseUrl: "https://models.example.test/v1", models: [] },
-        },
-      },
-    };
+    const config = configFor("openai", modelUrl, { auth: "oauth" });
     setRuntimeConfigSnapshot(config, config);
     const message = formatModelProviderSetup("openai");
     expect(message).toContain("Codex login");
@@ -345,8 +313,8 @@ it("keeps regional setup ahead of generic key entry until an endpoint exists", a
       expect(message).not.toMatch(/paste-api-key|SecretRef|Find local models/u);
     }
     expect(formatModelProviderSetup(provider)).toContain("Global");
-    const endpoint = { baseUrl: "https://models.example.test/v1", models: [] };
-    const config = { models: { providers: { [provider]: endpoint } } };
+    const endpoint = providerEntry(modelUrl);
+    const config = configForProviders({ [provider]: endpoint });
     setRuntimeConfigSnapshot(config, config);
     const configured = formatModelProviderSetup(provider);
     expect(configured).toContain("paste-api-key --provider qwen-token-plan ");
@@ -377,9 +345,7 @@ it.each([
 it("keeps the unconfigured plan's region choices when its sibling already has an endpoint", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config = {
-      models: { providers: { qwen: { baseUrl: "https://models.example.test/v1", models: [] } } },
-    };
+    const config = configFor("qwen", modelUrl);
     setRuntimeConfigSnapshot(config, config);
     const message = formatModelProviderSetup("qwen");
     expect(message).toContain("Qwen Token Plan (Global/Intl)");
@@ -404,9 +370,7 @@ it.each([
 ] as const)("routes the %s login handoff for %s to %s", async (provider, baseUrl, control) => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config = baseUrl
-      ? { models: { providers: { [provider]: { baseUrl, models: [] } } } }
-      : {};
+    const config = baseUrl ? configFor(provider, baseUrl) : {};
     const method = `${provider}/${provider}-api-key`;
     const result = resolveProviderChannelLoginChoice(method, { config }, "handoff");
     assert(result.status === "resolved");
@@ -419,9 +383,7 @@ it.each([
 it("keeps a configured API key on Connect when its sibling uses a different token", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config = {
-      models: { providers: { anthropic: { baseUrl: "https://models.example.test", models: [] } } },
-    };
+    const config = configFor("anthropic", "https://models.example.test");
     const result = resolveProviderChannelLoginChoice("anthropic/apiKey", { config }, "handoff");
     assert(result.status === "resolved");
     expect(result.choice).not.toHaveProperty("quickApiKeySetup");
@@ -443,9 +405,7 @@ it("respects an explicit regional method when only its sibling offers generic ke
     expect(formatModelProviderSetup("moonshot-api-key")).toContain(
       "paste-api-key --provider moonshot ",
     );
-    const config = {
-      models: { providers: { moonshot: { baseUrl: "https://api.moonshot.cn/v1", models: [] } } },
-    };
+    const config = configFor("moonshot", "https://api.moonshot.cn/v1");
     setRuntimeConfigSnapshot(config, config);
     const international = formatModelProviderSetup("moonshot-api-key");
     expect(international).toContain("Moonshot API key (.ai)");
@@ -466,11 +426,7 @@ it.each(["fireworks-ai", "fireworks_ai"])(
       expect(formatModelProviderSetup("fireworks-ai")).toContain(
         "paste-api-key --provider fireworks ",
       );
-      const config = {
-        models: {
-          providers: { [id]: { baseUrl: "https://models.example.test/v1", models: [] } },
-        },
-      };
+      const config = configFor(id, modelUrl);
       setRuntimeConfigSnapshot(config, config);
       const message = formatModelProviderSetup(id);
       expect(message).toContain("endpoint");
@@ -512,7 +468,7 @@ it("does not treat a sibling's group as a credential owner for Moonshot", () => 
 });
 
 it("only reuses sign-in for a catalog alias with one permitted owner and no separate endpoint", () => {
-  const endpoint = { baseUrl: "https://models.example.test/v1", models: [] };
+  const endpoint = providerEntry(modelUrl);
   const config = { plugins: { deny: ["disabled"] }, models: { providers: { custom: endpoint } } };
   const snapshot = createPluginMetadataSnapshotFixture({
     plugins: ["alpha", "beta", "disabled"].map((provider) => ({
@@ -602,25 +558,16 @@ it("requires checking the selected agent for keys absent from shared config", ()
 it("explains why a saved profile can still win after a provider SecretRef is saved", async () => {
   const provider = "fireworks";
   const profileId = "fireworks:existing";
-  const cfg: OpenClawConfig = {
-    models: {
-      providers: {
-        fireworks: {
-          baseUrl: "https://models.example.test/v1",
-          models: [],
-          apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
-        },
-      },
-    },
-  };
+  const cfg = configFor(provider, modelUrl, {
+    apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
+  });
   const reply = guidance(provider, cfg);
   const selected = await resolveApiKeyForProviderCore({
     cfg,
     provider,
-    store: {
-      version: 1,
-      profiles: { [profileId]: { type: "api_key", provider, key: "synthetic-original" } },
-    },
+    store: createAuthProfileStoreFixture({
+      [profileId]: createApiKeyCredential(provider, "synthetic-original"),
+    }),
   });
   expect(selected.profileId).toBe(profileId);
   expect(reply).toContain("saved profile or environment key can take precedence");
@@ -652,18 +599,12 @@ it.each(["byteplus", "volcengine"])(
     await using cache = createPluginCache();
     withPluginCache(cache, () => {
       const plan = provider + "-plan";
-      const config: OpenClawConfig = {
-        models: {
-          providers: {
-            [provider]: {
-              baseUrl: "https://models.example.test/v1",
-              models: [],
-              apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
-            },
-            [plan]: { baseUrl: "https://models.example.test/plan", models: [] },
-          },
-        },
-      };
+      const config = configForProviders({
+        [provider]: providerEntry(modelUrl, {
+          apiKey: { source: "store", provider: "default", id: "SAVED_KEY" },
+        }),
+        [plan]: providerEntry(planUrl),
+      });
       setRuntimeConfigSnapshot(config, config);
       expect(resolveProviderConfigSecretInput(config, plan).ref).toBeNull();
       expect(resolveProviderConfigSecretInput(config, provider).ref).toMatchObject({
@@ -687,18 +628,10 @@ it("keeps an alias with its own key separate from the shared account", async () 
     const shared = "paste-api-key --provider byteplus ";
     expect(formatModelProviderSetup(plan)).toContain("models auth list --provider byteplus ");
     expect(formatModelProviderSetup(plan)).not.toContain(shared);
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          [plan]: {
-            baseUrl: "https://models.example.test/plan",
-            models: [],
-            auth: "api-key",
-            apiKey: { source: "env", provider: "default", id: "PLAN_KEY" },
-          },
-        },
-      },
-    };
+    const config = configFor(plan, planUrl, {
+      auth: "api-key",
+      apiKey: { source: "env", provider: "default", id: "PLAN_KEY" },
+    });
     setRuntimeConfigSnapshot(config, config);
     expect(shouldPreferExplicitConfigApiKeyAuth(config, plan)).toBe(true);
     const reply = formatModelProviderSetup(plan);
@@ -714,27 +647,16 @@ it("keeps a named profile on an alias separate from the first shared key", async
     const plan = "byteplus-plan";
     const config: OpenClawConfig = {
       auth: { order: { byteplus: ["byteplus:work", "byteplus:plan"] } },
-      models: {
-        providers: {
-          [plan]: {
-            baseUrl: "https://models.example.test/plan",
-            models: [],
-            apiKey: "byteplus:plan",
-          },
-        },
-      },
+      models: { providers: { [plan]: providerEntry(planUrl, { apiKey: "byteplus:plan" }) } },
     };
     setRuntimeConfigSnapshot(config, config);
     const binding = resolveProviderEntryApiKeyProfileReference({
       cfg: config,
       provider: plan,
-      store: {
-        version: 1,
-        profiles: {
-          "byteplus:work": { type: "api_key", provider: "byteplus", key: "synthetic-work" },
-          "byteplus:plan": { type: "api_key", provider: "byteplus", key: "synthetic-plan" },
-        },
-      },
+      store: createAuthProfileStoreFixture({
+        "byteplus:work": createApiKeyCredential("byteplus", "synthetic-work"),
+        "byteplus:plan": createApiKeyCredential("byteplus", "synthetic-plan"),
+      }),
     });
     expect(binding).toMatchObject({ kind: "profile", profileId: "byteplus:plan" });
     expect(shouldPreferExplicitConfigApiKeyAuth(config, plan)).toBe(false);
@@ -748,18 +670,7 @@ it("keeps a named profile on an alias separate from the first shared key", async
 it("keeps an alias without authentication separate from the shared account", async () => {
   await using cache = createPluginCache();
   withPluginCache(cache, () => {
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          "byteplus-plan": {
-            baseUrl: "https://models.example.test/plan",
-            models: [],
-            api: "openai-completions",
-            auth: "none",
-          },
-        },
-      },
-    };
+    const config = configFor("byteplus-plan", planUrl, { api: "openai-completions", auth: "none" });
     setRuntimeConfigSnapshot(config, config);
     const reply = formatModelProviderSetup("byteplus-plan");
     expect(reply).toContain("without authentication");
@@ -840,8 +751,8 @@ it("warns that a setup wizard can change the selected model", () => {
 });
 
 it("uses the authored provider key for a saved reference and the provider id for login", () => {
-  const endpoint = { baseUrl: "https://models.example.test/v1", models: [] };
-  const message = guidance("fireworks", { models: { providers: { Fireworks: endpoint } } });
+  const endpoint = providerEntry(modelUrl);
+  const message = guidance("fireworks", configForProviders({ Fireworks: endpoint }));
   expect(message).toContain("models.providers.Fireworks.apiKey");
   expect(message).not.toContain("models.providers.fireworks.apiKey");
   expect(message).toContain("paste-api-key --provider fireworks ");
@@ -851,7 +762,7 @@ it.each(["Fireworks", "fireworks"])(
   "withholds key shortcuts for duplicate entries starting with %s",
   (first) => {
     const second = first === "Fireworks" ? "fireworks" : "Fireworks";
-    const endpoint = { baseUrl: "https://models.example.test/v1", models: [] };
+    const endpoint = providerEntry(modelUrl);
     const providers = {
       [first]: endpoint,
       [second]: { ...endpoint, baseUrl: "https://other.example.test/v1" },
@@ -863,13 +774,7 @@ it.each(["Fireworks", "fireworks"])(
 );
 
 it("keeps a connection with another sign-in method out of API key setup", () => {
-  const message = guidance("fireworks", {
-    models: {
-      providers: {
-        Fireworks: { auth: "oauth", baseUrl: "https://models.example.test/v1", models: [] },
-      },
-    },
-  });
+  const message = guidance("fireworks", configFor("Fireworks", modelUrl, { auth: "oauth" }));
   expect(message).toContain("another sign-in method");
   expect(message).not.toMatch(/paste-api-key|SecretRef/u);
 });
@@ -879,7 +784,7 @@ it.each([
   ["reference", { source: "store", provider: "default", id: "SAVED_KEY" }],
 ] as const)("directs an existing shared provider key to the Gateway settings (%s)", (_, apiKey) => {
   const providers = {
-    Fireworks: { baseUrl: "https://models.example.test/v1", models: [], apiKey },
+    Fireworks: providerEntry(modelUrl, { apiKey }),
   };
   const message = guidance("fireworks", {
     agents: { entries: { main: {}, research: {} } },
@@ -901,9 +806,7 @@ it.each([
 it("offers a saved key for a custom provider only after its endpoint exists", () => {
   const id = "custom-provider";
   const path = `models.providers.${id}.apiKey`;
-  const config = {
-    models: { providers: { [id]: { baseUrl: "https://example.test/v1", models: [] } } },
-  };
+  const config = configFor(id, "https://example.test/v1");
   expect(guidance(id)).not.toContain(path);
   expect(guidance(id, config)).toContain(path);
 });
@@ -933,7 +836,7 @@ it("offers a reviewable install for a missing official provider", () => {
 
 it("keeps official plugin recovery when an endpoint remains configured", () => {
   const models = {
-    providers: { fireworks: { baseUrl: "https://api.fireworks.ai/inference/v1", models: [] } },
+    providers: { fireworks: providerEntry("https://api.fireworks.ai/inference/v1") },
   };
   const message = guidance(undefined, { models }, "fireworks");
   expect(message).toContain("plugin install npm:@openclaw/fireworks-provider");

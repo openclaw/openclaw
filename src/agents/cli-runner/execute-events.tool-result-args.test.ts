@@ -778,11 +778,29 @@ describe("CLI prepared live output", () => {
     ]);
   });
 
+  it("does not uppercase the whole reply again for every streamed delta", () => {
+    const { handlers, data } = eventFixture(buildContext("cli-long-reply"));
+    const delta = "Checking the output stream. ";
+    const deltas = 200;
+    const toUpperCase = vi.spyOn(String.prototype, "toUpperCase");
+    let text = "";
+    for (let i = 0; i < deltas; i += 1) {
+      text += delta;
+      handlers.emitCliAssistantDelta({ text, delta });
+    }
+    const uppercased = toUpperCase.mock.contexts.join("").length;
+    toUpperCase.mockRestore();
+    expect(data("assistant")).toHaveLength(deltas);
+    expect(data("assistant").at(-1)).toMatchObject({ text, delta });
+    expect(uppercased).toBeLessThan(deltas * 64);
+  });
+
   it("withholds possible controls before releasing the full leading-line suffix", () => {
     const token = "no_reply";
     const { handlers, events } = eventFixture(buildContext("cli-control-prefix"));
     handlers.emitCliAssistantDelta({ text: token.slice(0, 2), delta: token.slice(0, 2) });
     handlers.emitCliAssistantDelta({ text: token, delta: token.slice(2) });
+    handlers.emitCliAssistantDelta({ text: `\n${token}  \n`, delta: "  \n" });
     handlers.emitCliCompletedReply(token, 0);
     handlers.emitCliCommentaryText(` \t${token}\n`);
     expect(events).toEqual([]);

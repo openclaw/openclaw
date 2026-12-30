@@ -1216,6 +1216,51 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it.each(["near its limit", "after a model switch"])(
+    "summarizes an ultrafast chat %s from its cache",
+    async (reason) => {
+      await withWarmSession("keep-warm-ultrafast-summary", async (session) => {
+        const { seed, storePath, workspaceDir } = session;
+        const switched = reason === "after a model switch";
+        const name = switched ? "switched" : "limit";
+        const target = { agentId: "main", sessionKey: `agent:main:dashboard:${name}`, storePath };
+        await seed(name, {
+          promptTokens: 150_000,
+          ...(switched ? {} : { fastMode: "ultrafast" as const }),
+        });
+        await upsertSessionEntryCore(target, {
+          contextTokens: 200_000,
+          totalTokens: 150_002,
+          totalTokensFresh: true,
+          totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+        });
+        await mockWorker(workspaceDir, { keepRecentTokens: 100 });
+        mockForkPin();
+        const text = checkpointText({ Goal: "Answer the greeting." });
+        const fork = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ text })));
+
+        await startEarlySummary(
+          target,
+          new AbortController().signal,
+          switched
+            ? {
+                route: { provider: "openai", model: "gpt-5.6-luna" },
+                authProfileId: undefined,
+                onUsage: () => {},
+                previous: { provider: "openai", model: "gpt-5.6", fastMode: "ultrafast" },
+              }
+            : undefined,
+        );
+        expect(fork.mock.calls.map(([params]) => params)).toMatchObject([
+          { cachedReply: true, ...(switched ? { fastMode: "ultrafast" } : {}) },
+        ]);
+        expect(fork.mock.calls[0]?.[0]).not.toHaveProperty("cachePrewarm");
+      });
+    },
+  );
+
   // A route that ignores the output cap would bill every ping as a full answer.
   it.each([
     [0, 1],
@@ -2500,6 +2545,7 @@ describe("keep-warm eligibility", () => {
               ? {
                   sent: {
                     throughEntryId: anchorEntryId,
+                    firstKeptEntryId: anchorEntryId,
                     tokensBefore: 0,
                     ended: Promise.resolve(),
                     end: () => {},

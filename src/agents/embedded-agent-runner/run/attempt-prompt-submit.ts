@@ -96,6 +96,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "abortSignal"
   >;
   beforePrompt?: () => Promise<void>;
+  onForegroundRequest?: () => void;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -336,6 +337,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
+          if (foregroundRequest) {
+            input.onForegroundRequest?.();
+          }
           const stream = await baseStreamFn(model, requestContext, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
