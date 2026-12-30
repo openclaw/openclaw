@@ -743,7 +743,14 @@ describe("ClawRouter plugin", () => {
       modelId,
       modelRegistry: { find: () => streamModel({ id: modelId }) },
     };
-    await expect(prepare(claude)).rejects.toThrow(/cannot verify a route/);
+    await expect(prepare(claude)).rejects.toMatchObject({ code: "clawrouter_catalog_unavailable" });
+    const route = {
+      api: "anthropic-messages",
+      baseUrl: "https://router.example/v1/native/anthropic",
+    };
+    const retained = { ...streamModel({ id: modelId }), params: { clawrouterRoute: route } };
+    const published = { ...claude, modelRegistry: { find: () => retained } };
+    await expect(prepare(published)).resolves.toMatchObject(route);
     expect(fetchMock).toHaveBeenCalledTimes(4);
     retry.resolve(Response.json(LIVE_CATALOG));
     await vi.waitFor(expectPrepared);

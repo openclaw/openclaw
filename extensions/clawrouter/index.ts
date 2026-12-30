@@ -35,6 +35,7 @@ import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
   ClawRouterCatalogRefusal,
+  CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
   CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   CLAWROUTER_POOL_UNAVAILABLE_CODE,
   decisionCapabilities,
@@ -360,6 +361,9 @@ export default defineSingleProviderPluginEntry({
         if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
           return "model_not_found";
         }
+        if (code === CLAWROUTER_CATALOG_UNAVAILABLE_CODE) {
+          return "route_unavailable";
+        }
         if (code === CLAWROUTER_POOL_UNAVAILABLE_CODE && status === undefined) {
           return "route_unavailable";
         }
@@ -459,16 +463,17 @@ export default defineSingleProviderPluginEntry({
         const registered = ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId);
         const modelApi = ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api;
         const usePublishedRoute = () => {
-          if (
-            ctx.modelId.startsWith("anthropic/") &&
-            modelApi !== "anthropic-messages" &&
-            !(registered && normalizeClawRouterResolvedModel(registered))
-          ) {
-            throw new Error(
-              `ClawRouter cannot verify a route for ${ctx.modelId}. Refresh ClawRouter models or select an available model before retrying.`,
-            );
+          if (!ctx.modelId.startsWith("anthropic/") || modelApi === "anthropic-messages") {
+            return undefined;
           }
-          return undefined;
+          const retained = registered && normalizeClawRouterResolvedModel(registered);
+          if (retained) {
+            return retained;
+          }
+          throw new ClawRouterCatalogRefusal(
+            `ClawRouter cannot verify a route for ${ctx.modelId}. Refresh ClawRouter models or select an available model before retrying.`,
+            CLAWROUTER_CATALOG_UNAVAILABLE_CODE,
+          );
         };
         const loadCatalog = () =>
           buildClawRouterProviderConfig({
