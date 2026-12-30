@@ -443,6 +443,7 @@ final class NodeAppModel {
     }
 
     private(set) var isSceneActive = false
+    @ObservationIgnored private var hasActivatedScene = false
     var isBackgrounded: Bool = false
     private let camera: any CameraServicing
     private(set) var preferredCameraFacing: OpenClawCameraFacing
@@ -885,6 +886,14 @@ final class NodeAppModel {
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
     private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
+    enum CompletionLaunch: Equatable {
+        case resolving
+        case offline
+        case deferred
+        case opening(String)
+    }
+
+    private(set) var completionLaunch: CompletionLaunch?
     private var apnsLastRegisteredGatewayStableID: String?
     private struct RelayPublicationKey: Equatable {
         let route: GatewayNodeSessionRoute
@@ -1789,6 +1798,7 @@ final class NodeAppModel {
 
     func setScenePhase(_ phase: ScenePhase) {
         self.isSceneActive = phase == .active
+        if self.isSceneActive { self.hasActivatedScene = true }
         self.isEnteringForeground = false
         let keepTalkActive = UserDefaults.standard.bool(forKey: "talk.background.enabled")
         if phase != .active {
@@ -3859,6 +3869,7 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
+        self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -3920,6 +3931,7 @@ extension NodeAppModel {
     }
 
     func requestNewChat() {
+        self.cancelCompletionLaunch()
         self.newChatRequestID &+= 1
     }
 
@@ -4420,11 +4432,13 @@ extension NodeAppModel {
                 self.lastGatewayProblem = nil
             }
         }
-        if self.connection.isPaused {
-            switch event {
-            case .failed, .dropped: self.stopReconnectingSessions()
-            default: break
+        switch event {
+        case .failed, .dropped:
+            if self.completionLaunch == .resolving, role == .operator || self.connection.operator == .idle {
+                self.completionLaunch = .offline
             }
+            if self.connection.isPaused { self.stopReconnectingSessions() }
+        default: break
         }
         return true
     }
@@ -8526,20 +8540,69 @@ extension NodeAppModel {
 
     func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
         guard AgentFinishedNotification.enabled else { return }
+        if self.completionLaunch != .deferred, !self.hasActivatedScene || self.completionLaunch != nil {
+            self.completionLaunch = .resolving
+        }
         self.pendingCompletion = completion
         Task { await self.openPendingCompletion() }
     }
 
+    enum CompletionLaunchResult {
+        case ready
+        case offline
+        case unavailable
+    }
+
+    func completionLaunchResult(for launch: CompletionLaunch) -> CompletionLaunchResult? {
+        switch launch {
+        case .deferred: return nil
+        case .offline: return .offline
+        case .resolving:
+            if self.pendingCompletion == nil { return .unavailable }
+        case let .opening(key):
+            guard self.chatSessionKey == key else { return .unavailable }
+            if let chat = self.chatPresentation.viewModel, chat.sessionKey == key,
+               chat.hasAppliedLiveHistory || chat.hasChatLoadFailure { return .ready }
+        }
+        switch GatewayStatusBuilder.buildChat(appModel: self) {
+        case .connected, .connecting: return nil
+        case .disconnected: return self.isSceneActive ? .offline : nil
+        case .error: return .offline
+        }
+    }
+
+    func finishCompletionLaunch(_ result: CompletionLaunchResult) {
+        if result == .offline, self.pendingCompletion != nil {
+            self.completionLaunch = .deferred
+            return
+        }
+        self.cancelCompletionLaunch()
+    }
+
+    func cancelCompletionLaunch() {
+        guard self.completionLaunch != nil else { return }
+        self.pendingCompletion = nil
+        self.completionLaunch = nil
+    }
+
     private func openPendingCompletion() async {
         guard let completion = self.pendingCompletion, self.operatorConnected,
-              self.chatSessionRoutingRestoreTask == nil,
-              let route = await self.operatorGateway.currentRoute(),
-              self.pendingCompletion == completion
+              self.chatSessionRoutingRestoreTask == nil
         else { return }
+        guard let route = await self.operatorGateway.currentRoute() else {
+            if self.completionLaunch == .resolving, self.pendingCompletion == completion {
+                self.completionLaunch = .offline
+            }
+            return
+        }
+        guard self.pendingCompletion == completion else { return }
         let requestID = self.openChatRequestID
         let generation = self.operatorAuthorityGeneration
         defer {
-            if self.pendingCompletion == completion { self.pendingCompletion = nil }
+            if self.pendingCompletion == completion, self.completionLaunch != .offline {
+                self.pendingCompletion = nil
+                if self.completionLaunch == .deferred { self.completionLaunch = nil }
+            }
         }
         do {
             let identity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: route)
@@ -8555,7 +8618,9 @@ extension NodeAppModel {
                   self.openChatRequestID == requestID,
                   self.pendingCompletion == completion, AgentFinishedNotification.enabled
             else { return }
+            let launchedFromAlert = self.completionLaunch != nil
             self.openChat(sessionKey: key)
+            if launchedFromAlert { self.completionLaunch = .opening(self.chatSessionKey) }
         } catch {
             self.pushWakeLogger.debug("Agent finished: conversation unavailable")
         }
