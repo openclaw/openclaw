@@ -17,7 +17,6 @@ import {
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { scheduledNoticeWrites } from "../../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import { resolveMediaFactKind } from "../../media/media-facts.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { VoiceTranscriptRedelivery } from "../../sessions/user-turn-transcript.types.js";
@@ -588,24 +587,22 @@ async function stagePreparedPendingInput(
       existing.run_id === options.runId
         ? existing
         : undefined);
+    const prior = replayReceipt
+      ? parseSessionPendingInputMessage(replayReceipt.message_json)["__openclaw"]
+      : undefined;
     if (
       replayReceipt &&
+      prior &&
+      !("mediaSourceRecorded" in prior) &&
+      Array.isArray(prior.media) &&
+      !prior.media.some((fact) => Object.hasOwn(asOptionalRecord(fact) ?? {}, "source")) &&
       !options.requestFingerprint &&
       requestHash !== replayReceipt.request_hash &&
       Array.isArray(media) &&
       (meta?.mediaSourceRecorded === true || media.some((fact) => fact.source === "quote"))
     ) {
-      // Compare the released receipt shape, without granting provenance to a recovered upload.
       const metadata = { ...meta };
-      const prior = parseSessionPendingInputMessage(replayReceipt.message_json)["__openclaw"];
-      const imageRetry =
-        prior?.mediaSourceRecorded === true &&
-        media.every((item) => resolveMediaFactKind(item) === "image");
-      if (imageRetry) {
-        metadata.mediaSourceRecorded = true;
-      } else {
-        delete metadata.mediaSourceRecorded;
-      }
+      delete metadata.mediaSourceRecorded;
       const legacyMessage = { ...message, __openclaw: metadata };
       const withoutQuote = (value: unknown) => {
         const fact = asOptionalRecord(value);

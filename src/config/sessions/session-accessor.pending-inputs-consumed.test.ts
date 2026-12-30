@@ -1107,7 +1107,7 @@ it.each(["audio", "video"] as const)(
 );
 
 it.each(["quote", "unknown"] as const)(
-  "does not ignore a changed image source (%s) beside legacy audio",
+  "checks image source (%s) against the accepted mixed record",
   async (source) => {
     const { resolveCommittedPendingInputRequestHash: resolve } =
       await import("./session-accessor.pending-input-request.js");
@@ -1129,7 +1129,30 @@ it.each(["quote", "unknown"] as const)(
         old,
       );
     expect(retry(image)).toBeTruthy();
-    expect(() => retry({ ...image, source })).toThrow("conflicts with the committed input");
+    if (source === "quote") {
+      expect(retry({ ...image, source })).toBeTruthy();
+    } else {
+      expect(() => retry({ ...image, source })).toThrow("conflicts with the committed input");
+    }
+    const current = {
+      ...old,
+      __openclaw: { mediaSourceRecorded: true, media: [{ ...audio, source: "unknown" }, image] },
+    };
+    expect(() =>
+      resolve(
+        {
+          runId: "legacy-pair",
+          message: {
+            ...current,
+            __openclaw: {
+              ...current["__openclaw"],
+              media: [current["__openclaw"].media[0], { ...image, source }],
+            },
+          },
+        },
+        current,
+      ),
+    ).toThrow("conflicts with the committed input");
   },
 );
 
