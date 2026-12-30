@@ -849,7 +849,9 @@ describe("release Telegram QA workflow", () => {
         const path = readdirSync(stage)
           .map((name) => join(stage, name))
           .find((file) => Object.hasOwn(JSON.parse(readFileSync(file, "utf8")), String(pid)));
-        if (!path) throw new Error(`Missing staged launch ${pid}`);
+        if (!path) {
+          throw new Error(`Missing staged launch ${pid}`);
+        }
         return path;
       };
       rmSync(stageFor(1000));
@@ -908,7 +910,9 @@ describe("release Telegram QA workflow", () => {
       const killed = makeRoot(14);
       const snapshot = Buffer.alloc(64);
       snapshot.writeUInt32LE(3);
-      for (const offset of [8, 12, 16]) snapshot.writeUInt32LE(1, offset);
+      for (const offset of [8, 12, 16]) {
+        snapshot.writeUInt32LE(1, offset);
+      }
       writeFileSync(join(killed, "state", ".qa-telegram-1000"), snapshot, { mode: 0o600 });
       writeFileSync(join(killed, "state", ".qa-telegram-invalid"), snapshot, { mode: 0o600 });
       writeFileSync(join(killed, "state", ".qa-telegram-21"), snapshot, { mode: 0o600 });
