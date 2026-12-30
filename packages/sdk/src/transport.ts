@@ -58,7 +58,6 @@ export function takeGatewayResponseReceipt(response: unknown): GatewayResponseRe
   return receipt;
 }
 
-/** Explicit SDK projection with its broader identity and callback contracts preserved. */
 type GatewayClientTransportOptions = Pick<
   GatewayClientOptions,
   | "url"
@@ -97,7 +96,6 @@ type GatewayClientTransportOptions = Pick<
   onClose?: (code: number, reason: string) => void;
 };
 
-/** Connectable SDK transport backed by @openclaw/gateway-client. */
 export class GatewayClientTransport implements ConnectableOpenClawTransport {
   private readonly eventsHub = new EventHub<GatewayEvent>({
     replayLimit: RAW_EVENT_REPLAY_LIMIT,
@@ -148,7 +146,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onHelloOk?.(_hello);
           } finally {
-            // A retired client's late hello must not settle its replacement's connection.
             if (this.client === client && this.rejectPendingConnect === reject) {
               this.rejectPendingConnect = null;
               resolve();
@@ -188,7 +185,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onConnectError?.(error);
           } finally {
-            // Established reconnects belong to the GatewayClient; only initial failure retires it.
             if (this.client === client && this.rejectPendingConnect === reject) {
               this.client = null;
               this.connectPromise = null;
@@ -202,7 +198,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
           try {
             this.options.onReconnectPaused?.(info);
           } finally {
-            // A terminal reconnect has no retry owner, so future connects need a fresh client.
             if (this.client === client && this.rejectPendingConnect === null) {
               this.client = null;
               this.connectPromise = null;
@@ -266,7 +261,6 @@ export class GatewayClientTransport implements ConnectableOpenClawTransport {
   }
 }
 
-/** Narrow an SDK transport to one that supports explicit connect. */
 export function isConnectableTransport(
   transport: OpenClawTransport,
 ): transport is ConnectableOpenClawTransport {

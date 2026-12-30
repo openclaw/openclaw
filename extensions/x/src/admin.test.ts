@@ -101,7 +101,6 @@ function gateway(beforeWrite?: () => Promise<void>, configOverride?: OpenClawCon
     if (!handler) {
       throw new Error(`Missing handler: ${method}`);
     }
-    // The captured handler reads only these authenticated request fields.
     await handler({
       params,
       respond,
@@ -166,7 +165,7 @@ describe("X allowlist Gateway methods", () => {
       expect(await invoke("x.allowlist.add", { username: "maintainer" })).toHaveBeenCalledWith(
         false,
         undefined,
-        { code: "UNAVAILABLE", message: refusal.message },
+        { code: "UNAVAILABLE", message: refusal.message, details: { xBudgetResumesAt: 1 } },
       );
     }
     expect(logger.error).not.toHaveBeenCalled();
@@ -397,7 +396,6 @@ describe("X allowlist Gateway methods", () => {
   });
 
   it("never writes a named account's guest mode to the channel root", async () => {
-    // Root guest settings apply to every account; an id without a config entry must fail instead.
     const { invoke, getConfig } = gatewayForX({
       accounts: { "Work Bot": { userId: "101", username: "work_bot" } },
     });
@@ -544,12 +542,17 @@ describe("X allowlist Gateway methods", () => {
 
   it("rejects invalid handles and unknown accounts without making paid lookups", async () => {
     const { invoke } = gateway();
-    for (const params of [
-      { username: "https://x.com/person" },
-      { username: "person", accountId: "missing" },
-    ]) {
-      expectError(await invoke("x.allowlist.add", params), "INVALID_REQUEST");
-    }
+    expect(
+      await invoke("x.allowlist.add", { username: "https://x.com/person" }),
+    ).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST", details: { xHandleRequired: true } }),
+    );
+    expectError(
+      await invoke("x.allowlist.add", { username: "person", accountId: "missing" }),
+      "INVALID_REQUEST",
+    );
     expect(getUserByUsername).not.toHaveBeenCalled();
   });
 });

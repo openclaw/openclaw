@@ -30,11 +30,9 @@ function createRigRepository() {
   }
 
   const script = path.join(scriptsDev, "computer-use-macos-live-rig.sh");
-  const fixture = path.join(scriptsDev, "computer-use-linux-x11-fixture.py");
   const proof = path.join(scriptsDev, "computer-use-macos-live-proof.ts");
   fs.copyFileSync(rigScriptSource, script);
   fs.chmodSync(script, 0o755);
-  fs.writeFileSync(fixture, "# committed fixture\n");
   const captureInvocation = `#!${process.execPath}
 console.log(JSON.stringify({
   args: process.argv.slice(2),
@@ -59,10 +57,16 @@ console.log(JSON.stringify({
   runGit(root, "add", "scripts");
   runGit(root, "commit", "-q", "-m", "fixture");
 
-  return { root, script, fakeBin, app, fixture, proof };
+  return { root, script, fakeBin, app, proof };
 }
 
-function runRig(params: { root: string; script: string; fakeBin: string; args: string[] }) {
+function runRig(params: {
+  root: string;
+  script: string;
+  fakeBin: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}) {
   return spawnSync("bash", [params.script, ...params.args], {
     cwd: params.root,
     encoding: "utf8",
@@ -76,6 +80,7 @@ function runRig(params: { root: string; script: string; fakeBin: string; args: s
       OPENCLAW_GATEWAY_PASSWORD: "synthetic-ambient-password",
       OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:18789",
       OPENCLAW_GATEWAY_PORT: "18789",
+      ...params.env,
     },
     timeout: 15_000,
   });
@@ -84,8 +89,8 @@ function runRig(params: { root: string; script: string; fakeBin: string; args: s
 async function prepareRig(platform: "macos" | "linux", dirty = false) {
   const fixture = createRigRepository();
   if (dirty) {
-    fs.writeFileSync(
-      platform === "macos" ? fixture.proof : fixture.fixture,
+    fs.appendFileSync(
+      platform === "macos" ? fixture.proof : fixture.script,
       platform === "macos" ? "// locally modified proof\n" : "# locally modified fixture\n",
     );
   }
@@ -108,7 +113,6 @@ describe.each(["macos", "linux"] as const)("computer-use %s live rig auth", (pla
     const clientPath = path.join(rig.scratch, platform === "macos" ? "app.json" : "node.json");
     const gateway = JSON.parse(fs.readFileSync(gatewayPath, "utf8"));
     const client = JSON.parse(fs.readFileSync(clientPath, "utf8"));
-    // Boolean comparisons keep generated secrets out of assertion failures.
     const token = gateway.gateway.auth.token;
     expect(typeof token === "string" && /^[a-f0-9]{64}$/.test(token)).toBe(true);
     expect(client.gateway.remote.token === token).toBe(true);
@@ -182,4 +186,24 @@ describe.each(["macos", "linux"] as const)("computer-use %s live rig auth", (pla
 it.each(["macos", "linux"] as const)("rejects dirty %s runtime sources", async (platform) => {
   const { result } = await prepareRig(platform, true);
   expect(result.stderr).toContain("runtime sources are dirty");
+});
+
+it("passes shell text to the X11 target independently of a GLib charset override", async () => {
+  const rig = await prepareRig("linux");
+  writeExecutable(path.join(rig.fakeBin, "xdotool"), '#!/bin/sh\n[ "$1" != search ] || echo 1\n');
+  writeExecutable(path.join(rig.fakeBin, "xmessage"), "#!/bin/sh\nexit 0\n");
+  writeExecutable(
+    path.join(rig.fakeBin, "gjs"),
+    `#!${process.execPath}
+const { readFileSync } = require("node:fs");
+console.log(JSON.stringify([process.env.CHARSET, process.env.LC_ALL, readFileSync(0, "utf8")]));
+`,
+  );
+  const result = runRig({
+    ...rig,
+    args: ["fixture", rig.scratch, "café", "foreground", "entrée"],
+    env: { CHARSET: "ISO-8859-1", LC_ALL: "C.UTF-8" },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toContain(JSON.stringify(["", "C.UTF-8", "café\0entrée"]));
 });

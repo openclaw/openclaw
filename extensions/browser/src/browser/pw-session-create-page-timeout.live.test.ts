@@ -63,6 +63,7 @@ describe.skipIf(!isLiveTestEnabled())(
 
     it("returns the committed tab after stopping an unfinished document", async () => {
       const owned = await createPageViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         url: streamUrl,
         timeoutMs: 1_000,
@@ -70,7 +71,7 @@ describe.skipIf(!isLiveTestEnabled())(
       });
       try {
         expect(owned.url).toBe(streamUrl);
-        const page = await getPageForTargetId({ cdpUrl, targetId: owned.targetId });
+        const page = await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: owned.targetId });
         expect(await page.title()).toBe("Committed stream");
         expect(await page.locator("body").textContent()).toBe("ready");
       } finally {

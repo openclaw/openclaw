@@ -357,7 +357,6 @@ describe("auth publication owner receipts", () => {
     await refreshAuthProfileFileState();
     withEnv(env, () => saveProfiles({}));
     fs.unlinkSync(legacyPath);
-    // The removed file cannot make this assertion discover the refusal itself.
     expect(() => assertAuthProfileMigrationReady(undefined, env)).toThrow(
       "requires legacy credential migration",
     );

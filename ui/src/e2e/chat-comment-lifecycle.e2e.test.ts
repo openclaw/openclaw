@@ -1,10 +1,11 @@
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Request } from "playwright";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { scrollChatThreadToTop, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { auditMarkdownTable } from "./chat-markdown-table-layout.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI comment lifecycle" });
@@ -30,7 +31,6 @@ async function sendComment(page: Page, gateway: Awaited<ReturnType<typeof instal
     sessionKey: string;
     attachments?: unknown[];
   };
-  // Comments are user message text, never an uploaded file.
   expect(sent.attachments ?? []).toHaveLength(0);
   return sent;
 }
@@ -61,31 +61,32 @@ async function openChat(page: Page, content = passage, historyMessages?: unknown
   };
 }
 
-async function selectText(text: Locator) {
-  await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  });
-  await text.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
-}
-
 async function addComment(page: Page, source: Locator, comment: string) {
-  await selectText(source);
-  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to message").click();
+  await selectTextAndReleasePointer(source);
+  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
   const editor = page.getByRole("dialog", { name: "Comment", exact: true });
   await editor.getByRole("textbox").fill(comment);
   await editor.getByRole("textbox").press("Enter");
 }
 
 suite.define(() => {
+  it("quotes a rendered fraction as one equation when adding a comment", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const equation = String.raw`\(\frac{1}{2}\)`;
+      const { gateway } = await openChat(page, `The probability is ${equation} for this outcome.`);
+      const sentence = page.locator(".chat-bubble p").filter({ hasText: "The probability is" });
+      await sentence.locator(".katex").waitFor();
+      await addComment(page, sentence, "Why?");
+      expect((await sendComment(page, gateway)).message).toBe(
+        `> The probability is ${equation} for this outcome\\.\n\nWhy?`,
+      );
+    });
+  });
+
   it("keeps a legacy comment-file bubble stable while its attachment is read", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await page.clock.install({ time: new Date() });
       const comment = "Explain the rollback steps before changing the deployment.";
-      // Transcripts from before comments became message text still carry this file.
       const legacyFile = [
         `Selected text:\n${passage}`,
         `User comment:\n${comment}`,
@@ -95,11 +96,13 @@ suite.define(() => {
           `DOM text UTF-16 range: [0, ${passage.length})`,
         ].join("\n"),
       ].join("\n\n");
-      let reads = 0;
+      const initialReads: Request[] = [];
       let tickets = 0;
+      let renewalStarted = false;
       const reread = createDeferred();
       await page.route("**/__openclaw__/assistant-media?**", async (route) => {
-        if (new URL(route.request().url()).searchParams.has("meta")) {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.has("meta")) {
           const now = await page.evaluate(() => Date.now());
           await route.fulfill({
             json: {
@@ -109,8 +112,12 @@ suite.define(() => {
           });
           return;
         }
-        reads += 1;
-        if (reads > 1) {
+        const ticket = params.get("mediaTicket");
+        if (ticket === "annotation-1") {
+          initialReads.push(route.request());
+        } else {
+          expect(ticket).toBe("annotation-2");
+          renewalStarted = true;
           await reread.promise;
         }
         await route.fulfill({ contentType: "text/plain", body: legacyFile });
@@ -139,13 +146,20 @@ suite.define(() => {
         },
       ];
       await openChat(page, passage, history);
-      const inline = page.locator(".chat-sent-comments-inline");
+      const inlineSelector = ".chat-sent-comments-inline";
+      const inline = page.locator(inlineSelector);
+      const bubbleHeight = () =>
+        page.evaluate(
+          (selector) => document.querySelector(selector)?.getBoundingClientRect().height ?? 0,
+          inlineSelector,
+        );
       const quote = inline.getByRole("button", { name: passage, exact: true });
       await quote.waitFor();
       await waitForChatScrollIdle(page);
       expect(await inline.textContent()).toContain(comment);
-      const before = await inline.boundingBox();
-      expect(before).not.toBeNull();
+      const readsBeforeRemount = initialReads.length;
+      const beforeHeight = await bubbleHeight();
+      expect(beforeHeight).toBeGreaterThan(0);
       const thread = page.locator(".chat-thread");
       const observation = await page.evaluateHandle(() => {
         let loading = false;
@@ -160,8 +174,9 @@ suite.define(() => {
       try {
         for (const renewed of [false, true]) {
           if (renewed) {
+            expect(renewalStarted).toBe(false);
             await page.clock.fastForward(31_000);
-            await expect.poll(() => reads).toBeGreaterThan(1);
+            await expect.poll(() => renewalStarted).toBe(true);
           }
           await thread.evaluate((element) => {
             element.scrollTop = 0;
@@ -172,10 +187,11 @@ suite.define(() => {
           });
           await quote.waitFor();
           expect(await inline.textContent()).toContain(comment);
-          expect((await inline.boundingBox())?.height).toBe(before!.height);
+          expect(await bubbleHeight()).toBe(beforeHeight);
           expect(await observation.evaluate((state) => state.sawLoading())).toBe(false);
           if (!renewed) {
-            expect(reads).toBe(1);
+            expect(initialReads).toHaveLength(readsBeforeRemount);
+            expect(initialReads.filter((request) => !request.failure())).toHaveLength(1);
           }
         }
       } finally {
@@ -194,19 +210,22 @@ suite.define(() => {
       await suite.withPage(
         { ...pageOptions, viewport: { width, height }, colorScheme: theme },
         async ({ page }) => {
-          // Relative-label minute refreshes are separate from quote geometry and focus.
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
-          const selected = `${passage} The selected deployment and rollback instructions must remain available in full.\nKeep the complete second line and the long identifier deployment_configuration_review_012345678901234567890123456789.`;
+          const prose =
+            "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789 (staging).";
+          const code = "enable_cache = True";
+          const selected = `${prose}\n\n    ${code}`;
           const comment =
             "Keep all of the selected context.\nExplain the rollback steps before changing the deployment.";
-          const { source, gateway } = await openChat(page, selected);
-          await addComment(page, source, comment);
+          const { gateway } = await openChat(page, `~~~text\n${selected}\n~~~`);
+          await addComment(page, page.locator(".chat-bubble pre code"), comment);
           const params = await sendComment(page, gateway);
-          const quoted = selected
-            .split("\n")
-            .map((line) => `> ${line}`)
-            .join("\n");
-          expect(params.message).toBe(`${quoted}\n\n${comment}`);
+          const quoted = [
+            String.raw`> \# enable\_cache \= true`,
+            String.raw`> &#91;manual\]\: https\:\/\/example\.com\/manual`,
+            String.raw`> Keep the complete deployment\_configuration\_review\_012345678901234567890123456789 &#40;staging\)\.`,
+          ].join("\n");
+          expect(params.message).toBe(`${quoted}\n>\n>     ${code}\n\n${comment}`);
           await gateway.emitChatFinal({
             runId: params.idempotencyKey,
             sessionKey: params.sessionKey,
@@ -221,9 +240,8 @@ suite.define(() => {
           await waitForChatScrollIdle(page);
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
-          // The quoted passage keeps both lines; the comment follows as ordinary message text.
-          const quoteText = (await blockquote.textContent())?.replace(/\s+/g, " ").trim();
-          expect(quoteText).toBe(selected.replace(/\s+/g, " "));
+          expect((await blockquote.locator("p").textContent())?.trim()).toBe(prose);
+          expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(code);
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
           expect(await bubble.textContent()).toContain(
             "Explain the rollback steps before changing",
@@ -271,7 +289,6 @@ suite.define(() => {
           await expect.poll(() => chip.textContent()).toContain("1 comment");
           await expect.poll(geometry).toEqual(before);
           expect(await page.locator("openclaw-toast-host [role=status]").count()).toBe(0);
-          // Shrinking above the chip moves the first row away from a stationary pointer.
           await page.waitForTimeout(250);
           expect(await preview.isVisible()).toBe(true);
           await expectFocus(deletes.first());
@@ -302,6 +319,42 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps a pin edit when scrolling removes its passage from view", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const history = Array.from({ length: 81 }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: `Deployment step ${i + 1}.`,
+      }));
+      const { source, input, composer } = await openChat(page, passage, [
+        ...history,
+        { role: "assistant", content: passage },
+      ]);
+      await source.waitFor();
+      await waitForChatScrollIdle(page);
+      await addComment(page, source, "Check the plan.");
+      const pin = button(page, "Edit comment 1");
+      await pin.waitFor({ state: "visible" });
+      await waitForChatScrollIdle(page);
+      await pin.click();
+      await input.fill("Check the rollback plan.");
+      const thread = page.locator(".chat-thread");
+      await scrollChatThreadToTop(page);
+      await source.waitFor({ state: "detached" });
+      await pin.waitFor({ state: "hidden" });
+      expect(await input.isVisible()).toBe(true);
+      expect(await focused(input)).toBe(true);
+      await input.press("Enter");
+      await expectFocus(composer);
+      await thread.evaluate((element) => (element.scrollTop = element.scrollHeight));
+      await waitForChatScrollIdle(page);
+      await pin.click();
+      expect(await input.inputValue()).toBe("Check the rollback plan.");
+      await input.fill("Confirm the rollback plan.");
+      await input.press("Enter");
+      await expectFocus(pin);
+    });
+  });
 
   it("opens an offscreen comment from the composer without dismissing its own editor", async () => {
     await suite.withPage(
@@ -337,6 +390,16 @@ suite.define(() => {
           .waitFor({ state: "visible" });
         await button(preview, "Edit comment 1").click();
         await input.fill("Discard this edit.");
+        await input.press("Escape");
+        await expectFocus(trigger);
+        await trigger.press("Space");
+        await button(preview, "Edit comment 1").click();
+        await input.fill("Discard after scrolling.");
+        await scrollChatThreadToTop(page);
+        await button(ui.editor, "Cancel").click();
+        await expectFocus(trigger);
+        await trigger.press("Space");
+        await button(preview, "Edit comment 1").click();
         await input.press("Escape");
         await expectFocus(trigger);
       },

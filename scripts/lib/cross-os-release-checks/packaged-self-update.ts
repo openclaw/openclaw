@@ -29,7 +29,6 @@ import {
   waitForGateway,
 } from "./runtime.ts";
 
-// Preserve a real baseline conversation across the published updater's migration.
 export async function runPackagedSelfUpdateTransition(
   params: LaneBaseParams & {
     lane: LaneState;
@@ -125,7 +124,6 @@ export async function runPackagedSelfUpdateTransition(
       await cli("baseline-turn", buildReleaseAgentTurnArgs(baselineSession));
     });
     const baselineKey = await history("baseline", baselineSession);
-    // These operator settings must survive Doctor; onboarding after migration would hide loss.
     const configBefore = await cli("config-before", ["config", "get", "agents.defaults", "--json"]);
     const defaultsBefore = JSON.parse(configBefore.stdout);
     await runTimedLanePhase(lane, "stop-baseline-and-backup", async () => {
@@ -163,8 +161,6 @@ export async function runPackagedSelfUpdateTransition(
       assert.equal(JSON.parse(update.stdout).status, "ok", "packaged self-update did not complete");
       verifyInstalledCandidate(readInstalledMetadata(lane.prefixDir), params.build);
     });
-    // The 9.2 driver retains published schema 15 during its terminal grace period.
-    // Applied content must already be 16; publication is owned by the product.
     const schemaAfterUpdate = JSON.parse(await assertion("schema-after-update", ["schema", "16"]));
     const configAfter = await cli("config-after", ["config", "get", "agents.defaults", "--json"]);
     assert.deepEqual(

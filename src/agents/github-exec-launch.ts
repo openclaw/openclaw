@@ -1,23 +1,58 @@
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
+import {
+  type NativeRedirectStage,
+  resolveWindowsNativeRedirect,
+} from "../infra/windows-native-redirect.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { GITHUB_PUBLIC_HOST, resolveConfiguredGitHubHost } from "./github-host.js";
+import { buildGitHubHeadlessBusGuard } from "./github-session-bus.js";
 
-/** Carry only a selected profile path through supervision; resolve its token in the child. */
+const log = createSubsystemLogger("agents/github-exec");
+
+function skipNativeRedirect(stage: NativeRedirectStage): undefined {
+  log.debug("Managed GitHub resolver startup", { stage });
+  return undefined;
+}
+
+function resolveGitHubNativeRedirect(workerUrl: URL) {
+  if (process.platform !== "win32" || workerUrl.protocol !== "file:") {
+    return undefined;
+  }
+  const workerPath = fileURLToPath(workerUrl);
+  if (path.basename(workerPath) !== "github-exec-launcher.js") {
+    return undefined;
+  }
+  const derivedAppRoot = path.resolve(workerPath, "..", "..", "..");
+  const expectedWorker = path.join(derivedAppRoot, "dist", "agents", "github-exec-launcher.js");
+  if (workerPath !== expectedWorker) {
+    return skipNativeRedirect("native-layout");
+  }
+  return resolveWindowsNativeRedirect(derivedAppRoot, skipNativeRedirect);
+}
+
 export function buildGitHubExecLaunchArgv(
   argv: string[],
   profileDir: string,
   options?: {
     githubHost?: string;
     externalCommandShell?: { shell: string; args: readonly string[] };
+    bashEnv?: string;
   },
 ): string[] {
   const workerUrl = resolveRuntimeProcessEntrypointUrl("githubExec");
   const host = resolveConfiguredGitHubHost({ gateway: { github: { host: options?.githubHost } } });
-  const launcher = [process.execPath, ...resolveRuntimeWorkerArgv(workerUrl), profileDir, host];
-  // GH_HOST is a default, not an authentication boundary. Do not expose a public
-  // token through the Enterprise family when a command selects a different host.
+  const nativeRedirect = resolveGitHubNativeRedirect(workerUrl);
+  const launcher = [
+    process.execPath,
+    ...(nativeRedirect ? ["--import", nativeRedirect.preload] : []),
+    ...resolveRuntimeWorkerArgv(workerUrl),
+    profileDir,
+    host,
+  ];
   const publicToken = host === GITHUB_PUBLIC_HOST || host.endsWith(".ghe.com");
   if (process.platform === "win32") {
     const externalShell = options?.externalCommandShell;
@@ -28,17 +63,31 @@ export function buildGitHubExecLaunchArgv(
           `$ErrorActionPreference = 'Stop'; & ${argv.map(quotePowerShellArg).join(" ")}; exit $LASTEXITCODE`,
         ]
       : argv;
-    // getShellConfig owns a fresh PowerShell -Command process on Windows. Keep it as
-    // the command owner; a Node wrapper's private Job could kill retained descendants.
     const command = shellArgv.at(-1);
     if (command === undefined) {
       throw new Error("Managed GitHub execution requires a shell command.");
     }
     const resolverDir = quotePowerShellArg(fileURLToPath(new URL(".", workerUrl)));
+    const resolveToken = `& ${launcher.map(quotePowerShellArg).join(" ")}`;
+    const credentialInvocation = nativeRedirect
+      ? [
+          "$openclawPriorApp = $env:OPENCLAW_NATIVE_APP_ROOT;",
+          "$openclawPriorStage = $env:OPENCLAW_NATIVE_STAGED_ROOT;",
+          "try {",
+          `$env:OPENCLAW_NATIVE_APP_ROOT = ${quotePowerShellArg(nativeRedirect.appRoot)};`,
+          `$env:OPENCLAW_NATIVE_STAGED_ROOT = ${quotePowerShellArg(nativeRedirect.stagedRoot)};`,
+          `$env:GH_TOKEN = ${resolveToken};`,
+          "if (-not $? -or $LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($env:GH_TOKEN)) { exit 1 }",
+          "} finally {",
+          "$env:OPENCLAW_NATIVE_APP_ROOT = $openclawPriorApp;",
+          "$env:OPENCLAW_NATIVE_STAGED_ROOT = $openclawPriorStage;",
+          "Remove-Variable openclawPriorApp, openclawPriorStage",
+          "}",
+        ].join(" ")
+      : `$env:GH_TOKEN = ${resolveToken}; if (-not $? -or $LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($env:GH_TOKEN)) { exit 1 }`;
     const bootstrap = [
       `Push-Location -LiteralPath ${resolverDir} -ErrorAction Stop;`,
-      `try { $env:GH_TOKEN = & ${launcher.map(quotePowerShellArg).join(" ")};`,
-      "if (-not $? -or $LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($env:GH_TOKEN)) { exit 1 }",
+      `try { ${credentialInvocation}`,
       "} finally { Pop-Location };",
       `$env:GH_HOST = ${quotePowerShellArg(host)};`,
       publicToken
@@ -49,11 +98,12 @@ export function buildGitHubExecLaunchArgv(
     ].join(" ");
     return [...shellArgv.slice(0, -1), bootstrap];
   }
-  // Shell exec preserves PID, PTY and inherited lineage fds. Resolver stdout stays inside
-  // this private substitution; neither supervisor/relay messages nor argv carry the token.
-  // Resolve source-mode tsx beside application code; only the substitution changes cwd.
   const resolverDir = quoteCliArg(fileURLToPath(new URL(".", workerUrl)));
   const enterResolverDir = `cd ${resolverDir} 2>/dev/null || { printf '%s\\n' 'GitHub Identity launcher is unavailable. Restart OpenClaw, then retry.' >&2; exit 1; }`;
-  const bootstrap = `set +x; GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; exec "$@"`;
+  const headlessBus = buildGitHubHeadlessBusGuard();
+  const bashEnv = options?.bashEnv
+    ? `[ -n "\${BASH_ENV:-}" ] || export BASH_ENV=${quoteCliArg(options.bashEnv)}; `
+    : "";
+  const bootstrap = `set +x; GH_TOKEN="$(${enterResolverDir}; exec ${launcher.map(quoteCliArg).join(" ")})" || exit $?; export OPENCLAW_GITHUB_LAUNCH="$(printf %s "$GH_TOKEN" | command -p cksum):"${quoteCliArg(`${host}:${profileDir}`)}; GH_HOST=${quoteCliArg(host)}; ${publicToken ? "GH_ENTERPRISE_TOKEN=;" : "GH_ENTERPRISE_TOKEN=$GH_TOKEN; GH_TOKEN=;"} GITHUB_TOKEN=; GITHUB_ENTERPRISE_TOKEN=; export GH_HOST GH_TOKEN GH_ENTERPRISE_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN; ${headlessBus} ${bashEnv}exec "$@"`;
   return ["/bin/sh", "-c", bootstrap, "openclaw-github-exec", ...argv];
 }

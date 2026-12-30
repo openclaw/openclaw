@@ -4,7 +4,6 @@ import { mergeChatStreamMessage } from "./chat-stream-message.js";
 type ChatStreamScope = { sessionKey: string; agentId: unknown };
 type ChatStreamEvent = { event: string; payload?: unknown };
 
-/** Connection-owned chat baselines, independent of the selected local view. */
 export class GatewayChatStreamProjection {
   private readonly runs = new Map<string, ChatStreamScope & { message: unknown }>();
 

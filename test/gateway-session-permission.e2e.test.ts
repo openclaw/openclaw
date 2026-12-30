@@ -1,4 +1,3 @@
-// Real inference and tool execution prove a current session permission change gates effects.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -120,7 +119,6 @@ async function createInstance(
     stopTimeoutMs: 10_000,
     gracefulShutdownTimeoutMs: GATEWAY_RESTART_TEST_KILL_MS,
     env: {
-      // Keep only the owned loopback fixtures direct; preserve external proxy routing.
       NO_PROXY: noProxy,
       no_proxy: noProxy,
       ...restartEnv,

@@ -9,6 +9,7 @@ import {
 } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { updatePickers, openPicker, choosePickerValue } from "../../test-helpers/select-picker.ts";
+import { formatPairingApprovalNotice, pairingLinkLabel } from "./pairing-link.ts";
 import {
   pairingAccount as personal,
   pairingRequest as request,
@@ -44,6 +45,28 @@ function renderInto(
   renderChannelView(component, props, container);
   return container;
 }
+
+it("counts only requests in the selected channel and account", () => {
+  const work = { ...personal, accountId: "work" };
+  const other = { ...personal, channel: "telegram" };
+  const snapshot = pairingSnapshot({
+    accounts: [personal, work, other],
+    requests: [request, { ...request, ...other, requestId: "other" }],
+  });
+  for (const [account, expected] of [
+    [personal.accountId, "1"],
+    [work.accountId, undefined],
+  ] as const) {
+    const view = renderInto(
+      createChannelsViewProps(null, snapshot, {
+        pairingChannelFilter: personal.channel,
+        pairingAccountFilter: account,
+      }),
+    );
+    expect(view.querySelectorAll(".channels-pairing-request")).toHaveLength(Number(expected ?? 0));
+    expect(view.querySelector(".settings-count")?.textContent).toBe(expected);
+  }
+});
 
 it("renders pending senders and keeps their actions current across refresh", () => {
   const onApprove = vi.fn();
@@ -96,7 +119,7 @@ it("hides cached sender data without pairing access", () => {
   expect(container.textContent).not.toContain("Alice");
 });
 
-it("renders notice and error feedback as status rows without nested callouts", () => {
+it("renders acknowledged changes as status rows without nested callouts", () => {
   const noticeProps = createProps({ pairingNotice: "Request approved" });
   const noticeContainer = renderInto(noticeProps);
   const noticeSelector = '.channels-pairing-feedback[role="status"]';
@@ -111,12 +134,6 @@ it("renders notice and error feedback as status rows without nested callouts", (
   noticeProps.pairingNotice = null;
   renderChannelView(renderChannelPairingQueue, noticeProps, noticeContainer);
   expect(noticeContainer.querySelector(noticeSelector)).toBeNull();
-
-  const errorContainer = renderInto(createProps({ channels: { pairingError: "Approval failed" } }));
-  const error = errorContainer.querySelector('.channels-pairing-feedback[role="alert"]');
-
-  expect(error?.textContent).toContain("Approval failed");
-  expect(errorContainer.querySelector(".callout")).toBeNull();
 });
 
 it("uses the channel picker and clears the account filter when the channel changes", async () => {
@@ -148,6 +165,32 @@ it("uses the channel picker and clears the account filter when the channel chang
   expect(onPairingFilterChange).toHaveBeenCalledWith("telegram", null);
 });
 
+it("distinguishes identical account names within the selected channel before filtering", async () => {
+  const onPairingFilterChange = vi.fn();
+  const props = createProps({ pairingChannelFilter: "whatsapp", onPairingFilterChange });
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [
+      personal,
+      { ...personal, accountId: "west", accountLabel: "Support" },
+      { ...personal, accountId: "east", accountLabel: "Support" },
+      { ...personal, channel: "telegram", channelLabel: "Telegram" },
+    ],
+  });
+  const container = renderInto(props);
+  await updatePickers(container);
+  const account = container.querySelectorAll<SelectPicker>("openclaw-select-picker").item(1);
+  await openPicker(account);
+  const choices = [...account.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(choices.map((option) => option.textContent?.trim())).toEqual([
+    "All accounts",
+    "Personal",
+    "Support (west)",
+    "Support (east)",
+  ]);
+  choices.find((option) => option.textContent?.trim() === "Support (east)")!.click();
+  expect(onPairingFilterChange).toHaveBeenCalledWith("whatsapp", "east");
+});
+
 it("disables every request action while one mutation is active", () => {
   const props = createProps({
     channels: { pairingBusy: { requestId: request.requestId, action: "approve" } },
@@ -176,7 +219,13 @@ it.each(["approve", "dismiss"] as const)(
     );
     const channels = createChannelCapability(gateway);
     const props = createProps({
-      pairingPrompt: { kind, request, notify: false, bootstrapCommandOwner: false },
+      pairingPrompt: {
+        kind,
+        request,
+        notify: false,
+        bootstrapCommandOwner: false,
+        linkProfileId: null,
+      },
     });
     props.channels = channels.state;
     channels.state.pairingSnapshot = pairingSnapshot();
@@ -209,15 +258,14 @@ it.each(["approve", "dismiss"] as const)(
       );
       expect(buttons.every((button) => button.disabled)).toBe(true);
       held.reject(new Error("Request failed"));
-      await mutation;
+      await expect(mutation).rejects.toThrow("Request failed");
       renderChannelView(view, props, container);
       expect(confirm.textContent?.trim()).toBe(kind === "approve" ? "Approve" : "Dismiss");
       expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Approve", "Dismiss"]);
       expect(buttons.every((button) => !button.disabled)).toBe(true);
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Request failed");
     } finally {
       held.resolve({});
-      await mutation;
+      await mutation.catch(() => undefined);
       channels.dispose();
     }
   },
@@ -231,6 +279,7 @@ it("shows explicit notification and first-owner choices for an admin", () => {
         request,
         notify: false,
         bootstrapCommandOwner: false,
+        linkProfileId: null,
       },
     }),
     renderChannelPairingPrompt,
@@ -239,6 +288,37 @@ it("shows explicit notification and first-owner choices for an admin", () => {
   expect(container.textContent).toContain("Notify the requester after approval");
   expect(container.textContent).toContain("Also make this sender the first command owner");
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+});
+
+it("keeps Reef approval separate from owner access and limits who can block", () => {
+  const props = createProps({
+    canAdmin: true,
+    pairingPrompt: {
+      kind: "approve",
+      request: {
+        ...request,
+        channel: "reef",
+        senderId: "mira",
+        metadata: { fingerprint: "ae31 4df2", reefApproval: "private-marker" },
+      },
+      notify: false,
+      bootstrapCommandOwner: false,
+      linkProfileId: null,
+    },
+  });
+  const container = renderInto(props, renderChannelPairingPrompt);
+  expect(container.textContent).toContain("Connect with @mira?");
+  expect(container.textContent).toContain("ae31 4df2");
+  expect(container.textContent).not.toContain("private-marker");
+  expect(container.textContent).not.toContain("command owner");
+  const local = createProps({
+    pairingPrompt: { ...props.pairingPrompt!, kind: "dismiss" },
+  });
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("does not block the sender");
+  local.channels.canDeclineReef = true;
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("Decline @mira?");
 });
 
 it("links a channel account detail back to the filtered request queue", () => {
@@ -263,4 +343,90 @@ it("links a channel account detail back to the filtered request queue", () => {
   expect(container.querySelector("button")).toBe(button);
   expect(container.textContent).toContain("No pending requests");
   expect(container.textContent).not.toContain("1 pending");
+});
+
+it("counts channel requests without rescanning for each listed account", () => {
+  const props = createProps();
+  let visits = 0;
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [personal, { ...personal, accountId: "work", accountLabel: "Work" }],
+    requests: [
+      { ...request, channel: "telegram" },
+      {
+        ...request,
+        requestId: "unlisted",
+        accountId: "unlisted",
+        get channel() {
+          visits++;
+          return personal.channel;
+        },
+      },
+    ],
+  });
+  const panel = renderInto(props, (current) =>
+    renderChannelPairingDetail(personal.channel, current),
+  );
+  expect(panel.querySelector("details")?.open).toBe(true);
+  expect(panel.textContent?.match(/No pending requests/g)).toHaveLength(2);
+  expect(visits).toBeLessThanOrEqual(2);
+});
+
+it("lets an admin link the approved sender to themselves or another person", async () => {
+  const onPairingPromptChange = vi.fn();
+  const container = renderInto(
+    createProps({
+      pairingPrompt: {
+        kind: "approve",
+        request,
+        notify: false,
+        bootstrapCommandOwner: false,
+        linkProfileId: null,
+      },
+      pairingLinkTargets: {
+        selfProfileId: "ada",
+        people: [
+          { id: "grace", label: "Grace" },
+          { id: "ada", label: "Ada" },
+        ],
+      },
+      onPairingPromptChange,
+    }),
+    renderChannelPairingPrompt,
+  );
+  await updatePickers(container);
+  const picker = container.querySelector<SelectPicker>("openclaw-select-picker")!;
+  await openPicker(picker);
+  expect(
+    [...picker.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => [
+      option.dataset.value,
+      option.textContent?.trim(),
+    ]),
+  ).toEqual([
+    ["", "Don’t link"],
+    ["ada", "This is me (Ada)"],
+    ["grace", "Grace"],
+  ]);
+  await choosePickerValue(picker, "grace");
+  expect(onPairingPromptChange).toHaveBeenCalledWith({ linkProfileId: "grace" });
+});
+
+it("names the linked person and keeps approval visible when the link fails", () => {
+  const profiles = [
+    { id: "ada", displayName: "Ada", githubIdentity: null, emails: [], mergedInto: null },
+  ] as never;
+  const approved = {
+    requestId: request.requestId,
+    senderId: request.senderId,
+    notification: "not-requested",
+    commandOwnerBootstrap: "not-requested",
+  } as const;
+  expect(
+    formatPairingApprovalNotice(
+      { ...approved, identityLink: "linked" },
+      pairingLinkLabel(profiles, "ada"),
+    ),
+  ).toBe("DM access approved. Linked to Ada.");
+  expect(formatPairingApprovalNotice({ ...approved, identityLink: "linked-elsewhere" }, "")).toBe(
+    "DM access approved. This sender is already linked to another person. Unlink it from that person first.",
+  );
 });

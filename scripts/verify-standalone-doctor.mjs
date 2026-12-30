@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Manual macOS proof: relocated, signed standalone Doctor with isolated state.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,7 +19,6 @@ assert(
 const interruptOnFailure = flags.includes("--interrupt-on-snapshot-failure");
 const denyLocalIpc = interruptOnFailure || flags.includes("--deny-local-ipc");
 const profile = "standalone-verify";
-// Darwin's sockaddr_un limit includes TMPDIR, the private directory, and socket name.
 const root = fs.realpathSync(fs.mkdtempSync("/private/tmp/oc-doctor-"));
 try {
   const runtime = path.join(root, "runtime");
@@ -147,7 +145,6 @@ ${
       assert.equal(code, 0, output);
       if (doctor) {
         assert.match(output, /Doctor complete/u);
-        // The note renderer can wrap the label and library path onto separate lines.
         const sqliteDiagnostic = `SQLite (doctor process): ${path.join(runtime, "runtime", manifest.runtime.sqlite.path)}`;
         assert(
           output.replaceAll(/[│\s]/gu, "").includes(sqliteDiagnostic.replaceAll(/\s/gu, "")),

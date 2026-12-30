@@ -5,11 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getChildLogger } from "../logging/logger.js";
+import { listDirectoryTreeStrict } from "./directory-walk.js";
 import { ignoreMissingPath, isMissingPathError } from "./errno.js";
 import { formatErrorMessage, hasErrnoCode } from "./errors.js";
 import { root as createRoot, type Root } from "./fs-safe.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
+import {
+  isSqliteSnapshotStagingName,
+  isSqliteSnapshotTemporaryPayload,
+  SQLITE_SNAPSHOT_PREFIX,
+} from "./sqlite-snapshot-retirement.js";
 import {
   acquireSqliteStagingToken,
   SQLITE_STAGING_TOKEN_FILES,
@@ -33,6 +40,22 @@ export type BackupScratchReport = {
 };
 
 export async function createBackupScratchDirectory(root: string): Promise<BackupScratch> {
+  let claim = await claimBackupScratchDirectory(root);
+  if ("lost" in claim) {
+    claim = await claimBackupScratchDirectory(root);
+  }
+  if ("lost" in claim) {
+    throw new Error(
+      "Couldn't create a temporary folder for the backup because another backup or Doctor was cleaning up. Wait for it to finish, then try again.",
+      { cause: claim.lost },
+    );
+  }
+  return claim;
+}
+
+async function claimBackupScratchDirectory(
+  root: string,
+): Promise<BackupScratch | { lost: unknown }> {
   const directory = await createPrivateSqliteTempDirectory(root, ownedPrefix);
   let boundary: Root | undefined;
   try {
@@ -46,11 +69,18 @@ export async function createBackupScratchDirectory(root: string): Promise<Backup
     ) {
       throw new Error("Backup scratch directory identity changed");
     }
-    return { directory, boundary, release: acquireSqliteStagingToken(directory, "create") };
+    return {
+      directory,
+      boundary,
+      release: acquireSqliteStagingToken(directory, "create", { exclusiveCreate: true }),
+    };
   } catch (error) {
-    // Busy or retired tokens belong to reclamation; leave that owner's cleanup intact.
-    if (isSqliteLockError(error) || error instanceof SqliteStagingRetiredError) {
-      throw error;
+    if (
+      isSqliteLockError(error) ||
+      error instanceof SqliteStagingRetiredError ||
+      (await wasScratchReclaimed(directory))
+    ) {
+      return { lost: error };
     }
     await cleanupBackupScratchDirectory(directory, boundary);
     throw error;
@@ -67,14 +97,10 @@ function reportScratchMessage(
       log(message);
       return;
     }
-  } catch {
-    // A caller's output failure must not replace the backup's own outcome.
-  }
+  } catch {}
   try {
     getChildLogger({ subsystem: "infra/backup" })[level](message);
-  } catch {
-    // The caller also retains the warning in its structured result.
-  }
+  } catch {}
 }
 
 async function wasScratchReclaimed(directory: string): Promise<boolean> {
@@ -86,66 +112,170 @@ async function wasScratchReclaimed(directory: string): Promise<boolean> {
   }
 }
 
+type ScratchLayout =
+  | "root"
+  | "snapshot"
+  | "verification"
+  | "sqlite"
+  | "payload"
+  | "readonly"
+  | "trajectory"
+  | "logs";
+
+function scratchChild(layout: ScratchLayout, name: string): ScratchLayout | undefined {
+  if (layout === "payload" || (layout === "root" && name === "payload")) {
+    return "payload";
+  }
+  if (layout === "root" && /^state-snapshot-(?:no-legacy|attempt-[1-3])$/u.test(name)) {
+    return "snapshot";
+  }
+  if (layout === "snapshot" && name === "legacy-verification") {
+    return "verification";
+  }
+  if (layout === "trajectory" && name === "logs") {
+    return "logs";
+  }
+  if (layout === "root" || layout === "snapshot") {
+    if (/^\.trajectory-backup-[A-Za-z0-9]{6}$/u.test(name)) {
+      return "trajectory";
+    }
+    if (name.startsWith(SQLITE_SNAPSHOT_PREFIX) && isSqliteSnapshotStagingName(name)) {
+      return "readonly";
+    }
+    if (
+      /^\.sqlite-publish-(?:[A-Za-z0-9]{6}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/u.test(
+        name,
+      )
+    ) {
+      return "sqlite";
+    }
+  }
+  if (
+    (layout === "root" || layout === "snapshot" || layout === "verification") &&
+    /^\.sqlite-(?:snapshot-|publish-[\da-f-]{36}-)(?:[A-Za-z0-9]{6}|[\da-f-]{36})$/u.test(name)
+  ) {
+    return "sqlite";
+  }
+  return undefined;
+}
+
+function isScratchFile(layout: ScratchLayout, name: string): boolean {
+  switch (layout) {
+    case "payload":
+      return true;
+    case "trajectory":
+      return false;
+    case "logs":
+      return /^[a-f0-9]{64}\.log$/u.test(name);
+    case "readonly":
+      return (
+        isSqliteSnapshotTemporaryPayload(name) ||
+        SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
+        /^database\.sqlite(?:\.partial)?(?:-wal|-shm|-journal)?$/u.test(name)
+      );
+    case "sqlite":
+      return /^database\.sqlite(?:-wal|-shm|-journal)?$/u.test(name);
+    default:
+      return (
+        (layout === "root" &&
+          (SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
+            /^config-\d+$/u.test(name) ||
+            /^candidate-\d+$/u.test(name) ||
+            name === "archive.tar.gz")) ||
+        ((layout === "root" || layout === "snapshot") &&
+          (name === "sqlite-header-index" || name === "sqlite-header-index-journal")) ||
+        /^(?:openclaw-state-db-\d+\.sqlite(?:-wal|-shm|-journal)?|legacy-audit-raw-\d+\.jsonl)$/u.test(
+          name,
+        )
+      );
+  }
+}
+
+type ScratchCopy = { directory: string; empty: boolean };
+
 async function inspectScratchPayload(
   directory: string,
-  layout: "root" | "snapshot" | "verification" | "sqlite" | "payload" = "root",
+  layout: ScratchLayout = "root",
+  copies?: ScratchCopy[],
 ): Promise<void> {
-  for (const name of await fs.readdir(directory)) {
+  const names = await fs.readdir(directory);
+  if (layout === "readonly") {
+    copies?.push({ directory, empty: names.length === 0 });
+  }
+  for (const name of names) {
     const location = path.join(directory, name);
     const item = await fs.lstat(location);
     if (process.getuid && item.uid !== process.getuid()) {
       throw new Error(`Scratch file ownership is unknown: ${location}`);
     }
-    // The verifier materializes normalized archive paths beneath payload, but
-    // only regular owned files and directories belong to its reclaimable spool.
-    if (layout === "payload" || (layout === "root" && name === "payload")) {
-      if (item.isDirectory()) {
-        await inspectScratchPayload(location, "payload");
-        continue;
-      }
-      if (layout === "payload" && item.isFile()) {
-        continue;
-      }
-    }
     if (item.isDirectory()) {
-      const nested =
-        layout === "root" && /^state-snapshot-(?:no-legacy|attempt-[1-3])$/u.test(name)
-          ? "snapshot"
-          : layout === "snapshot" && name === "legacy-verification"
-            ? "verification"
-            : layout !== "sqlite" &&
-                /^\.sqlite-(?:snapshot-|publish-[\da-f-]{36}-)(?:[A-Za-z0-9]{6}|[\da-f-]{36})$/u.test(
-                  name,
-                )
-              ? "sqlite"
-              : undefined;
+      const nested = scratchChild(layout, name);
       if (nested) {
-        await inspectScratchPayload(location, nested);
+        await inspectScratchPayload(location, nested, copies);
         continue;
       }
-    } else if (
-      item.isFile() &&
-      ((layout === "root" &&
-        (SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
-          /^config-\d+$/u.test(name) ||
-          /^candidate-\d+$/u.test(name) ||
-          name === "archive.tar.gz")) ||
-        (layout === "sqlite"
-          ? /^database\.sqlite(?:-wal|-shm|-journal)?$/u.test(name)
-          : /^(?:openclaw-state-db-\d+\.sqlite(?:-wal|-shm|-journal)?|legacy-audit-raw-\d+\.jsonl)$/u.test(
-              name,
-            )))
-    ) {
+    } else if (item.isFile() && isScratchFile(layout, name)) {
       continue;
     }
     throw new Error(`Unrecognized backup scratch content: ${location}`);
   }
 }
 
-async function removeBackupScratchPayload(boundary: Root): Promise<void> {
-  for await (const entry of boundary.entries(".")) {
-    if (!SQLITE_STAGING_TOKEN_FILES.some((control) => control === entry.name)) {
-      await boundary.remove(entry.name, {
+async function retireScratchCopies(
+  boundary: Root,
+  copies: ScratchCopy[],
+  scratchLocked: boolean,
+): Promise<void> {
+  if (!copies.length) {
+    return;
+  }
+  const held = new Set<string>();
+  using cleanup = new DisposableStack();
+  const tokens = copies.map(({ directory, empty }) => {
+    // A crash can leave an empty directory between mkdir and owner token creation.
+    const token = acquireSqliteStagingToken(directory, "reclaim", {
+      allowMissing: scratchLocked && empty,
+    });
+    cleanup.defer(token);
+    const relative = path.relative(boundary.rootReal, directory);
+    held.add(relative);
+    held.add(path.dirname(relative));
+    return token;
+  });
+  // SQLite may need a page or journal to mark retirement on a full volume.
+  // Free payload first, keeping all copies locked and their owner files in place.
+  await removeBackupScratchPayload(boundary, held);
+  for (const token of tokens) {
+    token(true);
+  }
+}
+
+async function retireBackupScratchDatabaseAdmissions(directory: string): Promise<void> {
+  const limit = Number.MAX_SAFE_INTEGER;
+  for (const { relativePath, dirent } of await listDirectoryTreeStrict(directory, {
+    maxDepth: limit,
+    maxEntries: limit,
+  })) {
+    if (
+      dirent.isFile() &&
+      !SQLITE_STAGING_TOKEN_FILES.some((control) => control === relativePath)
+    ) {
+      retireSqliteDatabaseAdmissionForPath(path.join(directory, relativePath));
+    }
+  }
+}
+
+async function removeBackupScratchPayload(
+  boundary: Root,
+  held?: ReadonlySet<string>,
+  directory = ".",
+): Promise<void> {
+  for await (const entry of boundary.entries(directory)) {
+    const relative = path.join(directory, entry.name);
+    if (held?.has(relative)) {
+      await removeBackupScratchPayload(boundary, held, relative);
+    } else if (!SQLITE_STAGING_TOKEN_FILES.some((control) => control === entry.name)) {
+      await boundary.remove(relative, {
         recursive: true,
         force: true,
         mutationSymlinks: "reject",
@@ -180,8 +310,6 @@ async function cleanupBackupScratchDirectory(
           : await createPrivateSqliteTempDirectory(parent.rootReal, retiredPrefix);
       const reservation =
         process.platform === "win32" ? undefined : await fs.lstat(retiredPath, { bigint: true });
-      // Windows cannot rename onto a directory; fs-safe's native no-replace move
-      // claims the absent name atomically. POSIX retains its owned reservation.
       await parent.move(path.basename(directory), path.basename(retiredPath), {
         overwrite: reservation !== undefined,
         mutationSymlinks: "reject",
@@ -205,15 +333,12 @@ async function cleanupBackupScratchDirectory(
         throw new Error("Retired backup scratch directory identity changed");
       }
     }
-    // Payload was removed under the exclusive token before committing retirement.
-    // Only the controls and empty directory remain after the handles close.
     if (boundary) {
       for (const control of SQLITE_STAGING_TOKEN_FILES) {
         await boundary.remove(control, { force: true, mutationSymlinks: "reject" });
       }
       await boundary.stat(".");
     }
-    // rmdir never follows a substituted final symlink or removes new payloads.
     await fs.rmdir(directory);
     return { status: "reclaimed" };
   } catch (error) {
@@ -233,8 +358,7 @@ export async function finishBackupScratch(
   let retirementFailure: unknown;
   try {
     scratch.release = scratch.release.beginRetirement();
-    // The exclusive token excludes readers while payload deletion makes space
-    // for SQLite's retirement page/journal without a filesystem-specific reserve.
+    await retireBackupScratchDatabaseAdmissions(scratch.directory);
     await removeBackupScratchPayload(scratch.boundary);
     scratch.release(true);
   } catch (error) {
@@ -257,7 +381,6 @@ export async function finishBackupScratch(
   return cleanup.status === "failed" ? cleanup.warning : undefined;
 }
 
-/** The transaction, not age or a successful archive record, fences live scratch. */
 export async function maintainBackupScratch(params: {
   roots?: readonly string[];
   repair: boolean;
@@ -308,8 +431,6 @@ export async function maintainBackupScratch(params: {
             .lstat(path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]))
             .catch(ignoreMissingPath);
           const owned = entry.name.startsWith(ownedPrefix);
-          // Live snapshots can remove journals while inspection awaits lstat.
-          // Token-backed and newly owned repair inspect after exclusive admission below.
           if (!params.repair || (!token && !owned)) {
             await inspectScratchPayload(directory);
           }
@@ -324,7 +445,6 @@ export async function maintainBackupScratch(params: {
             continue;
           }
           if (token || owned) {
-            // New creators and reclaimers arbitrate the same token before payload admission.
             release = acquireSqliteStagingToken(directory, "reclaim", { allowMissing: owned });
           }
           const boundary = await createRoot(directory);
@@ -338,7 +458,9 @@ export async function maintainBackupScratch(params: {
           ) {
             throw new Error("Scratch directory identity changed");
           }
-          await inspectScratchPayload(directory);
+          const copies: ScratchCopy[] = [];
+          await inspectScratchPayload(directory, "root", copies);
+          await retireScratchCopies(boundary, copies, release !== undefined);
           await removeBackupScratchPayload(boundary);
           release?.(true);
           const cleanup = await cleanupBackupScratchDirectory(directory, boundary, () => {});

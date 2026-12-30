@@ -64,7 +64,6 @@ class AndroidReleasePhoneTest {
             ui.capture("phone-reader-head")
             ui.phoneLongReplyEdge(tail = true)
             ui.capture("phone-reader-tail")
-            ui.device.findObject(By.desc("Jump to latest"))?.click()
             ui.verifyPhoneDraft("TRAILING SENTINEL", "phone-reader-returned-keyboard", longReply = true)
             assertTrue(ui.device.hasObject(By.clazz("android.widget.EditText")))
             transport.checkHealthy()
@@ -107,7 +106,7 @@ class AndroidReleasePhoneTest {
           .put("loading", viewModel.chatHistoryLoading.value)
           .put("healthy", viewModel.chatHealthOk.value)
           .put("pendingRuns", viewModel.pendingRunCount.value)
-          .put("streaming", viewModel.chatStreamingAssistantText.value != null)
+          .put("streaming", viewModel.chatStreamingAssistant.value?.text != null)
           .put("errorPresent", viewModel.chatError.value != null)
           .put("messageCount", messages.size)
         val counts = JSONObject()
@@ -132,6 +131,8 @@ class AndroidReleasePhoneTest {
     check(code.isNotEmpty()) { "Host did not provide the private setup code" }
     ui.requireObject(By.clazz("android.widget.EditText"), "Setup code field was not available").text = code
     ui.clickText("Use setup code")
+    ui.requireObject(By.text("Connect to this Gateway?"), "Gateway connection review was not available")
+    ui.clickText("Connect")
     ui.requireObject(By.text("Gateway paired"), "Real Gateway setup-code pairing did not complete", 60_000)
     ui.clickText("Continue")
     repeat(4) {

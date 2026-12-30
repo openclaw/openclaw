@@ -52,7 +52,6 @@ function freshSessionStartedAt(
   return notBeforeMs === undefined || startedAt >= notBeforeMs ? startedAt : undefined;
 }
 
-/** Read the current child entry; session-key scope also selects incognito storage. */
 export async function loadSubagentSessionEntry(params: {
   childSessionKey: string;
   childAgentId?: string;
@@ -80,7 +79,6 @@ export function resolveCompletionFromSessionEntry(
   opts?: { notBeforeMs?: number },
 ): SubagentSessionCompletion | null {
   const status = sessionEntry?.status;
-  // An interrupted history row is not evidence of a completed live child.
   if (status === "interrupted" || !isFreshForRun(sessionEntry, opts?.notBeforeMs)) {
     return null;
   }

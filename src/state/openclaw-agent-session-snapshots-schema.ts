@@ -9,7 +9,6 @@ export function sessionEntrySnapshotsSchemaSql(schema: string): string {
   });
 }
 
-/** Historical admission must validate the representation its reader actually understood. */
 export function withoutSessionEntrySnapshotsSchema(schema: string): string {
   if (!schema.includes("CREATE TABLE IF NOT EXISTS session_entry_snapshots (")) {
     return schema;

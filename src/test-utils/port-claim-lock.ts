@@ -22,8 +22,6 @@ export async function claimTestPortBlock(
 ): Promise<TestPortClaim> {
   signal?.throwIfAborted();
   let root = await fs.realpath(tmpdir());
-  // Vitest namespaces own disposable files, but sibling invocations share TCP
-  // ports. Keep claims outside every enclosing invocation's cleanup boundary.
   for (let owner = findVitestResourceOwner(root); owner; owner = findVitestResourceOwner(root)) {
     root = path.dirname(owner.root);
   }

@@ -7,7 +7,7 @@ title: "Docker environment variables"
 sidebarTitle: "Environment variables"
 ---
 
-Optional variables for `scripts/docker/setup.sh` and the gateway container, plus build memory tuning. Part of the [Docker](/install/docker) guide.
+Part of the [Docker](/install/docker) guide.
 
 ## Environment variables
 
@@ -19,7 +19,7 @@ Optional variables accepted by `scripts/docker/setup.sh` (and, for the gateway c
 | `OPENCLAW_GATEWAY_PORT`                         | Host-published gateway port (default `18789`); both containers keep port `18789` internally                                         |
 | `OPENCLAW_IMAGE_APT_PACKAGES`                   | Install extra apt packages during build (space-separated). Legacy alias: `OPENCLAW_DOCKER_APT_PACKAGES`                             |
 | `OPENCLAW_IMAGE_PIP_PACKAGES`                   | Install extra Python packages during build (space-separated)                                                                        |
-| `OPENCLAW_EXTENSIONS`                           | Compile/package supported selected plugins and install their runtime dependencies (comma- or space-separated ids)                   |
+| `OPENCLAW_EXTENSIONS`                           | Plugins to compile into the image (comma- or space-separated ids)                                                                   |
 | `OPENCLAW_DOCKER_BUILD_NODE_OPTIONS`            | Override the local source-build Node options (default `--max-old-space-size=8192`)                                                  |
 | `OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB` | Override the local source-build tsdown heap in MB                                                                                   |
 | `OPENCLAW_DOCKER_BUILD_SKIP_DTS`                | Skip declaration output during runtime-only local image builds (default `1`)                                                        |
@@ -42,7 +42,7 @@ Optional variables accepted by `scripts/docker/setup.sh` (and, for the gateway c
 
 After changing `.env` or Compose environment settings, run `docker compose up -d openclaw-gateway` to recreate the gateway with the new values. `docker compose restart` does not apply environment changes.
 
-The official image ships no Homebrew. During onboarding, OpenClaw hides brew-only skill dependency installers in a Linux container without `brew`; provide those dependencies through a custom image or install manually. Use `OPENCLAW_IMAGE_APT_PACKAGES` for Debian-packaged dependencies and `OPENCLAW_IMAGE_PIP_PACKAGES` for Python dependencies (runs `python3 -m pip install --break-system-packages` at build time, so pin versions and use only indexes you trust).
+The official image has no Homebrew. For skill dependencies that need it, build an image with `OPENCLAW_IMAGE_APT_PACKAGES` or `OPENCLAW_IMAGE_PIP_PACKAGES`. Pin Python versions and use only package indexes you trust.
 
 If Docker reports `ResourceExhausted`, `cannot allocate memory`, or aborts during `tsdown`, increase the Docker builder memory limit or retry with smaller explicit heaps:
 
@@ -50,4 +50,18 @@ If Docker reports `ResourceExhausted`, `cannot allocate memory`, or aborts durin
 OPENCLAW_DOCKER_BUILD_NODE_OPTIONS=--max-old-space-size=4096 OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=4096
 ```
 
-The explicit tsdown heap override is also the supported opt-in for attempting a build below the automatically detected safe minimum. That attempt may stall or fail.
+With less than the recommended memory, the build can stall or fail.
+
+## Telemetry
+
+To opt out of Gateway update telemetry and ClawHub reporting, add these lines to
+the official Compose project's `.env`. Both the Gateway and CLI services read it.
+
+```dotenv
+OPENCLAW_NO_AUTO_UPDATE=1
+CLAWHUB_DISABLE_TELEMETRY=1
+```
+
+Then run `docker compose up -d openclaw-gateway`. For custom containers, set the variables
+on every OpenClaw process.
+See [Telemetry controls](/gateway/telemetry#telemetry-controls) for what each switch disables.

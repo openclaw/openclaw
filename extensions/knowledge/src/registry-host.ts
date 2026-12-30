@@ -1,7 +1,6 @@
 import type { MessagePort } from "node:worker_threads";
 import { RegistryRecoveryRequired, StoreRegistry } from "./store-registry.js";
 
-/** Registry operations the main thread may request. */
 export type RegistryOperations = {
   [
     K in
@@ -22,8 +21,6 @@ export type RegistryResponse =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; message: string; recovery: boolean };
 
-/** Serve registry calls one at a time. An unopenable registry answers every
- * call with a recovery error instead of creating a replacement. */
 export function serveRegistry(port: MessagePort, stateRoot: string) {
   let registry: StoreRegistry | undefined, failure: Error | undefined;
   try {

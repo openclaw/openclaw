@@ -1,5 +1,3 @@
-// Legacy diagnostics migrations are currently folded into the tuning-knob purge,
-// except compatibility repairs that need value-aware behavior.
 import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 
 function hasLegacyGrpcOtlpSignals(otel: Record<string, unknown>): boolean {

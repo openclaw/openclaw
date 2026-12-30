@@ -13,6 +13,7 @@ import {
   iterateSqliteQuerySync,
   requestSqliteWorkerOperationAdmission,
   runSqliteImmediateTransactionSync,
+  type SynchronousSqliteCallback,
   type SqliteWorkerCommand,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { aggregateDay, aggregateDays, itemKey } from "./aggregate.js";
@@ -35,7 +36,6 @@ import {
 } from "./store-schema.js";
 import type { DiscordMessage, GithubItem, Period, ReportDocument } from "./types.js";
 
-// Bound each 12-column person-day insert to 768 parameters.
 const PERSON_DAY_INSERT_BATCH_SIZE = 64;
 type PeriodRow = {
   period: Period;
@@ -105,7 +105,6 @@ class TeamReportsDatabase {
     input: DatabaseEngineInput,
   ) {
     this.query = getNodeSqliteKysely<ReportsDatabase>(db);
-    // Collection scratch belongs to this connection; restart/close discards it.
     withEngineStoreAdmission(() =>
       db.exec(`CREATE TEMP TABLE team_reports_activity (
       source TEXT NOT NULL, key TEXT NOT NULL, at_ms ${input ? "BIGINT" : "INTEGER"} NOT NULL,
@@ -116,7 +115,6 @@ class TeamReportsDatabase {
   }
 
   assertSettled(): void {
-    // Retire a lost native connection without clearing collection scratch between commands.
     assertTransactionUsable(this.db);
     if (!this.db.isOpen) {
       throw new Error("Team Reports database is closed");
@@ -174,8 +172,6 @@ class TeamReportsDatabase {
   private *activity<T extends GithubItem | DiscordMessage>(
     source: "github" | "discord",
   ): Generator<T> {
-    // Sort compact identities with the same JS collation as report evidence.
-    // Payloads (especially comment bodies) are decoded only 100 rows at a time.
     const order = executeSqliteQuerySync(
       this.db,
       this.query
@@ -268,7 +264,6 @@ class TeamReportsDatabase {
           .onConflict((conflict) => conflict.columns(["period", "period_key"]).doUpdateSet(row)),
       );
       if (report.period.period === "day") {
-        // Replacing the whole day also removes people excluded by a refreshed roster.
         executeSqliteQuerySync(
           this.db,
           this.query
@@ -301,23 +296,20 @@ class TeamReportsDatabase {
   }
 
   private selectPeriodDocument(period: Period, key: string) {
-    return (
-      this.query
-        .selectFrom("team_reports_periods")
-        // Retain native scalar decoding before validating the complete report and summary.
-        .select([
-          "period",
-          "period_key",
-          "since_ms",
-          "until_ms",
-          "status",
-          "generated_at_ms",
-          "data_json",
-          "summary_json",
-        ])
-        .where("period", "=", period)
-        .where("period_key", "=", key)
-    );
+    return this.query
+      .selectFrom("team_reports_periods")
+      .select([
+        "period",
+        "period_key",
+        "since_ms",
+        "until_ms",
+        "status",
+        "generated_at_ms",
+        "data_json",
+        "summary_json",
+      ])
+      .where("period", "=", period)
+      .where("period_key", "=", key);
   }
 
   listPeriods(options: TeamReportsOperations["listPeriods"]["input"] = {}): PeriodListEntry[] {
@@ -332,35 +324,32 @@ class TeamReportsDatabase {
   }
 
   private selectPeriods() {
-    return (
-      this.query
-        .selectFrom("team_reports_periods")
-        .select([
-          "period",
-          "period_key as key",
-          "since_ms as sinceMs",
-          "until_ms as untilMs",
-          "status",
-          "generated_at_ms as generatedAtMs",
-        ])
-        // SQLite extracts only the chart totals instead of materializing every report in JavaScript.
-        .select((eb) => {
-          const numericField = <Name extends string>(path: string, name: Name) =>
-            jsonPathValue<number>(this.db, eb.ref("data_json"), eb.val(path), "number").as(name);
-          return [
-            numericField("$.activeMembers", "activeMembers"),
-            numericField("$.memberCount", "memberCount"),
-            numericField("$.totals.github.total", "githubTotal"),
-            numericField("$.totals.discord.messages", "discordMessages"),
-            numericField("$.totals.github.commits", "commits"),
-            numericField("$.totals.github.prsOpened", "prsOpened"),
-            numericField("$.totals.github.prsMerged", "prsMerged"),
-            numericField("$.totals.github.securityAdvisories", "securityAdvisories"),
-          ];
-        })
-        .orderBy("since_ms", "desc")
-        .orderBy("period", "asc")
-    );
+    return this.query
+      .selectFrom("team_reports_periods")
+      .select([
+        "period",
+        "period_key as key",
+        "since_ms as sinceMs",
+        "until_ms as untilMs",
+        "status",
+        "generated_at_ms as generatedAtMs",
+      ])
+      .select((eb) => {
+        const numericField = <Name extends string>(path: string, name: Name) =>
+          jsonPathValue<number>(this.db, eb.ref("data_json"), eb.val(path), "number").as(name);
+        return [
+          numericField("$.activeMembers", "activeMembers"),
+          numericField("$.memberCount", "memberCount"),
+          numericField("$.totals.github.total", "githubTotal"),
+          numericField("$.totals.discord.messages", "discordMessages"),
+          numericField("$.totals.github.commits", "commits"),
+          numericField("$.totals.github.prsOpened", "prsOpened"),
+          numericField("$.totals.github.prsMerged", "prsMerged"),
+          numericField("$.totals.github.securityAdvisories", "securityAdvisories"),
+        ];
+      })
+      .orderBy("since_ms", "desc")
+      .orderBy("period", "asc");
   }
 
   private latestDay() {
@@ -387,7 +376,6 @@ class TeamReportsDatabase {
     if (!row) {
       return undefined;
     }
-    // Validate the complete stored documents before omitting activity and summary payloads.
     const { report } = readPeriod(row);
     return {
       key: row.key,
@@ -540,7 +528,6 @@ class TeamReportsDatabase {
     const cutoffMs = Math.floor(nowMs / DAY_MS) * DAY_MS - retentionDays * DAY_MS;
     const cutoffDay = new Date(cutoffMs).toISOString().slice(0, 10);
     return runSqliteImmediateTransactionSync(this.db, () => ({
-      // Preserve week/month reports that overlap the retained window.
       periods: Number(
         executeSqliteQuerySync(
           this.db,
@@ -565,7 +552,7 @@ class TeamReportsDatabase {
     }));
   }
 
-  withWriteTransaction<T>(operation: () => T): T {
+  withWriteTransaction<T>(operation: SynchronousSqliteCallback<T>): T {
     requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     return runSqliteImmediateTransactionSync(this.db, operation, {
       withCommit(commit) {

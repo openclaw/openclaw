@@ -1,4 +1,3 @@
-// Memory Host SDK module owns additive memory chunk provenance schema.
 import type { DatabaseSync } from "node:sqlite";
 import {
   createSqliteTableContractReader,
@@ -36,9 +35,6 @@ const missingChunkIdsSql = `
 
 export function ensureMemoryChunkProvenance(db: DatabaseSync): void {
   const ensure = () => {
-    // The former chunk trigger made the additive table visible to older schema
-    // validators. Writers upsert provenance explicitly; this backfill covers
-    // legacy/imported rows without changing the canonical chunk table.
     const facts = getAdmittedSqliteSchemaFacts(db);
     const hasRetiredTrigger = facts
       ? facts.triggers.has(retiredProvenanceTrigger)
@@ -58,11 +54,8 @@ export function ensureMemoryChunkProvenance(db: DatabaseSync): void {
   runSqliteImmediateTransactionSync(db, ensure);
 }
 
-/** Imported rows still need provenance after their physical schema has been admitted. */
 export function backfillMemoryChunkProvenance(db: DatabaseSync): void {
   const backfill = () => {
-    // Materialize indexed missing IDs before touching wide chunk payloads.
-    // CROSS JOIN keeps that empty-set check ahead of the chunk-table lookup.
     const changedSources = db
       .prepare(`
       WITH missing AS MATERIALIZED (${missingChunkIdsSql}),

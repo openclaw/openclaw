@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { acquireGatewayLock, readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GatewayStartupCleanupError } from "./server-shutdown.js";
@@ -104,21 +105,17 @@ it("refuses a second direct Gateway until the first finishes closing", async () 
 });
 
 it("joins a lost direct owner's close once before releasing its lock", async () => {
-  const closing = createDeferredCore();
-  const closed = createDeferredCore();
-  runtime.close = vi.fn(async () => {
-    closing.resolve();
-    await closed.promise;
-  });
+  const closingGate = createEnteredGate();
+  runtime.close = vi.fn(closingGate.wait);
   const server = await startGatewayServer(18701);
   runtime.ownerLoss.abort(new Error("ownership lost: /state/owner.lock: EIO"));
-  await closing.promise;
+  await closingGate.entered;
   const joined = server.close();
   try {
     expect(runtime.close).toHaveBeenCalledOnce();
     expect(await readActiveGatewayLockIdentity()).toMatchObject({ port: 18701 });
   } finally {
-    closed.resolve();
+    closingGate.release();
     await joined;
   }
   expect(await readActiveGatewayLockIdentity()).toBeUndefined();
@@ -145,21 +142,17 @@ it("requests hosted recovery only for the current server generation", async () =
 });
 
 it("closes a server opened during custody loss before rejecting startup", async () => {
-  const starting = createDeferredCore();
-  const started = createDeferredCore();
-  runtime.start = async () => {
-    starting.resolve();
-    await started.promise;
-  };
+  const startingGate = createEnteredGate();
+  runtime.start = startingGate.wait;
   runtime.close = vi.fn(async () => {
     expect(await readActiveGatewayLockIdentity()).toMatchObject({ port: 18701 });
   });
   const pending = startGatewayServer(18701);
-  await starting.promise;
+  await startingGate.entered;
   const failure = new Error("ownership lost: /state/owner.lock: EIO");
   runtime.ownerLoss.abort(failure);
   const rejected = expect(pending).rejects.toBe(failure);
-  started.resolve();
+  startingGate.release();
   await rejected;
   expect(runtime.close).toHaveBeenCalledOnce();
   expect(await readActiveGatewayLockIdentity()).toBeUndefined();

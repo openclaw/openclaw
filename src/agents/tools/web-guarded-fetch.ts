@@ -7,16 +7,13 @@ import {
   withTrustedEnvProxyGuardedFetchMode,
 } from "../../infra/net/fetch-guard.js";
 import {
+  isCloudMetadataHostnameOrIp,
+  mergeSsrFPolicies,
+  ssrfPolicyFromHttpBaseUrlAllowedHostname,
   ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist,
   type SsrFPolicy,
 } from "../../infra/net/ssrf.js";
 import { readPositiveIntegerParam } from "./common.js";
-
-const WEB_TOOLS_SELF_HOSTED_NETWORK_SSRF_POLICY: SsrFPolicy = {
-  dangerouslyAllowPrivateNetwork: true,
-  allowRfc2544BenchmarkRange: true,
-  allowIpv6UniqueLocalRange: true,
-};
 
 type WebToolGuardedFetchOptions = Omit<
   GuardedFetchOptions,
@@ -41,13 +38,13 @@ function resolveTimeoutMs(params: {
     : finiteSecondsToTimerSafeMilliseconds(timeoutSeconds, { floorSeconds: true });
 }
 
-/** Runs a guarded fetch with strict or trusted-env-proxy web tool policy. */
 export async function fetchWithWebToolsNetworkGuard(
   params: WebToolGuardedFetchOptions,
 ): Promise<GuardedFetchResult> {
   const { timeoutSeconds, useEnvProxy, ...rest } = params;
   const resolved = {
     ...rest,
+    outboundHttpFamily: "web-fetch" as const,
     timeoutMs: resolveTimeoutMs({ timeoutMs: rest.timeoutMs, timeoutSeconds }),
   };
   return fetchWithSsrFGuard(
@@ -72,7 +69,6 @@ async function withWebToolsNetworkGuard<T>(
   }
 }
 
-/** Runs a fetch for trusted endpoints, allowing env proxy with pinned-host policy. */
 export async function withTrustedWebToolsEndpoint<T>(
   params: WebToolEndpointFetchOptions,
   run: (result: { response: Response; finalUrl: string }) => Promise<T>,
@@ -84,15 +80,34 @@ export async function withTrustedWebToolsEndpoint<T>(
   );
 }
 
-/** Runs a fetch for configured self-hosted endpoints with private-network access allowed. */
 export async function withSelfHostedWebToolsEndpoint<T>(
   params: WebToolEndpointFetchOptions,
   run: (result: { response: Response; finalUrl: string }) => Promise<T>,
 ): Promise<T> {
-  return await withWebToolsNetworkGuard(params, run, WEB_TOOLS_SELF_HOSTED_NETWORK_SSRF_POLICY);
+  return await withWebToolsNetworkGuard(params, run, {
+    ...ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist(params.url),
+    dangerouslyAllowPrivateNetwork: true,
+  });
 }
 
-/** Runs a fetch under strict SSRF protection without env proxy trust. */
+export async function withPinnedTrustedHostWebToolsEndpoint<T>(
+  params: WebToolEndpointFetchOptions,
+  run: (result: { response: Response; finalUrl: string }) => Promise<T>,
+): Promise<T> {
+  const pinnedPolicy = ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist(params.url);
+  if (!pinnedPolicy || isCloudMetadataHostnameOrIp(new URL(params.url).hostname)) {
+    return await withWebToolsNetworkGuard(params, run);
+  }
+  return await withWebToolsNetworkGuard(
+    {
+      ...params,
+      policy: mergeSsrFPolicies(pinnedPolicy, ssrfPolicyFromHttpBaseUrlAllowedHostname(params.url)),
+      useEnvProxy: true,
+    },
+    run,
+  );
+}
+
 export async function withStrictWebToolsEndpoint<T>(
   params: WebToolEndpointFetchOptions,
   run: (result: { response: Response; finalUrl: string }) => Promise<T>,

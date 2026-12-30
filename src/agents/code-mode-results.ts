@@ -19,7 +19,6 @@ type ResultsStore = {
   close: () => void;
 };
 
-// The existing admitted catalog owns these data, independently of cell VMs.
 const stores = new WeakMap<ToolSearchCatalogRef, ResultsStore>();
 const MAX_RESULTS = 64;
 
@@ -30,7 +29,6 @@ export function disposeCodeModeResults(owner: ToolSearchCatalogRef): void {
 
 export type CodeModeResultsAccess = ReturnType<typeof createCodeModeResultsAccess>;
 
-/** Capture the result-store lifetime; an old cell must never adopt its replacement. */
 export function createCodeModeResultsAccess(
   ctx: ToolSearchToolContext,
   config: Pick<CodeModeConfig, "memoryLimitBytes" | "maxSnapshotBytes">,
@@ -66,8 +64,6 @@ export function createCodeModeResultsAccess(
     signal?.addEventListener("abort", created.close, { once: true });
     initialStore = created;
   }
-  // Appending clients changes descriptors, not saved data. The existing disposal
-  // owner invalidates this exact store on restriction, replacement, or teardown.
   const capturedStore = initialStore;
   const currentStore = (): ResultsStore => {
     ctx.abortSignal?.throwIfAborted();
@@ -119,8 +115,6 @@ export function createCodeModeResultsAccess(
           "Not retained: result-store capacity exceeded. Delete references or return less data.",
       };
     }
-    // Admission precedes a detached parse. The worker's normalized JSON string
-    // moves into the existing store without another full serialization.
     const id = `result_${randomUUID()}`;
     const reference = createCodeModeResultReference(id, json, JSON.parse(json) as unknown);
     store.entries.set(id, { json, bytes, networkContent });

@@ -1,6 +1,3 @@
-/**
- * Live tests for default ACP spawn settings used by gateway sessions.
- */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,7 +9,7 @@ import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { isLiveTestEnabled, readLiveTestConfig } from "../agents/live-test-helpers.js";
 import { spawnAcpDirect } from "../agents/subagents/spawn/acp-spawn.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -331,7 +328,6 @@ async function runCodexThinkingControlProof(params: {
       expect.objectContaining({ currentValue: expectedReasoningEffort }),
     );
   } else {
-    // Codex ACP has no disabled effort value. `off` means leave its model default untouched.
     expect(reasoningEffortOption?.currentValue).toBe(baselineReasoningEffort);
   }
   console.info(`[live-acp-spawn-defaults] codex reasoning_effort=${params.thinking} confirmed`);
@@ -458,7 +454,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
         includePrimaryOnlyAcpAgent: true,
       });
       await fs.writeFile(tempConfigPath, `${JSON.stringify(cfg, null, 2)}\n`);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -542,7 +537,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
               })
               .catch(() => {});
           }
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           await server?.close();
         } finally {

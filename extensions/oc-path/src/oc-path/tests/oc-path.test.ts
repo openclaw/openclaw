@@ -1,4 +1,3 @@
-// OC Path tests cover oc path plugin behavior.
 import { describe, expect, it } from "vitest";
 import { OcPathError, formatOcPath, parseOcPath } from "../oc-path.js";
 
@@ -31,6 +30,21 @@ describe("parseOcPath", () => {
 
   it("rejects too-deep nesting", () => {
     expectOcPathError(() => parseOcPath("oc://SOUL.md/a/b/c/d/e"), "OC_PATH_TOO_DEEP");
+  });
+
+  it.each(["[cost>=]", "[cost<=]", "{[cost>=8],[cost<=]}", "{[cost=],missing}"])(
+    "rejects a missing comparison value in %s",
+    (filter) => {
+      expectOcPathError(
+        () => parseOcPath(`oc://jobs.json/jobs/${filter}/id`),
+        "OC_PATH_MALFORMED_PREDICATE",
+      );
+    },
+  );
+
+  it("keeps complete predicates and quoted keys in a union", () => {
+    const path = 'oc://jobs.json/jobs/{[cost>=8],[cost<=5],"[cost>=]"}/id';
+    expect(formatOcPath(parseOcPath(path))).toBe(path);
   });
 
   it("rejects non-string input", () => {

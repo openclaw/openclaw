@@ -1,4 +1,3 @@
-// Synthetic native history survives both Gateway processes; only OpenClaw authors its state.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -55,7 +54,6 @@ function readPhase() {
     throw new Error("Unknown native assignment fixture phase");
   }
   if (!phase.startsWith("seed-") && phase !== "handoff" && !historyPruned) {
-    // Recovery must use the imported locator/result, not rediscover old spawn events.
     for (const turn of threads.get(parentId)?.turns ?? []) {
       turn.items = turn.items.filter((item) => item.type !== "collabAgentToolCall");
     }
@@ -77,7 +75,6 @@ function requestEvidence(message) {
   if (method === "account/login/start") {
     return { id, method, params: "[redacted]" };
   }
-  // Never copy thread config, dynamic tools, credentials, or incidental prompt text into proof logs.
   const safe = {};
   for (const field of ["threadId", "turnId", "includeTurns", "cursor", "limit"]) {
     if (params?.[field] !== undefined) {
@@ -213,8 +210,6 @@ function resumeThread(socket, phase, params) {
         status: selected.status,
       });
     }
-    // This v1 fixture's status is its execution state. Reconfigure only an idle,
-    // unsubscribed cache entry; retain its history and injected model context.
     selected.cwd = response.cwd;
     selected.modelProvider = response.modelProvider;
     selected.status = { type: "idle" };
@@ -420,7 +415,6 @@ function handle(socket, phase, message) {
       ) {
         throw new Error("Native upgrade fixture injection requires developer text items");
       }
-      // Raw model context has no transcript turn and must not expose policy text in proof logs.
       const items = injectedItemsByThread.get(params.threadId);
       items.push(...structuredClone(params.items));
       log("fixture-state", phase, {
@@ -506,7 +500,6 @@ function handle(socket, phase, message) {
         }
         thread(runningId).status = { type: "notLoaded" };
       }
-      // Closing proof uses one complete snapshot; the already-finished child is irrelevant.
       result({ data: [...loaded].filter((value) => value !== completeId), nextCursor: null });
       if (closing) {
         closeTurns.delete(socket);

@@ -1,4 +1,3 @@
-/** Process-lifetime MCP clients owned by the headless node host. */
 import { isDeepStrictEqual } from "node:util";
 import { Client, SdkErrorCode, type Tool } from "@modelcontextprotocol/client";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -42,7 +41,6 @@ const NODE_MCP_DESCRIPTION_MAX_CHARS = 1_024;
 const NODE_MCP_NAME_MAX_CHARS = 64;
 const NODE_MCP_SERVER_FRAGMENT_MAX_CHARS = 31;
 export const NODE_MCP_ERROR_MAX_CHARS = 1_024;
-const NODE_MCP_MAX_DESCRIPTORS = 128;
 const NODE_MCP_MAX_DESCRIPTOR_BYTES = 1024 * 1024;
 const NODE_MCP_MAX_CATALOG_BYTES = 10 * 1024 * 1024;
 const NODE_MCP_CONNECT_CONCURRENCY = 6;
@@ -132,7 +130,6 @@ function reserveDescriptorName(baseName: string, usedNames: Set<string>): string
   }
 }
 
-/** Builds provider-safe MCP descriptors in stable server/tool order. */
 function buildNodeMcpToolDescriptors(
   listedTools: ReadonlyArray<{ serverName: string; tool: Tool }>,
 ): NodePluginToolDescriptor[] {
@@ -171,9 +168,6 @@ function buildNodeMcpToolDescriptors(
     }
     descriptors.push(descriptor);
     catalogBytes += descriptorBytes;
-    if (descriptors.length >= NODE_MCP_MAX_DESCRIPTORS) {
-      break;
-    }
   }
   return descriptors;
 }
@@ -191,7 +185,6 @@ async function disposeNodeHostMcpSession(
   }
 }
 
-/** Starts process-lifetime MCP server state for the node host. */
 export async function startNodeHostMcpManager(
   servers: Record<string, McpServerConfig> | undefined,
   deps: NodeHostMcpManagerDeps = {},
@@ -329,8 +322,6 @@ export async function startNodeHostMcpManager(
 
   const connectAndList = (state: NodeHostMcpServerState, signal: AbortSignal): Promise<void> =>
     connectionAdmission(async () => {
-      // Admission rechecks lifecycle so close can drain queued work without
-      // creating a late client or transport.
       if (closed || signal.aborted) {
         return;
       }
@@ -380,7 +371,6 @@ export async function startNodeHostMcpManager(
         };
         session = createdSession;
         state.current = createdSession;
-        // MCP Client exposes callback properties rather than an EventTarget surface.
         // oxlint-disable-next-line unicorn/prefer-add-event-listener
         client.onclose = () => {
           if (createdSession.connected && invalidateCurrent(state, createdSession)) {
@@ -404,8 +394,6 @@ export async function startNodeHostMcpManager(
         await enqueueCatalogWork(state, () =>
           updateCatalog(state, createdSession, listSignal, true),
         );
-        // A notification received during startup queues behind the initial list.
-        // Wait for that refresh so the manager never publishes the older snapshot.
         await state.catalogWork;
       } catch (error) {
         const lostOwnership = session !== undefined && state.current !== session;
@@ -611,8 +599,6 @@ export async function startNodeHostMcpManager(
         if (session) {
           await disposeNodeHostMcpSession(state.serverName, session);
         }
-        // Lifecycle work accepted before close may append catalog work. Drain it
-        // first, then await the latest catalog tail before releasing ownership.
         await state.work;
         await state.catalogWork;
       });

@@ -8,8 +8,6 @@ import type {
   Usage,
 } from "./types.js";
 
-// Pricing is a model snapshot. Weak keys release the sorted schedule with its owner;
-// a config/catalog reload supplies a new schedule rather than mutating active tiers.
 const sortedPricingTiers = new WeakMap<RawPricingTier[], PricingTier[]>();
 
 const finiteOrZero = (value: number | undefined): number =>
@@ -55,6 +53,7 @@ export function normalizeModelCostConfig(cost: RawModelCostConfig): ModelCostCon
     output: cost.output,
     cacheRead: cost.cacheRead,
     cacheWrite: cost.cacheWrite,
+    ...(cost.unpriced?.length ? { unpriced: cost.unpriced } : {}),
     ...(normalizedTiers ? { tieredPricing: normalizedTiers } : {}),
   };
 }
@@ -65,6 +64,7 @@ export function normalizeResolvedPricing(cost: Partial<RawModelCostConfig>): Mod
     output: finiteOrZero(cost.output),
     cacheRead: finiteOrZero(cost.cacheRead),
     cacheWrite: finiteOrZero(cost.cacheWrite),
+    ...(cost.unpriced?.length ? { unpriced: cost.unpriced } : {}),
     ...(cost.tieredPricing ? { tieredPricing: cost.tieredPricing } : {}),
   });
 }
@@ -85,14 +85,13 @@ function selectPricingRates(cost: RawModelCostConfig, promptTokens: number): Mod
   const matched = sorted.find(
     (tier) => promptTokens >= tier.range[0] && promptTokens < tier.range[1],
   );
-  // Preserve whole-request pricing for gaps and overflow: nearest lower tier,
-  // otherwise the first tier. Never blend the buckets across tiers.
   return matched ?? sorted.findLast((tier) => promptTokens >= tier.range[0]) ?? sorted[0] ?? cost;
 }
 
-/** Price one model call, selecting its tier before billing the separate token buckets. */
 export function calculateUsageCost(
-  usage: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h">>,
+  usage: Partial<
+    Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "cacheTelemetry">
+  >,
   pricing: RawModelCostConfig,
 ): Usage["cost"] {
   const input = finiteOrZero(usage.input);
@@ -102,19 +101,34 @@ export function calculateUsageCost(
   const rates = selectPricingRates(pricing, input + cacheRead + cacheWrite);
   const cacheWrite1h = Math.min(cacheWrite, Math.max(0, finiteOrZero(usage.cacheWrite1h)));
   const cacheWrite5m = cacheWrite - cacheWrite1h;
-  const cost = {
-    input: (input * rates.input) / 1_000_000,
-    output: (output * rates.output) / 1_000_000,
-    cacheRead: (cacheRead * rates.cacheRead) / 1_000_000,
-    // One-hour writes are a subset, priced at twice the selected input rate.
-    cacheWrite: (cacheWrite5m * rates.cacheWrite + cacheWrite1h * rates.input * 2) / 1_000_000,
+  const unknown = pricing.unpriced;
+  const knownInputRate = unknown?.includes("input") ? 0 : rates.input;
+  const cost: Usage["cost"] = {
+    input: (input * knownInputRate) / 1_000_000,
+    output: unknown?.includes("output") ? 0 : (output * rates.output) / 1_000_000,
+    cacheRead: unknown?.includes("cacheRead") ? 0 : (cacheRead * rates.cacheRead) / 1_000_000,
+    // An unknown provider write tariff cannot inherit an Anthropic retention multiplier.
+    cacheWrite: unknown?.includes("cacheWrite")
+      ? 0
+      : (cacheWrite5m * rates.cacheWrite + cacheWrite1h * knownInputRate * 2) / 1_000_000,
     total: 0,
   };
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
+  if (
+    unknown?.some(
+      (bucket) =>
+        finiteOrZero(usage[bucket]) > 0 ||
+        (bucket === "input" && cacheWrite1h > 0) ||
+        ((bucket === "cacheRead" || bucket === "cacheWrite") &&
+          usage.cacheTelemetry?.state === "unavailable"),
+    )
+  ) {
+    // Keep the known components as a lower bound, not a price for the whole call.
+    cost.status = cost.total > 0 ? "partial" : "unavailable";
+  }
   return cost;
 }
 
-/** Provider-reported token counts for one embedding request. */
 export type EmbeddingUsage = {
   promptTokens: number;
   totalTokens: number;
@@ -127,7 +141,6 @@ export function extractEmbeddingUsage(payload: unknown): EmbeddingUsage | undefi
   if (promptTokens === undefined && totalTokens === undefined) {
     return undefined;
   }
-  // Embeddings bill input tokens only; providers may report just one of these fields.
   return {
     promptTokens: promptTokens ?? totalTokens ?? 0,
     totalTokens: totalTokens ?? promptTokens ?? 0,

@@ -1,4 +1,3 @@
-/** Lifecycle-owned generation for managed macOS Codex desktop artifacts. */
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import type {
@@ -57,8 +56,6 @@ export function createCodexDesktopGenerationService(params: {
         resolveMacOSDesktopCodexAppPathCandidates("darwin").map((candidate) => candidate.appName),
       );
       try {
-        // Managed candidates live under this stable parent. Bundle replacement
-        // needs no per-bundle watcher handoff; manual nested edits are best effort.
         current.watcher = watch(APPLICATIONS_PATH, { recursive: false }, (_eventType, filename) => {
           if (
             ctx.scheduler.signal.aborted ||

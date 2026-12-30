@@ -70,7 +70,6 @@ it.each([
     const closed = vi.fn();
     const closing = reader.close().then(closed);
     try {
-      // Two real worker replies expose a prune incorrectly dispatched ahead of the blocked read.
       await owner.countCardsForDay(day);
       expect(await owner.framesInRange(1, 2)).toEqual([expect.objectContaining({ id: frameId })]);
       expect([pruned.mock.calls, closed.mock.calls]).toEqual([[], []]);
@@ -141,7 +140,6 @@ async function fixture(count: number) {
   await (await open(dataDir)).close();
   const frames: Array<{ id: number; capturedAtMs: number; path: string }> = [];
   withDatabase(path.join(dataDir, "logbook.sqlite"), (db) => {
-    // A pruned batch can retain a larger original frame_count than its live rows.
     db.prepare(
       "INSERT INTO batches (id, day, start_ms, end_ms, status, frame_count, created_ms, updated_ms) VALUES (1, '2026-07-03', 0, 10000, 'pending', ?, 0, 0)",
     ).run(count + 7);
@@ -156,7 +154,6 @@ async function fixture(count: number) {
       frames.push(frame);
       insert.run(id, frame.capturedAtMs, file, Number(id % 3 === 0));
     }
-    // An unrelated unbatched frame has no file and must never enter this sample.
     db.prepare(
       "INSERT INTO frames (id, captured_at_ms, day, path, content_hash) VALUES (?, 0, '2026-07-03', ?, 'other')",
     ).run(count + 1, path.join(dataDir, "missing.jpg"));

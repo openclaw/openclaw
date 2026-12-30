@@ -106,7 +106,7 @@ describe("video generation invocation QA", () => {
         provider: "qa-limited-video",
         model: "limited-v1",
         error: expect.stringContaining(
-          "does not support reference image inputs; skipping to avoid silent reference drop",
+          "does not support reference images. Remove the image or choose a video model that supports images.",
         ),
       },
     ]);

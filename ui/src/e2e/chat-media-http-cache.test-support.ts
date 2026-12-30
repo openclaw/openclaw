@@ -13,7 +13,6 @@ export async function installAssistantMediaCacheMiss(page: Page) {
             mode: request.mode,
             credentials: request.credentials,
           });
-          // Playwright routing disables HTTP cache; model its miss without another transport.
           return Promise.reject(new TypeError("HTTP cache unavailable under request routing"));
         }
       }
