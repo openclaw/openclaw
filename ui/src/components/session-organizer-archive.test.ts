@@ -689,6 +689,58 @@ describe("archive confirmation for bound automations", () => {
 });
 
 describe("confirmed automation outcomes", () => {
+  it("resumes only selected jobs and retries only a verified failure after a lost reply", async () => {
+    const { harness } = automationFixture();
+    const { host, scope, patch, request } = harness;
+    const row = sessionRow(1, { archived: true });
+    const entry = { ...row, archived: false };
+    const restored = { ok: true, key: row.key, entry };
+    patch.mockResolvedValueOnce(restored);
+    const jobs = ["Digest", "Calendar", "Report", "Leave paused"].map((name) =>
+      Object.assign(createCronJob(name, name, { enabled: false }), { sessionRelation: "source" }),
+    );
+    const writes: string[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method === "sessions.list") {
+        return { sessions: [entry] };
+      }
+      if (method === "cron.list") {
+        return { jobs: structuredClone(jobs), total: jobs.length };
+      }
+      assert(method === "cron.update" && params && typeof params === "object" && "id" in params);
+      const job = jobs.find((item) => item.id === params.id);
+      assert(job);
+      writes.push(job.id);
+      if (job.id === "Report" && writes.length === 3) {
+        throw new Error("busy");
+      }
+      job.enabled = true;
+      if (job.id === "Calendar") {
+        throw new Error("lost acknowledgement");
+      }
+      return job;
+    });
+    await patchSession(host, row, { archived: false }, scope);
+    lastToast().onAction?.();
+    const actions = await waitForConfirmDialogActions();
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes.map((box) => box.checked)).toEqual([false, false, false, false]);
+    for (const box of boxes.slice(0, 3)) {
+      box.click();
+    }
+    await waitForFast(() => expect(boxes.filter((box) => box.checked)).toHaveLength(3));
+    expect(writes).toEqual([]);
+    answerConfirmDialog(actions, "confirm");
+    await waitForFast(() => expect(document.body.textContent).toContain("Retry failed"));
+    expect(document.body.textContent).toContain("Digest — Resumed");
+    expect(document.body.textContent).toContain("Calendar — Already enabled");
+    expect(document.body.textContent).toContain("Report — Still paused");
+    answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+    await waitForFast(() => expect(lastToast().message).toContain("Report — Resumed"));
+    expect(writes).toEqual(["Digest", "Calendar", "Report", "Report"]);
+    expect(jobs.map((job) => job.enabled)).toEqual([true, true, true, false]);
+  });
+
   it.each(["cancel", "changed", "reassigned", "transferred", "rearchived", "confirm"])(
     "requires explicit current consent to resume: %s",
     async (decision) => {
@@ -748,11 +800,11 @@ describe("confirmed automation outcomes", () => {
       expect(request).not.toHaveBeenCalled();
       vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction?.();
       const actions = await waitForConfirmDialogActions();
-      const radios = document.querySelectorAll<HTMLInputElement>('input[type="radio"]');
-      expect(radios).toHaveLength(1);
-      expect(radios[0]?.checked).toBe(false);
+      const boxes = document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(boxes).toHaveLength(1);
+      expect(boxes[0]?.checked).toBe(false);
       if (decision !== "cancel") {
-        radios[0]?.click();
+        boxes[0]?.click();
         await waitForFast(() =>
           expect(
             Array.from(actions.querySelectorAll("button")).find(

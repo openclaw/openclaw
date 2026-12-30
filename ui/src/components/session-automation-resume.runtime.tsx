@@ -23,26 +23,25 @@ export async function reviewPausedAutomations(
     session.key,
     session.agentId ?? scope.selectedAgentId,
   );
-  const read = async () => {
-    const jobs = await readSessionAutomations(scope, [session], isCurrent, "disabled");
+  const eligible = (job: Omit<CronJob, "enabled"> & { enabled?: boolean }) =>
+    job.sessionRelation === "source" &&
+    job.enabled === false &&
+    job.configRevision &&
+    !job.reauthorizationRequired &&
+    !job.state.autoDisabled &&
+    job.state.retiredAtMs == null &&
+    !job.state.oneShotEnded &&
+    !job.state.runningAtMs &&
+    canManageCronJob(scope.gateway, job) &&
+    canExecuteCronJob(scope.gateway, job);
+  const read = async (enabled: "all" | "disabled") => {
+    const jobs = await readSessionAutomations(scope, [session], isCurrent, enabled);
     if (!jobs) {
       throw new Error(t("sessionsView.resumeFailed"));
     }
-    return jobs.filter(
-      (job) =>
-        job.sessionRelation === "source" &&
-        job.enabled === false &&
-        job.configRevision &&
-        !job.reauthorizationRequired &&
-        !job.state.autoDisabled &&
-        job.state.retiredAtMs == null &&
-        !job.state.oneShotEnded &&
-        !job.state.runningAtMs &&
-        canManageCronJob(scope.gateway, job) &&
-        canExecuteCronJob(scope.gateway, job),
-    );
+    return jobs;
   };
-  const jobs = await read();
+  const jobs = (await read("disabled")).filter(eligible);
   if (!isCurrent()) {
     return;
   }
@@ -59,7 +58,13 @@ export async function reviewPausedAutomations(
     }
     labels.add(label);
   }
-  const [selected, setSelected] = createSignal<CronJob | undefined>(undefined);
+  const label = (job: CronJob) => {
+    const name = job.displayName ?? job.name;
+    return duplicates.has(name)
+      ? `${name} · ${automationCardSchedule(job.schedule)} · ${job.id}`
+      : name;
+  };
+  const [selected, setSelected] = createSignal(new Set<string>());
   const confirmed = await showConfirmDialog({
     title: t("sessionsView.resumeTitle"),
     message: t("sessionsView.resumeMessage", { session: session.label }),
@@ -67,62 +72,138 @@ export async function reviewPausedAutomations(
       <For each={jobs}>
         {(job) => (
           <label class="row">
-            <input type="radio" name="resume-automation" onChange={() => setSelected(job)} />
-            {job.displayName ?? job.name}
-            {duplicates.has(job.displayName ?? job.name) ? (
-              <small>
-                {automationCardSchedule(job.schedule)} · {job.id}
-              </small>
-            ) : undefined}
+            <input
+              type="checkbox"
+              checked={selected().has(job.id)}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setSelected((previous) => {
+                  const next = new Set(previous);
+                  if (checked) {
+                    next.add(job.id);
+                  } else {
+                    next.delete(job.id);
+                  }
+                  return next;
+                });
+              }}
+            />
+            {label(job)}
           </label>
         )}
       </For>
     ),
     confirmLabel: t("sessionsView.resumeAction"),
     cancelLabel: t("sessionsView.resumeCancel"),
-    canConfirm: () => Boolean(selected()),
+    canConfirm: () => selected().size > 0,
     signal: scope.signal,
     danger: false,
   });
-  const job = untrack(selected);
-  if (!confirmed || !job || !isCurrent()) {
+  if (!confirmed || !isCurrent()) {
     return;
   }
-  const [current, sessions] = await Promise.all([
-    read(),
-    scope.client.request<SessionsListResult>(
+  const selection = untrack(selected);
+  const chosen = jobs.filter((job) => selection.has(job.id));
+  const pending = new Set(chosen);
+  type Outcome = "resumeSkipped" | "resumeEnabled" | "resumePaused" | "resumeSucceeded";
+  const results = new Map<CronJob, Outcome>();
+  const record = (job: CronJob, message: Outcome) => {
+    results.set(job, message);
+    pending.delete(job);
+  };
+  const stillRestored = async () => {
+    const result = await scope.client.request<SessionsListResult>(
       "sessions.list",
       { search: session.sessionId, agentId, archived: false, limit: 10 },
       { signal: scope.signal },
-    ),
-  ]);
-  if (!isCurrent()) {
-    return;
-  }
-  if (
-    !sessions.sessions.some(
-      (row) => row.key === sessionKey && row.sessionId === session.sessionId && !row.archived,
-    ) ||
-    !current.some(
-      (candidate) =>
-        candidate.id === job.id &&
-        candidate.configRevision === job.configRevision &&
-        candidate.ownerProfileId === job.ownerProfileId &&
-        candidate.updatedAtMs === job.updatedAtMs,
-    )
-  ) {
-    showToast({ severity: "warning", message: t("sessionsView.resumeChanged") });
-    return;
-  }
-  const updated = await patchCronJobDefinition(scope.client, job, { enabled: true });
-  if (isCurrent()) {
-    showToast(
-      updated.id === job.id && updated.enabled
-        ? {
-            severity: "success",
-            message: t("sessionsView.resumeDone", { job: job.displayName ?? job.name }),
-          }
-        : { severity: "warning", message: t("sessionsView.resumeFailed") },
     );
+    return result.sessions.some(
+      (row) => row.key === sessionKey && row.sessionId === session.sessionId && !row.archived,
+    );
+  };
+  const inspect = async () => {
+    const latest = await read("all").catch(() => null);
+    if (!latest || !isCurrent()) {
+      return false;
+    }
+    const byId = new Map(latest.map((job) => [job.id, job]));
+    for (const job of pending) {
+      const current = byId.get(job.id);
+      if (
+        !current ||
+        current.sessionRelation !== "source" ||
+        current.ownerProfileId !== job.ownerProfileId
+      ) {
+        record(job, "resumeSkipped");
+      } else if (current.enabled) {
+        record(job, "resumeEnabled");
+      } else if (
+        !eligible(current) ||
+        current.configRevision !== job.configRevision ||
+        current.updatedAtMs !== job.updatedAtMs ||
+        current.state.lastRunAtMs !== job.state.lastRunAtMs
+      ) {
+        record(job, "resumeSkipped");
+      } else {
+        results.set(job, "resumePaused");
+      }
+    }
+    return true;
+  };
+  while (pending.size && isCurrent()) {
+    if (await inspect()) {
+      for (const job of pending) {
+        if (!isCurrent()) {
+          return;
+        }
+        const restored = await stillRestored().catch(() => undefined);
+        if (!isCurrent()) {
+          return;
+        }
+        if (restored === undefined) {
+          break;
+        }
+        if (!restored || !eligible(job)) {
+          record(job, "resumeSkipped");
+          continue;
+        }
+        results.delete(job);
+        const updated = await patchCronJobDefinition(scope.client, job, { enabled: true }).catch(
+          () => null,
+        );
+        if (updated?.id === job.id && updated.enabled) {
+          record(job, "resumeSucceeded");
+        }
+      }
+      if (pending.size && isCurrent()) {
+        await inspect();
+      }
+    }
+    if (!isCurrent()) {
+      return;
+    }
+    const summary = chosen
+      .map((job) => `${label(job)} — ${t(`sessionsView.${results.get(job) ?? "resumeUnknown"}`)}`)
+      .join("\n");
+    if (!pending.size) {
+      const skipped = chosen.some((job) => results.get(job) === "resumeSkipped");
+      showToast({
+        severity: skipped ? "warning" : "success",
+        message: chosen.length === 1 && skipped ? t("sessionsView.resumeChanged") : summary,
+      });
+      return;
+    }
+    if (
+      !(await showConfirmDialog({
+        title: t("sessionsView.resumeResults"),
+        message: summary,
+        confirmLabel: t("sessionsView.resumeRetry"),
+        cancelLabel: t("common.close"),
+        danger: false,
+        signal: scope.signal,
+      }))
+    ) {
+      return;
+    }
   }
 }

@@ -22,16 +22,22 @@ const enSessionAutomation = {
     restoredReviewAction: "Review paused jobs",
     restoredBatch:
       "Restored conversations. No automations were restarted. Review paused jobs in Automations.",
-    resumeTitle: "Resume an automation?",
+    resumeTitle: "Resume automations?",
     resumeMessage:
-      "Choose a paused automation created in “{session}”. It may have been paused before archiving. Review other jobs in Automations.",
+      "Choose which automations to resume in “{session}”. Some may have been paused before archiving.",
     resumeAction: "Resume selected",
     resumeCancel: "Keep paused",
     resumeNone: "No eligible paused automations found. Review other jobs in Automations.",
     resumeFailed:
       "Couldn’t confirm the automation’s status. Check Automations before trying again.",
     resumeChanged: "The conversation or automation changed. Nothing was resumed.",
-    resumeDone: "Resumed “{job}”.",
+    resumeResults: "Resume results",
+    resumeSucceeded: "Resumed",
+    resumeEnabled: "Already enabled",
+    resumePaused: "Still paused",
+    resumeSkipped: "Changed or unavailable · Not resumed",
+    resumeUnknown: "Couldn’t confirm status",
+    resumeRetry: "Retry failed",
     archiveAutomationRetired: "{count} retired.",
   },
 } satisfies TranslationMap;
