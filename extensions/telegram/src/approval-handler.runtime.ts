@@ -23,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveGatewayPublicOrigin } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramApprovalCallbackData } from "./approval-callback-data.js";
@@ -104,7 +105,9 @@ function buildPendingPayload(params: {
     }
     const origin = resolveGatewayPublicOrigin(params.cfg);
     const reviewUrl =
-      origin && params.cfg.gateway?.controlUi?.enabled !== false
+      origin &&
+      !isLoopbackHost(new URL(origin).hostname) &&
+      params.cfg.gateway?.controlUi?.enabled !== false
         ? `${origin}${normalizeControlUiBasePath(
             params.cfg.gateway?.controlUi?.basePath?.trim() ?? "",
             "one",
