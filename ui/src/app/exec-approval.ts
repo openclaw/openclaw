@@ -297,12 +297,16 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
+export function requiresLoginReview(kind: string, warningText: string | null | undefined) {
+  return kind === "exec" && warningText?.startsWith(LOGIN_APPROVAL_WARNING) === true;
+}
+
 export function reviewedLoginOperation(
   kind: string,
   decision: string,
   warningText: string | null | undefined,
 ) {
-  return kind === "exec" && decision !== "deny" && warningText?.startsWith(LOGIN_APPROVAL_WARNING)
+  return decision !== "deny" && requiresLoginReview(kind, warningText)
     ? { reviewedOperation: "dynamic-login" as const }
     : {};
 }

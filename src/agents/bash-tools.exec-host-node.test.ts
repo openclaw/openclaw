@@ -1280,6 +1280,21 @@ describe("executeNodeHostCommand", () => {
     },
   );
 
+  it("uses the Node's whole login match without a local payload match", async () => {
+    const command = "/bin/echo ok";
+    const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);
+    preparedMock.mockReturnValue({
+      plan: { ...plan, loginOperation: "a".repeat(64) },
+      execPolicy: { security: "allowlist", ask: "on-miss" },
+      wholeLoginAllowed: true,
+    });
+    allowlistMock.mockReturnValue(matchAnalysis(false, segment(["/bin/echo", "ok"], command)));
+    setHostPolicy("allowlist", "on-miss");
+    const result = await reviewNode(allowReviewer(), { command });
+    expect(result.details?.status).toBe("completed");
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+  });
+
   it("does not let transport wrapper allowlist matches approve shell payloads", async () => {
     const wrapperPlan = nodePlan(
       ["/bin/sh", "-lc", "./scripts/untrusted.sh"],

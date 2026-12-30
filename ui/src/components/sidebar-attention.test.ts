@@ -881,7 +881,11 @@ describe("sidebar attention refresh ownership", () => {
         id: "login",
         createdAtMs: 1,
         expiresAtMs: Date.now() + 60_000,
-        request: { command: "echo shown", warningText: LOGIN_APPROVAL_WARNING },
+        request: {
+          command: `echo "first  line
+${"detail".repeat(60)}  end"`,
+          warningText: LOGIN_APPROVAL_WARNING,
+        },
       };
       try {
         const { element, trigger } = await mountAttention({ gateway: harness.gateway, overlays });
@@ -890,6 +894,9 @@ describe("sidebar attention refresh ownership", () => {
         const selector = '[data-approval-id="login"] .sidebar-approval-row__action--allow-once';
         await waitForFast(() => expect(element.querySelector(selector)).not.toBeNull());
         expect(element.textContent).toContain(LOGIN_APPROVAL_WARNING);
+        const shown = element.querySelector(".sidebar-approval-row__command");
+        expect(shown?.textContent).toContain(offer.request.command);
+        expect(getComputedStyle(shown!).whiteSpace).toBe("pre-wrap");
         const action = vi.spyOn(overlays, "decideApproval").mockImplementationOnce((...args) => {
           if (replace) {
             harness.emitEvent("exec.approval.requested", {

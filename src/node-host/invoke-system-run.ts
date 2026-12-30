@@ -15,7 +15,11 @@ import {
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
-import { hasWholeLoginRule, matchLoginApproval } from "../infra/exec-approvals-allow-always.js";
+import {
+  hasWholeLoginRule,
+  matchBoundLoginRule,
+  matchLoginApproval,
+} from "../infra/exec-approvals-allow-always.js";
 import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
@@ -430,9 +434,14 @@ async function evaluateSystemRunPolicyPhase(
   }
   const savedLogin = login && matchLoginApproval(approvals.allowlist, login.operation);
   const loginRule = login?.rule?.preview.active && !savedLogin ? login.rule : undefined;
+  const wholeLogin =
+    login && !opts.preferMacAppExecHost
+      ? matchBoundLoginRule(approvals.allowlist, parsed.argv, login.execution, parsed.cwd)
+      : undefined;
+  const loginMatch = savedLogin ?? loginRule?.entry ?? wholeLogin;
   if (login) {
     allowlistSatisfied =
-      Boolean(loginRule) ||
+      Boolean(loginRule || wholeLogin) ||
       (allowlistSatisfied &&
         hasWholeLoginRule(allowlistMatches, parsed.argv, login.execution, parsed.cwd));
   }
@@ -706,13 +715,11 @@ async function evaluateSystemRunPolicyPhase(
     inlineEvalHit,
     loginOperation: login?.operation,
     loginRule: loginRule?.preview,
-    allowlistMatches: loginRule
-      ? [loginRule.entry]
-      : savedLogin
-        ? [savedLogin]
-        : login && !allowlistSatisfied
-          ? []
-          : allowlistMatches,
+    allowlistMatches: loginMatch
+      ? [loginMatch]
+      : login && !allowlistSatisfied
+        ? []
+        : allowlistMatches,
     allowlistAuthorizationSatisfied: login ? allowlistSatisfied : allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,
@@ -751,7 +758,7 @@ async function executeSystemRunPhase(
     return;
   }
   const expectedMutableFileOperand =
-    !phase.loginOperation &&
+    (!phase.loginOperation || !resolveShellWrapperTransportArgv(phase.argv)) &&
     phase.approvalPlan &&
     !phase.approvalPlan.mutableFileOperand &&
     (phase.policy.approvedByAsk ||

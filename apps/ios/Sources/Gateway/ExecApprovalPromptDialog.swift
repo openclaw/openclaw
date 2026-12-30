@@ -145,19 +145,18 @@ private struct SessionApprovalCard: View {
             if self.outcome != nil {
                 Button("Dismiss", action: self.dismiss)
                     .buttonStyle(OpenClawDecisionButtonStyle.quiet)
-            } else if self.prompt.kind == ApprovalKind.systemAgent.rawValue {
-                // A proposed change is read before it is decided.
-                if self.canReview {
-                    Button("Review approval", action: self.review)
-                        .buttonStyle(OpenClawDecisionButtonStyle.prominent)
-                        .accessibilityIdentifier("approval-system-review")
-                }
             } else {
-                ForEach(self.prompt.cardDecisions, id: \.self) { decision in
+                let system = self.prompt.kind == ApprovalKind.systemAgent.rawValue
+                ForEach(system ? [] : self.prompt.cardDecisions, id: \.self) { decision in
                     Button(decision.label) { self.decide(decision) }
                         .buttonStyle(decision == .deny
                             ? OpenClawDecisionButtonStyle.quiet : OpenClawDecisionButtonStyle.prominent)
                         .disabled(self.isResolving)
+                }
+                if self.canReview, system || self.prompt.requiresLoginReview {
+                    Button("Review approval", action: self.review)
+                        .buttonStyle(OpenClawDecisionButtonStyle.prominent)
+                        .accessibilityIdentifier(system ? "approval-system-review" : "approval-login-review")
                 }
             }
         }

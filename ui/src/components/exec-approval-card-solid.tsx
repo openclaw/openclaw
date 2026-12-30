@@ -12,6 +12,7 @@ import {
 } from "../app/approval-presentation.ts";
 import {
   canDecideApproval,
+  requiresLoginReview,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
@@ -186,7 +187,12 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
   const canGrant = () => canDecideApproval(approval(), props.canGrant);
   const nowMs = createMemo(() => readApprovalTime(approval().expiresAtMs));
   const expired = () => approval().expiresAtMs <= nowMs();
-  const command = createMemo(() => compactApprovalCommand(approval().request.command));
+  const login = createMemo(() =>
+    requiresLoginReview(approval().kind, approval().request.warningText),
+  );
+  const command = createMemo(() =>
+    login() ? approval().request.command : compactApprovalCommand(approval().request.command),
+  );
   const sessionTitle = createMemo(() => {
     const sessionKey = approval().request.sessionKey?.trim();
     return (
@@ -243,7 +249,19 @@ export function SidebarApprovalRow(props: SidebarApprovalRowProps) {
               {formatCountdown(approval().expiresAtMs, nowMs())}
             </openclaw-approval-countdown>
           </div>
-          <div class="sidebar-approval-row__command mono" title={approval().request.command}>
+          <div
+            class="sidebar-approval-row__command mono"
+            title={approval().request.command}
+            style={
+              login()
+                ? {
+                    "white-space": "pre-wrap",
+                    "overflow-wrap": "anywhere",
+                    "text-overflow": "clip",
+                  }
+                : undefined
+            }
+          >
             <span aria-hidden="true">$ </span>
             {command()}
           </div>
@@ -534,7 +552,7 @@ function ExecApprovalCardContent(
       >
         {(_requestId) => (
           <Show
-            when={mobile()}
+            when={mobile() && !requiresLoginReview(active().kind, active().request.warningText)}
             fallback={
               <ExecApprovalBody
                 request={active().request}

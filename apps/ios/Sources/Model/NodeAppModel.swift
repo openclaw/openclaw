@@ -240,9 +240,13 @@ final class NodeAppModel {
             self.allowedDecisions.contains(ApprovalDecision.deny.rawValue)
         }
 
-        /// The chat card answers once; a permanent rule takes the extra step of the review.
+        var requiresLoginReview: Bool {
+            self.kind == ApprovalKind.exec.rawValue && self.warningText?.hasPrefix(ExecLoginReview.warning) == true
+        }
+
         var cardDecisions: [ApprovalDecision] {
-            [.deny, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+            let choices: [ApprovalDecision] = self.requiresLoginReview ? [.deny] : [.deny, .allowOnce]
+            return choices.filter { self.allowedDecisions.contains($0.rawValue) }
         }
 
         var reviewDecisions: [ApprovalDecision] {
@@ -9339,12 +9343,14 @@ extension NodeAppModel {
             return nil
         }
         var prompt = input
-        prompt.commandText = normalizedCommandText
         for keyPath in [
             \ExecApprovalPrompt.commandPreview, \.warningText, \.host, \.nodeId, \.agentId,
             \.descriptionText, \.pluginId, \.toolName, \.pluginSeverity,
         ] {
             prompt[keyPath: keyPath] = self.trimmedOrNil(prompt[keyPath: keyPath])
+        }
+        if !prompt.requiresLoginReview {
+            prompt.commandText = normalizedCommandText
         }
         return prompt
     }
@@ -9790,7 +9796,11 @@ extension NodeAppModel {
         return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
     }
 
-    func resolveSessionApproval(_ item: ExecApprovalInboxItem, decision: ApprovalDecision) async {
+    func resolveSessionApproval(
+        _ item: ExecApprovalInboxItem,
+        decision: ApprovalDecision,
+        reviewedPrompt: ExecApprovalPrompt? = nil) async
+    {
         // The global review selection may change before the tap's task starts.
         guard self.currentApprovalSource(for: item.prompt) != nil,
               self.pendingExecApprovalInboxItems.contains(item)
@@ -9799,7 +9809,7 @@ extension NodeAppModel {
             self.presentPendingExecApprovalFromInbox(item.id)
         }
         guard Self.execApprovalInboxKey(self.pendingExecApprovalPrompt) == item.id else { return }
-        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue, reviewedPrompt: item.prompt)
+        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue, reviewedPrompt: reviewedPrompt)
     }
 
     func resolvePendingExecApprovalPrompt(decision: String, reviewedPrompt: ExecApprovalPrompt? = nil) async {
@@ -9809,7 +9819,7 @@ extension NodeAppModel {
             self.dismissPendingExecApprovalPrompt()
             return
         }
-        let loginReview = prompt.kind == "exec" && prompt.warningText?.hasPrefix(ExecLoginReview.warning) == true
+        let loginReview = prompt.requiresLoginReview
         if let reviewedPrompt, reviewedPrompt != prompt { return }
         if loginReview, decision != "deny", reviewedPrompt == nil { return }
         let systemReview = prompt.kind == ApprovalKind.systemAgent.rawValue

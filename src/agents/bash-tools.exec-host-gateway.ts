@@ -1222,6 +1222,7 @@ export async function processGatewayAllowlist(
     return {
       pendingResult: buildExecApprovalPendingToolResult({
         host: "gateway",
+        loginOperation: login?.operation,
         command: params.command,
         cwd: params.workdir,
         warningText,

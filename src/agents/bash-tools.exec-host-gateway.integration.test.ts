@@ -91,9 +91,13 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     });
   }
 
-  it.each([true, false])(
-    "keeps direct script protection beside live login startup (changed=%s)",
-    async (changed) => {
+  it.each(
+    ["/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'", "/bin/bash -l ./direct.sh"].flatMap(
+      (command) => [true, false].map((changed) => ({ command, changed })),
+    ),
+  )(
+    "keeps direct script protection for $command (changed=$changed)",
+    async ({ command, changed }) => {
       const script = path.join(root, "direct.sh");
       fs.writeFileSync(script, "echo original");
       vi.mocked(callGatewayTool).mockImplementation(async (method) => {
@@ -105,7 +109,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         }
         return { decision: "allow-once" };
       });
-      const command = "/bin/sh ./direct.sh && /bin/sh -lc '/bin/echo ok'";
       const result = await makeTool("ask").execute("mixed-login-call", { command });
       expect(callGatewayTool).toHaveBeenCalledWith(
         "exec.approval.request",

@@ -475,7 +475,7 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
-    loginRuleActive: prepared.loginRule?.active,
+    loginRuleActive: prepared.wholeLoginAllowed || prepared.loginRule?.active,
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
     companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,

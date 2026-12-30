@@ -596,6 +596,11 @@ describe("hardenApprovedExecutionPaths", () => {
         id: path.basename(name),
         pattern: fs.realpathSync(name),
       }));
+      const glob = {
+        id: "other",
+        pattern: path.join(path.dirname(fs.realpathSync("/bin/echo")), "*"),
+        argPattern: "^two$",
+      };
       const prepare = async (text: string) => {
         const prepared = await buildSystemRunApprovalPlan(
           { command: ["/bin/sh", "-lc", text], rawCommand: text, cwd: tmp, agentId: "main" },
@@ -609,6 +614,10 @@ describe("hardenApprovedExecutionPaths", () => {
         return prepared.loginRule?.id;
       };
       expect(await prepare("/bin/echo ok")).toBe("echo");
+      allowlist.push(glob);
+      expect.soft(await prepare("/bin/echo two")).toBe("echo");
+      allowlist.reverse();
+      expect.soft(await prepare("/bin/echo two")).toBe("echo");
       expect.soft(await prepare("/usr/bin/env /bin/echo ok")).toBeUndefined();
       expect.soft(await prepare("/bin/sh ./run.sh")).toBeUndefined();
     },

@@ -20,6 +20,15 @@ struct ExecApprovalScopeTests {
             from: JSONEncoder().encode(prompt))
         #expect(restored.warningText == ExecLoginReview.warning)
         #expect(restored.allowedDecisions == ["allow-once", "allow-always", "deny"])
+        #expect(restored.cardDecisions == [.deny])
+        #expect(restored.reviewDecisions == [.deny, .allowAlways, .allowOnce])
+        #expect(LiveActivityCoordinator.approvalInput(restored).allowedDecisions == ["deny"])
+        let decodedOrdinary = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+            payload.replacingOccurrences(of: ExecLoginReview.warning, with: "Other warning"),
+            approvalID: "scope-approval")
+        let ordinary = try #require(decodedOrdinary)
+        #expect(ordinary.cardDecisions == [.deny, .allowOnce])
+        #expect(LiveActivityCoordinator.approvalInput(ordinary).allowedDecisions.contains("allow-once"))
     }
 
     private static let scopes: [(json: String?, summary: String?, command: String?)] = [

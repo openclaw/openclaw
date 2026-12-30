@@ -669,6 +669,9 @@ export async function handleInvoke(
         }
         await response.json({
           plan,
+          ...(prepared.wholeLoginAllowed && !preferMacAppExecHost
+            ? { wholeLoginAllowed: true }
+            : {}),
           ...(prepared.loginRule && !preferMacAppExecHost ? { loginRule: prepared.loginRule } : {}),
           ...(preferMacAppExecHost
             ? {

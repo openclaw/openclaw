@@ -67,26 +67,32 @@ export function matchLoginApproval(allowlist: readonly ExecAllowlistEntry[], ope
   );
 }
 
+export function matchBoundLoginRule(
+  allowlist: readonly ExecAllowlistEntry[],
+  argv: string[],
+  execution: Parameters<typeof matchAllowlist>[1],
+  cwd?: string,
+) {
+  return allowlist.find(
+    (entry) =>
+      !entry.source &&
+      entry.argPattern &&
+      (isCwdBoundHashedArgPattern(entry.argPattern) || entry.argPattern.includes("\x00")) &&
+      entry.pattern === execution?.resolvedRealPath &&
+      matchAllowlist([entry], execution, argv, process.platform, cwd),
+  );
+}
+
 export function hasWholeLoginRule(
   matches: readonly ExecAllowlistEntry[],
   argv: string[],
   execution?: Parameters<typeof matchAllowlist>[1],
   cwd?: string,
 ) {
-  return matches.some((entry) => {
-    if (entry.source) {
-      return false;
-    }
-    if (!entry.argPattern) {
-      return entry.pattern.trim() === "*";
-    }
-    return Boolean(
-      execution &&
-      (isCwdBoundHashedArgPattern(entry.argPattern) || entry.argPattern.includes("\x00")) &&
-      entry.pattern === execution.resolvedRealPath &&
-      matchAllowlist([entry], execution, argv, process.platform, cwd),
-    );
-  });
+  return (
+    matches.some((entry) => !entry.source && !entry.argPattern && entry.pattern.trim() === "*") ||
+    Boolean(execution && matchBoundLoginRule(matches, argv, execution, cwd))
+  );
 }
 
 function buildNodeCommandApprovalPattern(commandText: string): string {

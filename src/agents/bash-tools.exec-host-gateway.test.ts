@@ -1383,16 +1383,16 @@ describe("processGatewayAllowlist", () => {
         }
       }
 
-      it("keeps a saved exact-command rule running without a prompt", () =>
+      it("requires informed renewal of a legacy exact-command marker", () =>
         withLoginShellScript(async (workdir) => {
           mockExactTrust(command);
-          const result = await runGatewayAllowlist({ command, workdir });
-          expect(approvalRouteMock).not.toHaveBeenCalled();
-          expect(result.pendingResult).toBeUndefined();
-          expect(result.deniedResult).toBeUndefined();
+          await expect(runGatewayAllowlist({ command, workdir })).rejects.toThrow(
+            "Review this login operation interactively",
+          );
+          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
         }));
 
-      it("offers a new card once and refuses a script changed while it is open", () =>
+      it("runs the original live inline command after informed one-time review", () =>
         withLoginShellScript(async (workdir, script) => {
           durableApprovalMock.mockReturnValue(false);
           requiresApprovalMock.mockReturnValue(true);
@@ -1405,13 +1405,16 @@ describe("processGatewayAllowlist", () => {
 
           await runDetached({ command, workdir });
           expect(pendingResultMock).toHaveBeenCalledWith(
-            expect.objectContaining({ allowedDecisions: ["allow-once", "deny"] }),
+            expect.objectContaining({
+              command,
+              warningText: expect.stringContaining("agent can edit"),
+              loginOperation: expect.stringMatching(/^[a-f0-9]{64}$/u),
+              allowedDecisions: ["allow-once", "deny"],
+            }),
           );
           await waitForFollowup();
-          expect(requireSentFollowupText()).toContain(
-            "approval script operand changed before execution",
-          );
-          expectNoCalls(commitAuthorizationMock, runExecProcessMock);
+          expect(requireSentFollowupText()).toContain("approved");
+          expect(runExecProcessMock).toHaveBeenCalledOnce();
         }));
     },
   );

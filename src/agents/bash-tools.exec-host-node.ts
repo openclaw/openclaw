@@ -437,7 +437,7 @@ async function reviewNodeHostCommand(
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
-        warnings: params.warnings,
+        warnings: login ? [LOGIN_APPROVAL_WARNING, ...params.warnings] : params.warnings,
         approvalRunningNoticeMs: params.approvalRunningNoticeMs,
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
@@ -675,6 +675,7 @@ async function reviewNodeHostCommand(
 
         return execHostShared.buildExecApprovalPendingToolResult({
           host: "node",
+          loginOperation: prepared.plan.loginOperation,
           command: params.command,
           cwd: params.workdir,
           warningText,

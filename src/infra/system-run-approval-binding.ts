@@ -18,6 +18,7 @@ import {
   isPosixScriptShell,
   isGeneratedHashedArgPattern,
   realpathForExec,
+  resolveExecutableRealPath,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
@@ -131,6 +132,14 @@ async function prepareLoginRule(params: {
   if (argv.length !== 3 || argv[0] !== "/bin/sh" || argv[1] !== "-lc" || !command) {
     return;
   }
+  const [invoked] = command.split(" ", 1);
+  if (!invoked || !path.isAbsolute(invoked)) {
+    return;
+  }
+  const canonical = await resolveExecutableRealPath(invoked);
+  if (!canonical) {
+    return;
+  }
   const evaluated = await evaluateShellAllowlistWithAuthorization({
     command,
     cwd,
@@ -138,7 +147,8 @@ async function prepareLoginRule(params: {
     platform: process.platform,
     safeBins: new Set(),
     allowlist: params.allowlist.filter(
-      (rule) => !rule.source && !isGeneratedHashedArgPattern(rule.argPattern),
+      (rule) =>
+        rule.pattern === canonical && !rule.source && !isGeneratedHashedArgPattern(rule.argPattern),
     ),
   });
   const plan = evaluated.authorizationPlan;
@@ -168,7 +178,7 @@ async function prepareLoginRule(params: {
       (resolution.effectiveArgv.length !== words.length ||
         resolution.effectiveArgv.some((arg, i) => arg !== words[i]))) ||
     !executable ||
-    !path.isAbsolute(executable) ||
+    executable !== invoked ||
     words.join(" ") !== command ||
     !words.every((word) => /^[a-zA-Z0-9_./@%:,+=-]+$/u.test(word))
   ) {
@@ -871,7 +881,11 @@ async function prepareMutableFileBindingsForSegments(params: {
       if (payload.argvIndex !== null) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-    } else if (!params.liveLogin || !hasPosixLoginStartup(segment.argv)) {
+    } else if (
+      !params.liveLogin ||
+      !hasPosixLoginStartup(segment.argv) ||
+      extractShellWrapperInlineCommand(segment.argv) === null
+    ) {
       ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
     }
   }

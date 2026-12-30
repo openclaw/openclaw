@@ -413,6 +413,7 @@ function readExecApprovalPendingDetails(result: unknown): ExecApprovalPendingRep
   return {
     approvalId,
     approvalSlug,
+    loginOperation: readStringValue(details.loginOperation),
     expiresAtMs: typeof details.expiresAtMs === "number" ? details.expiresAtMs : undefined,
     allowedDecisions: Array.isArray(details.allowedDecisions)
       ? details.allowedDecisions.filter(

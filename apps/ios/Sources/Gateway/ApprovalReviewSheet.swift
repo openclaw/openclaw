@@ -267,7 +267,7 @@ struct ApprovalReviewSheet: View {
         self.decided = true
         Task {
             defer { self.submitting = false }
-            await self.appModel.resolveSessionApproval(item, decision: decision)
+            await self.appModel.resolveSessionApproval(item, decision: decision, reviewedPrompt: self.prompt)
         }
     }
 }

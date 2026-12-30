@@ -793,6 +793,52 @@ describe("node host invoke", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "prepares and enforces a standalone whole login rule at the Node",
+    async () => {
+      const state = await createOpenClawTestState({ label: "whole-login" });
+      const run = vi.spyOn(nodeRunCommand, "runCommand").mockResolvedValue({
+        exitCode: 0,
+        timedOut: false,
+        success: true,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+      });
+      try {
+        await state.writeConfig({});
+        setRuntimeConfigSnapshot({ tools: { exec: { security: "allowlist", ask: "on-miss" } } });
+        const cwd = fs.realpathSync(state.root);
+        const command = ["/bin/sh", "-lc", "/bin/echo ok"];
+        const rule = {
+          id: "shell",
+          pattern: fs.realpathSync("/bin/sh"),
+          argPattern: buildCwdBoundHashedArgPattern(command, cwd),
+        };
+        const save = (active: boolean) =>
+          saveExecApprovals({
+            version: 1,
+            defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+            agents: { main: { allowlist: active ? [rule] : [] } },
+          });
+        const params = { command, cwd, agentId: "main", rawCommand: command[2] };
+        save(true);
+        const { result } = await invokeCommand("system.run.prepare", params);
+        expect.soft(JSON.parse(result.payloadJSON ?? "{}").wholeLoginAllowed).toBe(true);
+        await invokeCommand("system.run", params);
+        expect.soft(run).toHaveBeenCalledTimes(1);
+        await invokeCommand("system.run", { ...params, cwd: path.dirname(cwd) });
+        await invokeCommand("system.run", { ...params, command: [...command, "extra"] });
+        save(false);
+        await invokeCommand("system.run", params);
+        expect(run).toHaveBeenCalledTimes(1);
+      } finally {
+        run.mockRestore();
+        await state.cleanup();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "limits login variations to the active rule, literal words and routed Node",
     async () => {
       const state = await createOpenClawTestState({ label: "login-rule" });

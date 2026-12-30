@@ -6,7 +6,10 @@ import {
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { buildExecApprovalUnavailableReplyPayload } from "../infra/exec-approval-reply.js";
+import {
+  buildExecApprovalPendingReplyPayload,
+  buildExecApprovalUnavailableReplyPayload,
+} from "../infra/exec-approval-reply.js";
 import {
   type ExecApprovalInitiatingSurfaceState,
   resolveExecApprovalInitiatingSurfaceStateAsync,
@@ -399,6 +402,7 @@ export async function sendExecApprovalFollowupResult(
 }
 
 export function buildExecApprovalPendingToolResult(params: {
+  loginOperation?: string;
   host: "gateway" | "node";
   command: string;
   cwd: string | undefined;
@@ -413,62 +417,40 @@ export function buildExecApprovalPendingToolResult(params: {
   nodeId?: string;
   processContinuationAvailable?: boolean;
 }): AgentToolResult<ExecToolDetails> {
-  const allowedDecisions = params.allowedDecisions ?? resolveExecApprovalAllowedDecisions();
-  return {
-    content: [
-      {
-        type: "text",
-        text:
-          params.unavailableReason !== null
-            ? (buildExecApprovalUnavailableReplyPayload({
-                warningText: params.warningText,
-                reason: params.unavailableReason,
-                channel: params.initiatingSurface.channel,
-                channelLabel: params.initiatingSurface.channelLabel,
-                accountId: params.initiatingSurface.accountId,
-                sentApproverDms: params.sentApproverDms,
-                host: params.host,
-                nodeId: params.nodeId,
-              }).text ?? "")
-            : buildApprovalPendingMessage({
-                warningText: params.warningText,
-                approvalSlug: params.approvalSlug,
-                approvalId: params.approvalId,
-                allowedDecisions,
-                command: params.command,
-                cwd: params.cwd,
-                host: params.host,
-                nodeId: params.nodeId,
-                processContinuationAvailable: params.processContinuationAvailable,
-              }),
-      },
-    ],
-    details:
-      params.unavailableReason !== null
-        ? ({
-            status: "approval-unavailable",
-            reason: params.unavailableReason,
-            channel: params.initiatingSurface.channel,
-            channelLabel: params.initiatingSurface.channelLabel,
-            accountId: params.initiatingSurface.accountId,
-            sentApproverDms: params.sentApproverDms,
-            host: params.host,
-            command: params.command,
-            cwd: params.cwd,
-            nodeId: params.nodeId,
-            warningText: params.warningText,
-          } satisfies ExecToolDetails)
-        : ({
-            status: "approval-pending",
-            approvalId: params.approvalId,
-            approvalSlug: params.approvalSlug,
-            expiresAtMs: params.expiresAtMs,
-            allowedDecisions,
-            host: params.host,
-            command: params.command,
-            cwd: params.cwd,
-            nodeId: params.nodeId,
-            warningText: params.warningText,
-          } satisfies ExecToolDetails),
+  const request = {
+    host: params.host,
+    command: params.command,
+    cwd: params.cwd,
+    nodeId: params.nodeId,
+    warningText: params.warningText,
   };
+  if (params.unavailableReason !== null) {
+    const details = {
+      ...request,
+      status: "approval-unavailable" as const,
+      reason: params.unavailableReason,
+      channel: params.initiatingSurface.channel,
+      channelLabel: params.initiatingSurface.channelLabel,
+      accountId: params.initiatingSurface.accountId,
+      sentApproverDms: params.sentApproverDms,
+    };
+    const text = buildExecApprovalUnavailableReplyPayload(details).text ?? "";
+    return { content: [{ type: "text", text }], details };
+  }
+  const details = {
+    ...request,
+    status: "approval-pending" as const,
+    approvalId: params.approvalId,
+    approvalSlug: params.approvalSlug,
+    expiresAtMs: params.expiresAtMs,
+    allowedDecisions: params.allowedDecisions ?? resolveExecApprovalAllowedDecisions(),
+    ...(params.loginOperation ? { loginOperation: params.loginOperation } : {}),
+  };
+  const text = params.loginOperation
+    ? (buildExecApprovalPendingReplyPayload(details).text ?? "")
+    : buildApprovalPendingMessage({
+        ...details,
+        processContinuationAvailable: params.processContinuationAvailable,
+      });
+  return { content: [{ type: "text", text }], details };
 }

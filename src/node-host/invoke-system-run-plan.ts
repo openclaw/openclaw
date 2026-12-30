@@ -2,6 +2,7 @@ import {
   normalizeNullableString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { matchBoundLoginRule } from "../infra/exec-approvals-allow-always.js";
 import type { ExecApprovalsFile, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
@@ -226,6 +227,7 @@ export async function buildSystemRunApprovalPlan(
       ok: true;
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
+      wholeLoginAllowed?: true;
       loginRule?: { id: string; binding: string; active: boolean };
     }
   | SystemRunBindingFailure
@@ -352,6 +354,9 @@ export async function buildSystemRunApprovalPlan(
   return {
     ok: true,
     env: preparedEnv.env,
+    ...(login && matchBoundLoginRule(allowlist, hardening.argv, login.execution, hardening.cwd)
+      ? { wholeLoginAllowed: true as const }
+      : {}),
     ...(login?.rule ? { loginRule: login.rule.preview } : {}),
     plan: {
       argv: hardening.argv,
