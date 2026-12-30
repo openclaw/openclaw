@@ -64,7 +64,10 @@ export function captureStreamToolTiming(stream: object, requested: boolean) {
   if (requested) {
     setStreamTimingInterest(stream, true);
   }
-  return () => (getStreamTimingInterest(stream) === true ? queueToolTiming : undefined);
+  return () => {
+    const interest = getStreamTimingInterest(stream);
+    return interest === undefined ? passiveQueue : interest ? queueToolTiming : undefined;
+  };
 }
 
 function captureToolPreview(
@@ -789,6 +792,20 @@ export function updateAssistantTextPrefix(
   }
 }
 
+const passiveArrivals = new WeakMap<object, { end: number; timing: AssistantEventTiming }[]>();
+const passiveQueue = {
+  record(group: object, source: object, end: number) {
+    const timing = assistantEventTimes.get(source);
+    if (timing) {
+      const parts = passiveArrivals.get(group) ?? [];
+      if (!parts.length) {
+        passiveArrivals.set(group, parts);
+      }
+      parts.push({ end, timing });
+    }
+  },
+};
+
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
 function queueToolTiming(group: object, source: object, start: number, end: number) {
@@ -847,13 +864,27 @@ export function copyAssistantEventTimes(
     if (queued) {
       const last = assistantEventTimes.get(queued.last);
       const arrivals = queuedToolArrivals.get(queued);
-      assistantEventTimes.set(target, {
+      const combined = {
         ...times,
         toolPreview: arrivals?.[0]?.timing.toolPreview ?? times.toolPreview,
         last: last?.last ?? times.last,
         lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
         toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
-      });
+      };
+      const parts = passiveArrivals.get(queued);
+      const delta = target.delta;
+      if (parts && parts.length > 1 && typeof delta === "string") {
+        combined.deferredText = () => {
+          const first = delta.search(/\S/u);
+          const origin = parts.find((part) => part.end > first)?.timing ?? times;
+          return {
+            ...materializeTiming(origin),
+            last: combined.last,
+            lastOrder: combined.lastOrder,
+          };
+        };
+      }
+      assistantEventTimes.set(target, combined);
     } else if (
       typeof projection === "function" &&
       (times.toolPreview || times.toolArrivals) &&

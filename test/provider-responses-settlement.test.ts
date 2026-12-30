@@ -1803,9 +1803,11 @@ it.each(
   },
 );
 
-it.each([false, true])(
-  "retains both producer times for queued reasoning: late reader=%s",
-  async (late) => {
+it.each(["original", "late", "passive"] as const)(
+  "retains both producer times for queued reasoning: reader=%s",
+  async (mode) => {
+    const late = mode === "late";
+    const whitespace = mode !== "original";
     const source = createAssistantMessageEventStream();
     const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
       () => source,
@@ -1815,7 +1817,7 @@ it.each([false, true])(
       setStreamTimingInterest(stream, true);
     }
     const marker = "<function=read><parameter=path>pending";
-    const text = late ? "  checking" : "checking";
+    const text = whitespace ? "  checking" : "checking";
     const message = makeAssistantMessageFixture({
       stopReason: "stop",
       content: [
@@ -1825,7 +1827,12 @@ it.each([false, true])(
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
     source.push(
-      { type: "thinking_delta", contentIndex: 1, partial: message, delta: late ? "  " : "check" },
+      {
+        type: "thinking_delta",
+        contentIndex: 1,
+        partial: message,
+        delta: whitespace ? "  " : "check",
+      },
       late ? 40 : 20,
     );
     source.push(
@@ -1833,10 +1840,13 @@ it.each([false, true])(
         type: "thinking_delta",
         contentIndex: 1,
         partial: message,
-        delta: late ? "checking" : "ing",
+        delta: late ? "checking" : whitespace ? "check" : "ing",
       },
       late ? 70 : 60,
     );
+    if (mode === "passive") {
+      source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "ing" }, 90);
+    }
     source.push({ type: "done", reason: "stop", message }, 100);
     const seen = [];
     for await (const event of stream) {
@@ -1845,7 +1855,9 @@ it.each([false, true])(
         seen.push([event.delta, times?.first, times?.last]);
       }
     }
-    expect(seen).toEqual([[text, late ? 70 : 20, late ? 70 : 60]]);
+    expect(seen).toEqual([
+      [text, late ? 70 : whitespace ? 60 : 20, late ? 70 : whitespace ? 90 : 60],
+    ]);
     expect((await stream.result()).content).toMatchObject([{ type: "thinking", thinking: text }]);
   },
 );
