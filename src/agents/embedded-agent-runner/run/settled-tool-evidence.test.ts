@@ -304,6 +304,59 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it.each([
+    ["success", [false], "toolUse"],
+    ["failure", [true], "toolUse"],
+    ["success followed by failure", [false, true], "toolUse"],
+    ["failure followed by success", [true, false], "toolUse"],
+    ["success before an empty stop", [false], "stop"],
+  ] as const)(
+    "does not credit a repeated streamed write with a late %s",
+    (_, errors, stopReason) => {
+      const first = textAssistant(undefined, {
+        stopReason: "toolUse",
+        responseId: "response",
+        content: [{ type: "toolCall", id: "shared", name: "write", arguments: {}, async: true }],
+      });
+      const second = textAssistant(undefined, {
+        stopReason,
+        responseId: "response",
+        content: [
+          {
+            type: "toolCall",
+            id: "shared",
+            name: "write",
+            arguments: { path: "second" },
+            ...(stopReason === "stop" ? { async: true } : {}),
+          },
+        ],
+      });
+      const stopped = textAssistant();
+      const attempt = makeAttempt({
+        lastAssistant: stopped,
+        messagesSnapshot: [
+          first,
+          second,
+          ...errors.map((error) => makeTextToolResult("shared", "write", "", error, 1)),
+          stopped,
+        ],
+        itemLifecycle: {
+          startedCount: errors.length,
+          completedCount: errors.length,
+          activeCount: 0,
+        },
+        toolMetas: errors.map((isError) => ({
+          toolName: "write",
+          toolCallId: "shared",
+          isError,
+          replaySafe: false,
+        })),
+      });
+      expect(resolveSettledToolBatchEvidence(attempt).allToolCallsRecorded).toBe(false);
+      expect(continuation(attempt, { allowEmptyStopContinuation: true })).toBeNull();
+    },
+  );
+
   it.each([false, true])(
     "keeps a late read from consuming a same-ID result or terminal flag (terminal=%s)",
     (terminate) => {

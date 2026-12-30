@@ -449,10 +449,30 @@ export function resolveSettledToolBatchEvidence(
     assistant = candidate?.role === "assistant" ? candidate : undefined;
   }
   const requestedToolCalls = readSettledToolCalls(assistant);
+  const unresolvedAsync = createToolCallOccurrenceQueue<SettledToolCall>();
+  for (let i = latestUserIndex + 1; i < assistantIndex; i++) {
+    const message = snapshot[i];
+    if (message?.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block?.type === "toolCall" && block.async && block.id && block.name) {
+          unresolvedAsync.add(toolOccurrenceKey(block.id, block.name), block);
+        }
+      }
+    } else if (
+      message?.role === "toolResult" &&
+      unresolvedAsync.size > 0 &&
+      !isSyntheticMissingToolResult(message)
+    ) {
+      unresolvedAsync.claim(toolOccurrenceKey(message.toolCallId, message.toolName));
+    }
+  }
   const pending = createToolCallOccurrenceQueue<SettledToolCall>();
   for (const call of requestedToolCalls) {
     if (call.id && call.name) {
-      pending.add(toolOccurrenceKey(call.id, call.name), call);
+      const key = toolOccurrenceKey(call.id, call.name);
+      if (!unresolvedAsync.claim(key)) {
+        pending.add(key, call);
+      }
     }
   }
   for (let i = assistantIndex + 1; pending.size > 0 && i < snapshot.length; i++) {
@@ -586,6 +606,7 @@ export function resolveSettledToolTerminalContinuation(
   const assistantState = classifyAssistantTurn(params);
   const nonVisibleStopAfterSettledTools = Boolean(
     params.allowEmptyStopContinuation &&
+    (!toolBatchAssistant || allToolsProvenSettled) &&
     (assistantState.assistant?.stopReason === "stop" ||
       assistantState.assistant?.stopReason === "length") &&
     attempt.toolMetas.length > 0 &&
