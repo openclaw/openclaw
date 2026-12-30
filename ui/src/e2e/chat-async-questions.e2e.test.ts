@@ -71,7 +71,6 @@ suite.define(() => {
         page.locator(".chat-thread-inner").getByText("Other work finished.", { exact: true }),
       ).toBeVisible();
       await expectBrowser(draft).toHaveValue("New contributors and maintainers");
-      // Observe the owning IndexedDB transaction, not a timeout, before simulating a reload.
       await expect
         .poll(async () =>
           (await readStoredQuestionDrafts(page)).some((question) =>
@@ -298,8 +297,6 @@ suite.define(() => {
         expect(await summary.textContent()).toContain("Include one practical example.");
         await expectRequestCountStable(gateway, "chat.send", 1);
         if (!active) {
-          // Stop overriding the old run's history: startup must recover the answer
-          // committed by the default chat.send boundary, not an injected answer row.
           await gateway.setMethodResponse("chat.history", { cases: [] });
           await page.reload();
           await expectBrowser(summary).toContainText("Include one practical example.");

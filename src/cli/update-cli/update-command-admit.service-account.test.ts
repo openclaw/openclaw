@@ -12,16 +12,16 @@ import {
   isUpdateAdmissionAuthorityEnvKey,
   type UpdateAdmissionContext,
 } from "../../infra/update-admission-contract.js";
+import * as globalUpdate from "../../infra/update-global.js";
 import {
   parseUpdateAdmissionVerdict,
   type UpdateAdmissionVerdict,
 } from "../../infra/update-run-schema.js";
 import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
+import { unwritablePackageAdvice } from "./update-command-admit-service-account.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 
-// Unit selection and the bus read have their own owner tests; these tests feed
-// their observed results to admission and check the verdict a driver receives.
 const systemd = vi.hoisted(() => ({
   findScope:
     vi.fn<
@@ -102,7 +102,6 @@ beforeEach(() => {
     name: "openclaw",
     version: "2026.11.10",
   });
-  // Invalid on purpose: admission must refuse on the service account before reading this state.
   fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{ not json");
   contextPath = path.join(home, "context.json");
   const context: UpdateAdmissionContext = {
@@ -347,9 +346,71 @@ describe("candidate admission for a system unit run by another account", () => {
     setup();
     const verdict = await admit();
 
-    // The broken fixture config is now inspected and judged on its own terms.
     const checks = verdict.facts.checks.map((check) => check.name);
     expect(checks).toContain("config");
     expect(checks).not.toContain("managed-service-account");
   });
+});
+
+describe("advice for an unwritable package", () => {
+  const spec = "openclaw@2026.12.23";
+  const systemService = () =>
+    `System service openclaw-gateway.service runs the package at ${root}. Update that package to 2026.12.23 as root and restart the service.`;
+  const npm = () =>
+    `run npm install -g --prefix ${path.join(home, "prefix")} ${spec} --allow-scripts=openclaw`;
+  const command = (entry: string) => ({ programArguments: ["/usr/bin/node", entry, "gateway"] });
+
+  beforeEach(() => {
+    vi.spyOn(os, "userInfo").mockReturnValue(account("admin", 1000));
+    vi.spyOn(globalUpdate, "detectGlobalInstallManagerForRoot").mockResolvedValue("npm");
+  });
+
+  it.each([
+    ["the same account", () => command(path.join(root, "dist", "index.js")), systemService],
+    ["another account", () => Promise.reject(mismatch()), systemService],
+    ["another installation", () => command(otherInstall[1]!), npm],
+    [
+      "another account and installation",
+      () => Promise.reject(mismatch({ programArguments: otherInstall })),
+      npm,
+    ],
+  ])("matches a system service of %s to this package", async (_label, read, expected) => {
+    systemd.readCommand.mockImplementation(async () => await read());
+    const advice = await unwritablePackageAdvice(process.env, root, spec);
+    expect(advice).toContain(expected());
+    expect(advice.includes("System service")).toBe(expected === systemService);
+    expect(advice).not.toContain("sudo openclaw");
+  });
+
+  it("does not ask for a restart that the update was told to skip", async () => {
+    systemd.readCommand.mockRejectedValue(mismatch());
+    const advice = await unwritablePackageAdvice(process.env, root, spec, false);
+    expect(advice).toContain("Update that package to 2026.12.23 as root. Steps: ");
+  });
+
+  it.each([
+    ["npm" as const, undefined],
+    ["pnpm" as const, `install ${spec} with pnpm from the account that installed it`],
+    ["bun" as const, `install ${spec} with bun from the account that installed it`],
+    [null, `install ${spec} with the package manager that owns the package`],
+  ])("names a command only when it can target this package: %s", async (manager, expected) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    systemd.findScope.mockResolvedValue(null);
+    vi.mocked(globalUpdate.detectGlobalInstallManagerForRoot).mockResolvedValue(manager);
+    const advice = await unwritablePackageAdvice(process.env, root, spec);
+    expect(advice).toContain(`Stop the Gateway and ${expected ?? npm()}`);
+    expect(advice).toContain("run openclaw --profile work doctor --fix");
+    expect(advice).toContain(
+      "start the Gateway again the way you usually do. If OpenClaw installed its service, use openclaw --profile work gateway install --force.",
+    );
+  });
+
+  it.each([undefined, "/builds/openclaw.tgz", "github:openclaw/openclaw"])(
+    "never replaces a target outside the registry with a release: %s",
+    async (target) => {
+      expect(await unwritablePackageAdvice(process.env, root, target)).toBe(
+        "Get write access to it for this account, then retry the same update.",
+      );
+    },
+  );
 });

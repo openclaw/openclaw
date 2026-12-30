@@ -9,8 +9,6 @@ import { readCodexNotificationScope } from "./notification-correlation.js";
 import { isJsonObject, type CodexServerNotification } from "./protocol.js";
 
 const MAX_WARNING_RECEIPTS = 256;
-// Operational/security warnings can recur meaningfully. Only the reported
-// startup compatibility diagnostic is subject to once-per-chat delivery.
 const ULTRAFAST_REQUIREMENT_WARNING_PREFIX =
   "Ignoring unknown `features` requirement `ultrafast_mode` from ";
 
@@ -38,7 +36,6 @@ function readWarningReceipts(entry: SessionEntry): string[] {
     .filter((value): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
 }
 
-/** Session-owned receipts survive native reconnects and Gateway restart, but not chat reset. */
 export async function projectCodexSessionWarning(params: {
   session: WarningSession;
   threadId: string;
@@ -62,8 +59,6 @@ export async function projectCodexSessionWarning(params: {
     await params.project();
     return;
   }
-  // Native thread/client ids are transport identities, not warning content.
-  // Include diagnostic location so different policy errors remain distinguishable.
   const hash = sha256Hex(JSON.stringify([message, body.path ?? null, body.range ?? null]));
   let foundSession = false;
   let projectionAttempted = false;
@@ -80,8 +75,6 @@ export async function projectCodexSessionWarning(params: {
       preserveActivity: true,
       requireWriteSuccess: true,
       skipMaintenance: true,
-      // The canonical session write FIFO serializes the read/project/acknowledge
-      // sequence across attempts. No SQLite transaction is held while projecting.
       prepare: async (entry) => {
         foundSession = true;
         params.assertCurrent();
@@ -100,8 +93,6 @@ export async function projectCodexSessionWarning(params: {
           return null;
         }
         params.assertCurrent();
-        // Never evict an acknowledged warning from this chat. At capacity, new
-        // distinct warnings remain visible rather than suppressing unseen policy.
         if (hashes.length >= MAX_WARNING_RECEIPTS) {
           return null;
         }
@@ -122,8 +113,6 @@ export async function projectCodexSessionWarning(params: {
       },
     });
   } catch (error) {
-    // A storage refusal must not hide the warning. A failed or already completed
-    // projection, however, must never be repeated inside this same attempt.
     if (projectionAttempted) {
       throw error;
     }
@@ -132,7 +121,6 @@ export async function projectCodexSessionWarning(params: {
     await project();
     return;
   }
-  // Ephemeral invocations without a stored OpenClaw chat cannot retain receipts.
   if (!foundSession) {
     await project();
   }

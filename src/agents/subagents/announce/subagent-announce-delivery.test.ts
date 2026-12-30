@@ -1,5 +1,3 @@
-// Subagent announce delivery tests cover the last-mile routing used when child
-// runs report progress or completion back to the requester session.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAgentParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { formatValidationErrors } from "../../../../packages/gateway-protocol/src/validation-errors.js";
@@ -395,7 +393,7 @@ type DeliveryFixtureParams = Partial<AnnouncementInput> & {
   isActive?: boolean;
   sessionId?: string;
   currentRequesterSessionId?: string | null;
-  requesterAbandonment?: "timeout" | "recovering_timeout";
+  requesterAbandonment?: "timeout";
   requesterEntry?: SessionEntry;
   origin?: AnnouncementInput["directOrigin"];
   requesterOrigin?: AnnouncementInput["directOrigin"];
@@ -1196,9 +1194,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           status,
         });
       }
+      const runTurn = vi.fn(async () => ({ delivered: true, path: "none" as const }));
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents(),
+        runTurn,
       });
 
       expectRecordFields(result, {
@@ -1206,6 +1206,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         path: "none",
         reason: "completion_handoff_unavailable",
       });
+      expect(runTurn).not.toHaveBeenCalled();
       expect(callGateway).not.toHaveBeenCalled();
       expect(sendMessage).not.toHaveBeenCalled();
       if (status !== "unavailable") {

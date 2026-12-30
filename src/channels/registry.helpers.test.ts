@@ -1,5 +1,3 @@
-// Registry helper tests cover channel registry fixtures and lookup helpers.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {

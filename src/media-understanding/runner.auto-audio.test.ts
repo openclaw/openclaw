@@ -7,6 +7,7 @@ import { ProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import { hasAvailableAuthForProvider, resolveApiKeyForProviderCore } from "../agents/model-auth.js";
 import { createProviderHttpError } from "../agents/provider-http-errors.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { logWarn } from "../logger.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createWhisperExecutable } from "./local-audio.test-support.js";
@@ -16,6 +17,10 @@ import { buildProviderRegistry, runCapability } from "./runner.js";
 import { withAudioFixture } from "./runner.test-utils.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn: vi.fn(),
+}));
 vi.mock("../agents/model-auth.js", async () => {
   const { createAvailableModelAuthMockModule } = await import("./runner.test-mocks.js");
   return createAvailableModelAuthMockModule();
@@ -28,6 +33,7 @@ vi.mock("../plugins/capability-provider-runtime.js", async () => {
 const hasAuth = vi.mocked(hasAvailableAuthForProvider);
 const resolveAuth = vi.mocked(resolveApiKeyForProviderCore);
 afterEach(() => {
+  vi.mocked(logWarn).mockReset();
   hasAuth.mockReset().mockResolvedValue(true);
   resolveAuth
     .mockReset()
@@ -70,6 +76,38 @@ function runAudio(
 }
 
 describe("runCapability audio", () => {
+  it("names a failed provider by HTTP status alone in the fallback warning", async () => {
+    const marker = "PRIVATE-TRANSCRIPT";
+    const failure = await createProviderHttpError(
+      new Response(JSON.stringify({ detail: marker, code: marker }), { status: 429 }),
+      "Audio transcription failed",
+      { statusPrefix: "HTTP " },
+    );
+    const result = await runAudio({
+      cfg: mediaConfig({
+        models: ["openai", "mistral"].map((provider) => ({
+          provider,
+          capabilities: ["audio" as const],
+        })),
+      }),
+      providerRegistry: registry({
+        openai: {
+          transcribeAudio: async () => {
+            throw failure;
+          },
+        },
+        mistral: { transcribeAudio: async () => ({ text: "fallback transcript" }) },
+      }),
+    });
+    expect(result.outputs).toMatchObject([{ text: "fallback transcript" }]);
+    expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /^media-understanding: audio used mistral\S* after earlier entries failed: openai\S* \(HTTP 429\)$/,
+      ),
+    );
+    expect(vi.mocked(logWarn).mock.lastCall?.[0]).not.toContain(marker);
+  });
+
   it.each([
     ["subscription", false, "success"],
     ["missing-auth", false, "skipped"],
@@ -189,6 +227,7 @@ describe("runCapability audio", () => {
             reason: String(rejected),
           }),
         );
+        expect(logWarn).not.toHaveBeenCalled();
       });
     });
   });
@@ -238,20 +277,62 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
-  it("keeps a per-file Deepgram language ahead of configured language and detection", async () => {
+  it("keeps per-file Deepgram model and language choices ahead of configured options", async () => {
     const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
     transcribeAudio.mockResolvedValue({ text: "ok" });
     await runAudio({
       cfg: mediaConfig({
-        audio: { providerOptions: { deepgram: { language: "fr", detectLanguage: true } } },
+        audio: {
+          providerOptions: {
+            deepgram: {
+              model: "nova-2",
+              language: "fr",
+              language_hint: "en",
+              detectLanguage: true,
+            },
+          },
+        },
         models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
       }),
       providerRegistry: registry({ deepgram: { transcribeAudio } }),
-      request: { language: "en-GB" },
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
     });
     expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
       language: "en-GB",
       query: undefined,
+    });
+  });
+
+  it("uses the proxy bearer and keeps the per-file Deepgram model and language", async () => {
+    resolveAuth.mockResolvedValueOnce({ source: "fixture", mode: "api-key" });
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: {
+          headers: { Authorization: "Bearer fixture-default" },
+          providerOptions: { deepgram: { model: "nova-2", language: "fr", detectLanguage: true } },
+        },
+        models: [
+          {
+            provider: "deepgram",
+            model: "nova-3",
+            capabilities: ["audio"],
+            baseUrl: "https://proxy.example/v1",
+            headers: { authorization: "Bearer fixture-proxy" },
+            request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
+          },
+        ],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      model: "nova-3",
+      language: "en-GB",
+      query: undefined,
+      request: { auth: { mode: "authorization-bearer", token: "fixture-proxy" } },
     });
   });
 

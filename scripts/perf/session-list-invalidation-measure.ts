@@ -1,14 +1,3 @@
-// Invalidation owner benchmark: actual sessions.list owner, 500 persisted synthetic rows, 20 recipients,
-// 100 mixed queries / 200 retained selection+presentation views, 50 writes/s for 60 s.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-invalidation-measure.ts \
-//   --state-dir .local/invalidation/run-a --output .local/invalidation/run-a.json
-// Use --source-file <baseline/session-list-view-cache.ts> for an identical loader control.
-// Run five alternating A1/A2/B triples serially. Separate --profile from timing runs.
-// Require exact normalized wire digests and invalidated-view counts, lower invalidation
-// time, and no material CPU/allocation/list-tail regression beyond the A/A controls.
-// One write can emit multiple facts: report both denominators. Allocation is V8 total
-// allocated bytes (including collected objects); CPU is main-thread, excluding workers.
-// No socket/model/production-database/workspace latency or throughput claim.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -24,6 +13,7 @@ import type { SessionEntry } from "../../src/config/sessions/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { createMeasureRecipient } from "./gateway-measure-recipient.ts";
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
@@ -115,28 +105,7 @@ const profiles = Array.from({ length: 20 }, (_, i) =>
 );
 await prepareUserProfileCatalog();
 const clients = profiles.map((profile, i): GatewayClient => {
-  const client: GatewayClient = {
-    connId: `connection-${i}`,
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      client: {
-        id: "openclaw-control-ui",
-        version: "synthetic",
-        platform: "node",
-        mode: "webchat",
-      },
-      role: "operator",
-      scopes: ["operator.read", "operator.write"],
-    },
-    authenticatedUserId: profile.id,
-    authenticatedUserProfile: {
-      profileId: profile.id,
-      displayName: null,
-      hasAvatar: false,
-      updatedAt: 1,
-    },
-  };
+  const client = createMeasureRecipient(`connection-${i}`, profile.id);
   prepareGatewayRecipientProfile(client);
   return client;
 });
@@ -209,7 +178,6 @@ try {
   const cache = prepareSessionRowPublicationView(projection)().lists;
   const initialViews = [...cache.values()].length;
   assert.equal(initialViews, 200);
-  // Complete optional selected-row backfill before the timed resident stream.
   for (let round = 0; round < 4; round++) {
     await delay(250);
     for (let i = 0; i < 100; i++) {

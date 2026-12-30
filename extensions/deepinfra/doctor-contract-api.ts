@@ -1,7 +1,3 @@
-// DeepInfra doctor contract: migrates legacy video endpoint config to the
-// canonical `models.providers.deepinfra.baseUrl`. Runtime reads only the
-// canonical key; `openclaw doctor --fix` repairs shipped `nativeBaseUrl` and
-// `/v1/inference` values here so no request-time compat remap is needed.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { asObjectRecord } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -24,9 +20,6 @@ export const legacyConfigRules = [
   },
 ];
 
-// Only DeepInfra's own host provably serves both the native and the OpenAI
-// video surfaces; rewriting a custom host's URL cannot make it speak the
-// OpenAI videos protocol, so custom endpoints are never auto-converted.
 function isDeepInfraApiHost(value: string): boolean {
   return URL.parse(value)?.host === "api.deepinfra.com";
 }
@@ -59,16 +52,11 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
     models: provider.models,
   };
 
-  // Change messages never echo configured URL values: a legacy URL may carry
-  // userinfo or query tokens, and doctor output lands in terminals/CI logs.
   if (Object.hasOwn(providerRecord, "nativeBaseUrl")) {
     const legacyNative = normalizeBaseUrlValue(nativeBaseUrl);
     if (normalizeBaseUrlValue(next.baseUrl)) {
       changes.push(`${PROVIDER_PATH}.nativeBaseUrl: removed (baseUrl is already configured)`);
     } else if (legacyNative && !isDeepInfraApiHost(legacyNative)) {
-      // The native video route is retired, so a custom native endpoint cannot
-      // be preserved; provider entries require baseUrl, so fall back to the
-      // canonical endpoint and tell the operator what manual step remains.
       next.baseUrl = CANONICAL_BASE_URL;
       changes.push(
         `${PROVIDER_PATH}.nativeBaseUrl: removed retired custom native endpoint; using ${CANONICAL_BASE_URL} - set ${PROVIDER_PATH}.baseUrl manually if your host serves an OpenAI-compatible videos API`,

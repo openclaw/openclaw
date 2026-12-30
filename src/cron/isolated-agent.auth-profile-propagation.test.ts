@@ -15,6 +15,8 @@ import {
 } from "../agents/test-helpers/model-fallback-runner.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { connectUserModelAccount } from "../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -129,9 +131,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   beforeEach(async () => {
     state = await createOpenClawTestState({
       label: "cron-auth-propagation",
+      prepareProfileCatalog: true,
       env: { OPENAI_API_KEY: undefined, OPENAI_OAUTH_TOKEN: undefined },
     });
-    // The real credential owner resolves the canonical main directory, not a custom test root.
     vi.mocked(resolveAgentDir).mockReturnValue(state.agentDir());
     h.loadModelCatalogOwnerMock.mockImplementation(async ({ config: cfg, agentId = "main" }) => ({
       agentId,
@@ -153,6 +155,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
   it("honors an explicit legacy account pin over changed defaults", async () => {
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
+    const owner = ensureProfileForEmail("recipient@example.test");
+    connectUserModelAccount({
+      ownerProfileId: owner.id,
+      credential: apiKey(),
+      assertCurrent() {},
+    });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
@@ -170,6 +178,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const result = await runWithConfig(
       config(`openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
+        ownerProfileId: owner.id,
+        accessSource: { kind: "gateway" },
+        useTransferredOwnerAccount: true,
         inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
       }),
     );
@@ -304,7 +315,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
   });
 
-  // Claude CLI forwards a stored Anthropic account the same way interactive chat does.
   const claudeCliConfig = async (): Promise<OpenClawConfig> => {
     await saveProfiles({ [claudeProfile]: claudeToken() });
     setupClaudeCliBackend();
@@ -349,7 +359,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     },
   );
 
-  // Hook events use the same account selection as interactive turns.
   it.each([
     { source: "payload", profile: "anthropic:missing", runtime: "claude-cli" },
     { source: "session", profile: "anthropic:missing", runtime: "claude-cli" },
@@ -381,7 +390,6 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       >("../agents/auth-profiles/session-override.js");
       h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
       if (source === "session") {
-        // The same-model session preference must retain the configured account choice.
         h.resolveCronSessionMock.mockReturnValue(
           h.makeCronSession({
             isNewSession: false,
@@ -415,14 +423,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       );
 
       if (source === "payload" && profile === "anthropic:missing") {
-        // The job's own pin refuses once, with the next step.
         await expect(run).rejects.toMatchObject({
           refusal: "automation-account-missing",
           cause: { code: "selected_auth_profile_unavailable", profileId: profile },
         });
         expect(h.runCliAgentMock).not.toHaveBeenCalled();
       } else if (profile === "anthropic:missing" || runtime === "openclaw") {
-        // An agent-configured pin keeps its own error; callers own reporting it.
         await expect(run).rejects.toMatchObject({
           code: "selected_auth_profile_unavailable",
           profileId: profile,

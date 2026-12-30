@@ -13,7 +13,6 @@ export const trust = {
 export const skillIntegrity = `sha256-${Buffer.from("a".repeat(64), "hex").toString("base64")}`;
 export const expedia = { ref: "@expediagroup/expedia-openclaw", version: "1.0.4" };
 
-/** Dependency-only control: referenced plugins await user consent, not a scheduler row. */
 export const travelCopilot = {
   schemaVersion: 1,
   agent: {

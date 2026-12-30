@@ -1,5 +1,12 @@
 import type { ToolProfileId } from "../agents/tool-policy-shared.js";
 
+export const TEMPLATE_SCRIPTS = "template-scripts";
+export const TEMPLATE_SOURCE_CACHE_DIR = "templates/sources";
+
+export function templateSourceDirectory(sha256: string, hasScripts = false) {
+  return `${TEMPLATE_SOURCE_CACHE_DIR}/${sha256}${hasScripts ? "-public" : ""}`;
+}
+
 export const TEMPLATE_SCHEMA_VERSION = 1 as const;
 const TEMPLATE_PACKAGE_KINDS = ["skill", "plugin"] as const;
 export const TEMPLATE_PACKAGE_SOURCE = "clawhub" as const;
@@ -26,6 +33,14 @@ export type TemplateSourceIdentity = {
   manifestPath: string;
   integrityKind: "artifact" | "development-snapshot";
   integrity: string;
+  withheldWorkspacePaths?: string[];
+  withheldSkillSources?: string[];
+  scripts?: Array<{
+    path: string;
+    sourcePath?: string;
+    digest: string;
+    skill?: { path: string; digest: string };
+  }>;
   byteLength: number;
 };
 
@@ -55,17 +70,11 @@ export type TemplateDiagnostic = {
   phase: "parse" | "schema" | "policy" | "plan" | "mutation";
   path: string;
   message: string;
-  /** Runtime plugin id to add to plugins.allow when only the allowlist blocks the plugin. */
   allowlistPluginId?: string;
-  /** Validated manifest name; local server settings are never part of a review message. */
   mcpServerName?: string;
 };
 
 export type TemplateOpenClawAgentSettings = {
-  /**
-   * Author's preferred model as an exact `provider/model` ref. A preference, not a
-   * requirement: Add applies it only when the receiving host offers that model.
-   */
   model?: string;
   groupChat?: {
     mentionPatterns?: string[];
@@ -77,6 +86,7 @@ export type TemplateOpenClawAgentSettings = {
   };
   tools?: {
     profile?: ToolProfileId;
+    toolSearch?: boolean;
     allow?: string[];
     alsoAllow?: string[];
     deny?: string[];

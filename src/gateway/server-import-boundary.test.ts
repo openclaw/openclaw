@@ -9,8 +9,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const completionSelectionEntries = [
-  "src/gateway/session-companion.ts",
-  "src/gateway/session-companion-policy.ts",
   "src/agents/utility-completion.ts",
   "src/auto-reply/reply/conversation-label-generator.ts",
   "src/system-agent/setup-inference-detect.ts",
@@ -28,6 +26,7 @@ const graph = createRuntimeImportGraph(
     ...passivePathEntries,
     "src/agents/auth-profiles/path-resolve.ts",
     "src/gateway/call.ts",
+    "src/gateway/control-ui.ts",
     "src/gateway/config-get-response.ts",
     "src/gateway/method-scopes.ts",
     "src/gateway/server-cron.ts",
@@ -73,6 +72,12 @@ function collectStaticValueImports(entryRelativePath: string): string[] {
 }
 
 describe("gateway startup import boundaries", () => {
+  it("serves Control UI without loading session-owner read policy", () => {
+    expect(collectStaticValueImports("src/gateway/control-ui.ts")).not.toContain(
+      path.normalize("src/gateway/session-sharing-read.ts"),
+    );
+  });
+
   it.each(passivePathEntries)(
     "resolves paths in %s without loading broader filesystem operations",
     (entry) => {

@@ -165,8 +165,6 @@ export async function startMeetingAgentRealtimeEngine(
         if (stopped) {
           return;
         }
-        // TTS and sink failures happen after a turn, and sometimes output, has started.
-        // Close both spans so later input cannot inherit stale playback suppression.
         harness.finishOutputAudio("failed");
         harness.endTurn("failed");
         params.logger.warn(
@@ -205,8 +203,6 @@ export async function startMeetingAgentRealtimeEngine(
   params.transport.onFatal(() => {
     stopAfterFailure("audio transport");
   });
-  // onFatal replays a pre-registration failure synchronously; abort before creating a
-  // provider session that the already-completed stop() could never close.
   if (stopped) {
     throw new Error(
       `${params.platform.displayName} audio transport failed before transcription provider setup`,
@@ -222,8 +218,6 @@ export async function startMeetingAgentRealtimeEngine(
         if (!trimmed || stopped) {
           return;
         }
-        // Shipped Meet semantics keep assistant echoes in transcript history and events.
-        // Echo suppression only prevents the recorded line from entering talkback.
         const turnId = harness.ensureTurn();
         harness.emit({
           type: "input.audio.committed",
@@ -260,8 +254,6 @@ export async function startMeetingAgentRealtimeEngine(
       type: "session.started",
       payload: { meetingSessionId: params.meetingSessionId, provider: resolved.provider.id },
     });
-    // Drain transport input while connect() is pending so the capture pipe never backpressures;
-    // chunks before session.ready are dropped instead of arriving later as a stale burst.
     params.transport.startInput((audio) => {
       if (stopped || !realtimeReady || audio.byteLength === 0) {
         return;
@@ -271,7 +263,6 @@ export async function startMeetingAgentRealtimeEngine(
 
     await sttSession.connect();
     if (!stopped) {
-      // Discard browser samples buffered while the transcription provider was connecting.
       params.transport.drainInput?.();
     }
   } catch (error) {

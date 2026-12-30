@@ -11,21 +11,18 @@ import { tryProcessCwd } from "./safe-cwd.js";
 export { resolveEffectiveHomeDir, resolveOsHomeDir };
 
 function getUserPathBaseDirectory() {
-  // Path resolution can be imported by browser-safe helpers before Node context is needed.
   return resolveGlobalSingleton(Symbol.for("openclaw.userPathBaseDirectory"), () => {
     const { AsyncLocalStorage } = process.getBuiltinModule("async_hooks");
     return new AsyncLocalStorage<string>();
   });
 }
 
-/** Preserve invocation-relative paths while an updater parks its physical cwd. */
 export function withUserPathBaseDirectory<T>(cwd: string | undefined, operation: () => T): T {
   return cwd === undefined
     ? operation()
     : getUserPathBaseDirectory().run(path.resolve(cwd), operation);
 }
 
-/** Resolves the effective home or falls back to cwd when no home source exists. */
 export function resolveRequiredHomeDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir: () => string = os.homedir,
@@ -39,7 +36,6 @@ export function resolveRequiredHomeDir(
   );
 }
 
-/** Resolves the OS home or falls back to cwd when no OS home source exists. */
 export function resolveRequiredOsHomeDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir: () => string = os.homedir,
@@ -53,7 +49,6 @@ export function resolveRequiredOsHomeDir(
   );
 }
 
-/** Expands leading `~`, `~/`, or `~\` with the effective home when one is known. */
 export function expandHomePrefix(
   input: string,
   opts?: {
@@ -111,19 +106,7 @@ function notADirectory(target: string): Error {
   });
 }
 
-/**
- * Resolves a path about to be opened or written, like `path.resolve`, except that a symlink
- * followed by `..` is replaced by its target first, as the OS does: with `link -> a/b`,
- * `link/../x` names `a/x`, not the lexical `./x`. Every other segment keeps its spelling, so a
- * final symlink (for example a `plugins install --link` source) is recorded as typed.
- *
- * For a path with `..`, throws the error the OS would give (`ENOENT`, `ENOTDIR`, `EACCES`)
- * when a segment before `..` cannot be traversed, or when a trailing `/` or `/.` names an
- * existing non-directory. Returning such a path would let later normalization reopen a
- * lexical neighbor.
- */
 export function resolveFilesystemPath(input: string): string {
-  // Windows folds `..` lexically before the filesystem sees the path.
   if (process.platform === "win32" || !input.split("/").includes("..")) {
     return resolveAgainstUserBase(input);
   }
@@ -154,12 +137,10 @@ export function resolveFilesystemPath(input: string): string {
   return current;
 }
 
-/** Resolves a user-supplied path after trimming and expanding against the effective home. */
 export function resolveHomeRelativePath(input: string, opts?: HomePathOptions): string {
   return resolvePathWithHome(input, opts, resolveRequiredHomeDir);
 }
 
-/** Resolves a user path against the effective home, preserving an empty input. */
 export function resolveUserPath(
   input: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -171,7 +152,6 @@ export function resolveUserPath(
   return resolveHomeRelativePath(input, { env, homedir });
 }
 
-/** Resolves a user path like `resolveUserPath`, following symlinks before `..` as the OS does. */
 export function resolveUserFilesystemPath(input: string): string {
   if (!input) {
     return "";
@@ -179,7 +159,6 @@ export function resolveUserFilesystemPath(input: string): string {
   return resolvePathWithHome(input, undefined, resolveRequiredHomeDir, resolveFilesystemPath);
 }
 
-/** Resolves a user-supplied path against the OS home, ignoring OPENCLAW_HOME. */
 export function resolveOsHomeRelativePath(input: string, opts?: HomePathOptions): string {
   return resolvePathWithHome(input, opts, resolveRequiredOsHomeDir);
 }

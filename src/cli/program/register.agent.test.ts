@@ -23,7 +23,12 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: CLI parsing must not connect to a real Gateway or execute an agent.
 vi.mock("../../commands/agent-via-gateway.js", () => ({ agentCliCommand: mocks.agent }));
 // mock-isolation: CLI parsing must not execute local agent turns.
-vi.mock("../../commands/agent-exec.js", () => ({ agentExecCommand: mocks.exec }));
+vi.mock("../../commands/agent-exec.js", () => ({
+  prepareAgentExecCommand:
+    (...args: unknown[]) =>
+    () =>
+      mocks.exec(...args),
+}));
 // mock-isolation: CLI parsing must not create persisted agents.
 vi.mock("../../commands/agents.commands.add.js", () => ({ agentsAddCommand: mocks.add }));
 vi.mock("../../commands/agents.commands.bind.js", async (importOriginal) => ({
@@ -123,7 +128,6 @@ describe("agent command registration", () => {
     ["agent --timeout 30 exec fix", "30"],
   ])("resolves agent exec's deadline for %s", async (args, timeout) => {
     await runCli(args.split(" "));
-    // No leaf default: the run's deadline owner decides unless a parent flag supplies one.
     expect(exec).toHaveBeenCalledWith("fix", expect.objectContaining({ timeout }), runtime);
   });
 
@@ -237,6 +241,8 @@ describe("backup registration", () => {
       "--limit must be a positive integer.",
     ],
     ["verify x --namespace n --json", handlers.verify, ExpectedCliError],
+    ["verify x --namespace= --json", handlers.verify, ExpectedCliError],
+    ["restore x --target t --namespace= --json", handlers.restore, ExpectedCliError],
   ] as const)(
     "rejects invalid backup options before dispatch: %s",
     async (args, command, error) => {
@@ -320,6 +326,13 @@ describe("registered migration routes", () => {
   it("inherits parent JSON into list", async () => {
     await runMigrate("--json list");
     expect(commands.migrateListCommand).toHaveBeenCalledExactlyOnceWith(runtime, { json: true });
+  });
+
+  it.each(["item", "skill", "plugin"])("rejects blank --%s before apply", async (flag) => {
+    await expect(runMigrate(`apply hermes --yes --overwrite --${flag}=`)).rejects.toThrow(
+      `--${flag} must not be blank`,
+    );
+    expect(commands.migrateApplyCommand).not.toHaveBeenCalled();
   });
 
   it("rejects a parent dry-run before apply can mutate", async () => {

@@ -20,7 +20,6 @@ type ProviderStatusRequest = Pick<
   providerId: string;
 };
 
-/** Reads provider-native memory health under the current operator request authority. */
 export async function respondProviderMemoryStatus(params: ProviderStatusRequest): Promise<void> {
   const respondHealth = (health: MemoryHealth, provider = params.providerId) =>
     params.respond(

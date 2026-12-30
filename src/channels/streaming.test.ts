@@ -272,7 +272,6 @@ function buildLine(input: CommandInput, markdown = false) {
   return line;
 }
 
-// Preserve the producer's order: terminal items precede the titled command output.
 function commandSequence(): CommandInput[] {
   const status = "failed";
   const family = (kind: string, title: string) =>
@@ -295,6 +294,70 @@ function commandSequence(): CommandInput[] {
     { ...output, itemId: command.itemId, title: command.title },
   ];
 }
+
+it.each(
+  [false, true, undefined].flatMap((toolProgress) =>
+    [false, true].map((reasoningGate) => ({ toolProgress, reasoningGate })),
+  ),
+)(
+  "separates reasoning around prepared work (tools=$toolProgress, reasoning=$reasoningGate)",
+  async ({ toolProgress, reasoningGate }) => {
+    const before = "Checking the input before running the operation";
+    const after = "Comparing the results";
+    const progress = createChannelProgressDraftCompositor({
+      active: true,
+      mode: "progress",
+      seed: "reasoning-boundary",
+      preparedItems: true,
+      showWorkStatus: true,
+      reasoningGate,
+      entry: { streaming: { progress: { toolProgress, maxLineChars: before.length + 2 } } },
+    });
+    await progress.pushReasoningProgress(before, { snapshot: true });
+    await progress.pushItemEvent({
+      itemId: "tool:read-1",
+      kind: "tool",
+      name: "read",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushReasoningProgress(`${before}\n\n${after}`, { snapshot: true });
+    expect(progress.getSnapshot().lines).toEqual([
+      ...(reasoningGate ? [`_${before}_`] : []),
+      ...(toolProgress === false ? [] : [expect.objectContaining({ label: "Read" })]),
+      ...(reasoningGate ? [`_${after}_`] : []),
+    ]);
+  },
+);
+
+it("keeps completed edit stats without storing named work rows when tool progress is disabled", async () => {
+  const progress = createChannelProgressDraftCompositor({
+    active: true,
+    mode: "progress",
+    seed: "quiet-edit",
+    entry: { streaming: { progress: { toolProgress: false, label: "working" } } },
+    preparedItems: true,
+    showWorkStatus: true,
+  });
+  const edit = { toolCallId: "edit-1", name: "edit" };
+  await progress.pushToolEvent({
+    ...edit,
+    phase: "start",
+    args: { path: "example.txt", oldText: "one", newText: "two\nthree" },
+  });
+  expect(progress.getSnapshot().diffStat).toBeUndefined();
+  await progress.pushItemEvent({
+    ...edit,
+    itemId: "tool:edit-1",
+    kind: "tool",
+    phase: "end",
+    status: "completed",
+  });
+  expect(progress.getSnapshot()).toMatchObject({
+    lines: [],
+    diffStat: { files: 1, added: 2, removed: 1 },
+  });
+});
 
 it("keeps one command row through failed terminal delivery", async () => {
   const commandText = "`run tests`";
@@ -489,9 +552,8 @@ it("keeps the longest fitting whole-word prefix in rendered reasoning", async ()
     ];
     const text = words.join(" ");
     const prefix = words.slice(0, 7 + pick(3)).join(" ");
-    // Allow the prefix to fit exactly or leave space for only part of the next word.
     for (const extra of [0, 2 + pick(2)]) {
-      const maxLineChars = Array.from(prefix).length + 3 + extra; // Two italics markers and an ellipsis.
+      const maxLineChars = Array.from(prefix).length + 3 + extra;
       let rendered = "";
       const progress = createChannelProgressDraftCompositor({
         active: true,
@@ -673,7 +735,6 @@ const reasoningRow = (text: string) => ({
 it("keeps the reasoning burst open when its own projection is admitted as a line", async () => {
   const progress = createReasoningProgress({ toolProgress: true, maxLines: 8 });
   try {
-    // The raw text keeps the trailing space the display text drops.
     expect(progress.mergeReasoningProgress("Reading ")).toBe("Reading");
     await progress.pushToolProgress(reasoningRow("Reading"), {
       startImmediately: true,
@@ -681,7 +742,6 @@ it("keeps the reasoning burst open when its own projection is admitted as a line
     });
     expect(progress.mergeReasoningProgress("the handler")).toBe("Reading the handler");
 
-    // The opening tag survives admission so the delta that closes it still parses.
     expect(progress.mergeReasoningProgress("<think>Fresh", { snapshot: true })).toBe("Fresh");
     await progress.pushToolProgress(reasoningRow("Fresh"), {
       startImmediately: true,
@@ -689,7 +749,6 @@ it("keeps the reasoning burst open when its own projection is admitted as a line
     });
     expect(progress.mergeReasoningProgress(" snapshot</think>")).toBe("Fresh snapshot");
 
-    // Admitted work still delimits the burst.
     await progress.pushToolProgress("🛠️ ls", { startImmediately: true });
     expect(progress.mergeReasoningProgress("Next thought")).toBe("Next thought");
   } finally {

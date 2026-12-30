@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
+import { createSessionCostSummaryAccumulator } from "../infra/session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, usageModelIdentity } from "./usage-aggregates.js";
-import { buildUsageOverview } from "./usage-overview.js";
+import { buildSummedUsageOverview, buildUsageOverview } from "./usage-overview.js";
 import type { SessionUsageEntry, UsageOverviewOptions } from "./usage-types.js";
 
 const utc: UsageDailyBucket = { mode: "utc-offset", utcOffsetMinutes: 0 };
@@ -160,6 +161,51 @@ function sources(secondDate = "2026-02-01") {
     },
   ];
 }
+
+it("counts messages on the same days as tokens in both overview paths", () => {
+  const rows = sources();
+  const options = { selectedDays: ["2026-02-02"] };
+  const full = overview(rows);
+  expect(full.aggregates.messages.total).toBe(3);
+  const matched = {
+    usage: rows.slice(0, 1).map((row) => row.usage),
+    attribution: createUsageAggregateAccumulator().finish(),
+    population: 1,
+    tableTotals: full.overview.tableTotals,
+    durationMs: 0,
+    durationCount: 0,
+  };
+  const summed = buildSummedUsageOverview({
+    ...matched,
+    usage: rows.map((row) => row.usage),
+    population: rows.length,
+    filterOptionCounts: { agent: {}, channel: {}, provider: {}, model: {}, tool: {} },
+    pageKeys: [],
+    rows: [],
+    matched,
+    options,
+    dayBucket: utc,
+  });
+  for (const result of [overview(rows, options), summed]) {
+    expect(result.totals.totalTokens).toBe(20);
+    expect(result.aggregates.messages).toEqual({
+      ...zeroMessages,
+      total: 1,
+      assistant: 1,
+      toolCalls: 1,
+    });
+  }
+});
+
+it("keeps undated counts as a fallback but respects a measured zero", () => {
+  const options = { selectedDays: ["2026-02-02"] };
+  const [row] = sources();
+  const summary = { ...row!.usage, dailyMessageCounts: undefined };
+  const legacy = { ...row!, usage: summary };
+  expect(overview([legacy], options).aggregates.messages.total).toBe(2);
+  const measured = { ...summary, dailyMessageCounts: [{ ...zeroMessages, date: "2026-02-02" }] };
+  expect(overview([{ ...legacy, usage: measured }], options).aggregates.messages.total).toBe(0);
+});
 
 it("aggregates all supplied rows before selecting the page", () => {
   const result = overview(sources(), { offset: 1, limit: 1, sort: "recent" });
@@ -482,17 +528,32 @@ it.each(["tokens", "cost"] as const)(
   },
 );
 
-it("weights overall and daily latency by unequal reply counts", () => {
+it("weights overall and daily latency by unequal reply counts; days carry no p95", () => {
   const date = "2026-03-12";
-  const quick = { count: 2, avgMs: 50, minMs: 20, maxMs: 90, p95Ms: 80 };
-  const slow = { count: 1, avgMs: 120, minMs: 120, maxMs: 120, p95Ms: 120 };
+  const quick = { count: 2, avgMs: 50, minMs: 20, maxMs: 90 };
+  const slow = { count: 1, avgMs: 120, minMs: 120, maxMs: 120 };
   const result = aggregate(
-    { latency: quick, dailyLatency: [{ date, ...quick }] },
-    { latency: slow, dailyLatency: [{ date, ...slow }] },
+    { latency: { ...quick, p95Ms: 80 }, dailyLatency: [{ date, ...quick }] },
+    { latency: { ...slow, p95Ms: 120 }, dailyLatency: [{ date, ...slow }] },
   );
-  const weighted = { count: 3, avgMs: 220 / 3, minMs: 20, maxMs: 120, p95Ms: 120 };
-  expect(result.latency).toEqual(weighted);
+  const weighted = { count: 3, avgMs: 220 / 3, minMs: 20, maxMs: 120 };
+  expect(result.latency).toEqual({ ...weighted, p95Ms: 120 });
   expect(result.dailyLatency).toEqual([{ date, ...weighted }]);
+  expect(result.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
+
+  const family = createSessionCostSummaryAccumulator({ sessionId: "a", sessionFile: "a" });
+  for (const stats of [quick, slow]) {
+    family.add({
+      ...createEmptyCostUsageTotals(),
+      sessionId: "a",
+      latency: { ...stats, p95Ms: stats.maxMs },
+      dailyLatency: [{ date, ...stats }],
+    });
+  }
+  const merged = family.finish();
+  expect(merged.latency).toEqual({ ...weighted, p95Ms: 120 });
+  expect(merged.dailyLatency?.[0]).toEqual({ date, ...weighted });
+  expect(merged.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
 });
 
 it("retains creator daily amounts and counts each multi-day session once", () => {

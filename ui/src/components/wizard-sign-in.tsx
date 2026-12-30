@@ -12,7 +12,6 @@ import { InlineAlert } from "./solid/inline-alert.tsx";
 import "../styles/wizard-step-controls.css";
 import { ProviderFallbackIcon } from "./solid/provider-icon.tsx";
 
-/** After this long without a callback, the tab most likely opened in another browser or profile. */
 const SIGN_IN_SLOW_MS = 45_000;
 const EXPIRY_TICK_MS = 15_000;
 const EXPIRY_VISIBLE_MINUTES = 5;
@@ -55,7 +54,7 @@ function ProviderBadge(props: {
       ]}
     >
       <Show when={props.waiting}>
-        <span class="wizard-sign-in__ring" aria-hidden="true" />
+        <span class="spinner-art wizard-sign-in__ring" aria-hidden="true" />
       </Show>
       {props.icon ?? (
         <Show
@@ -74,11 +73,6 @@ function ProviderBadge(props: {
   );
 }
 
-/**
- * Browser sign-in that also accepts the address the browser lands on, which often cannot load
- * on this machine. The runner keeps polling, so a callback that arrives by itself still
- * finishes the step without the pasted address.
- */
 export function PasteSignIn(props: {
   url: string;
   brandId?: string;
@@ -89,7 +83,7 @@ export function PasteSignIn(props: {
   return (
     <div class="wizard-sign-in--paste stack">
       <div class="row">
-        {/* The ring shows that a callback arriving by itself still finishes sign-in. */}
+        {}
         <ProviderBadge
           icon={props.icon}
           brandId={props.brandId}
@@ -98,7 +92,7 @@ export function PasteSignIn(props: {
           compact
         />
         <Show when={props.titled}>
-          {/* Like other setup dialogs, the sign-in choice's own label names it. */}
+          {}
           <h2 class="wizard-sign-in__title">
             {props.providerLabel || t("modelSetup.wizard.signInTitle")}
           </h2>
@@ -132,14 +126,9 @@ export function PasteSignIn(props: {
   );
 }
 
-/**
- * The runner owns the provider tab. Keep its recovery controls in place while a known
- * browser sign-in waits for the URL; other wizard steps arrive with their instructions.
- */
 export function ModelSetupSignIn(props: {
   step?: WizardStep;
   browserHandoff?: boolean;
-  /** True when a browser callback or Gateway poll settles this step without another answer. */
   waiting: boolean;
   brandId?: string;
   providerLabel?: string;
@@ -155,7 +144,6 @@ export function ModelSetupSignIn(props: {
     () => setSlow(true),
     () => (preparing() ? undefined : SIGN_IN_SLOW_MS),
   );
-  // Progress updates that repeat the same lifetime keep the original deadline.
   const expiresInMinutes = createMemo(() => props.step?.deviceCode?.expiresInMinutes);
   const expiresAt = createMemo(() => {
     const minutes = expiresInMinutes();
@@ -171,14 +159,12 @@ export function ModelSetupSignIn(props: {
     return deadline === undefined ? undefined : Math.ceil((deadline - now()) / 60_000);
   };
   const expired = () => (minutesLeft() ?? 1) <= 0;
-  // A browser refusal keeps this sign-in open; the Gateway reports why it has not finished.
   const refusal = () =>
     props.step?.reason && props.step.progressMessage
       ? formatUiExternalText(props.step.progressMessage)
       : undefined;
   const stillWaiting = () => props.waiting && slow() && !code() && !refusal();
   const lead = () => {
-    // A step that waits for Continue carries the provider's own instructions.
     if (!props.waiting && props.step?.message) {
       return formatUiExternalText(props.step.message);
     }
@@ -215,10 +201,12 @@ export function ModelSetupSignIn(props: {
         providerLabel={props.providerLabel}
         waiting={props.waiting && !expired()}
       />
-      <h2 class="wizard-sign-in__title">
-        {t(code() ? "modelSetup.wizard.deviceCodeTitle" : "modelSetup.wizard.signInTitle")}
-      </h2>
-      <p class="wizard-sign-in__lead">{lead()}</p>
+      <Show when={!expired()}>
+        <h2 class="wizard-sign-in__title">
+          {t(code() ? "modelSetup.wizard.deviceCodeTitle" : "modelSetup.wizard.signInTitle")}
+        </h2>
+        <p class="wizard-sign-in__lead">{lead()}</p>
+      </Show>
       <span class="sr-only" role="status" aria-live="polite">
         {status()}
       </span>
@@ -305,7 +293,7 @@ export function ModelSetupSignIn(props: {
             : t("modelSetup.wizard.expiresSoon")}
         </p>
       </Show>
-      <Show when={code()}>
+      <Show when={!expired() && code()}>
         <p class="wizard-sign-in__note">{t("modelSetup.wizard.deviceCodeWarning")}</p>
       </Show>
     </div>

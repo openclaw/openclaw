@@ -24,14 +24,11 @@ export function bindTextBeforeRootTool(host: ToolStreamHost, entry: ToolStreamEn
         stream.startsWith(part.text),
     )
   ) {
-    // Keep the cumulative reply intact. Only the native producer can identify a completed span before a call.
     host.chatStreamSegments = [
       ...host.chatStreamSegments,
       { text: stream.slice(0, end), ts, runId, toolCallId, afterUserSendId },
     ];
   }
-  // Bind completed commentary to the next root call, not to nested work or
-  // a replayed start that predates it. Saved call timestamps may be earlier.
   const introducesCall = (segment: (typeof host.chatStreamSegments)[number]) =>
     Boolean(segment.itemId) &&
     !segment.toolCallId &&
@@ -76,15 +73,12 @@ export function handlePreambleProgress(
   ) {
     return true;
   }
-  // Preambles belong to the visible run; a sibling run must never replace,
-  // clear, or persist its commentary into this transcript.
   if (!acceptsToolStreamSession(host, payload)) {
     return true;
   }
   if (text) {
     reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
   }
-  // An unkeyed preamble owns its event, independently of cumulative chat text.
   const itemId =
     reportedItemId ?? JSON.stringify(["openclaw-ui-preamble", payload.runId, payload.seq]);
   const parts = host.chatStreamSegments;

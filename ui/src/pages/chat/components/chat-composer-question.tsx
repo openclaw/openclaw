@@ -18,7 +18,6 @@ export function createComposerQuestionPanel(
   readQuestions: () => ComposerQuestions,
   readTranscriptElement?: () => (() => HTMLElement | null) | undefined,
 ) {
-  // Disclosure is derived at the pane; returning focus belongs to the composer.
   createEffect(
     () => {
       const questions = readQuestions();

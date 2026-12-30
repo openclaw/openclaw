@@ -21,7 +21,6 @@ import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContextWithAdmission } from "./openclaw-state-worker-context.capture.js";
 
-/** Bind periodic maintenance and its observations to the cache's exact native owner. */
 export function createStateDatabaseWalOwner(
   {
     cachedDatabases,
@@ -92,7 +91,6 @@ export function createStateDatabaseWalOwner(
         admission: { identity },
         async close() {
           void cancel();
-          // The broker retains native cleanup; this owner joins accepted work before retirement.
           await database.walMaintenance.stop();
           unregister();
         },
@@ -185,7 +183,6 @@ export function createStateDatabaseWalOwner(
         cancel,
       );
     },
-    /** Report the last observation without opening or querying SQLite. */
     readHealth(this: void): SqliteWalHealth | undefined {
       const database = cachedDatabases.get(path.resolve(resolveOpenClawStateSqlitePath()));
       return database?.db.isOpen ? database.walMaintenance.health : undefined;

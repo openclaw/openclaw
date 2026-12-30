@@ -54,7 +54,6 @@ export type WorkerPlacementRuntimeInstallReader = {
   version(): number;
 };
 
-// Structural so the projector does not import the installer module (import cycle).
 type WorkerRuntimeInstallObservation = SessionPlacementWorkerRuntimeInstall & {
   bundleHash: string;
 };
@@ -121,9 +120,6 @@ export function readWorkerPlacementIdentity(
   if (!environment) {
     return undefined;
   }
-  // Epochs correlate instances even when an environment id is reused. Matching terminal
-  // environments retain accurate runner provenance; only pre-epoch dispatch states may
-  // expose identity without an epoch, never terminal placements that retained none.
   const correlated =
     record.activeOwnerEpoch !== null
       ? environment.ownerEpoch === record.activeOwnerEpoch
@@ -199,7 +195,6 @@ export function projectWorkerPlacementMove(
     ...(intent.lastError
       ? {
           error: intent.lastError,
-          // Draining advances placement generation; retries retain the original source CAS.
           retry: {
             expected: { ...intent.source },
             target: { ...intent.target },
@@ -210,7 +205,6 @@ export function projectWorkerPlacementMove(
   };
 }
 
-/** Removes gateway-only identity and turn-claim fields from the operator projection. */
 export function projectWorkerSessionPlacement(
   record: WorkerSessionPlacementRecord,
   diskSpace?: SessionPlacementDiskSpace,

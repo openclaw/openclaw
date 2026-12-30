@@ -10,6 +10,8 @@ import {
   type AgentEventPayload,
 } from "../../infra/agent-events.js";
 import { registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import {
   clearPluginHostRuntimeState,
   dispatchPluginAgentEventSubscriptions,
@@ -45,6 +47,42 @@ afterEach(() => {
 });
 
 describe("agent event subscription payloads", () => {
+  it("warns once when a plugin exceeds 100 pending callbacks and rearms after they drain", async () => {
+    const warn = vi.fn();
+    const originalConsole = loggingState.rawConsole;
+    loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "compact" });
+    try {
+      let gate = Promise.withResolvers<void>();
+      const { register, registry } = registrationFixture();
+      register({ id: "backlogged-observer" }, (api) => {
+        api.agent.events.registerAgentEventSubscription({
+          id: "tools",
+          streams: ["tool"],
+          handle: () => gate.promise,
+        });
+      });
+      setActivePluginRegistry(registry);
+      for (let episode = 0; episode < 2; episode++) {
+        warn.mockClear();
+        for (let index = 0; index < 103; index++) {
+          emitAgentEvent({ runId: `turn-${episode}-${index}`, stream: "tool", data: {} });
+          expect(warn).toHaveBeenCalledTimes(index < 100 ? 0 : 1);
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("plugin=backlogged-observer stream=tool pending=101"),
+        );
+        gate.resolve();
+        await setImmediate();
+        gate = Promise.withResolvers<void>();
+      }
+    } finally {
+      loggingState.rawConsole = originalConsole;
+      setLoggerOverride(null);
+      resetLogger();
+    }
+  });
+
   it("routes exec audit to explicit subscriptions on a separate run sequence", async () => {
     const runId = "exec-audit-probe";
     const explicit = vi.fn<Subscription["handle"]>();

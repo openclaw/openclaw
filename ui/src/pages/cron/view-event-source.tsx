@@ -73,7 +73,15 @@ export function EventSourceFields(props: CronProps) {
             <InlineAlert tone="danger">{props.eventSource.serversError}</InlineAlert>
           ) : undefined}
           {props.eventSource?.error ? (
-            <InlineAlert tone="danger">{props.eventSource.error}</InlineAlert>
+            <InlineAlert tone="danger" role="none">
+              <div role="alert">{props.eventSource.error.message}</div>
+              {props.eventSource.error.detail ? (
+                <details>
+                  <summary>{t("common.showDetails")}</summary>
+                  <div class="muted">{props.eventSource.error.detail}</div>
+                </details>
+              ) : undefined}
+            </InlineAlert>
           ) : undefined}
           {!props.eventSource?.loading &&
           !props.eventSource?.error &&

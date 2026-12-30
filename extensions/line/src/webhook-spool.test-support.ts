@@ -1,4 +1,3 @@
-// LINE event fixtures shared by handler, durable spool, and upgrade-migration suites.
 import type { webhook } from "@line/bot-sdk";
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { createChannelIngressQueueForTests as createChannelIngressQueue } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -12,7 +11,6 @@ export type SpoolPayload = {
   destination: string;
 };
 
-/** Row shape written by the pre-drain spool worker; only seeded by upgrade tests. */
 type LegacySpoolPayload = {
   version: number;
   destination: string;
@@ -47,7 +45,6 @@ export function createEvent(params: {
   messageId?: string;
   userId?: string;
   text?: string;
-  /** Marks the event as one part of a LINE multi-image send. */
   imageSet?: { id: string; index: number; total: number };
   mode?: webhook.EventMode;
 }): webhook.Event {

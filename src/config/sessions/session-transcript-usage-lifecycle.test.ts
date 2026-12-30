@@ -1,9 +1,8 @@
-// Register shared transport controls before the real pool and scope owners.
 // oxfmt-ignore
 import { input, nativePosts, observed, type NativeWorker } from "./session-transcript-worker-lanes.test-support.js";
 import { Worker } from "node:worker_threads";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { withSessionCostUsageWorkerDatabases } from "../../infra/session-cost-usage-worker-scope.js";
 import type { UsageCostWorkerInput } from "../../infra/session-cost-usage-worker.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -38,7 +37,7 @@ it.each(["read", "refresh"] as const)(
     const { database, request } = usageRequest(
       kind === "read" ? { kind: "inventory" } : { kind: "refresh", pricingFingerprint: "test" },
     );
-    const taskFinished = createDeferredCore();
+    const taskFinished = createTestCheckpoint();
     const finishScope = createDeferredCore();
     const value =
       kind === "read" ? { kind: "inventory", files: [] } : { kind: "refresh", changed: false };
@@ -60,7 +59,7 @@ it.each(["read", "refresh"] as const)(
       await finishScope.promise;
     });
     try {
-      await awaitGateBeforeSettlement(taskFinished.promise, scope, "Usage task did not finish");
+      await taskFinished.waitBefore(scope, "Usage task did not finish");
       await vi.advanceTimersByTimeAsync(20_000);
       finishScope.resolve();
       await scope;
@@ -82,8 +81,8 @@ it.each([false, true])(
   "retains usage registration through native cleanup retry (retry fails=%s)",
   async (retryFails) => {
     const { database, request } = usageRequest({ kind: "inventory" });
-    const posted = createDeferredCore<NativeWorker>();
-    const retryStarted = createDeferredCore();
+    const posted = createTestCheckpoint<NativeWorker>();
+    const retryStarted = createTestCheckpoint();
     const allowExit = createDeferredCore();
     const firstStopFailure = new Error("native exit unconfirmed");
     const retryFailure = new Error("native exit still unconfirmed");
@@ -116,14 +115,9 @@ it.each([false, true])(
       (error: unknown) => error,
     );
     try {
-      const worker = await awaitGateBeforeSettlement(
-        posted.promise,
-        outcome,
-        "Usage scope ended before native dispatch",
-      );
+      const worker = await posted.waitBefore(outcome, "Usage scope ended before native dispatch");
       worker.emit("error", new Error("usage transport failed"));
-      await awaitGateBeforeSettlement(
-        retryStarted.promise,
+      await retryStarted.waitBefore(
         outcome,
         "Usage scope released a database whose native close still needed retry",
       );

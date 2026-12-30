@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { WebClient } from "@slack/web-api";
-import type { FetchLike, SavedMedia } from "openclaw/plugin-sdk/media-runtime";
+import {
+  MediaFetchError,
+  type FetchLike,
+  type SavedMedia,
+} from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   fetchWithSsrFGuard,
@@ -113,7 +117,8 @@ async function saveFetchedMedia(
   };
 }
 
-vi.mock("./media.runtime.js", () => ({
+vi.mock("./media.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./media.runtime.js")>()),
   captureChannelReadAuthority: () => undefined,
   fetchWithRuntimeDispatcher: fetchWithRuntimeDispatcherMock,
   saveRemoteMedia: saveRemoteMediaMock,
@@ -411,7 +416,6 @@ describe("resolveSlackMedia", () => {
   });
 
   it("overrides video/* MIME to audio/* for slack_audio voice messages", async () => {
-    // MP4 sniffing must not undo the voice-message MIME override.
     saveRemoteMediaMock.mockResolvedValueOnce({
       ...createSavedMedia("/tmp/voice.mp4", "video/mp4"),
       fileName: "voice.mp4",
@@ -549,6 +553,7 @@ describe("Slack message file intake", () => {
   });
   const preloadedFile = (fileName: string, reference: string) => ({
     path: `/tmp/${fileName}`,
+    size: 1,
     fileName,
     placeholder: `[Slack file: ${fileName} (${reference})]`,
   });
@@ -573,10 +578,58 @@ describe("Slack message file intake", () => {
       threadStarter: null,
       isBotMessage: false,
       botToken: "xoxb-test-token",
-      mediaMaxBytes: 1024,
+      mediaLimit: {
+        maxBytes: 1024,
+        source: "channel" as const,
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
       preloadedMedia: params.preloadedMedia,
     });
   }
+
+  it("names the cap and the key to raise when a file is over the media limit", async () => {
+    saveRemoteMediaMock.mockRejectedValueOnce(
+      new MediaFetchError("max_bytes", "payload exceeds maxBytes 20971520"),
+    );
+    const result = await resolveSlackMessageContent({
+      message: { type: "message", channel: "C123", text: "Archive", files: [file("FZIP")] },
+      isThreadReply: false,
+      threadStarter: null,
+      isBotMessage: false,
+      botToken: "xoxb-test-token",
+      mediaLimit: {
+        maxBytes: 20 * 1024 * 1024,
+        source: "channel",
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+      },
+    });
+    expect(saveRemoteMediaMock).toHaveBeenCalledOnce();
+    expect(result?.rawBody).toContain(
+      "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
+    );
+  });
+
+  it("names the limit when a forwarded image body exceeds the media cap", async () => {
+    mockFetch.mockResolvedValueOnce(mediaResponse("x".repeat(1025), "image/png"));
+    saveRemoteMediaMock.mockImplementationOnce(async (params) => {
+      const fetched = await readRemoteMediaBufferMock(params);
+      if (fetched.buffer.byteLength > params.maxBytes!) {
+        throw new MediaFetchError("max_bytes", "payload exceeds maxBytes");
+      }
+      return saveFetchedMedia(fetched, params);
+    });
+
+    const result = await resolveMessageFiles({
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/forwarded.png" }],
+    });
+
+    expect(result?.effectiveDirectMedia).toBeNull();
+    expect(result?.rawBody).toContain(
+      "Forwarded image unavailable (larger than the 1KB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
+    );
+  });
 
   it.each([true, false])("deduplicates files with a direct copy: %s", async (withDirect) => {
     const copies = [[file("FSHARED")], [file("FSHARED")]];
@@ -605,6 +658,7 @@ describe("Slack message file intake", () => {
     const voice = file("FVOICE");
     const preloaded = {
       path: "/tmp/preloaded-voice.ogg",
+      size: 1,
       contentType: "audio/ogg",
       placeholder: "[Slack file: voice.ogg (fileId: FVOICE)]",
     };
@@ -750,12 +804,11 @@ describe("resolveSlackAttachmentContent", () => {
   });
 
   it("extracts text from forwarded shared attachments", async () => {
-    const result = await resolveAttachments({
-      attachments: [{ is_share: true, author_name: "Bob", text: "Please review this" }],
-    });
+    const forward = { is_share: true, author_name: "Bob", text: "Please review this" };
+    const result = await resolveAttachments({ attachments: [forward] });
 
     expect(result).toEqual({
-      text: "[Forwarded message from Bob]\nPlease review this",
+      textByAttachment: new Map([[forward, "[Forwarded message from Bob]\nPlease review this"]]),
       media: [],
       unavailableMediaCount: 0,
     });
@@ -852,6 +905,7 @@ describe("resolveSlackThreadStarter", () => {
       },
       expected: {
         text: "Alert\nDisk full\nLow space",
+        attachments: [{ pretext: "Alert", title: "Disk full", fallback: "Low space" }],
         userId: undefined,
         botId: "BMONITOR",
         files: undefined,

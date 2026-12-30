@@ -3,8 +3,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setupPwSessionConnectionTest } from "./pw-session.connection.test-support.js";
 
-// These fixtures count native-inventory browser sessions; keep the connection's
-// one-time headless probe out of them.
 vi.mock("./pw-session-webauthn.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pw-session-webauthn.js")>()),
   isHeadlessChromium: async () => false,
@@ -338,7 +336,6 @@ describe("pw-session page enumeration", () => {
       void result.catch(() => {});
       await metadataRead.promise;
       if (timing === "after discovery") {
-        // Let the first page read finish before the recovered Page exists.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });

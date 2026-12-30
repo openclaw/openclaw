@@ -10,7 +10,6 @@ import {
 import { SessionCreatedActorSchema } from "./sessions.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/** A selectable sharing identity is a created actor with a durable id. */
 export const SessionSharingIdentitySchema = closedObject({
   ...SessionCreatedActorSchema.properties,
   id: NonEmptyString,
@@ -78,7 +77,6 @@ export const SessionMemberEvidenceSchema = Object.assign(
   closedObject({
     identityId: NonEmptyString,
     addedBy: Type.Optional(NonEmptyString),
-    /** Explicit principal-less evidence; omission means no actor evidence was supplied. */
     addedByState: Type.Optional(Type.Literal("unknown")),
     addedAt: Type.Integer({ minimum: 0 }),
     access: Type.Optional(SessionMemberPermissionLevelSchema),
@@ -98,7 +96,6 @@ export const SessionMembersListResultSchema = closedObject({
 
 export const SessionMemberPermissionSchema = closedObject({
   identityId: NonEmptyString,
-  /** Ceiling-role membership, including legacy grants with no stored access. Absent for ordinary roles. */
   invitation: Type.Optional(stringLiteralUnion(["available", "member"])),
   level: SessionMemberPermissionLevelSchema,
   options: Type.Array(SessionMemberPermissionLevelSchema, {
@@ -108,9 +105,20 @@ export const SessionMemberPermissionSchema = closedObject({
   }),
 });
 
+export const SessionMemberToolGrantSchema = closedObject({
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  grantedBy: NonEmptyString,
+  grantedAt: Type.Integer({ minimum: 0 }),
+  actions: Type.Array(stringLiteralUnion(["revoke", "makePermanent"]), {
+    maxItems: 2,
+    uniqueItems: true,
+  }),
+});
+
 export const SessionMembersListEvidenceResultSchema = closedObject({
   sessionKey: NonEmptyString,
-  /** Current profile-policy participation; independent of connection/login state. */
+  toolGrants: Type.Optional(Type.Array(SessionMemberToolGrantSchema)),
   permissions: Type.Optional(Type.Array(SessionMemberPermissionSchema)),
   publicShare: Type.Optional(SessionPublicShareSchema),
   owner: Type.Optional(SessionSharingIdentitySchema),
@@ -137,11 +145,26 @@ export const SessionMemberRemoveParamsSchema = closedObject({
   identityId: NonEmptyString,
 });
 
+export const SessionMemberToolGrantRevokeParamsSchema = closedObject({
+  ...SessionSharingTargetParamsSchema,
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  coveredByRole: Type.Optional(Type.Literal(true)),
+});
+
+export const SessionMemberToolGrantRevokeResultSchema = closedObject({
+  ok: Type.Literal(true),
+  sessionKey: NonEmptyString,
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  revoked: Type.Boolean(),
+  workStop: Type.Optional(stringLiteralUnion(["stopped", "unconfirmed"])),
+});
+
 export const SessionMemberMutationResultSchema = closedObject({
   ok: Type.Literal(true),
   sessionKey: NonEmptyString,
   identityId: NonEmptyString,
-  /** Permission committed; reports settlement of any requested access-loss Stop. */
   workStop: Type.Optional(stringLiteralUnion(["stopped", "unconfirmed"])),
 });
 
@@ -159,17 +182,14 @@ const SessionSharingEventChangeFields = {
   ts: Type.Integer({ minimum: 0 }),
 };
 
-/** Original sharing event contract. Older generated clients require `actor`. */
 export const SessionSharingEventSchema = closedObject({
   ...SessionSharingEventTargetFields,
   actor: SessionSharingIdentitySchema,
   ...SessionSharingEventChangeFields,
 });
 
-/** Principal-less sharing changes use a distinct additive event name. */
 export const SessionSharingEvidenceEventSchema = closedObject({
   ...SessionSharingEventTargetFields,
-  /** Explicit principal-less evidence; omission means no actor evidence was supplied. */
   actorState: Type.Optional(Type.Literal("unknown")),
   ...SessionSharingEventChangeFields,
 });
@@ -194,5 +214,9 @@ export type SessionMemberAddParams = Static<typeof SessionMemberAddParamsSchema>
 export type SessionMemberSetAccessParams = Static<typeof SessionMemberSetAccessParamsSchema>;
 export type SessionMemberRemoveParams = Static<typeof SessionMemberRemoveParamsSchema>;
 export type SessionMemberMutationResult = Static<typeof SessionMemberMutationResultSchema>;
+export type SessionMemberToolGrant = Static<typeof SessionMemberToolGrantSchema>;
+export type SessionMemberToolGrantRevokeParams = Static<
+  typeof SessionMemberToolGrantRevokeParamsSchema
+>;
 export type SessionSharingEvent = Static<typeof SessionSharingEventSchema>;
 export type SessionSharingEvidenceEvent = Static<typeof SessionSharingEvidenceEventSchema>;

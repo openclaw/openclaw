@@ -28,8 +28,6 @@ import { createUpdateRun, getUpdateRun } from "./update-run-ledger.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Real SQLite, Gateway owner-lease release, receipt publication and forward
-// migration. Only the native service adapter is simulated; no listener is opened.
 it
   .runIf(process.platform !== "win32")
   .each([
@@ -75,7 +73,6 @@ it
               allowInTests: true,
               listenerMode: "supervised",
               supervisor: { kind: "systemd", name: "fixture.service" },
-              // Lease metadata only; this test opens no listener.
               port: 43821,
             })
           : undefined;
@@ -114,7 +111,6 @@ it
             },
           };
           if (interference === "none") {
-            // Keep the credential read real: its warm worker used to block the receipt's EXCLUSIVE lock.
             vi.spyOn(stopPolicy, "readSystemdGatewayStopTimeout").mockResolvedValue(
               GATEWAY_SERVICE_STOP_TIMEOUT_MS,
             );

@@ -1,6 +1,5 @@
 import type { StreamOptions } from "../types.js";
 
-/** A provider-owned wait lasts only until its first response event or settlement. */
 export function createProviderWaitObserver(
   options: Pick<StreamOptions, "onProviderWait" | "signal"> | undefined,
 ) {

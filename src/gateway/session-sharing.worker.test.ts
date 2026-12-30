@@ -3,8 +3,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../auto-reply/reply/session.js";
 import { prepareQualifiedSessionEntryTarget } from "../config/sessions/session-accessor.entry.js";
@@ -34,10 +36,13 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
+import { isUserProfileCatalogReady } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
+import { readChatSendSessionAdoption } from "./chat-send-session-adoption.js";
+import { assertAdoptedChatSendSessionSettings } from "./server-methods/chat-send-session-settings.js";
 import {
   assertChatSendWorkAdmissionCurrent,
   createChatSendPendingInputAdmission,
@@ -157,7 +162,6 @@ it.each([
       });
       if (phase === "before") {
         retarget();
-        // Join any unexpectedly accepted reader so the negative control cannot leak custody.
         await expect(
           prepareSessionSharingSource(target, () => {}).then((prepared) => prepared.release()),
         ).rejects.toThrow("Session sharing source changed");
@@ -269,7 +273,6 @@ it.each([
     }),
 );
 
-// Warm entry receipts answer repeat reads in memory; these cases need the worker read.
 function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string }) {
   sessionChanges.invalidate({
     ...scope,
@@ -484,15 +487,11 @@ it.for([false, true])(
       if (revoked) {
         await removeSessionMember(scope, identityId);
       }
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = runOpenClawAgentWriteAdmission(scope, async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const gate = createEnteredGate();
+      const writer = runOpenClawAgentWriteAdmission(scope, gate.wait);
       const effect = vi.fn(() => "accepted");
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(gate.entered, signal);
         const checked = authorization.withCurrent!(effect);
         if (revoked) {
           await expect(withinTest(checked, signal)).rejects.toThrow(
@@ -504,12 +503,31 @@ it.for([false, true])(
           expect(effect).toHaveBeenCalledOnce();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await writer;
         authorization.release?.();
       }
     }),
 );
+
+it("recognizes an offline writer's invitation without a resident Gateway catalog", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const owner = roleClient("view", "reminder-owner");
+    const ownerId = owner.authenticatedUserProfile!.profileId;
+    const invited = ensureProfileForEmail("offline-writer@example.test");
+    replaceSessionEntrySync(session, {
+      sessionId: "reminder",
+      updatedAt: 1,
+      visibility: "read-only",
+      createdActor: createdActor(ownerId),
+    });
+    await addSessionMember(session, { identityId: invited.id, addedBy: ownerId });
+    expect(isUserProfileCatalogReady()).toBe(false);
+    const authorization = await authorize(owner, session, () => cfg);
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    expect(authorization.hasInvitedSessionWriter).toBe(true);
+  }));
 
 it("keeps committing lifecycle facts authoritative over older published sharing", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -671,5 +689,141 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
       if (change === "unprepared-role") {
         expect(client.preparedSessionProfile).toBeUndefined();
       }
+    }),
+);
+
+it.each([
+  { creator: "sender", restricted: false, refusal: undefined },
+  {
+    creator: "another profile",
+    restricted: false,
+    refusal: "session changed",
+  },
+  { creator: "sharing", restricted: false, refusal: "session changed" },
+  {
+    creator: "sender",
+    restricted: true,
+    refusal: "This chat already has its own permission settings. Send the message again.",
+  },
+] as const)(
+  "chat.send admitted for an absent session with write access to others adopts a $creator creation (restricted=$restricted)",
+  ({ creator, restricted, refusal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("write", "concurrent-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const otherId = ensureProfileForEmail("concurrent-other@example.test").id;
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "concurrent",
+        updatedAt: 1,
+        visibility: "shared",
+        ...(restricted ? { permissionMode: "workspace" as const } : {}),
+        createdActor: createdActor(creator === "another profile" ? otherId : senderId),
+      });
+      if (creator === "sharing") {
+        await addSessionMember(session, { identityId: otherId, addedBy: senderId });
+      }
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: (entry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: Object.freeze({ permissionMode: undefined, toolOverrides: undefined }),
+            entry,
+            expectedPermissionMode: undefined,
+            expectedToolOverrides: undefined,
+          }),
+      });
+      if (refusal) {
+        await expect(adoption).rejects.toThrow(refusal);
+        expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "replacement",
+        updatedAt: 2,
+        createdActor: createdActor(senderId),
+      });
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+    }),
+);
+
+it.each([false, true])(
+  "chat.send admitted for an absent session adopts a sender creation only in the admitted physical store (replaced=%s)",
+  (replaced) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const original = state.statePath("original-store");
+      const replacement = state.statePath("replacement-store");
+      const selected = state.statePath("selected-store");
+      const cfg = { ...rolePolicyConfig(), session: { store: `${selected}/sessions.json` } };
+      const client = roleClient("write", "store-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const writeStore = (directory: string, sessionKey: string, sessionId: string) => {
+        fs.mkdirSync(directory, { recursive: true });
+        const database = openOpenClawAgentDatabase({
+          agentId: "main",
+          path: `${directory}/openclaw-agent.sqlite`,
+        });
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, storePath: database.path },
+          { sessionId, updatedAt: 1, visibility: "shared", createdActor: createdActor(senderId) },
+        );
+        return database.path;
+      };
+      writeStore(original, "agent:main:unrelated", "unrelated");
+      writeStore(replacement, "agent:main:unrelated", "unrelated");
+      fs.symlinkSync(original, selected, "junction");
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      if (replaced) {
+        fs.unlinkSync(selected);
+        fs.symlinkSync(replacement, selected, "junction");
+      }
+      writeStore(replaced ? replacement : original, session.sessionKey, "new");
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: () => {},
+      });
+      if (replaced) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+    }),
+);
+
+it.each([
+  { roles: false, adopted: true },
+  { roles: true, adopted: false },
+])(
+  "chat.send from a device-token client with the owner profile adopts the owner's concurrent creation only without operator roles (roles=$roles)",
+  ({ roles, adopted }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = roles ? rolePolicyConfig() : {};
+      const client = sharingPolicyClient({ user: GATEWAY_OWNER_PROFILE_ID });
+      const authorization = await authorize(client, session, () => cfg as PolicyConfig);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      replaceSessionEntrySync(session, {
+        sessionId: "owner-device",
+        updatedAt: 1,
+        createdActor: createdActor(GATEWAY_OWNER_PROFILE_ID),
+      });
+      const adoption = readChatSendSessionAdoption(authorization)!({
+        ...session,
+        assertAdoptedEntry: () => {},
+      });
+      if (!adopted) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
     }),
 );

@@ -250,7 +250,6 @@ describe("secrets runtime snapshot request secret refs", () => {
             ? refreshActiveSecretsRuntimeSnapshotForConfig({ sourceConfig })
             : refreshActiveProviderAuthRuntimeSnapshot();
         await fs.writeFile(callsPath, "");
-        // Finite churn also lets the unfixed owner settle, rather than hanging the test.
         conflictsRemaining = 6;
         const result = await refresh().catch((error: unknown) => error);
         const calls = (await fs.readFile(callsPath, "utf8")).split("\n").filter(Boolean);

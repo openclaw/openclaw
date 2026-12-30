@@ -24,7 +24,6 @@ import {
 
 interface NostrProfileHttpContext {
   getConfigProfile: (accountId: string) => NostrProfile | undefined;
-  /** Update profile in config (after successful publish) */
   updateConfigProfile: (accountId: string, profile: NostrProfile) => Promise<void>;
   getAccountInfo: (accountId: string) => { pubkey: string; relays: string[] } | null;
   log?: {
@@ -187,14 +186,11 @@ function hasNonLoopbackForwardedClient(req: IncomingMessage): boolean {
 }
 
 function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefined {
-  // Mutation endpoints are local-control-plane only.
   const remoteAddress = req.socket.remoteAddress;
   if (!isLoopbackRemoteAddress(remoteAddress)) {
     return `Rejected mutation from non-loopback remoteAddress=${String(remoteAddress)}`;
   }
 
-  // If a proxy exposes client-origin headers showing a non-loopback client,
-  // treat this as a remote request and deny mutation.
   if (hasNonLoopbackForwardedClient(req)) {
     return "Rejected mutation with non-loopback forwarded client headers";
   }
@@ -206,7 +202,6 @@ function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefi
     return "Rejected mutation with cross-site sec-fetch-site header";
   }
 
-  // CSRF guard: browsers send Origin/Referer on cross-site requests.
   const origin = firstHeaderValue(req.headers.origin);
   if (typeof origin === "string" && !isLoopbackOriginLike(origin)) {
     return `Rejected mutation with non-loopback origin=${origin}`;
@@ -343,7 +338,6 @@ async function handleUpdateProfile(
     }
   }
 
-  // Merge with existing profile to preserve unknown fields
   const existingProfile = ctx.getConfigProfile(accountId) ?? {};
   const mergedProfile: NostrProfile = {
     ...existingProfile,
@@ -408,9 +402,7 @@ async function handleImportProfile(
     if (typeof body === "object" && body !== null) {
       autoMerge = (body as { autoMerge?: boolean }).autoMerge === true;
     }
-  } catch {
-    // Ignore body parse errors - use defaults
-  }
+  } catch {}
 
   await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
   ctx.log?.info(`[${accountId}] Importing profile for ${pubkey.slice(0, 8)}...`);

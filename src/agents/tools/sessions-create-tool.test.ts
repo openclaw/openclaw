@@ -23,7 +23,6 @@ function issueAuthority(
   return { authority };
 }
 
-// A channel turn: a live agent caller with no admitted operator authority.
 const channelKey = "agent:main:discord:channel:release";
 const config = { agents: { defaults: { model: "mock-provider/primary" }, entries: { main: {} } } };
 
@@ -59,7 +58,10 @@ describe("sessions_create", () => {
 
   it("creates an unsupervised session from a channel turn with visible-spawn authority", async () => {
     const registerRun = vi.fn();
-    const result = await createFromChannel({ message: "draft the notes" }, { registerRun });
+    const result = await createFromChannel(
+      { message: "draft the notes", projectId: "widget" },
+      { registerRun },
+    );
 
     expect(result.details).toEqual({
       sessionKey: "agent:main:dashboard:created",
@@ -69,8 +71,12 @@ describe("sessions_create", () => {
     });
     const [method, params, creation] = hoisted.inProcessCreationMock.mock.calls[0] ?? [];
     expect(method).toBe("sessions.create");
-    // The brief arrives verbatim, without supervised-child framing.
-    expect(params).toMatchObject({ task: "draft the notes", parentSessionKey: channelKey });
+    expect(params).toMatchObject({
+      task: "draft the notes",
+      parentSessionKey: channelKey,
+      projectId: "widget",
+      worktree: true,
+    });
     expect(creation).toMatchObject({
       via: "spawn",
       createdIndependently: true,
@@ -122,6 +128,7 @@ describe("sessions_create", () => {
   });
 
   it("never creates a session less contained than the creating turn", async () => {
+    expect(createSessionsCreateTool({ config }).parameters).not.toHaveProperty("properties.asUser");
     await createFromChannel(
       {},
       {

@@ -15,7 +15,6 @@ function lostProducerLeaseError(id: string, cause?: unknown): Error {
   return new DeliveryProducerLeaseLostError(`Delivery platform claim was lost: ${id}`, { cause });
 }
 
-/** Maintains one already-acquired producer claim during fallible preparation and send. */
 export async function startDeliveryProducerLease(params: {
   id: string;
   renew: () => Promise<number | undefined>;

@@ -26,7 +26,6 @@ fixture.describe("sidebar scroll mask", () => {
           return getComputedStyle(scroller).maskImage;
         });
         const recalculated = await finishTrace();
-        // Only the scroller and its pseudo-element change; its 64 session rows do not.
         expect(recalculated).toHaveLength(1);
         expect(recalculated[0]).toBeLessThanOrEqual(2);
       },

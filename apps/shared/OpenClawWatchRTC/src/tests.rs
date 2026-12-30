@@ -39,6 +39,7 @@ enum Scenario {
     V4,
     V6,
     Nat64,
+    Proxied,
     WrongSource,
     Component2,
     WrongUfrag,
@@ -246,8 +247,11 @@ fn prove_media(scenario: Scenario) {
         scenario,
         Scenario::Nat64 | Scenario::Component2 | Scenario::WrongUfrag
     );
+    let proxied = matches!(scenario, Scenario::Proxied);
     let client: SocketAddr = if nat64 || matches!(scenario, Scenario::V6) {
         "[2001:db8:1::10]:40000"
+    } else if proxied {
+        "192.0.0.6:62224"
     } else {
         "192.0.2.10:40000"
     }
@@ -266,7 +270,7 @@ fn prove_media(scenario: Scenario) {
     } else {
         peer
     };
-    let external = if nat64 {
+    let external = if nat64 || proxied {
         "203.0.113.10:41000".parse().unwrap()
     } else {
         client
@@ -427,6 +431,10 @@ fn direct_ipv6_media() {
 #[test]
 fn nat64_media_retains_ipv6_route_with_ipv4_mapped_address() {
     prove_media(Scenario::Nat64);
+}
+#[test]
+fn proxied_media_keeps_candidate_route_behind_another_wire_address() {
+    prove_media(Scenario::Proxied);
 }
 #[test]
 fn media_from_wrong_source_is_rejected() {

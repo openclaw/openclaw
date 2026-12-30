@@ -42,7 +42,6 @@ import type { InternalSessionEntry } from "./types.js";
 
 type MetadataTarget = Omit<SessionTranscriptWriteScope, "env"> & SessionTranscriptRuntimeTarget;
 
-/** Host metadata capability; SDK-visible admissions do not expose the actor's other domains. */
 export type SessionManagerIncognitoDatabase = {
   readonly path: string;
   readonly identity: { readonly incarnation: string };
@@ -202,10 +201,6 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
           OpenClawStateWorkerErrorPayload | undefined
         >;
       };
-    };
-    "session.metadata.mutation": {
-      input: { scope: MetadataTarget };
-      output: number | null;
     };
   };
 

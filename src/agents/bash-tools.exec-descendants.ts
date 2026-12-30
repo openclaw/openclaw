@@ -11,11 +11,6 @@ import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 const UNCONFIRMED_DESCENDANT_CLEANUP_NOTE =
   "OpenClaw could not confirm that every process started by this command stopped; a detached process (such as a daemon or tmux server) may still be running. Use background: true for long-running services.";
 
-/**
- * A foreground result reports OpenClaw's note as a warning, so the output a
- * program parses stays exactly what the command wrote. A backgrounded command
- * returned its tool result already; only its log and follow-up can still say it.
- */
 function withNote(
   session: ProcessSession,
   outcome: ExecProcessOutcome,
@@ -30,22 +25,19 @@ function withNote(
   return { ...outcome, aggregated: joinExecFailureOutput(outcome.aggregated, note) };
 }
 
-/**
- * Foreground ends when the root exits. A normal exit hands off what the command
- * left running (`&`, nohup, setsid, daemons) and names it in the result. Every
- * other outcome, and strict scopes without hand-off, still stop the whole tree.
- */
 export async function settleHostExecDescendants(
   session: ProcessSession,
   managedRun: ManagedRun,
   outcome: ExecProcessOutcome,
   warnings: string[],
+  revokeEgress?: () => void,
 ): Promise<ExecProcessOutcome> {
   const handsOff =
     managedRun.releasesOnRootExit === true &&
     !session.requestCancelled &&
     (outcome.exitReason === "exit" || outcome.exitReason === "signal");
   if (!handsOff) {
+    revokeEgress?.();
     managedRun.cancel();
   }
   let finalOutcome = outcome;
@@ -53,11 +45,10 @@ export async function settleHostExecDescendants(
   try {
     extinction = await managedRun.waitForExtinction?.();
   } catch (error) {
+    revokeEgress?.();
     if (outcome.status !== "completed" || session.requestCancelled) {
       throw error;
     }
-    // The observed exit stays the result. A descendant that left the owned
-    // group (e.g. a daemonized tmux server) only leaves cleanup unconfirmed.
     session.cleanupUncertain = true;
     recordAgentCleanupFailure();
     logWarn(
@@ -67,10 +58,12 @@ export async function settleHostExecDescendants(
   }
   session.cleanupUncertain ||= extinction?.status === "uncertain";
   if (extinction?.status === "released" && extinction.survivors.length > 0) {
-    const lines = adoptExecSurvivors(session, extinction.survivors);
+    const lines = adoptExecSurvivors(session, extinction.survivors, revokeEgress);
     if (lines.length > 0) {
       finalOutcome = withNote(session, finalOutcome, warnings, lines.join("\n"));
     }
+  } else {
+    revokeEgress?.();
   }
   if (session.requestCancelled && session.cleanupUncertain) {
     throw new Error("Command descendant cleanup could not be confirmed");

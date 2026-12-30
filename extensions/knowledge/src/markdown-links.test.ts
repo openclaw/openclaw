@@ -27,8 +27,23 @@ const record = (
   valid: true,
   lifecycle: "active",
   revision: 1,
-  // Fixture metadata carries only the envelope fields link resolution reads.
   metadata: { aliases: [], lifecycle: "active", ...extra } as Envelope,
+});
+
+it("skips link parsing until a record has local-link syntax", () => {
+  const lexer = vi.spyOn(markdown, "lexer");
+  const source = record("source", "Source", "source.md");
+  for (const body of [
+    "Plain text about people/alex.md and Unicode é.",
+    '<https://example.com/alex.md> https://example.com/alex.md <a href="alex.md">Alex</a> &#91;Alex&#93;',
+  ]) {
+    source.body = body;
+    expect(resolveLinks(source, [])).toEqual([]);
+  }
+  expect(lexer).not.toHaveBeenCalled();
+  source.body = "[[Alex]] [Alex](alex.md)";
+  expect(resolveLinks(source, []).map(({ href }) => href)).toEqual(["#wiki=Alex", "alex.md"]);
+  expect(lexer).toHaveBeenCalledOnce();
 });
 
 it("keeps a live record's link parse warm across unrelated document churn", () => {
@@ -145,8 +160,6 @@ it("backlink markers inside code do not suppress subsequent authored links", () 
   ).toStrictEqual(["#wiki=Alex"]);
 });
 it("links in one block longer than the regexp backtracking cap are still found", () => {
-  // About 120,000 lines without a blank line; JavaScriptCore stops matching one
-  // paragraph after roughly 49,000 lines.
   const lines = "Capacity needle paragraph with Unicode é.\n".repeat(120_000);
   expect(
     resolveLinks(

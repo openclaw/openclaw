@@ -1,10 +1,8 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSessionNavigationParentKey,
-} from "../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 
 export function resolveChatPaneWorkspace(params: {
@@ -22,8 +20,6 @@ export function resolveChatPaneWorkspace(params: {
     agentWorkspace: worktree ? undefined : agentWorkspace,
     worktreePath: worktree ? worktreePaths.get(worktree.id)?.path : undefined,
   });
-  // Managed worktrees use their recorded branch. Cached HEAD belongs to a local
-  // checkout root and cannot describe a session that is running remotely.
   const remote =
     Boolean(session?.execNode) || isCloudWorkerPlacementState(session?.placement?.state);
   const branch =
@@ -52,10 +48,12 @@ export function resolveChatPaneParentSession(
   session: GatewaySessionRow | undefined,
   sessions: readonly GatewaySessionRow[],
 ) {
-  const parentKey = resolveUiSessionNavigationParentKey(session);
+  const parentKey = resolveUiSessionPlacementParentKey(session);
   if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
     return null;
   }
   const parent = sessions.find((row) => areUiSessionKeysEquivalent(row.key, parentKey));
-  return parent ? { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) } : null;
+  return parent && !parent.archived
+    ? { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) }
+    : null;
 }

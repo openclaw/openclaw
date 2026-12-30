@@ -10,6 +10,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -95,7 +96,6 @@ it("carries host-only notification silence through admission to the CLI runner",
       }
       expect(output).toHaveBeenCalledTimes(3);
       expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
-      // The SDK must discard a forged host option, and provenance grants no waiver.
       const { getReplyFromConfig } = await import("../../plugin-sdk/reply-runtime.js");
       const forgedOptions = { disableTools: true, replyExpectation: "optional" as const };
       output.mockResolvedValue({ text: "NO_REPLY", rawText: "NO_REPLY" });
@@ -117,3 +117,47 @@ it("carries host-only notification silence through admission to the CLI runner",
     },
   );
 });
+
+it.each([
+  { reply: "confirmed", metadata: { assistantMessageIndex: 0 }, isError: false },
+  { reply: "unconfirmed", metadata: {}, isError: false },
+  { reply: "failed", metadata: { assistantMessageIndex: 0 }, isError: true },
+] as const)(
+  "reports a repair answer in the browser chat only when confirmed: $reply",
+  async ({ reply, metadata, isError }) => {
+    await withOpenClawTestState({ label: "browser-repair-answer" }, async (state) => {
+      const config = completionConfig(state.workspaceDir);
+      setRuntimeConfigSnapshot(config);
+      await state.writeConfig(config);
+      openOpenClawStateDatabase();
+      const scope = { agentId: "main", sessionKey: "agent:main:browser-repair-answer" };
+      await replaceSessionEntry(scope, {
+        sessionId: randomUUID(),
+        updatedAt: Date.now(),
+        delivery: normalizeSessionDeliveryState({ context: { channel: "webchat" } }),
+      });
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        await startEmbeddedTurn(params, "repair");
+        return {
+          payloads: [
+            setReplyPayloadMetadata(
+              { text: "Which report format should I use?", isError },
+              metadata,
+            ),
+          ],
+          meta: { durationMs: 1 },
+        };
+      });
+      const receipt = enqueueSessionEventForHost("Repair the automation", {
+        ...scope,
+        source: "cron_failure_repair",
+        replyExpectation: "optional",
+        suppressErrorDelivery: true,
+        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+      });
+      const outcome = await receipt.settled;
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+      expect(outcome.delivered).toBe(reply === "confirmed");
+    });
+  },
+);

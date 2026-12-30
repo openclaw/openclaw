@@ -15,9 +15,7 @@ sidebarTitle: "Configuration"
     export OLLAMA_API_KEY="ollama-local"
     ```
 
-    <Tip>
-    If `OLLAMA_API_KEY` is set, you can omit `apiKey` in the provider entry; OpenClaw fills it in for availability checks.
-    </Tip>
+    OpenClaw then finds the models on `http://127.0.0.1:11434`. With `OLLAMA_API_KEY` set, you can omit `apiKey` from a provider entry.
 
   </Tab>
 
@@ -81,9 +79,9 @@ sidebarTitle: "Configuration"
     }
     ```
 
-    <Warning>
-    Do not add `/v1`. That path selects OpenAI-compatible mode, where tool calling is not reliable.
-    </Warning>
+    Do not add `/v1`. Tool calling is not reliable in OpenAI-compatible mode. To send
+    one model to a different server, set `baseUrl` on that model entry. It overrides the
+    provider URL.
 
   </Tab>
 </Tabs>

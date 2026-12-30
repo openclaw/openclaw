@@ -12,6 +12,15 @@ public struct OpenClawChatGatewayRequest: Sendable, Equatable {
         self.params = params
         self.timeoutMs = timeoutMs
     }
+
+    /// The Gateway refuses the message when this entry is no longer part of the chat.
+    public func expectingLeaf(_ entryID: String?) -> Self {
+        guard let entryID, !entryID.isEmpty else { return self }
+        return Self(
+            method: self.method,
+            params: self.params.merging(["expectedLeafEntryId": AnyCodable(entryID)]) { $1 },
+            timeoutMs: self.timeoutMs)
+    }
 }
 
 public enum OpenClawChatSessionUnreadPatch: Sendable, Equatable {
@@ -158,7 +167,8 @@ public enum OpenClawChatGatewayRequests {
     public static func chatMetadata(
         sessionKey: String,
         fallbackAgentID: String?,
-        includeSessionKey: Bool = false) -> OpenClawChatGatewayRequest
+        includeSessionKey: Bool = false,
+        includeModels: Bool = true) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [:]
         self.add(
@@ -167,6 +177,9 @@ public enum OpenClawChatGatewayRequests {
             key: "agentId")
         if includeSessionKey {
             self.add(sessionKey, to: &params, key: "sessionKey")
+        }
+        if !includeModels {
+            params["includeModels"] = AnyCodable(false)
         }
         return OpenClawChatGatewayRequest(
             method: "chat.metadata",
@@ -220,6 +233,7 @@ public enum OpenClawChatGatewayRequests {
         includeUnknown: Bool = false,
         activeMinutes: Int? = nil,
         spawnedBy: String? = nil,
+        includeDerivedTitles: Bool = false,
         offset: Int? = nil,
         configuredAgentsOnly: Bool? = nil,
         timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest
@@ -232,6 +246,7 @@ public enum OpenClawChatGatewayRequests {
         params["limit"] = limit.map(AnyCodable.init)
         params["activeMinutes"] = activeMinutes.map(AnyCodable.init)
         self.add(spawnedBy, to: &params, key: "spawnedBy")
+        if includeDerivedTitles { params["includeDerivedTitles"] = AnyCodable(true) }
         params["offset"] = offset.map(AnyCodable.init)
         params["configuredAgentsOnly"] = configuredAgentsOnly.map(AnyCodable.init)
         self.add(search, to: &params, key: "search")
@@ -301,14 +316,25 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: self.mutationTimeoutMs)
     }
 
+    /// True when a `chat.abort` with `discardPendingInput` dropped the input.
+    public static func pendingInputWasWithdrawn(_ data: Data) throws -> Bool {
+        try JSONDecoder().decode(PendingInputWithdrawal.self, from: data).aborted == true
+    }
+
+    private struct PendingInputWithdrawal: Decodable {
+        let aborted: Bool?
+    }
+
     public static func abortRun(
         sessionKey: String,
         agentID: String?,
         runID: String,
+        discardPendingInput: Bool = false,
         requestTimeoutMs: Int = 10000) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["runId"] = AnyCodable(runID)
+        if discardPendingInput { params["discardPendingInput"] = AnyCodable(true) }
         return OpenClawChatGatewayRequest(
             method: "chat.abort",
             params: params,

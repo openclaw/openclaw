@@ -1,6 +1,5 @@
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 
-/** The native host registration and retained view share one input contract. */
 export const chatPaneProperties = {
   mcpAppLaunch: { default: undefined },
   paneId: { default: "single" },
@@ -15,7 +14,7 @@ export const chatPaneProperties = {
   agentId: { default: undefined },
   inputRegion: { default: "page" as const },
   compact: { default: false },
-  onBackToSubagents: { default: undefined },
+  subagentReader: { default: undefined },
   workContext: { default: undefined },
   workContextAttachment: { default: undefined, attribute: false },
   visuallyPresented: { default: true },

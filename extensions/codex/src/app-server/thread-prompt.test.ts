@@ -1,6 +1,7 @@
 import * as runtime from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it, vi } from "vitest";
+import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolFunctionSpec,
@@ -155,7 +156,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     }
   });
 
-  // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],
     ["minimal", { promptMode: "minimal" }, 0],
@@ -164,10 +164,28 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
   ])("keeps developer-carrier policy only without a base: %s", (_mode, params, count) => {
     const instructions = render(params, { dynamicTools: [], hostSystemAgentActive: true });
     expect(instructions.match(/Permission blocks:/g) ?? []).toHaveLength(count);
-    expect(instructions.includes("You are a personal agent running inside OpenClaw.")).toBe(
-      count === 1,
-    );
   });
+
+  it.each(["full", "minimal"] as const)(
+    "keeps native JavaScript distinct from OpenClaw shell access (%s)",
+    (promptMode) => {
+      const params = { agentId: "main", config: {}, modelId: "gpt-5.5", promptMode };
+      const native = resolveCodexOpenClawBaseInstructions(params, {
+        dynamicTools: [tool("message")],
+      });
+      expect(native).toContain("functions.exec");
+      expect(native).not.toContain("Use exec or SSH");
+      expect(native).toContain("verify the target is not this Gateway");
+      expect(native).toContain("the `openclaw` control tool targets only this Gateway");
+      const direct = resolveCodexOpenClawBaseInstructions(params, {
+        nativeCodeModeEnabled: false,
+        dynamicTools: [namespace([tool("exec")])],
+      });
+      expect(direct).not.toContain("functions.exec");
+      expect(direct).toContain("Use exec or SSH");
+      expect(direct?.match(/verify the target is not this Gateway/gu)).toHaveLength(1);
+    },
+  );
 
   it("renders the provider's stable policy into the base instructions", () => {
     const base = resolveCodexOpenClawBaseInstructions(
@@ -204,7 +222,6 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     });
     expect(openai).toContain("<execution_policy>");
     expect(openai).not.toContain("## Interaction Style");
-    // Only OpenAI-family threads read the OpenAI plugin's personality, as on the regular engine.
     expect(
       resolveCodexOpenClawBaseInstructions(supervised, {
         nativeModelProvider: "custom-native",
@@ -223,25 +240,45 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
   });
 
   it.each([
-    [false, false, false],
-    [true, false, false],
-    [false, false, true],
-    [true, false, true],
-    [true, true, false],
+    [false, false, false, false],
+    [true, false, false, false],
+    [false, false, true, false],
+    [true, false, true, false],
+    [true, true, false, false],
+    [true, false, false, true],
   ] as const)(
-    "selects discovery (JavaScript: %s, code-only: %s, restricted: %s)",
-    (enabled, codeOnly, restricted) => {
+    "selects discovery (JavaScript: %s, code-only: %s, restricted: %s, large: %s)",
+    (enabled, codeOnly, restricted, large) => {
+      const dynamicTools = codeOnly
+        ? []
+        : restricted
+          ? [tool("message")]
+          : large
+            ? createCodexDynamicToolSpecs({
+                entries: projectCodexDynamicTools([
+                  {
+                    name: "message",
+                    description: "message",
+                    parameters: { type: "object", properties: {} },
+                  },
+                  ...Array.from({ length: 51 }, (_, index) => ({
+                    name: `core_${index}`,
+                    description: "core",
+                    parameters: { type: "object", properties: {} },
+                  })),
+                  ...Array.from({ length: 40 * 33 }, (_, index) => ({
+                    name: `svc${Math.floor(index / 33)}__op_${index % 33}`,
+                    description: "op",
+                    parameters: { type: "object", properties: {} },
+                  })),
+                ]).tools,
+                loading: "searchable",
+                directToolNames: ["message"],
+              })
+            : [namespace([tool("dashboard", {}, true)])];
       const instructions = render(
         restricted ? { toolsAllow: ["message"], sourceReplyDeliveryMode: "message_tool_only" } : {},
-        {
-          nativeCodeModeEnabled: enabled,
-          nativeCodeModeOnlyEnabled: codeOnly,
-          dynamicTools: codeOnly
-            ? []
-            : restricted
-              ? [tool("message")]
-              : [namespace([tool("dashboard", {}, true)])],
-        },
+        { nativeCodeModeEnabled: enabled, nativeCodeModeOnlyEnabled: codeOnly, dynamicTools },
       );
       if (restricted || codeOnly) {
         for (const name of ["ALL_TOOLS", "`tool_search`"]) {
@@ -249,15 +286,52 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
         }
       } else {
         expect(instructions.includes("ALL_TOOLS")).toBe(enabled);
-        expect(instructions).toContain(
-          enabled
-            ? "native JavaScript `exec`"
-            : "Shell command tools execute operating-system commands",
-        );
-        expect(instructions).toContain("openclaw.dashboard");
+        expect(instructions).toContain(large ? "svc0" : "openclaw.dashboard");
+      }
+      if (large) {
+        const line =
+          instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
+        expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
+        for (let server = 0; server < 40; server += 1) {
+          expect(line).toMatch(new RegExp(`svc${server}(?: \\(|__)`));
+        }
+        expect(line).toContain("openclaw.core_0,");
+        expect(line).not.toContain("openclaw.message");
+        expect(instructions).toContain("`tool_search`");
       }
     },
   );
+
+  it("keeps core names and counts folded servers when an MCP server is named openclaw", () => {
+    const params = { type: "object", properties: {} };
+    const dynamicTools = createCodexDynamicToolSpecs({
+      entries: projectCodexDynamicTools(
+        [
+          "message",
+          "web_search",
+          ...Array.from({ length: 50 }, (_, index) => `core_tool_${index}`),
+          ...Array.from({ length: 200 }, (_, index) => `openclaw__op_${index}`),
+          ...Array.from({ length: 300 }, (_, index) => `s${String(index).padStart(3, "0")}__op`),
+        ].map((name) => ({ name, description: name, parameters: params })),
+      ).tools,
+      loading: "searchable",
+      directToolNames: ["message"],
+    });
+    const instructions = render({}, { nativeCodeModeEnabled: true, dynamicTools });
+    const line =
+      instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
+    expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
+    expect(line).toContain("openclaw.web_search,");
+    expect(line).toContain("openclaw.core_tool_49,");
+    expect(line).not.toContain("openclaw.message");
+    expect(line).toContain("openclaw (200 tools)");
+    expect(line).not.toContain("\x00");
+    const folded = /, (\d+) more groups \((\d+) tools\)\.$/.exec(line);
+    const shown = line.match(/\bs\d{3}(?= \(|__)/g) ?? [];
+    expect(new Set(shown).size).toBe(shown.length);
+    expect(Number(folded?.[1])).toBe(300 - shown.length);
+    expect(Number(folded?.[2])).toBe(300 - shown.length);
+  });
 });
 
 describe("buildDeveloperInstructions delegation guidance", () => {
@@ -273,7 +347,8 @@ describe("buildDeveloperInstructions delegation guidance", () => {
   it("omits discovery and delegation guidance for an explicitly empty tool allowlist", () => {
     const instructions = render({ toolsAllow: [] }, { dynamicTools: [] });
 
-    expect(instructions).not.toContain("Shell command tools");
+    expect(instructions).not.toContain("ALL_TOOLS");
+    expect(instructions).not.toContain("`tool_search`");
   });
 
   it.each([false, true])(
@@ -295,14 +370,13 @@ describe("buildDeveloperInstructions delegation guidance", () => {
       const instructions = renderCreation(true);
 
       expect(instructions).toContain("`openclaw.sessions_create`");
-      expect(instructions).toContain(
-        "Explicit requests to start a session or task: `openclaw.sessions_create`",
-      );
       const helperRoute = instructions
         .split("\n")
-        .find((line) => line.startsWith("Delegated helpers:"));
+        .find((line) => line.includes("`sessions_spawn`"));
       expect(helperRoute).toContain('`sessions_spawn` with `runtime="subagent"`');
-      expect(instructions).toContain("unrequested follow-up proposals use `openclaw.suggest_task`");
+      expect(instructions).toContain(
+        "`openclaw.suggest_task` for follow-up proposals only when available this turn",
+      );
       expect(instructions).not.toContain("## Delegation");
       expect(renderCreation(false)).not.toContain("`openclaw.sessions_create`");
     },
@@ -323,7 +397,6 @@ describe("buildDeveloperInstructions UI presentation guidance", () => {
     const instructions = render({}, { dynamicTools });
 
     expect(instructions).toContain("## UI Presentation");
-    expect(instructions).toContain("Control UI panels: `openclaw.screen`");
     for (const uiTool of uiTools) {
       expect(instructions).toContain(`openclaw.${uiTool.name}`);
     }

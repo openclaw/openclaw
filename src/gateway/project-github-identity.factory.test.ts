@@ -11,7 +11,6 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 
 const catalog = vi.hoisted(() => ({ emails: ["github:engineering.ghe.com:42"] }));
-// Resident catalog facts replace storage only; all admission decisions remain production code.
 vi.mock("../state/user-profile-list.js", async (original) => ({
   ...(await original<typeof import("../state/user-profile-list.js")>()),
   captureResidentUserProfileAccess: () => ({

@@ -3,9 +3,9 @@ import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
+  writeTranscriptScroll,
 } from "./chat-transcript-scroll-events.ts";
 
-/** Sample an owned end journey through the range owner's existing frame queue. */
 export function createTranscriptEndSettlement(
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   isCurrent: () => boolean,
@@ -41,7 +41,6 @@ export function createTranscriptEndSettlement(
   };
 }
 
-/** Geometric end anchoring; the pane still owns permission to follow. */
 export class TranscriptEndAnchor {
   private offset: number | null = null;
   private capturedMax: number | null = null;
@@ -73,13 +72,13 @@ export class TranscriptEndAnchor {
     }
     if (this.offset !== null && Math.abs(this.offset - before) <= 1) {
       this.offset = after;
+      this.capturedMax = after;
     } else {
       this.clear();
     }
   }
 
   scheduleReconcile(reconcile: () => void, contentSize?: number): void {
-    // Native offsets already record geometry; unchanged content needs no deferred read.
     if (contentSize !== undefined) {
       if (contentSize === this.lastObservedContentSize) {
         return;
@@ -90,7 +89,6 @@ export class TranscriptEndAnchor {
       return;
     }
     this.pendingReconcile = reconcile;
-    // A measured range commit can follow before paint; external layout still has a frame fallback.
     this.frame = requestAnimationFrame(this.flushReconcile);
     this.afterCommit(this.flushReconcile);
   }
@@ -130,8 +128,6 @@ export class TranscriptEndAnchor {
     suspended: boolean,
   ) {
     if (!this.composerResizePending || !changed || suspended) {
-      // At the height cap, native caret scrolling can move the transcript
-      // after overflow settles without producing a viewport ResizeObserver.
       return null;
     }
     const { preserveEnd } = this.composerResizePending;
@@ -143,33 +139,23 @@ export class TranscriptEndAnchor {
       return null;
     }
     const before = element.scrollTop;
-    // Use the last committed geometry, not the already-grown scrollport. A
-    // native return to its old end can precede the offset observer in this frame.
     const atPreviousEnd =
       previousMax !== null &&
       Math.abs(before - Math.min(previousMax, max)) <= CHAT_TRANSCRIPT_END_THRESHOLD_PX;
-    // A shrink can clamp a reader to the end without permission to follow.
-    // Only fresh movement toward the old end can supersede that reader policy.
     const resumeFollow =
       !canFollow && atPreviousEnd && this.lastOffset !== null && before > this.lastOffset;
     if (preserveEnd || (atPreviousEnd && (canFollow || resumeFollow))) {
-      element.scrollTop = max;
-      // A following structural commit must inherit this corrected edge, not
-      // mistake the native editor displacement for reader movement.
+      writeTranscriptScroll(element, max);
       this.offset = element.scrollTop;
       this.capturedMax = max;
     }
     this.maxOffset = max;
     this.lastOffset = element.scrollTop;
-    // Native layout can already have clamped the old end before observers run.
-    // Publish that real displacement before a following goal/header commit
-    // hides the intermediate viewport; otherwise its late scroll looks manual.
     const beforeResize =
       preserveEnd && previousOffset !== null && previousOffset > max && before === max
         ? previousOffset
         : before;
     const correction = { before: beforeResize, after: element.scrollTop, resumeFollow };
-    // A native return can reach the old end before the viewport itself resizes.
     if (resumeFollow || previousMax !== max || correction.before !== correction.after) {
       publishTranscriptScroll(element, {
         type: "resize",
@@ -196,11 +182,19 @@ export class TranscriptEndAnchor {
   }
 
   recordViewport(element: HTMLDivElement | null, tolerance = 1): boolean {
-    // Native offsets must stay current even when no pane commit is needed.
-    // Composer resize uses the prior offset to distinguish a return from a clamp.
     this.maxOffset = maxTranscriptScrollOffset(element);
     this.lastOffset = element?.scrollTop ?? null;
     return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset, tolerance);
+  }
+
+  holdsEnd(element: HTMLDivElement | null): boolean {
+    return (
+      element !== null &&
+      this.offset !== null &&
+      this.capturedMax !== null &&
+      Math.abs(element.scrollTop - this.offset) <= 1 &&
+      Math.abs(this.capturedMax - this.offset) <= 1
+    );
   }
 
   clear(): void {
@@ -225,10 +219,7 @@ export class TranscriptEndAnchor {
     suspended: boolean,
     follow: () => void,
   ): void {
-    // Native return and composer resize need current geometry even while the
-    // reader owns scrolling and this anchor cannot follow.
     const atEnd = this.recordViewport(element);
-    // A resized viewport can clamp a reader to the end without granting follow.
     if (!canFollow) {
       this.clear();
       return;
@@ -245,7 +236,6 @@ export class TranscriptEndAnchor {
       this.clear();
       return;
     }
-    // Row measurement moved the end while the reader still rests at its old edge.
     if (this.maxOffset !== this.capturedMax) {
       follow();
     }

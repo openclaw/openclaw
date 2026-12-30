@@ -1,8 +1,5 @@
 import { createMemo, Errored, isPending, latest, Loading, Show } from "solid-js";
-import { registerConnectionRecoveryEnglish } from "../i18n/locales/en-connection-recovery.ts";
-import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
-
-registerEnglishCatalog(registerConnectionRecoveryEnglish);
+import { t } from "../lib/reactive/i18n.ts";
 
 type ProbeResult = "unavailable" | "sign-in" | undefined;
 
@@ -13,7 +10,6 @@ export default function BrowserAuthRecoveryDialog(props: {
   onCheck: () => void;
   onDismiss: () => void;
 }) {
-  // Probe settlement reads the synchronous owner before its snapshot update flushes.
   const probeRead = createMemo(
     () => props.view.probe?.then(props.readProbeResult) ?? props.view.probeResult,
   );

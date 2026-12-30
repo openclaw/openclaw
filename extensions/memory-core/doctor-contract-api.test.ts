@@ -18,7 +18,7 @@ import {
 } from "./doctor-contract-api.test-support.js";
 import { runVectorKnnQuery } from "./src/memory/manager-search-knn.test-support.js";
 import { searchKeyword } from "./src/memory/manager-search.js";
-import { resetMemoryCoreDreamingStateForTests } from "./src/test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
 function hostEvent(query: string, timestamp = "2026-07-01T00:00:00.000Z") {
   return { type: "memory.recall.recorded" as const, timestamp, query, resultCount: 0, results: [] };
@@ -334,7 +334,7 @@ describe("memory-core doctor dreaming migration", () => {
     fixture,
     context,
     params: migrationParams,
-  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreDreamingStateForTests);
+  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreStateForTests);
 
   beforeEach(() => {
     ({ rootDir, workspaceDir, stateDir, env } = fixture);
@@ -382,6 +382,16 @@ describe("memory-core doctor dreaming migration", () => {
       },
     });
 
+  async function migrateConfiguredIndex(config: RawLegacyDoctorConfig, paths: [string, string][]) {
+    const migration = legacyMemoryIndexMigration();
+    const preview = await migration.detectLegacyState(migrationParams(config));
+    expect(preview?.preview).toEqual(
+      paths.map(([from, to]) => `- Memory Core legacy memory index: ${from} -> ${to}`),
+    );
+    const result = await migration.migrateLegacyState(migrationParams(config));
+    expect(result.warnings).toEqual([]);
+  }
+
   async function expectArchived(filePath: string) {
     await expect(fs.access(filePath)).rejects.toThrow();
     await fs.access(`${filePath}.migrated`);
@@ -400,6 +410,41 @@ describe("memory-core doctor dreaming migration", () => {
 
   const expectEventQueries = (queries: string[], limit?: number) =>
     expect(readEvents(limit)).resolves.toMatchObject(queries.map((query) => ({ query })));
+
+  it("keeps literal recall queries when skipping retired events in a mixed log", async () => {
+    const alias = path.join(rootDir, "workspace-link");
+    await fs.symlink(workspaceDir, alias, "junction");
+    const aliased = () => migrationParams(workspaceConfig({ id: "main", workspace: alias }));
+    const importMixed = () => hostEventsMigration().migrateLegacyState(aliased());
+    const relative = "memory/dreaming/light/2026-01-01.md";
+    const reportPath = path.join(alias, relative);
+    const inlinePath = path.join(alias, "memory/2026-01-01.md");
+    const completion = {
+      type: "memory.dream.completed",
+      timestamp: "2026-01-01T00:00:00Z",
+      outcome: "completed",
+      phase: "light",
+      lineCount: 1,
+      storageMode: "both",
+      inlinePath,
+      reportPath,
+    };
+    const recall = {
+      ...hostEvent("__dreaming_daily__:2026-01-01"),
+      resultCount: 1,
+      results: [{ path: "memory/2026-01-01.md", startLine: 1, endLine: 1, score: 0.62 }],
+    };
+    const raw = `${JSON.stringify(completion)}\n${JSON.stringify(recall)}\n`;
+    await fs.writeFile(eventPath, raw);
+    const retirement = getMigration("memory-core-retired-dreaming-state");
+    await retirement.migrateLegacyState(aliased());
+    expect(await fs.readFile(eventPath, "utf8")).toBe(raw);
+    expect((await importMixed()).warnings).toEqual([]);
+    await expectEventQueries([recall.query]);
+    await importMixed();
+    expect(await fs.readFile(`${eventPath}.migrated`, "utf8")).toBe(raw);
+    await expectEventQueries([recall.query]);
+  });
 
   it("imports legacy memory host events into plugin state", async () => {
     await writeEvents(eventPath, [hostEvent("sqlite policy")]);
@@ -693,7 +738,6 @@ describe("memory-core doctor dreaming migration", () => {
     const raw = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
     await fs.writeFile(eventPath, raw);
     await eventStore().clear();
-    // The age-preserving importer owns a native connection distinct from the async store.
     openOpenClawStateDatabase({ env });
     const db = new DatabaseSync(path.join(rootDir, "state", "state", "openclaw.sqlite"));
     try {
@@ -801,7 +845,6 @@ describe("memory-core doctor dreaming migration", () => {
         await fs.writeFile(file, "preserve or reclaim");
         await fs.utimes(file, old, old);
       }
-      // A recent companion protects the entire family, even when its base is old.
       await fs.writeFile(`${survivors[0]}-wal`, "recent WAL");
       const linked = `${base}.tmp-22222222-2222-3333-4444-555555555555`;
       await fs.symlink(`${base}.migrated`, linked);
@@ -948,20 +991,16 @@ describe("memory-core doctor dreaming migration", () => {
     await fs.writeFile(lockPath, "");
     const topLevelPath = path.join(rootDir, "top-memory", "main.sqlite");
     const defaultsPath = path.join(rootDir, "default-memory", "main.sqlite");
-    await writeLegacyMemorySidecar(topLevelPath, {
-      chunkId: "chunk-top",
-      chunkHash: "chunk-hash-top",
-      fileHash: "file-hash-top",
-      filePath: "TOP.md",
-      text: "remember top level",
-    });
-    await writeLegacyMemorySidecar(defaultsPath, {
-      chunkId: "chunk-defaults",
-      chunkHash: "chunk-hash-defaults",
-      fileHash: "file-hash-defaults",
-      filePath: "DEFAULTS.md",
-      text: "remember defaults",
-    });
+    const seed = (file: string, key: string, text: string) =>
+      writeLegacyMemorySidecar(file, {
+        chunkId: `chunk-${key}`,
+        chunkHash: `chunk-hash-${key}`,
+        fileHash: `file-hash-${key}`,
+        filePath: `${key.toUpperCase()}.md`,
+        text,
+      });
+    await seed(topLevelPath, "top", "remember top level");
+    await seed(defaultsPath, "defaults", "remember defaults");
     const config: RawLegacyDoctorConfig = {
       ...legacyMemorySearchConfig({
         store: { path: path.join(rootDir, "default-memory", "{agentId}.sqlite") },
@@ -969,16 +1008,10 @@ describe("memory-core doctor dreaming migration", () => {
       memorySearch: { store: { path: topLevelPath } },
     };
 
-    const migration = legacyMemoryIndexMigration();
-    const preview = await migration.detectLegacyState(migrationParams(config));
-    expect(preview?.preview).toEqual([
-      `- Memory Core legacy memory index: ${defaultsPath} -> ${agentPath}`,
-      `- Memory Core legacy memory index: ${topLevelPath} -> ${agentPath}`,
+    await migrateConfiguredIndex(config, [
+      [defaultsPath, agentPath],
+      [topLevelPath, agentPath],
     ]);
-
-    const result = await migration.migrateLegacyState(migrationParams(config));
-
-    expect(result.warnings).toEqual([]);
     expect(
       readMemoryRows(agentPath)
         .chunks.map((chunk) => String(chunk.id))
@@ -1000,16 +1033,10 @@ describe("memory-core doctor dreaming migration", () => {
       ),
     };
 
-    const migration = legacyMemoryIndexMigration();
-    const preview = await migration.detectLegacyState(migrationParams(config));
-    expect(preview?.preview).toEqual([
-      `- Memory Core legacy memory index: ${legacyPath} -> ${agentPath}`,
-      `- Memory Core legacy memory index: ${legacyPath} -> ${workAgentPath}`,
+    await migrateConfiguredIndex(config, [
+      [legacyPath, agentPath],
+      [legacyPath, workAgentPath],
     ]);
-
-    const result = await migration.migrateLegacyState(migrationParams(config));
-
-    expect(result.warnings).toEqual([]);
     for (const canonicalPath of [agentPath, workAgentPath]) {
       expect(readMemoryRows(canonicalPath)).toEqual(importedRows);
     }
@@ -1061,19 +1088,19 @@ describe("memory-core doctor dreaming migration", () => {
   });
 
   it("copies custom vector sidecars to a discoverable retry path when the canonical retry exists", async () => {
-    legacyPath = path.join(rootDir, "custom-memory", "main.sqlite");
-    const retryPath = path.join(stateDir, "memory", "main.sqlite");
+    const customPath = path.join(rootDir, "custom-memory", "main.sqlite");
+    await writeLegacyMemorySidecar(customPath, { vector: "vec0" });
     await writeLegacyMemorySidecar(legacyPath, { vector: "vec0" });
-    await writeLegacyMemorySidecar(retryPath, { vector: "vec0" });
-    const config = unavailableVectorConfig(legacyPath);
+    const config = unavailableVectorConfig(customPath);
 
     const result = await migrateIndex(config);
-    const retryEntries = await fs.readdir(path.join(stateDir, "memory"));
+    const retryDir = path.dirname(legacyPath);
+    const retryEntries = await fs.readdir(retryDir);
     const alternateRetry = retryEntries.find((entry) =>
       /^main\.retry-[a-f0-9]{12}\.sqlite$/.test(entry),
     );
     expect(alternateRetry).toBeDefined();
-    const alternateRetryPath = path.join(stateDir, "memory", alternateRetry ?? "");
+    const alternateRetryPath = path.join(retryDir, alternateRetry ?? "");
     const repairedConfig = unavailableVectorConfig();
     const retryPreview = await legacyMemoryIndexMigration().detectLegacyState(
       migrationParams(repairedConfig),
@@ -1085,16 +1112,14 @@ describe("memory-core doctor dreaming migration", () => {
     expect(retryPreview?.preview).toEqual([
       `- Memory Core legacy memory index: ${alternateRetryPath} -> ${agentPath}`,
     ]);
-    await fs.access(legacyPath);
+    await fs.access(customPath);
     await fs.access(alternateRetryPath);
 
-    const retryEntriesBefore = (await fs.readdir(path.join(stateDir, "memory")))
-      .filter((entry) => entry.startsWith("main.retry-"))
-      .toSorted();
+    const listRetries = async () =>
+      (await fs.readdir(retryDir)).filter((entry) => entry.startsWith("main.retry-")).toSorted();
+    const retryEntriesBefore = await listRetries();
     const secondRun = await migrateIndex(repairedConfig);
-    const retryEntriesAfter = (await fs.readdir(path.join(stateDir, "memory")))
-      .filter((entry) => entry.startsWith("main.retry-"))
-      .toSorted();
+    const retryEntriesAfter = await listRetries();
     expect(secondRun.changes).not.toEqual(
       expect.arrayContaining([
         expect.stringContaining("Copied Memory Core legacy memory index sidecar retry path"),
@@ -1104,11 +1129,10 @@ describe("memory-core doctor dreaming migration", () => {
   });
 
   it("archives conflicting custom derived indexes without creating a retry copy", async () => {
-    legacyPath = path.join(rootDir, "custom-memory", "main.sqlite");
-    const retryPath = path.join(stateDir, "memory", "main.sqlite");
-    await writeLegacyMemorySidecar(legacyPath);
+    const customPath = path.join(rootDir, "custom-memory", "main.sqlite");
+    await writeLegacyMemorySidecar(customPath);
     await createCanonicalMemoryIndex(agentPath, env, "conflicting");
-    const config = legacyMemorySearchConfig({ store: { path: legacyPath } });
+    const config = legacyMemorySearchConfig({ store: { path: customPath } });
 
     const result = await migrateIndex(config);
     const retryPreview = await legacyMemoryIndexMigration().detectLegacyState(migrationParams());
@@ -1120,23 +1144,22 @@ describe("memory-core doctor dreaming migration", () => {
       cache: [],
     });
     expect(retryPreview).toBeNull();
+    await expect(fs.access(customPath)).rejects.toThrow();
     await expect(fs.access(legacyPath)).rejects.toThrow();
-    await expect(fs.access(retryPath)).rejects.toThrow();
-    await fs.access(`${legacyPath}.migrated`);
+    await fs.access(`${customPath}.migrated`);
   });
 
   it("copies custom sidecars to the retry path when canonical database setup fails", async () => {
-    legacyPath = path.join(rootDir, "custom-memory", "main.sqlite");
-    const retryPath = path.join(stateDir, "memory", "main.sqlite");
-    await writeLegacyMemorySidecar(legacyPath);
+    const customPath = path.join(rootDir, "custom-memory", "main.sqlite");
+    await writeLegacyMemorySidecar(customPath);
     await fs.mkdir(agentPath, { recursive: true });
-    const config = legacyMemorySearchConfig({ store: { path: legacyPath } });
+    const config = legacyMemorySearchConfig({ store: { path: customPath } });
 
     const result = await migrateIndex(config);
     const retryPreview = await legacyMemoryIndexMigration().detectLegacyState(migrationParams());
 
     expect(result.changes).toEqual([
-      `Copied Memory Core legacy memory index sidecar retry path -> ${retryPath}`,
+      `Copied Memory Core legacy memory index sidecar retry path -> ${legacyPath}`,
     ]);
     expect(result.warnings).toEqual([
       expect.stringContaining(
@@ -1144,10 +1167,10 @@ describe("memory-core doctor dreaming migration", () => {
       ),
     ]);
     expect(retryPreview?.preview).toEqual([
-      `- Memory Core legacy memory index: ${retryPath} -> ${agentPath}`,
+      `- Memory Core legacy memory index: ${legacyPath} -> ${agentPath}`,
     ]);
+    await fs.access(customPath);
     await fs.access(legacyPath);
-    await fs.access(retryPath);
   });
 
   it("keeps canonical metadata and archives a conflicting derived legacy index", async () => {
@@ -1159,9 +1182,7 @@ describe("memory-core doctor dreaming migration", () => {
       { id: "canonical-other-chunk", text: "canonical unrelated memory" },
     ]);
     await expectArchived(legacyPath);
-
-    const secondRun = await migrateIndex();
-    expect(secondRun).toEqual({ changes: [], warnings: [] });
+    expect(await migrateIndex()).toEqual(noChanges);
   });
 
   it("keeps canonical chunks and archives a conflicting derived legacy index", async () => {
@@ -1212,9 +1233,7 @@ describe("memory-core doctor dreaming migration", () => {
       canonicalCacheRow(),
     ]);
     await expectArchived(legacyPath);
-
-    const secondRun = await migrateIndex();
-    expect(secondRun).toEqual({ changes: [], warnings: [] });
+    expect(await migrateIndex()).toEqual(noChanges);
   });
 
   it.each([
@@ -1307,7 +1326,6 @@ describe("memory-core doctor dreaming migration", () => {
     const revision = readMemoryIndexRevision(agentPath);
 
     expect((await migrateIndex()).warnings).toEqual([]);
-    // Import and the subsequent provenance backfill each commit one index batch.
     expect(readMemoryIndexRevision(agentPath)).toBe(revision + 2);
     expect(await searchMigratedKeywordRows(agentPath, "stale")).toEqual([]);
     expect((await searchMigratedKeywordRows(agentPath, "remember")).map((row) => row.id)).toEqual([

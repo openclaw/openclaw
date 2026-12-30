@@ -75,7 +75,6 @@ const XAccountSchema = z.object({
   replySignature: z.string().max(140).optional(),
   failureRoute: z
     .object({
-      // Failures must never be routed back to X.
       channel: z
         .string()
         .min(1)

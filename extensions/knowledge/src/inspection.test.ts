@@ -12,7 +12,6 @@ import { SampleVault } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
 
-// inspectRecord reads only detail(); these fakes stand in for a scanned vault.
 const detailVault = (
   detail: (id: string, evidenceOffset: number, evidenceLimit: number) => Promise<unknown>,
 ) => ({ detail }) as SampleVault;
@@ -51,7 +50,6 @@ it("record defaults return content once and compact metadata without evidence", 
 it("record text and raw pages reassemble the exact observed content within the byte limit", async () => {
   const { root, vault } = await fixture(),
     file = path.join(root, "people/alex-rivera.md");
-  // Long prose crosses the character limit; escaped Unicode crosses the JSON byte limit.
   const appended = "A long paragraph. ".repeat(1800) + '🦞"\\\n'.repeat(9000);
   await writeFile(file, (await readFile(file, "utf8")) + "\n" + appended);
   const original = (await vault.detail("sample_person_alex")).record!;
@@ -173,15 +171,12 @@ it("ontology definition pages are exhaustive and JSON-safe; the UI follows all p
         limit: 10,
       }),
     );
-    // The feature transport rejects undefined properties, including on relationships without behaviors.
     expect(page).toStrictEqual(jsonRoundTrip(page));
     names.push(...page.definitions.map((d: any) => d.name));
     offset = page.nextOffset;
   } while (offset !== null);
   expect(names.length).toBe(38);
   expect(new Set(names).size).toBe(38);
-  // Force a small page size to exercise the real UI continuation helper.
-  // loadVocabulary only calls invoke("ontology"); the fake serves it from the sample vault.
   const feature = {
     invoke: async (_: any, input: any) => inspectOntology(vault, { ...input, limit: 3 }),
   } as FeatureClient<typeof contract>;

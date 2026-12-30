@@ -1,4 +1,3 @@
-// Shared reply test helpers for mocked typing and delivery callbacks.
 import type { TypingSignaler } from "./typing-mode.js";
 
 export function createMockTypingController() {

@@ -52,8 +52,7 @@ brew install openclaw/tap/openclaw-facetime
 
 The native companion is maintained in
 [openclaw/openclaw-facetime](https://github.com/openclaw/openclaw-facetime).
-Use its matching signed release. If the package or formula is not available,
-installation cannot continue until it is published.
+Use its matching signed release.
 
 ## Configure allowed callers
 
@@ -95,9 +94,8 @@ and add `facetime` to your existing `plugins.allow` list if you use one.
 
 ### Configure voice credentials
 
-The example selects OpenAI for realtime speech. Voice credentials are separate
-from your text agent's login. Configure credentials supported by the selected
-realtime provider; a text-agent subscription alone may not provide voice access.
+The example selects OpenAI for realtime speech. Voice credentials are separate from
+your text agent's login; a text-agent subscription alone may not provide voice access.
 
 Provider authentication uses the agent selected by `realtime.sessionKey`. For
 OpenAI, that agent's API-key auth profile can supply voice credentials when no
@@ -158,13 +156,10 @@ status, even when choosing a restricted tool policy.
 
 ### Choose a voice
 
-Set `realtime.provider` explicitly to keep provider selection consistent.
-`realtime.model` and `realtime.voice` are optional; when omitted, the selected
-provider supplies its defaults. Set a supported voice explicitly if you do not
-want to follow changes to the provider's default voice.
-
-If `realtime.provider` is omitted, the registered realtime providers select the
-provider automatically. OpenAI is an example here, not the plugin's default.
+Set `realtime.provider` explicitly. If you omit it, OpenClaw picks a registered
+realtime provider automatically. `realtime.model` and `realtime.voice` are optional;
+the provider supplies its defaults. Set a voice if you do not want it to change when
+the provider's default changes.
 
 ## Prepare the Mac
 
@@ -256,9 +251,8 @@ openclaw gateway call facetime.status --json
 ```
 
 Resolve reported setup or preflight errors before making a call. These commands
-do not dial anyone. `setup` and `preflight` are admin operations that can perform
-live setup and audio checks. `status` can inspect an inactive runtime without
-opening apps, staging helpers, or starting call audio.
+do not dial anyone. `setup` and `preflight` require admin access and can open
+FaceTime. `status` only reads state.
 
 ## Verify your first call
 
@@ -300,9 +294,7 @@ A hangup acknowledgement means the request was sent, not that the call has
 already ended.
 
 A pending outbound dial reserves the call slot, so incoming calls are not
-automatically answered until it finishes or its cancellation is confirmed. If a
-helper disconnects or reports an uncertain dial outcome, the pending state stays
-visible while OpenClaw reconciles the call.
+automatically answered until it finishes or its cancellation is confirmed.
 
 ## Update the integration
 
@@ -313,20 +305,17 @@ If the driver is outdated, update it from an interactive administrator session:
 openclaw gateway call facetime.updateDriver --json
 ```
 
-If upgrading an older configuration, run `openclaw doctor --fix`. The
-update-time Doctor pass does the same. Doctor moves `ownerHandles` (or the
+If you upgrade an older configuration, run `openclaw doctor --fix`. Doctor moves `ownerHandles` (or the
 older `whitelistHandles`) to `allowedCallers` and removes the retired
 `helperHost`, `helperPort`, and `realtime.brain` settings.
 
 The old keys made every listed caller the owner. If `commands.ownerAllowFrom`
-is absent, Doctor preserves that behavior by adding the migrated callers as
-`facetime:<handle>`. An explicit owner list, including an empty list, remains
-authoritative. Doctor never makes an `allowedCallers` entry an owner.
+is absent, Doctor keeps that behavior by adding the migrated callers as
+`facetime:<handle>`. It does not change an existing owner list, even an empty one, and
+it does not make existing `allowedCallers` entries owners.
 
-Doctor also copies an existing bare-handle `id:` or `channel:voice:` tool policy
-to `channel:voice:facetime:<handle>` for each configured caller. Existing
-canonical FaceTime policies win, and the old keys remain available to other
-transports. This preserves sender restrictions when upgrading the caller identity.
+Doctor also copies `id:` and `channel:voice:` tool policies for each caller to
+`channel:voice:facetime:<handle>`, unless a FaceTime policy already exists.
 
 ## Remove the integration
 
@@ -337,7 +326,7 @@ openclaw gateway call facetime.uninstall --json
 openclaw plugins disable facetime
 ```
 
-Follow [FaceTime recovery and removal](/plugins/facetime-recovery) to restart the
+Follow [FaceTime recovery and removal](/plugins/facetime-recovery) to restart
 FaceTime, check that the audio devices are removed, and restore SIP.
 
 ## Limits
@@ -348,8 +337,8 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 - Start with FaceTime Audio in FaceTime.app. Video remains experimental and may
   behave differently across macOS versions.
 - Requests that use the agent's tools can take longer than ordinary voice replies.
-- There is no FaceTime-specific realtime model fallback; provider behavior and
-  defaults come from the selected realtime provider.
+- The plugin has no realtime model fallback of its own. Behavior and defaults come
+  from the selected realtime provider.
 
 ## Troubleshooting
 
@@ -363,7 +352,7 @@ FaceTime, check that the audio devices are removed, and restore SIP.
 | Voice authentication fails                   | Check the selected realtime provider's credentials in the Gateway process. A text-agent login is not sufficient for every voice provider.              |
 | Voice changes unexpectedly                   | Set `realtime.provider` and a supported `realtime.voice` explicitly.                                                                                   |
 | Voice works but agent tools do not           | Check `realtime.sessionKey`, `realtime.toolPolicy`, and the selected agent's tool credentials and approvals.                                           |
-| Slow tool-backed responses                   | Use [Gateway logs](/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.                      |
+| Slow tool-backed responses                   | Use [Gateway logs](/gateway/logging) and [session inspection](/cli/sessions) to distinguish agent response time from tool execution time.              |
 | Call does not end                            | Check `facetime.status` before dialing again. Use the Apple call app to end the call if needed.                                                        |
 
 Remove account identifiers, credentials, and private conversation content before
@@ -371,7 +360,6 @@ sharing logs.
 
 ## Related
 
-- [Configuration reference](/plugins/reference/facetime)
 - [FaceTime recovery and removal](/plugins/facetime-recovery)
 - [Plugin management](/plugins/manage-plugins)
 - [Secrets](/gateway/secrets)

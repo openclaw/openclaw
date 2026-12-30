@@ -16,6 +16,7 @@ import {
 } from "../shared/device-bootstrap-profile.js";
 import { PROXY_FIXTURE_CERTIFICATE } from "../test-helpers/proxy-tls-fixture.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
@@ -224,6 +225,18 @@ describe("registerQrCli", () => {
     vi.unstubAllEnvs();
   });
 
+  it("advertises the running Gateway port in a bind-derived pairing URL", async () => {
+    const { gateway } = createTokenGatewayConfig("192.168.1.10");
+    loadConfig.mockReturnValue({ gateway: { ...gateway, port: 18789 } });
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
+    const gatewayLock = await import("../infra/gateway-lock.js");
+    using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(19001);
+
+    await runQr(["--json"]);
+
+    expect(parseLastLoggedQrJson().gatewayUrl).toBe("ws://192.168.1.10:19001");
+  });
+
   it("does not issue a setup code pinned to a certificate the listener does not serve", async () => {
     await withTestDir({ prefix: "openclaw-qr-tls-" }, async (dir) => {
       const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_, res) =>
@@ -241,8 +254,7 @@ describe("registerQrCli", () => {
         const gatewayLock = await import("../infra/gateway-lock.js");
         using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(port);
         await expect(runQr(["--setup-code-only"])).rejects.toThrow(/certificate/i);
-        expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
-        expect(runtimeLog).not.toHaveBeenCalled();
+        expectNoCalls(issueDevicePairSetupBootstrapToken, runtimeLog);
       } finally {
         await closeHttpServer(server);
       }
@@ -260,7 +272,7 @@ describe("registerQrCli", () => {
 
     await runQr(["--no-ascii"]);
 
-    expect(runtimeLog).toHaveBeenCalledWith(
+    expect(runtime.writeStdout).toHaveBeenCalledWith(
       expect.stringContaining(
         `  ${command} devices list\n  ${command} devices approve <requestId>`,
       ),
@@ -332,9 +344,7 @@ describe("registerQrCli", () => {
   it.each(conflictingQrOptions)("rejects conflicting $name in human mode", async (testCase) => {
     await expect(runQr(["--setup-code-only", ...testCase.args])).rejects.toThrow(testCase.message);
 
-    expect(runtimeError).not.toHaveBeenCalled();
-    expect(runtimeExit).not.toHaveBeenCalled();
-    expect(loadConfig).not.toHaveBeenCalled();
+    expectNoCalls(runtimeError, runtimeExit, loadConfig);
   });
 
   it("fails fast for insecure remote mobile pairing setup urls", async () => {
@@ -546,8 +556,7 @@ describe("registerQrCli", () => {
     loadConfig.mockReturnValue(createTokenGatewayConfig("gateway.local"));
 
     await expect(runQr(["--remote"])).rejects.toThrow("qr --remote requires");
-    expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
-    expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+    expectNoCalls(issueDevicePairSetupBootstrapToken, resolveCommandSecretRefsViaGateway);
   });
 
   it("preserves --remote Tailscale Serve with publicOrigin and no remote URL", async () => {

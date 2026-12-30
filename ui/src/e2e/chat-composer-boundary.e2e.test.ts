@@ -50,7 +50,6 @@ suite.define(() => {
               return [...pixels.subarray(offset, offset + 3)];
             };
             const background = sample(top - Math.ceil(32 * scale));
-            // The composer outline can rasterize outside its box; probe the canvas, not that edge.
             const differences = Array.from({ length: Math.ceil(22 * scale) }, (_, index) =>
               Math.max(
                 ...sample(top - Math.ceil(3 * scale) - index).map((value, channel) =>

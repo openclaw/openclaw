@@ -42,8 +42,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-// These synthetic producer-shaped receipts test admission, not execution of
-// controls or the fixed workload. Git, file identities and the reader are real.
 function fixture() {
   const root = realpathSync(tempDirs.make("cache-admission-"));
   const harness = path.join(root, "harness");
@@ -122,7 +120,6 @@ function fixture() {
   const definitionPath = path.join(root, "definition.json");
   const writeJson = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value));
   writeJson(definitionPath, definition);
-  // Header-only native identity is never executed by this reader fixture.
   const pnpmBin = path.join(root, "pnpm");
   const native = Buffer.alloc(64);
   Buffer.from("7f454c46020101", "hex").copy(native);

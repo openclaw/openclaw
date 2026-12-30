@@ -62,11 +62,9 @@ enum CleanChatComposerMetrics {
     static let primaryVisualSize: CGFloat = 32
     #if os(iOS)
     static let footerInk = Color.primary.opacity(0.68)
-    /// The gauge needle reads one step stronger than the dial, as in the Control UI.
     static let footerStrongInk = Color.primary.opacity(0.86)
     static let footerOutlineSize: CGFloat = 15
     static let footerOutlineStroke: CGFloat = 1.5
-    static let effortGaugeWidth: CGFloat = 17.5
     /// Small glyphs hug their neighbors; the full control height keeps the vertical target.
     static let glyphControlWidth: CGFloat = 36
     /// Open, the primary disc sits 10 pt from the trailing and bottom edges.
@@ -83,10 +81,34 @@ enum CleanChatComposerMetrics {
     static let expandedCornerRadius: CGFloat = 26
     /// Collapsed, the same controls sit concentric with the capsule.
     static let collapsedControlInset: CGFloat = 6
+
+    static func cornerRadius(expanded: Bool) -> CGFloat {
+        expanded ? self.expandedCornerRadius : self.controlTouchSize / 2 + self.collapsedControlInset
+    }
+
+    static var sendFill: Color {
+        OpenClawChatTheme.accent
+    }
+
+    static var disabledSendFill: Color {
+        self.sendFill.opacity(0.4)
+    }
+
+    static func sendInk(enabled: Bool) -> Color {
+        enabled ? .white : .white.opacity(0.7)
+    }
     #endif
+
+    static func sendBorderOpacity(enabled: Bool) -> Double {
+        enabled ? 0.18 : 0
+    }
+
+    static func editorMaxHeight(lineHeight: CGFloat, onboarding: Bool = false) -> CGFloat {
+        max(onboarding ? 52 : 48, lineHeight * 6)
+    }
+
     static let editorInlineInset: CGFloat = 14
     static let footerInlineInset: CGFloat = 8
-    static let footerBlockInset: CGFloat = 6
     static let rowGap: CGFloat = 4
     #if !os(iOS) && !os(macOS)
     static let regularModelMaxWidth: CGFloat = 148
@@ -299,9 +321,10 @@ struct CleanChatContextUsageLabel: View {
                 format: String(localized: "%@ percent of the context window used"),
                 percent.formatted())
         }
+        guard let used = self.usage.usedTokens else { return String(localized: "Unavailable") }
         return String(
             format: String(localized: "%@ tokens used"),
-            self.usage.usedTokens.formatted())
+            used.formatted())
     }
 }
 
@@ -370,7 +393,8 @@ public struct OpenClawChatContextUsageMenuItems: View {
     }
 
     var tokensLine: String {
-        let used = ChatContextUsageFormatter.tokens(self.usage.usedTokens)
+        guard let usedTokens = self.usage.usedTokens else { return String(localized: "Unavailable") }
+        let used = ChatContextUsageFormatter.tokens(usedTokens)
         guard let window = self.usage.contextWindowTokens else {
             return String(format: String(localized: "%@ tokens used"), used)
         }
@@ -734,6 +758,7 @@ struct ChatAttachmentTile: View {
             artifactId: self.tile.viewerID,
             thumbnail: preview,
             thumbnails: self.gallery.previews,
+            usesReducedThumbnails: true,
             load: { id in media[id].map(OpenClawChatLoadedMedia.data) })
     }
 

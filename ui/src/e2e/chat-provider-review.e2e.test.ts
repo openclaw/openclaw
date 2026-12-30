@@ -43,15 +43,10 @@ suite.define(() => {
       state: "error",
       errorMessage,
     });
-    const failure = page.locator(".chat-error").filter({ hasText: errorMessage });
-    await failure.locator(".app-toast__message").waitFor();
-    expect(await failure.locator(".app-toast__message").textContent()).toBe(errorMessage);
+    const failure = page.locator(".chat-run-failure-row").filter({ hasText: errorMessage });
+    await failure.getByText(errorMessage, { exact: true }).waitFor();
     expect(
-      await failure
-        .locator(
-          ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-        )
-        .count(),
+      await failure.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
     ).toBe(0);
 
     const providerReview = {
@@ -79,6 +74,9 @@ suite.define(() => {
       session: paused,
     });
     await exactButton(page, "Review findings").waitFor();
+    expect(await page.locator(".chat-conversation-notices .chat-provider-review").count()).toBe(1);
+    expect(await page.locator(".chat-footer .chat-provider-review").count()).toBe(0);
+    await failure.waitFor({ state: "hidden" });
     expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(page, "Review findings").click();
@@ -104,6 +102,11 @@ suite.define(() => {
     await dialog
       .getByText("Continuation requested. Waiting for the provider to accept it.")
       .waitFor();
+    const reviewActions = await dialog
+      .locator("openclaw-modal-actions button")
+      .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+    expect(reviewActions).toHaveLength(4);
+    expect(new Set(reviewActions).size).toBe(1);
     expect(await composer.isDisabled()).toBe(true);
     expect(await gateway.getRequests("chat.send")).toHaveLength(1);
 
@@ -156,7 +159,6 @@ suite.define(() => {
     await exactButton(page, "Review findings").click();
     const dialog = page.locator(".chat-provider-review-dialog");
     await dialog.getByText(row.providerReview.explanation, { exact: true }).waitFor();
-    // The pause disables the composer, so /reset and /clear cannot be typed.
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(dialog, "Reset chat").click();
     const reset = await gateway.waitForRequest("sessions.reset");

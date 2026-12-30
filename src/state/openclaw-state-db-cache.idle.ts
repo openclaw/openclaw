@@ -9,7 +9,6 @@ import type {
 
 const log = createSubsystemLogger("state/db");
 
-/** Schedule native retirement against the canonical cache's handles and borrow pins. */
 export function createStateDatabaseIdleRetirement(
   {
     cachedDatabases,
@@ -46,7 +45,6 @@ export function createStateDatabaseIdleRetirement(
             !borrowers.get(database.db)?.references.size &&
             !idleReferences.get(database.db)?.size
           ) {
-            // Pins restart idleness on release; expiry preserves independent worker admission.
             retire(database, false, { busyTimeoutMs: 0, checkpointMode: "PASSIVE" });
           }
         } catch (error) {
@@ -60,7 +58,6 @@ export function createStateDatabaseIdleRetirement(
   };
   return {
     touch,
-    /** Retained consumers postpone idle eviction without blocking explicit retirement. */
     retain(this: void, database: OpenClawStateDatabase): () => void {
       if (
         cachedDatabases.get(database.path) !== database ||

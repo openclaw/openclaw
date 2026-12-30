@@ -181,6 +181,7 @@ class ChatFullMessageOwnershipLayoutTest {
         Box(Modifier.size(width = 360.dp, height = 800.dp).background(ClawTheme.colors.canvas).clipToBounds()) {
           ChatScreen(
             viewModel = model,
+            offlineNotice = ChatOfflineNoticeKind.None,
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},

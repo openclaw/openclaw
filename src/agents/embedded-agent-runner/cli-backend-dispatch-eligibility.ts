@@ -1,4 +1,3 @@
-// Dispatch and latency budgeting share this decision without loading the run machinery.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRuntimeCliBackends } from "../../plugins/cli-backends.runtime.js";
@@ -15,7 +14,6 @@ type EmbeddedCliBackendDispatchEligibilityParams = {
   provider?: string;
   model?: string;
   agentId?: string;
-  /** Explicitly pinned auth profile for the run; decisive when it resolves. */
   authProfileId?: string;
   config?: OpenClawConfig;
   agentDir?: string;
@@ -23,9 +21,10 @@ type EmbeddedCliBackendDispatchEligibilityParams = {
   preparedAuthStore?: AuthProfileStore;
 };
 
-function resolveDispatchProvider(
+/** The CLI backend a run on this provider would dispatch to, if any. */
+export function resolveCliBackendForDispatch(
   params: EmbeddedCliBackendDispatchEligibilityParams,
-): string | undefined {
+): { provider: string; id: string; subscriptionAuthDispatch: boolean } | undefined {
   const backends = new Map(
     resolveRuntimeCliBackends("metadata").map((backend) => [
       normalizeProviderId(backend.id),
@@ -45,7 +44,21 @@ function resolveDispatchProvider(
           preparedAuthStore: params.preparedAuthStore,
         }) ?? "",
       );
-  return backends.get(provider)?.subscriptionAuthDispatch ? provider : undefined;
+  const backend = backends.get(provider);
+  return backend
+    ? {
+        provider,
+        id: backend.id,
+        subscriptionAuthDispatch: backend.subscriptionAuthDispatch === true,
+      }
+    : undefined;
+}
+
+function resolveDispatchProvider(
+  params: EmbeddedCliBackendDispatchEligibilityParams,
+): string | undefined {
+  const backend = resolveCliBackendForDispatch(params);
+  return backend?.subscriptionAuthDispatch ? backend.provider : undefined;
 }
 
 function canDispatchWithAuthStore(
@@ -53,11 +66,9 @@ function canDispatchWithAuthStore(
   provider: string,
   store: AuthProfileStore,
 ): boolean {
-  // A resolved pin wins; missing pins use the passthrough's ordered selection.
   const pinnedType = params.authProfileId
     ? store.profiles[params.authProfileId.trim()]?.type
     : undefined;
-  // A store-wide "mixed" mode would mask an ordered subscription profile.
   const [selectedProfileId] = resolveAuthProfileOrder({
     cfg: params.config,
     store,
@@ -91,13 +102,10 @@ export function resolveEmbeddedCliBackendDispatchEligibility(
     if (!canDispatchWithAuthStore(params, provider, store)) {
       return undefined;
     }
-  } catch {
-    // Unreadable stores keep the CLI best-effort path, as missing credentials do.
-  }
+  } catch {}
   return { provider };
 }
 
-/** Reads credential metadata through its worker without materializing or refreshing secrets. */
 export async function resolveEmbeddedCliBackendDispatchEligibilityAsync(
   params: EmbeddedCliBackendDispatchEligibilityParams,
 ): Promise<{ provider: string } | undefined> {
@@ -112,8 +120,6 @@ export async function resolveEmbeddedCliBackendDispatchEligibilityAsync(
     if (!canDispatchWithAuthStore(params, provider, store)) {
       return undefined;
     }
-  } catch {
-    // Unreadable stores keep the CLI best-effort path, as missing credentials do.
-  }
+  } catch {}
   return { provider };
 }

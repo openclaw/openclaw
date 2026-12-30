@@ -36,7 +36,6 @@ export const confirmation = {
   branch: "feature/one",
   baseBranch: "main",
   sourceHeadCommit: "1".repeat(40),
-  sourceIndexTree: "2".repeat(40),
   workspaceTree: "3".repeat(40),
 };
 export const interrupted = {

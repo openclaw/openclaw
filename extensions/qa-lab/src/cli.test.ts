@@ -196,7 +196,7 @@ describe("qa cli registration", () => {
         "--output-dir",
         "/tmp/qa-out",
         "--scenario",
-        "memory-dreaming-sweep",
+        "memory-recall",
       ],
       message,
     );

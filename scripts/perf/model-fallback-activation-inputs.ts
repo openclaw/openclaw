@@ -1,22 +1,3 @@
-/**
- * Replays model-fallback preparation with 40 plugin entries and six configured channels.
- * ClickClack needs auto-enable to fill its missing enabled flag; one other plugin
- * is explicitly disabled. The same authored config is reused for every turn.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-fallback-activation-inputs.ts \
- *   --iterations 1000 [--flow runner|prepared-runner|registry-runner|activation] [--allocation | --counts]
- *   [--config published|frozen] [--warmup 100] [--profile <output.cpuprofile>]
- * registry-runner uses 48 entries, one channel, three executable provider plugins,
- * and six candidates without a borrowed model-runtime snapshot.
- * Run separate processes in A/A controls and five alternating AB/BA pairs. Accept
- * unchanged model selection, one materialization per config/metadata generation,
- * lower CPU/allocation beyond A/A spread, and no 20% worsening. Published mode
- * uses the live mutable config object returned by runtime config publication. Timing, coverage
- * counts, and sampled allocation are separate passes. This metadata-only path
- * does not read session rows or inventory workspace files: database/file sizes
- * do not affect the fixture. All config, paths, and models are synthetic. Each
- * operation crosses an event-loop turn; ownerWallUsPerRun excludes that boundary,
- * whereas CPU/allocation include the identical scheduler overhead in both arms.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -176,7 +157,6 @@ let ownerWallMs = 0;
 let ownerSamples: number[] = [];
 async function run(count: number) {
   for (let iteration = 0; iteration < count; iteration++) {
-    // Separate turns must not reuse the pre-existing same-turn auto-enable memo.
     await setImmediate();
     const ownerStart = performance.now();
     if (preparedFixture && preparedSnapshot) {
@@ -259,8 +239,6 @@ await withPluginMetadataSnapshotScope(
         }
       };
       visit(profile.head);
-      // V8 sample totals and tree aggregation can differ slightly across GC.
-      // Use one typed aggregation for total and owner bytes; retain both readings.
       sampledBytes = totalNodeBytes;
       rawSampleBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
       samples = profile.samples.length;

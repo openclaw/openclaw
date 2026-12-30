@@ -45,8 +45,6 @@ import { makeContextParams } from "./server-request-context.test-support.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
 
-// Real HTTP, SQLite identity/access owners and built UI. Proxy identity and Tailscale
-// whois are synthetic; document delivery is delayed only for live-revocation proof.
 const basePath = "/control";
 const [privateSession, publicSession] = (
   [
@@ -91,7 +89,6 @@ function holdPreparedDocument() {
   const spy = vi
     .spyOn(documentTransport, "sendControlUiHtmlBody")
     .mockImplementationOnce(async (req, res, body, isCurrent) => {
-      // Pause after real preparation, before encoding and final live-authority delivery.
       entered.resolve({ body, res, current: isCurrent?.() === true });
       await resume.promise;
       await send(req, res, body, isCurrent);
@@ -120,7 +117,6 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
   ) {
     const headers =
       typeof identity === "string" ? { ...proxyHeaders, "x-forwarded-user": identity } : identity;
-    // Native fetch replaces Host with the URL authority; these ingress cases need the wire header.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       httpGet(
         "http://127.0.0.1:" + targetPort + route,
@@ -206,7 +202,6 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
     await addSessionMember(privateScope, { identityId: memberId, addedBy: ownerId });
     projection = await createSessionRowProjection({ cfg, getConfig: () => cfg, modelCatalog: [] });
     await projection.ensureMaterialized();
-    // Context stubs unrelated scheduler/WS services, not projection/auth/access owners.
     const context = createGatewayRequestContext(makeContextParams());
     context.resolveGatewayContext = () => context;
     bindSessionRowProjection(context, () => projection);
@@ -311,7 +306,6 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
         const probe = await request(entry + "&probe=1", headers, targetPort);
         const response = await request(entry, headers, targetPort);
         if (email === deniedEmail) {
-          // 403, not 401, proves identity admission before session access denial.
           for (const denied of [probe, response]) {
             expect(denied.status).toBe(403);
             expectNoApp(denied);
@@ -347,7 +341,6 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
         }
       }
       if (managed) {
-        // Forwarded headers cannot substitute for verified identity or managed ingress.
         const headers = headersFor(memberEmail);
         expect((await request(entry + "&probe=1", headers, targetPort)).status).toBe(401);
         whois.mockResolvedValue({ login: memberEmail, name: "Member" });
@@ -398,7 +391,6 @@ describe("real HTTP authentication to canonical thread app delivery", () => {
       expect(prepared.current).toBe(true);
       expect(prepared.body).toContain("<openclaw-app");
       expect(prepared.res.headersSent).toBe(false);
-      // Membership alone does not grant or revoke this role's read access.
       await patchSessionEntryCore(privateScope, () => ({ visibility: "draft" }));
       expect(prepared.res.headersSent).toBe(false);
       held.resume();

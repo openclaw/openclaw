@@ -40,7 +40,6 @@ function hasMixedAssistantTextPhases(message: Record<string, unknown>): boolean 
   return phases.size > 1;
 }
 
-/** Read one coherent conversation, recovering capped rows the caller needs in full. */
 export async function loadCompleteChatHistory(
   {
     client,
@@ -70,7 +69,6 @@ export async function loadCompleteChatHistory(
     });
   const recoverMessage = async (row: unknown, page: ChatHistoryResult) => {
     const messageId = nativeHistoryMessageSourceId(row);
-    // The Gateway fetches a whole source row. It cannot address one of its display siblings.
     if (
       !messageId ||
       !page.sessionId ||
@@ -95,8 +93,6 @@ export async function loadCompleteChatHistory(
       throw new Error(t("sessionsView.copyTranscriptChanged"));
     }
     const full = asNullableRecord(result.message);
-    // A single reference can also stand for a whole group. Rendering a folded
-    // commentary/final result as one row would silently discard the commentary.
     if (
       !result.ok ||
       !full ||
@@ -112,8 +108,6 @@ export async function loadCompleteChatHistory(
   let snapshot: ChatHistoryResult | undefined;
   while (true) {
     const page = await requestHistory(offset);
-    // Offsets are relative to the current tail. Never stitch different sessions,
-    // branches, or growing transcripts into a seemingly complete export.
     if (
       !isCurrent() ||
       (sessionId && page.sessionId !== sessionId) ||
@@ -153,8 +147,6 @@ export async function loadCompleteChatHistory(
     offset = page.nextOffset;
   }
   if (pages.length > 1 || recovered.size > 0) {
-    // Offsets and by-ID reads can cross a branch switch or rewrite. Only the
-    // tail page carries the branch marker and history cursor to recheck.
     const tail = await requestHistory(0, 1);
     if (
       !isCurrent() ||

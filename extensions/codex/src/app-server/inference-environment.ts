@@ -33,8 +33,6 @@ export function supportsInferenceEnvironment(native: NodeJS.ProcessEnv): boolean
   ) {
     return false;
   }
-  // Reqwest prefers uppercase and has no HTTP_PROXY fallback for HTTPS. Only
-  // equivalent proxy selection and loopback-only bypasses are qualified here.
   if ((https ?? all) !== (https ?? http ?? all)) {
     return false;
   }

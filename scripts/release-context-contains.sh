@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compare against one fetched snapshot, without executing candidate code.
+
 repository_url="$1"
 context_ref="$2"
 target_sha="$3"

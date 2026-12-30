@@ -8,19 +8,8 @@ import {
   validateTranscriptsStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../../config/paths.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { createTranscriptsStore } from "../../transcripts/capture-operations.js";
-import { ensureTranscriptSummary } from "../../transcripts/capture-summary.js";
-import { resolveSourceProvider } from "../../transcripts/capture.js";
-import { resolveTranscriptsConfig } from "../../transcripts/config.js";
-import {
-  exportTranscriptLibrary,
-  getTranscriptLibrary,
-  listTranscriptLibrary,
-} from "../../transcripts/library.js";
-import { readTranscriptLibraryStatus } from "../../transcripts/status.js";
-import { TranscriptLibraryError } from "../../transcripts/store-read.js";
-import type { TranscriptsStore } from "../../transcripts/store.js";
+import type { TranscriptLibrary } from "../../transcripts/library-runtime.js";
+import { TranscriptLibraryError } from "../../transcripts/store-errors.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { isGatewayAdmin } from "../session-sharing.js";
 import { formatForLog } from "../ws-log.js";
@@ -31,18 +20,11 @@ import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 function transcriptMethod<T>(
   method: string,
   validate: Validator<T>,
-  read: (
-    store: TranscriptsStore,
-    params: T,
-    cfg: OpenClawConfig,
-    assertCurrent: () => void,
-  ) => Promise<unknown>,
+  read: (library: TranscriptLibrary, params: T) => Promise<unknown>,
 ): GatewayRequestHandler {
   return defineValidatedGatewayHandler(method, validate, async (options) => {
     const { params, context, client, respond } = options;
     const cfg = context.getRuntimeConfig();
-    // Meeting rows have agent attribution but no person owner. Mirror global
-    // aggregate visibility; an agent filter cannot make hidden archive data readable.
     if (
       !isGatewayAdmin(client) &&
       ["none", "invited"].includes(operatorSessionCap(client, cfg) ?? "")
@@ -58,11 +40,6 @@ function transcriptMethod<T>(
       return;
     }
     try {
-      const store = createTranscriptsStore({
-        stateDir: resolveStateDir(),
-        config: cfg,
-        logger: console,
-      });
       const authority = readGatewayRequestMutationAuthority(options);
       const assertCurrent = () => {
         authority.assertCurrent();
@@ -73,7 +50,11 @@ function transcriptMethod<T>(
           throw new Error("Transcript archive access changed");
         }
       };
-      const result = await read(store, params, cfg, assertCurrent);
+      const stateDir = resolveStateDir();
+      const { openTranscriptLibrary } = await import("../../transcripts/library-runtime.js");
+      assertCurrent();
+      const library = openTranscriptLibrary({ stateDir, cfg, assertCurrent });
+      const result = await read(library, params);
       assertCurrent();
       respond(true, result);
     } catch (error) {
@@ -103,60 +84,26 @@ export const transcriptsHandlers: GatewayRequestHandlers = {
   "transcripts.list": transcriptMethod(
     "transcripts.list",
     validateTranscriptsListParams,
-    (store, params, cfg) => listTranscriptLibrary(store, params, providerNames(cfg)),
+    (library, params) => library.list(params),
   ),
   "transcripts.get": transcriptMethod(
     "transcripts.get",
     validateTranscriptsGetParams,
-    (store, params, cfg) => getTranscriptLibrary(store, params, providerNames(cfg)),
+    (library, params) => library.get(params),
   ),
   "transcripts.summarize": transcriptMethod(
     "transcripts.summarize",
     validateTranscriptsSummarizeParams,
-    async (store, params, cfg, assertCurrent) => {
-      const { entry } = await store.readLibraryEntry(params);
-      assertCurrent();
-      if (!entry.hasSummary && entry.utteranceCount > 0) {
-        await ensureTranscriptSummary({
-          stateDir: resolveStateDir(),
-          store,
-          session: entry.session,
-          config: resolveTranscriptsConfig(cfg.transcripts),
-          cfg,
-          allowAppends: entry.session.stoppedAt === undefined,
-          assertCurrent,
-        });
-      }
-      assertCurrent();
-      const result = await getTranscriptLibrary(store, params, providerNames(cfg));
-      assertCurrent();
-      return result;
-    },
+    (library, params) => library.summarize(params),
   ),
   "transcripts.export": transcriptMethod(
     "transcripts.export",
     validateTranscriptsExportParams,
-    exportTranscriptLibrary,
+    (library, params) => library.export(params),
   ),
   "transcripts.status": transcriptMethod(
     "transcripts.status",
     validateTranscriptsStatusParams,
-    (store, _params, cfg) => readTranscriptLibraryStatus(store, cfg),
+    (library) => library.status(),
   ),
 };
-
-function providerNames(config: OpenClawConfig) {
-  const names = new Map<string, string | undefined>();
-  return (providerId: string) => {
-    if (names.has(providerId)) {
-      return names.get(providerId);
-    }
-    const name = resolveSourceProvider(providerId, {
-      config,
-      stateDir: resolveStateDir(),
-      logger: console,
-    })?.name;
-    names.set(providerId, name);
-    return name;
-  };
-}

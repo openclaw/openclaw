@@ -39,10 +39,15 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
-/** A non-null value enables TLS; a null fingerprint selects platform trust. */
+/** A non-null value enables TLS; required platform trust remains mandatory even with a pin. */
 data class GatewayTlsParams(
   val expectedFingerprint: String?,
+  val requireSystemTrust: Boolean = false,
+  val expectedFromSetupCode: Boolean = false,
 )
+
+internal const val GATEWAY_TLS_FINGERPRINT_MISMATCH = "TLS_FINGERPRINT_MISMATCH"
+internal const val GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE = "gateway TLS fingerprint mismatch"
 
 /** SSL primitives and configured route trust installed into OkHttp. */
 class GatewayTlsConfig internal constructor(
@@ -79,6 +84,7 @@ sealed interface GatewayTlsTrustDecision {
     val previousFingerprintSha256: String?,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   ) : GatewayTlsTrustDecision
 
   data class Failed(
@@ -171,6 +177,7 @@ internal fun decideGatewayTlsTrust(
   storedFingerprint: String?,
   systemTrustCandidate: Boolean,
   probeResult: GatewayTlsProbeResult,
+  previouslyConnected: Boolean,
 ): GatewayTlsTrustDecision {
   val stored =
     storedFingerprint
@@ -199,6 +206,7 @@ internal fun decideGatewayTlsTrust(
         fingerprintSha256 = observed,
         previousFingerprintSha256 = stored,
         systemTrustAvailable = stored != null && systemTrustCandidate && probeResult.systemTrusted,
+        systemTrustLost = stored == null && systemTrustCandidate && previouslyConnected && !probeResult.systemTrusted,
       )
     }
   }
@@ -226,6 +234,14 @@ internal fun buildGatewayTlsConfig(
 ): GatewayTlsConfig {
   val expectedInput = params.expectedFingerprint?.takeIf { it.isNotBlank() }
   val expected = expectedInput?.let(::normalizeGatewayTlsFingerprintInput)
+  val usesPlatformTrust = expectedInput == null || params.requireSystemTrust
+
+  fun verifyPinnedFingerprint(chain: Array<X509Certificate>) {
+    if (expectedInput == null) return
+    if (chain.isEmpty()) throw CertificateException("empty certificate chain")
+    if (expected == null) throw CertificateException("invalid gateway TLS fingerprint")
+    if (chain[0].sha256Fingerprint() != expected) throw CertificateException(GATEWAY_TLS_FINGERPRINT_MISMATCH_MESSAGE)
+  }
 
   @SuppressLint("CustomX509TrustManager")
   val trustManager =
@@ -266,16 +282,8 @@ internal fun buildGatewayTlsConfig(
         authType: String,
       ) {
         if (chain.isEmpty()) throw CertificateException("empty certificate chain")
-        if (expectedInput != null) {
-          if (expected == null) {
-            throw CertificateException("invalid gateway TLS fingerprint")
-          }
-          if (chain[0].sha256Fingerprint() != expected) {
-            throw CertificateException("gateway TLS fingerprint mismatch")
-          }
-          return
-        }
-        defaultTrust.checkServerTrusted(chain, authType)
+        if (usesPlatformTrust) defaultTrust.checkServerTrusted(chain, authType)
+        verifyPinnedFingerprint(chain)
       }
 
       override fun checkServerTrusted(
@@ -283,9 +291,10 @@ internal fun buildGatewayTlsConfig(
         authType: String,
         socket: Socket,
       ) {
-        if (expectedInput == null && defaultTrust is X509ExtendedTrustManager) {
+        if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           // Preserve the connected hostname for Android's domain-aware platform trust manager.
           defaultTrust.checkServerTrusted(chain, authType, socket)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -296,8 +305,9 @@ internal fun buildGatewayTlsConfig(
         authType: String,
         engine: SSLEngine,
       ) {
-        if (expectedInput == null && defaultTrust is X509ExtendedTrustManager) {
+        if (usesPlatformTrust && defaultTrust is X509ExtendedTrustManager) {
           defaultTrust.checkServerTrusted(chain, authType, engine)
+          verifyPinnedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
         }
@@ -311,11 +321,13 @@ internal fun buildGatewayTlsConfig(
         authType: String,
         host: String,
       ): List<X509Certificate> {
-        if (expectedInput != null) {
+        if (!usesPlatformTrust) {
           checkServerTrusted(chain, authType)
           return listOf(chain.first())
         }
-        return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host)
+        return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host).also {
+          verifyPinnedFingerprint(chain)
+        }
       }
 
       override fun getAcceptedIssuers(): Array<X509Certificate> = defaultTrust.acceptedIssuers
@@ -324,8 +336,8 @@ internal fun buildGatewayTlsConfig(
   val context = SSLContext.getInstance("TLS")
   context.init(null, arrayOf(trustManager), SecureRandom())
   val verifier =
-    if (expectedInput != null) {
-      // When pinning, we intentionally ignore hostname mismatch (service discovery often yields IPs).
+    if (!usesPlatformTrust) {
+      // Pin-only trust supports discovery IPs; required platform trust still verifies the hostname.
       HostnameVerifier { _, _ -> true }
     } else {
       HttpsURLConnection.getDefaultHostnameVerifier()

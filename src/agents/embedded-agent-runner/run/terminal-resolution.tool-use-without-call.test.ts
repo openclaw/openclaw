@@ -18,7 +18,6 @@ vi.mock("./auth-profile-success.js", () => ({
 const PSEUDO_TOOL_CALL_TEXT =
   'exec\n<invoke name="read">\n<parameter name="path">~/skills/example/SKILL.md</parameter>\n</invoke>';
 
-// Thinking plus a textual invocation stopped without a structured call.
 function toolUseStopWithoutCall(
   assistant = buildEmbeddedRunnerAssistant({
     api: "anthropic-messages",
@@ -66,7 +65,6 @@ describe("terminal resolution for a tool-use stop without a tool call", () => {
           runParams: { messageChannel: "telegram", sessionKey },
         };
     if (pseudo) {
-      // Delivery hides markup; the original message still drives malformed-call recovery.
       expect(turn.payloadsWithToolMedia).toEqual([expect.objectContaining({ text: "exec" })]);
     }
     const input = makeTerminalInput(turn);

@@ -37,7 +37,6 @@ describe("ManagedWorktreeService branch discovery", () => {
 
   beforeEach(async () => {
     root = tempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
-    // Keep inherited command-line config out of the repository fixtures.
     vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
@@ -79,22 +78,21 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "remote", "set-head", "origin", "-a");
       await git(remote, "update-ref", "refs/heads/main", remoteHead, localHead);
 
+      await git(repo, "branch", "local-topic");
       const explicit = await service.create({
         repoRoot: repo,
         name: "local-base",
-        baseRef: "main",
+        baseRef: "local-topic",
       });
       expect(await git(explicit.path, "rev-parse", "HEAD")).toBe(localHead);
       expect(await git(repo, "rev-parse", "origin/main")).toBe(localHead);
 
       if (offline) {
-        // A project refresh has fetched new refs, but the worktree fetch cannot reach origin.
         await git(repo, "fetch", "origin");
         await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable.git"));
       }
 
       if (!offline && !dirty) {
-        // Background template prewarming selects the remote base without moving local main.
         expect((await resolveWorktreeBase(repo)).commit).toBe(remoteHead);
         expect(await git(repo, "rev-parse", "main")).toBe(localHead);
       }
@@ -158,7 +156,6 @@ describe("ManagedWorktreeService branch discovery", () => {
       await git(repo, "worktree", "add", "--detach", linked);
       const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
       if (kind === "unreadable") {
-        // A directory produces EISDIR, which must not be treated as an absent reservation.
         await fs.mkdir(path.join(gitDir, "BISECT_START"));
       }
       if (kind === "dirty") {
@@ -320,7 +317,6 @@ describe("ManagedWorktreeService branch discovery", () => {
       }
       const updateRefs = kind.endsWith("update-refs");
       if (updateRefs) {
-        // Git excludes checked-out branches when preparing its update-refs list.
         await git(repo, "switch", "onto");
         await fs.writeFile(path.join(rebasing, "topic.txt"), "topic\n");
         await git(rebasing, "add", "topic.txt");
@@ -344,7 +340,6 @@ describe("ManagedWorktreeService branch discovery", () => {
         ).toContain("refs/heads/main\n");
         await git(repo, "switch", "--ignore-other-worktrees", "main");
         if (kind === "attached-update-refs") {
-          // A rebase exec or an operator can reattach HEAD while the rebase remains paused.
           await git(rebasing, "symbolic-ref", "HEAD", "refs/heads/topic");
         }
       }
@@ -526,7 +521,6 @@ describe("ManagedWorktreeService branch discovery", () => {
   it("discovers branches with more than 1,024 pack metadata files", async () => {
     const packs = path.join(repo, ".git", "objects", "pack");
     await fs.mkdir(packs, { recursive: true });
-    // Git ignores keep markers during discovery.
     await Promise.all(
       Array.from({ length: 1_100 }, (_, index) =>
         fs.writeFile(path.join(packs, `pack-${index}.keep`), "synthetic keep marker\n"),
@@ -697,7 +691,6 @@ describe("ManagedWorktreeService branch discovery", () => {
       const refs = names.map((name) => `${commit} refs/remotes/origin/${name}`);
       await fs.writeFile(path.join(repo, ".git", "packed-refs"), `${refs.join("\n")}\n`);
       if (available) {
-        // Combined-probe metadata must not shrink the original fallback's byte budget.
         for (const [format, bytes] of [
           ["%(refname)%00%(refname:short)", 262_100],
           ["%(refname)%00%(refname:short)%00%(symref)%00%(HEAD)", 262_400],

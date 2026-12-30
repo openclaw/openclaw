@@ -22,8 +22,8 @@ when Knowledge or the source already says.
    count is not an answer; confirm candidates with a summary read. Read a full
    body only for a page you will update, once.
 3. Check retained sources and context: `knowledge_connections` (`claims`,
-   `incoming`, `outgoing`, `dependents`), `knowledge_timeline({entity: id})` and
-   `knowledge_chronicle_last_seen`.
+   `incoming`, `outgoing`, `dependents`). Use `knowledge_timeline({entity: id})`
+   for dated records, or add `mode: "last_seen"` for the latest dated context.
 4. Web research only when needed to settle identity or spelling, with public
    hints from steps 1–3. Never send
    private context to public search. Fold what you learn back into the page.

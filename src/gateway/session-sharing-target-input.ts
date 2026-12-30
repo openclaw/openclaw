@@ -50,7 +50,6 @@ function resolveChatSendAuthorizationTarget(
     : err(agent.error);
 }
 
-/** Match mutation guards with the normalized identity captured at admission. */
 export function resolveSessionMutationGuardTarget<T extends SessionMutationTarget>(
   method: string,
   cfg: OpenClawConfig,
@@ -77,7 +76,6 @@ export function resolveSessionMutationGuardTarget<T extends SessionMutationTarge
   };
 }
 
-/** Authorization selects the same chat target without rewriting the raw request's replay aliases. */
 export function resolveChatSendAuthorizationParams(
   cfg: OpenClawConfig,
   params: unknown,
@@ -136,7 +134,6 @@ export function resolveDirectIncognitoTargets(
   );
 }
 
-/** Share the core's non-disclosing read boundary with worker preparation. */
 export function resolveProtectedSessionTargets(params: {
   client: GatewayClient | null;
   method: string;
@@ -223,7 +220,6 @@ function resolveApprovalSessionTarget(
     : undefined;
 }
 
-/** Realtime creates authorize their effective default; transcription stays sessionless. */
 export function resolveTalkSessionTargetInput(
   method: string,
   params: unknown,
@@ -245,6 +241,7 @@ export function resolveTalkSessionTargetInput(
     method !== "talk.client.create" &&
     method !== "talk.client.toolCall" &&
     method !== "talk.session.create" &&
+    method !== "talk.dictation.recovery" &&
     method !== "talk.client.transcript" &&
     method !== "talk.client.close" &&
     method !== "talk.client.steer" &&
@@ -328,10 +325,11 @@ export function resolveSessionMutationTargets(params: {
     if (!sessionKey) {
       continue;
     }
-    // sessions.create applies its selected agent to the parent only for the
-    // unqualified global sentinels; other parents resolve their own store.
     const parentUsesRequestedAgent =
-      field !== "parentSessionKey" || ["global", "unknown"].includes(sessionKey.toLowerCase());
+      (field !== "parentSessionKey" &&
+        field !== "requesterSessionKey" &&
+        field !== "sidebarParentKey") ||
+      ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,
       ...(requestedAgentId && parentUsesRequestedAgent ? { agentId: requestedAgentId } : {}),
@@ -341,8 +339,6 @@ export function resolveSessionMutationTargets(params: {
     return directTargets;
   }
   if (params.method === "wake") {
-    // A keyless wake runs in its agent's main session, the cron wake target; admit that exact
-    // session like a named one. An unresolvable owner is refused by the wake handler.
     const cfg = params.context.getRuntimeConfig();
     const agentId = tryResolveAmbientOwnerAgentId(
       cfg,

@@ -85,7 +85,6 @@ export async function resolveCopilotRuntimeAuth(params: {
       signal,
     });
     if (!response.ok) {
-      // A capture tee must not delay the already-known authentication failure.
       if (!response.bodyUsed) {
         void response.body?.cancel().catch(() => undefined);
       }
@@ -95,9 +94,6 @@ export async function resolveCopilotRuntimeAuth(params: {
       await readProviderJsonResponse(response, "github-copilot.user"),
       domain,
     );
-    // The current Copilot CLI/SDK resolves account metadata through `/user`,
-    // then sends this original GitHub token to CAPI. The retired `/v2/token`
-    // exchange rejects supported fine-grained PATs before inference.
     return {
       apiKey: params.githubToken,
       baseUrl,

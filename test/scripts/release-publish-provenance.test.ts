@@ -18,7 +18,6 @@ it.each(["ordinary", "historical", "recovery", "wrong producer", "unbound produc
     );
     const marker = "node --input-type=module <<'NODE'\n";
     const offset = step.run.indexOf(marker);
-    // Projection is downstream of strict authentication, never its replacement.
     expect(step.run.slice(0, offset)).toContain('node "$VALIDATOR_FILE" < "$RUN_JSON_FILE"');
     expect(step.run.slice(0, offset)).toContain('--consumer publisher --manifest "$manifest"');
     const script = step.run.slice(offset + marker.length).split("\nNODE")[0];
@@ -95,14 +94,13 @@ it.each(["ordinary", "historical", "recovery", "wrong producer", "unbound produc
   },
 );
 
-// The production owner test counts full authentications; this guards the Actions
-// boundary that previously discarded its result and invoked a second process.
 it("checks npm lineage in the full authentication process after selecting its producer", () => {
   const workflow = parse(readFileSync(".github/workflows/openclaw-release-publish.yml", "utf8"));
   const steps = workflow.jobs.resolve_release_target.steps;
   const download = steps.findIndex((entry: { id: string }) => entry.id === "preflight_artifact");
   const authenticate = steps.findIndex((entry: { id: string }) => entry.id === "full_manifest");
   const npm = steps.findIndex((entry: { id: string }) => entry.id === "manifest");
+  expect(download).toBeGreaterThanOrEqual(0);
   expect(download).toBeLessThan(authenticate);
   expect(authenticate).toBeLessThan(npm);
   expect(steps[authenticate].env).toMatchObject({
