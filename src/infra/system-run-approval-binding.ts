@@ -2,6 +2,7 @@ import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken, parseEnvInvocationPrelude } from "./command-carriers.js";
+import { decodeShellText } from "./command-explainer/shell-text.js";
 import { getBashParserForCommandExplanation } from "./command-explainer/tree-sitter-runtime.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
@@ -365,7 +366,16 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
-function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFailure | null {
+function isCapturedDirectory(dir: string | undefined, cwd?: string): boolean {
+  return (
+    dir !== undefined && (/^\.(?:\/+\.)*\/*$/u.test(dir) || (dir === cwd && path.isAbsolute(dir)))
+  );
+}
+
+function redirectedLoginCommand(
+  words: string[],
+  cwd?: string,
+): string[] | SystemRunBindingFailure | null {
   let first = 0;
   for (const word of words) {
     const assignment = word.replace(/^(\w+)\+=/u, "$1=");
@@ -380,10 +390,12 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
   const argv = words.slice(first);
   const env = parseEnvInvocationPrelude(argv);
   const assignments = words.slice(0, first);
+  const prefixChangesLookup = !assignments.every(isLookupPreservingAssignment);
   if (env?.splitArgv) {
     return argv;
   }
   let child = argv;
+  let needsAbsolutePath = false;
   if (env) {
     const options = argv.slice(1, env.commandIndex);
     let index = env.commandIndex;
@@ -392,7 +404,6 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
     }
     const entries = argv.slice(env.commandIndex, index).filter(isEnvAssignmentToken);
     child = argv.slice(index);
-    let needsAbsolutePath = false;
     let skip = 0;
     for (; skip < options.length; skip++) {
       const flag = options[skip] ?? "";
@@ -405,21 +416,28 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
       } else if (flag === "--") {
         skip++;
         break;
-      } else if ((flag === "-C" || flag === "--chdir") && options[skip + 1] === ".") {
-        skip++;
-      } else if (flag !== "-C." && flag !== "--chdir=.") {
-        break;
-      }
-    }
-    if (needsAbsolutePath) {
-      const chain = resolveExecWrapperTrustPlan(child).dispatchChain;
-      if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
-        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      } else {
+        const separate = flag === "-C" || flag === "--chdir";
+        const dir = separate ? options[skip + 1] : /^(?:-C|--chdir=)(.+)$/u.exec(flag)?.[1];
+        if (!isCapturedDirectory(dir, cwd)) {
+          break;
+        }
+        if (separate) {
+          skip++;
+        }
       }
     }
     assignments.push(...options.slice(skip), ...entries);
     if (!assignments.every(isEnvAssignmentToken)) {
-      return [...argv.slice(0, env.commandIndex), ...entries, ...child];
+      child = [...argv.slice(0, env.commandIndex), ...entries, ...child];
+    }
+  }
+  if (needsAbsolutePath || assignments.some((word) => word.startsWith("PATH="))) {
+    const chain = resolveExecWrapperTrustPlan(prefixChangesLookup ? argv : child).dispatchChain;
+    if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
+      return needsAbsolutePath
+        ? { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE }
+        : UNBOUND_LOOKUP;
     }
   }
   const step = resolveMutableShellStep(child);
@@ -429,12 +447,27 @@ function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFai
   if (hasPosixShellStartupEnvironment({ argv: assignments, executable: step.executable })) {
     return null;
   }
-  return !assignments.every(isLookupPreservingAssignment) && !path.isAbsolute(child[0] ?? "")
-    ? null
-    : child;
+  return child;
 }
 
-async function shellExpansionEnds(source: string) {
+type ShellSpan = { end: number; literal?: string | null };
+
+function ansiCLiteral(text: string): string | null {
+  for (const [escape, unknown] of text.matchAll(
+    /\\(?:[abefnrtvE\\'"?]|x[\da-fA-F]{1,2}|[0-7]{1,3}|(.))/gsu,
+  )) {
+    if (unknown) {
+      return null;
+    }
+    const code = decodeShellText(escape, "ansi-c").charCodeAt(0);
+    if (code === 0 || code > 127) {
+      return null;
+    }
+  }
+  return decodeShellText(text, "ansi-c");
+}
+
+async function shellExpansionSpans(source: string, shell: string) {
   const parse = await getBashParserForCommandExplanation();
   const tree = parse(source);
   try {
@@ -449,7 +482,15 @@ async function shellExpansionEnds(source: string) {
       "ansi_c_string",
       "translated_string",
     ]);
-    return new Map(parts.map((part) => [part.startIndex, part.endIndex]));
+    const spans = new Map<number, ShellSpan>();
+    for (const part of parts) {
+      const span: ShellSpan = { end: part.endIndex };
+      if (part.type === "ansi_c_string") {
+        span.literal = shell === "bash" || shell === "zsh" ? ansiCLiteral(part.text) : null;
+      }
+      spans.set(part.startIndex, span);
+    }
+    return spans;
   } finally {
     tree.delete();
   }
@@ -573,20 +614,22 @@ async function prepareMutableFileBindingsForArgv(params: {
       const raw = operand?.inline ? shell.argv[operand.index] : undefined;
       let redirectedLogin = false;
       let needsExpansionSpans = false;
-      const splitPayload = (source: string, expansionEnds?: ReadonlyMap<number, number>) =>
+      let uncertainLiteral = false;
+      const splitPayload = (source: string, spans?: ReadonlyMap<number, ShellSpan>) =>
         splitShellArgs(source, {
           rejectShellSyntax: true,
           allowLiteralTilde: redirects,
           fileRedirects: redirects
             ? {
                 zsh,
-                expansionEnd: (start, index) => {
+                expansion: (start, index) => {
                   needsExpansionSpans = true;
-                  const end = expansionEnds?.get(start);
-                  if (index !== undefined && end !== undefined) {
+                  const span = spans?.get(start);
+                  if (index !== undefined && span && span.literal == null) {
+                    uncertainLiteral ||= span.literal === null;
                     expanded(index);
                   }
-                  return end;
+                  return span;
                 },
                 onRedirect: () => {
                   redirectedLogin = true;
@@ -608,12 +651,12 @@ async function prepareMutableFileBindingsForArgv(params: {
       const source = raw?.trim() === text ? raw : text;
       let payloadArgv = splitPayload(source);
       if (!payloadArgv && needsExpansionSpans) {
-        const ends = await shellExpansionEnds(source).catch(() => null);
-        if (!ends) {
+        const spans = await shellExpansionSpans(source, shell.executable).catch(() => null);
+        if (!spans) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
         expansions.clear();
-        payloadArgv = splitPayload(source, ends);
+        payloadArgv = splitPayload(source, spans);
       }
       if (source !== text && !redirectedLogin) {
         expansions.clear();
@@ -621,7 +664,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       }
       const sourceArgv = payloadArgv ?? undefined;
       if (redirectedLogin && payloadArgv) {
-        const command = redirectedLoginCommand(payloadArgv);
+        const command = redirectedLoginCommand(payloadArgv, params.cwd);
         if (command && !Array.isArray(command)) {
           return command;
         }
@@ -644,6 +687,13 @@ async function prepareMutableFileBindingsForArgv(params: {
             target.ok &&
             target.argvIndex !== null &&
             (expansions.values().next().value ?? 0) > offset + target.argvIndex;
+          if (!redirectedLogin && uncertainLiteral) {
+            return {
+              ok: false,
+              message:
+                "SYSTEM_RUN_DENIED: approval cannot verify this shell literal. Retry with an explicit path in ordinary quotes.",
+            };
+          }
         }
         payloadArgv = redirectedLogin ? command : null;
       }

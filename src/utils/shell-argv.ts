@@ -79,7 +79,10 @@ type ShellSyntaxOptions = {
   fileRedirects?: {
     zsh: boolean;
     onRedirect: () => void;
-    expansionEnd: (start: number, argvIndex?: number) => number | undefined;
+    expansion: (
+      start: number,
+      argvIndex?: number,
+    ) => { end: number; literal?: string | null } | undefined;
   };
   allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
@@ -160,11 +163,11 @@ function splitQuotedArgs(
       continue;
     }
     if (redirects && quote !== "'" && (ch === "$" || ch === "`")) {
-      const end = redirects.expansionEnd(i, redirectTarget ? undefined : tokens.length);
-      if (end !== undefined) {
-        buf += raw.slice(i, end);
+      const span = redirects.expansion(i, redirectTarget ? undefined : tokens.length);
+      if (span) {
+        buf += span.literal ?? raw.slice(i, span.end);
         wordStarted = true;
-        i = end - 1;
+        i = span.end - 1;
         requiresRedirect = true;
         continue;
       }

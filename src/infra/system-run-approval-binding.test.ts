@@ -1204,6 +1204,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh report+=daily >report.log'", "report+=daily"],
           ["bash -lc 'sh report.sh --label=~daily group:~daily >report.log'", "report.sh"],
           ["bash -lc 'env PATH=/bin /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env PATH=/bin /usr/bin/env /bin/sh report.sh >report.log'", "report.sh"],
           [`bash -lc 'env -i /bin/sh "${cwd}/report.sh" >report.log'`, "report.sh"],
           [`bash -lc 'env -i -u LANG /bin/sh "${cwd}/report.sh" >report.log'`, "report.sh"],
           ["bash -lc 'env -u LANG sh ./report.sh >report.log'", "report.sh"],
@@ -1213,6 +1214,8 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'env --ignore-environment LANG=C /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . -i -- /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C ./ /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env --chdir=./. /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'sh >! report.sh'", "report.sh"],
           ["bash -lc 'sh \"report.sh \" > report.log'", "report.sh "],
           ["bash -lc '\"./daily.sh \" > report.log'", "daily.sh "],
@@ -1237,8 +1240,25 @@ describe("mutable file operand binding", () => {
     async () => {
       await withTempDir("exec-argv-redirect-", async (root) => {
         const cwd = fs.realpathSync(root);
+        fs.writeFileSync(path.join(cwd, "a\\qb.sh"), "true");
+        fs.writeFileSync(path.join(cwd, "aqb.sh"), "false");
+        for (const [shell, word] of [
+          ["bash", "$'a\\qb.sh'"],
+          ["sh", "$'aqb.sh'"],
+        ] as const) {
+          expect(
+            await prepareSystemRunMutableFileBinding({
+              command: { kind: "argv", argv: [shell, "-lc", "sh " + word + " >report.log"] },
+              cwd,
+            }),
+          ).toMatchObject({ ok: false, message: expect.stringContaining("ordinary quotes") });
+        }
         for (const [shell, payload, file] of [
           ["zsh", "sh >! report.log report.sh", "report.sh"],
+          ["bash", "sh $'report.sh' >report.log", "report.sh"],
+          ["bash", "sh ./re$'\\x70ort'.sh \"$LANG\" >report.log", "report.sh"],
+          ["bash", "sh $'report\\056sh' >report.log", "report.sh"],
+          ["bash", "sh report.sh $'a\\qb' >report.log", "report.sh"],
           ["bash", "sh report.sh >~/logs/report.log", "report.sh"],
           ["zsh", "sh > ~/logs/report.log report.sh", "report.sh"],
           ["bash", "sh daily\u00a0report.sh > ~/report.log", "daily\u00a0report.sh"],
@@ -1562,6 +1582,8 @@ describe("mutable file operand binding", () => {
           "bash -lc 'PATH+=:/bin sh ./job.sh >report.log'",
           "bash -lc 'env DAILY-TAG=ok BASH_ENV=profile /bin/bash ./job.sh >report.log'",
           "bash -lc 'env DAILY-TAG=ok PATH=/bin sh ./job.sh >report.log'",
+          "bash -lc 'env PATH=/bin /usr/bin/env sh ./job.sh >report.log'",
+          "bash -lc 'env PATH=/bin /usr/bin/env /usr/bin/env sh ./job.sh >report.log'",
           "bash -lc 'env -i sh ./job.sh >report.log'",
           "bash -lc 'env -i -u LANG sh ./job.sh >report.log'",
           "bash -lc 'env -u PATH sh ./job.sh >report.log'",
