@@ -143,7 +143,8 @@ from incognito sessions. Operators can still list and search the store with
 
 Changing `ownerOnly` reloads the plugin without a Gateway restart. Turns that
 start after the reload use the new setting; a turn already running keeps the
-one it started with.
+one it started with. With `gateway.reload.mode: "off"`, the setting does nothing
+until you restart the Gateway.
 
 ## Embedding config
 
