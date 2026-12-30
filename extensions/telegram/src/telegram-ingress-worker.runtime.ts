@@ -11,7 +11,7 @@ import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramAllowedUpdates } from "./allowed-updates.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { createTelegramTransport } from "./fetch-transport.js";
-import { isRetryableTelegramApiError, readTelegramRetryAfterMs } from "./network-errors.js";
+import { isRetryableTelegramPollingError, readTelegramRetryAfterMs } from "./network-errors.js";
 import {
   TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS,
   resolveTelegramLongPollTimeoutSeconds,
@@ -274,7 +274,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
         failures += 1;
         const retryAfterMs = readTelegramRetryAfterMs(err);
         postPollError(port, err, retryAfterMs);
-        if (!isRetryableTelegramApiError(err)) {
+        if (!isRetryableTelegramPollingError(err)) {
           throw err;
         }
         try {
