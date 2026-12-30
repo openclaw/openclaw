@@ -59,15 +59,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const replyCreated = reply?.forum_topic_created;
   if (reply && replyCreated?.name) {
     const replyCreatorUserId = reply.message_id === threadId ? reply.from?.id : undefined;
-    const matchingCreation =
-      reply.message_id === threadId &&
-      replyCreated.name === topicName &&
-      (await peekTopicName(chatId, threadId, scope))?.nameIsImplicit === undefined;
-    if (
-      !topicName ||
-      matchingCreation ||
-      (creatorUserId === undefined && replyCreatorUserId !== undefined)
-    ) {
+    if (!topicName || (creatorUserId === undefined && replyCreatorUserId !== undefined)) {
       await recordCreation(replyCreated, replyCreatorUserId);
       topicName ??= replyCreated.name;
       creatorUserId ??= replyCreatorUserId;

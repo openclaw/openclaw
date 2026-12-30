@@ -74,6 +74,52 @@ describeTelegramDispatch("DM topic label recovery", () => {
     );
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
   });
+  it.each(["manual label", "session replacement during edit"])(
+    "drops a delayed topic label on %s",
+    async (change) => {
+      replyWith("Done");
+      mockDefaultSessionEntry({ sessionId: "original" });
+      const pending = Promise.withResolvers<string>();
+      generateTopicLabel.mockReturnValueOnce(pending.promise);
+      const log = vi.spyOn(runtimeEnv, "logVerbose");
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        mockDefaultSessionEntry({ sessionId: "replacement" });
+        return true as const;
+      });
+      const context = topicContext("Review an invoice", "New Thread");
+      const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
+      await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      if (change === "manual label") {
+        mockDefaultSessionEntry({ sessionId: "original", label: "Personal" });
+      }
+      pending.resolve("Invoice review");
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
+      );
+      expect(edit).toHaveBeenCalledTimes(change === "manual label" ? 0 : 1);
+      expect(await getTopicName(123, 777, scope)).toBe("New Thread");
+      expect(context.turn.recordInboundSession).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "New Thread" }) }),
+      );
+    },
+  );
+  it.each(["Fix NO_TOPIC parser", "NO_TOPIC migration"])(
+    "keeps a real title mentioning the sentinel: %s",
+    async (name) => {
+      replyWith("Done");
+      generateTopicLabel.mockResolvedValueOnce(name);
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      await dispatchWithContext({
+        context: topicContext(name, "New Thread"),
+        bot,
+        streamMode: "off",
+      });
+      await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name }));
+    },
+  );
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {
     const cfg = {
       ...http.cfg,

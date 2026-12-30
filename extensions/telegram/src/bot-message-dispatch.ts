@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
@@ -528,7 +529,10 @@ export const dispatchTelegramMessage = async (
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
-    const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
+    const { entry, storePath } = await loadFreshSessionEntry(
+      dispatchContext.route.agentId,
+      sessionKey,
+    );
     const topicNameBeforeLabel =
       initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
     const topicSession = entry?.lifecycleRevision ?? entry?.sessionId;
@@ -552,23 +556,51 @@ export const dispatchTelegramMessage = async (
           agentId: dispatchContext.route.agentId,
           agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
         });
-        if (!label || label.toUpperCase().includes("NO_TOPIC")) {
+        if (!label || (!media?.length && /^[\s\p{P}`~]*NO_TOPIC[\s\p{P}`~]*$/iu.test(label))) {
           logVerbose("auto-topic-label: no topic to name");
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const observed = await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope);
-        if (
-          observed &&
-          (observed.name !== topicNameBeforeLabel ||
-            observed.generatedForSession !== generatedForSession ||
-            (observed.nameIsImplicit === false && !observed.generatedForSession))
-        ) {
-          logVerbose("auto-topic-label: topic name changed, skipping rename");
+        // A detached label can outlive /reset, even when the session ID is reused.
+        // Bypass the turn's memoized loader on both sides of the Telegram edit.
+        const canRename = async () => {
+          const current = await getSessionEntryAsync({
+            storePath,
+            sessionKey,
+            readConsistency: "latest",
+          });
+          if (
+            current?.sessionId !== entry?.sessionId ||
+            current?.lifecycleRevision !== entry?.lifecycleRevision ||
+            current?.label?.trim()
+          ) {
+            logVerbose("auto-topic-label: session changed, skipping rename");
+            return false;
+          }
+          const observed = await peekTopicName(
+            dispatchContext.chatId,
+            topicThreadId,
+            topicNameScope,
+          );
+          if (
+            observed &&
+            (observed.name !== topicNameBeforeLabel ||
+              observed.generatedForSession !== generatedForSession ||
+              (observed.nameIsImplicit === false && !observed.generatedForSession))
+          ) {
+            logVerbose("auto-topic-label: topic name changed, skipping rename");
+            return false;
+          }
+          return true;
+        };
+        if (!(await canRename())) {
           return;
         }
         if (label !== topicNameBeforeLabel) {
           await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+          if (!(await canRename())) {
+            return;
+          }
         }
         await updateTopicName(
           dispatchContext.chatId,
@@ -578,7 +610,7 @@ export const dispatchTelegramMessage = async (
         );
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,
-          sessionKey: dispatchContext.ctxPayload.SessionKey,
+          sessionKey,
           ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
           createIfMissing: false,
           onRecordError: context.turn.record.onRecordError,
@@ -589,7 +621,7 @@ export const dispatchTelegramMessage = async (
       }
     });
   };
-  await scheduleDmTopicLabel().catch((err) => {
+  await scheduleDmTopicLabel().catch((err: unknown) => {
     logVerbose(`auto-topic-label: session store error: ${String(err)}`);
   });
   if (statusReactionController) {

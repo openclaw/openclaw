@@ -39,11 +39,11 @@ describe("topic-name-cache", () => {
     await state.cleanup();
   });
 
-  it("learns matching reply creation metadata on old rows without undoing manual edits", async () => {
+  it("keeps unmarked legacy names even when a reply quotes the original suggestion", async () => {
     const scope = "upgrade";
     const namespace = `telegram.topic-name-cache.${createHash("sha256").update(scope).digest("hex").slice(0, 16)}`;
     const store = createPluginStateKeyedStoreForTests("telegram", { namespace, maxEntries: 2048 });
-    await store.register("42:7", { name: "Review an i...", updatedAt: 1, creatorUserId: 42 });
+    await store.register("42:7", { name: "Review an i...", updatedAt: 1 });
     resetPluginStateStoreForTests();
     const chat = { id: 42, type: "private", first_name: "Test" } as const;
     const replay = () =>
@@ -59,6 +59,7 @@ describe("topic-name-cache", () => {
             chat,
             date: 1,
             message_id: 7,
+            from: { id: 42, first_name: "Test", is_bot: false },
             reply_to_message: undefined,
             forum_topic_created: {
               name: "Review an i...",
@@ -72,10 +73,11 @@ describe("topic-name-cache", () => {
     await replay();
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
-    await expect(peekTopicName(42, 7, scope)).resolves.toMatchObject({
-      nameIsImplicit: true,
-      name: "Review an i...",
-    });
+    const legacy = await peekTopicName(42, 7, scope);
+    expect(legacy?.name).toBe("Review an i...");
+    expect(legacy?.nameIsImplicit).toBeUndefined();
+    expect(legacy?.generatedForSession).toBeUndefined();
+    await expect(getTopicCreatorUserId(42, 7, scope)).resolves.toBe(42);
     for (const name of ["Manual", "Review an i..."]) {
       await updateTopicName(42, 7, { name }, scope);
       await replay();

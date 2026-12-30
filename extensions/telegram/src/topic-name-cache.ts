@@ -221,15 +221,9 @@ export async function recordTopicCreation(
 ): Promise<void> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  const existing = state.store.get(cacheKey(chatId, threadId));
-  const patch = !existing
-    ? { ...creation, closed: false }
-    : {
-        creatorUserId: creation.creatorUserId,
-        ...(existing.name === creation.name && existing.nameIsImplicit === undefined
-          ? { name: creation.name, nameIsImplicit: creation.nameIsImplicit ?? false }
-          : {}),
-      };
+  const patch = state.store.has(cacheKey(chatId, threadId))
+    ? { creatorUserId: creation.creatorUserId }
+    : { ...creation, closed: false };
   await updateTopicName(chatId, threadId, patch, scope);
 }
 
