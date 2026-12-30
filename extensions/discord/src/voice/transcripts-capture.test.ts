@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setDiscordTranscriptsVoiceManager } from "./transcripts-source.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
@@ -37,6 +38,26 @@ defineDiscordVoiceTests(
     updateVoiceState,
   }) => {
     type Manager = ReturnType<typeof createManager>;
+
+    it("records speech outside the Discord runtime with the current recognizer", async () => {
+      const recognizer = new AsyncLocalStorage<string>();
+      const manager = recognizer.run("old", () => createAgentProxyManager());
+      const onUtterance = vi.fn();
+      const media = await import("openclaw/plugin-sdk/media-understanding-runtime");
+      using transcribe = vi.spyOn(media, "transcribeAudioFile");
+      joinVoiceChannelMock.mockImplementationOnce(() => {
+        transcribe.mockImplementationOnce(
+          AsyncLocalStorage.bind(async () => ({ text: recognizer.getStore() ?? "missing" })),
+        );
+        return createConnectionMock();
+      });
+      await recognizer.run("current", () => startTranscripts(manager, onUtterance));
+      const { getOptionalDiscordRuntime } = await import("../runtime.js");
+      vi.mocked(getOptionalDiscordRuntime).mockReturnValueOnce(null);
+      await receiveRecordedSpeech(manager);
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(onUtterance).toHaveBeenCalledWith(expect.objectContaining({ text: "current" }));
+    });
 
     function pauseVoiceJoin() {
       const connection = createConnectionMock();

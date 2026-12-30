@@ -248,11 +248,11 @@ A turn that called a tool and then exceeded the stream output limit (`CLI JSONL 
 
 ## Images
 
-Attached images reach Claude as native image blocks. For other backends, OpenClaw passes image paths through the plugin's image flag, or appends the paths to the prompt. Claude's automatic `@file` expansion is disabled.
+Claude gets attached images as native image blocks, with `@file` expansion disabled. Other backends get image paths via the plugin's image flag or the prompt.
 
-With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
 
-Gemini CLI 0.69.0 through 0.74.1 skip `@` image paths, so the model doesn't see the image ([gemini-cli#30242](https://github.com/google-gemini/gemini-cli/issues/30242)).
+Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
 <a id="plugin-owned-defaults" />
 

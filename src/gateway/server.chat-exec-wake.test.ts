@@ -102,7 +102,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
       let workspace = "";
       let launchedCommands = 0;
       const billingModelId = "billing-fallback";
-      let connectionFailures = 0;
+      let primaryFailures = 0;
       let billingFailures = 0;
       let emptyResponses = 0;
       let cleanupAttempts = 0;
@@ -219,8 +219,13 @@ for (const failure of ["connection", "billing", "empty"] as const) {
             billingFailures += 1;
             response.writeHead(402, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Insufficient credits." } }));
+            return undefined;
+          }
+          primaryFailures += 1;
+          if (failure === "billing") {
+            response.writeHead(429, { "content-type": "application/json", "retry-after": "600" });
+            response.end(JSON.stringify({ error: { message: "Rate limit exceeded." } }));
           } else {
-            connectionFailures += 1;
             response.destroy();
           }
           return undefined;
@@ -254,7 +259,7 @@ for (const failure of ["connection", "billing", "empty"] as const) {
           if (failure === "empty") {
             expect(original).toHaveProperty("terminalReply.disposition", "empty");
           } else {
-            expect(connectionFailures).toBeGreaterThan(0);
+            expect(primaryFailures).toBeGreaterThan(0);
           }
           if (failure !== "billing") {
             await expect

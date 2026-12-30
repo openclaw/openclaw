@@ -10,6 +10,23 @@ vi.mock("../agents/session-fork-run.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/session-fork-run.js")>()),
   forkSessionLatestTurn: fork,
 }));
+const work = vi.hoisted(() => ({ started: 0, settled: 0 }));
+vi.mock("../process/gateway-work-admission.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../process/gateway-work-admission.js")>();
+  return {
+    ...actual,
+    runWithGatewayDetachedWorkContinuation: async <T>(run: () => Promise<T>, name: string) => {
+      work.started += 1;
+      try {
+        return await actual.runWithGatewayDetachedWorkContinuation(run, name);
+      } finally {
+        setImmediate(() => {
+          work.settled += 1;
+        });
+      }
+    },
+  };
+});
 vi.mock("../cron/store/read-only.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cron/store/read-only.js")>()),
   readCronRunHistoryCandidates: candidates,
@@ -79,10 +96,6 @@ function setup(
     ? { ...job, payload: { kind: "agentTurn", message: params.completedMessage } }
     : job;
   const runOnce = () => {
-    const release = vi.fn();
-    const settled = new Promise<void>((resolve) => {
-      release.mockImplementation(() => resolve());
-    });
     startCronRunReview(
       {
         job: completed,
@@ -90,12 +103,11 @@ function setup(
         agentId: "main",
         agentSessionKey: "agent:main:cron:disk",
         runSessionKey: "agent:main:cron:disk:run:1",
-        operatorAuthority: undefined,
-        release,
+        senderIsOwner: true,
       },
       () => context,
     );
-    return { release, settled };
+    return { settled: vi.waitFor(() => expect(work.settled).toBe(work.started)) };
   };
   return { recordReview, ...runOnce(), runAgain: runOnce };
 }
@@ -128,6 +140,7 @@ describe("startCronRunReview", () => {
       owner: "cron:automation-review",
       tools: ["exec"],
       session: { key: "agent:main:cron:disk", sessionId: "run-session" },
+      senderIsOwner: true,
     });
     expect(fork.mock.calls[0]?.[0].prompt).toContain("run r3");
     expect(recordReview).toHaveBeenCalledWith("disk", {
@@ -211,7 +224,5 @@ describe("startCronRunReview", () => {
     expect(fork).not.toHaveBeenCalled();
     expect(early.recordReview).not.toHaveBeenCalled();
     expect(capped.recordReview).not.toHaveBeenCalled();
-    expect(early.release).toHaveBeenCalledTimes(1);
-    expect(capped.release).toHaveBeenCalledTimes(1);
   });
 });

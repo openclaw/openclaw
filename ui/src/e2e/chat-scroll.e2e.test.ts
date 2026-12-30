@@ -121,7 +121,7 @@ suite.define(() => {
     }
     const send = requireRecord((await gateway.waitForRequest("chat.send")).params);
     expect(send.message).toBe("Queued while reading");
-    await expect.poll(() => rows.count()).toBe(0);
+    await expect.poll(() => rows.count()).toBe(mode === "collect" ? 1 : 0);
     await waitForChatScrollIdle(page);
     const { frames, max } = await movement.evaluate((state) => {
       state.active = false;

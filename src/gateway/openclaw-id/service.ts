@@ -705,7 +705,7 @@ export function createOpenClawIdService(params: {
       nodes.length
         ? getEffects()?.then((effects) => effects.removeNodePairings?.(nodes))
         : undefined,
-      params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
+      params.resetScheduler?.()?.stopOpenClawIdRuns?.(),
     ]);
     const confirmed = results.every((result) => result.status === "fulfilled");
     if (!confirmed) {

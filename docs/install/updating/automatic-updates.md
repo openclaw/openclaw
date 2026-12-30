@@ -50,6 +50,13 @@ next hourly check or the 12-hour gap between restarts. A node service whose inst
 this feature keeps the 12-hour gap for this button too, until you update that package once. The device still waits for active work to
 finish, and it still refuses a release that would change the state database schema.
 
+An admin can also use **Update** on a device whose version is too old to support this button. The Gateway then runs
+`npm install -g` with its own version there and restarts the node. This needs a macOS or Linux
+node service installed with npm that allows `system.run`. If a Gateway on that machine uses the same npm
+installation, restart that Gateway afterwards. **Update** refuses while chats or commands from this Gateway
+run there. There is no automatic way back to the old version. If the update fails,
+**Investigate in a chat** opens a chat with the error filled in.
+
 The device installs the Gateway's version when that version is published, newer than its
 own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
 channel. If an automatic update is already downloading or waiting, the device uses that one.
@@ -77,6 +84,8 @@ openclaw node stop
 openclaw update
 openclaw node start
 ```
+
+If `openclaw update` says that a newer OpenClaw release wrote the database, follow [these steps](/reference/database-schemas/integrity-and-recovery#the-gateway-refuses-to-start-with-a-newer-schema-version-error) instead, for a service or a node in a terminal.
 
 **Service added with `npx`.** A node can share the Gateway's copy of OpenClaw in the same profile and state directory. If the installer says they share a copy, it stops before replacing it.
 

@@ -79,6 +79,8 @@ export async function runManualStage(params: {
   detection: SetupInferenceDetection;
   /** The free choice named on the command line. It answers the first question. */
   freeStart?: string;
+  /** Finds the account an earlier free start saved. A remote Gateway asks about its own. */
+  findSavedFreeStart?: (authChoice: string) => Promise<SetupInferenceCandidate["kind"] | undefined>;
   refreshSavedCandidates?: () => Promise<SetupInferenceCandidate[]>;
   config: OpenClawConfig;
   workspace: string;
@@ -97,7 +99,9 @@ export async function runManualStage(params: {
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
   let startNow = params.freeStart !== undefined;
   let freeStartFailed = false;
-  let savedFreeSignIn: Pick<SetupInferenceCandidate, "kind" | "modelRef"> | undefined;
+  // Someone who declined the look around is only offered an account from this run.
+  let mayReuse = params.refreshSavedCandidates !== undefined;
+  let explainedFree = false;
   // An installed tool without a sign-in, a refused sign-in or a utility model cannot answer.
   let askHowToStart =
     freeOption !== undefined &&
@@ -192,20 +196,22 @@ export async function runManualStage(params: {
     }
     // The provider list offers the free start too, and its limits apply there just the same.
     const startingFree = choice === freeOption?.id;
-    if (startingFree && !savedFreeSignIn) {
+    const savedFreeStart =
+      startingFree && mayReuse ? await params.findSavedFreeStart?.(choice) : undefined;
+    let candidate:
+      | (Pick<SetupInferenceCandidate, "kind"> & Partial<SetupInferenceCandidate>)
+      | undefined =
+      savedFreeStart &&
+      (await promptCheckSavedFreeSignIn(params.prompter, { provider: freeProvider }))
+        ? { kind: savedFreeStart }
+        : undefined;
+    if (startingFree && !candidate && !(savedFreeStart && explainedFree)) {
       await params.prompter.note(
         t("wizard.guided.freeStartDetails", { provider: freeProvider }),
         t("wizard.guided.freeStartTitle"),
       );
+      explainedFree = true;
     }
-    let candidate:
-      | (Pick<SetupInferenceCandidate, "kind" | "modelRef"> & Partial<SetupInferenceCandidate>)
-      | undefined =
-      startingFree &&
-      savedFreeSignIn &&
-      (await promptCheckSavedFreeSignIn(params.prompter, { provider: freeProvider }))
-        ? savedFreeSignIn
-        : undefined;
     if (choice.startsWith("candidate:")) {
       const kind = choice.slice("candidate:".length);
       candidate = candidates.find((item) => item.kind === kind);
@@ -230,7 +236,7 @@ export async function runManualStage(params: {
             })
             .find((entry) => entry.option.value === choice)?.option.modelTarget;
     const ref =
-      candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
+      candidate?.modelRef && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
         ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
         : undefined;
     const outcome = await runWizardStepWithBackFromFirstPrompt(
@@ -265,8 +271,8 @@ export async function runManualStage(params: {
             beforePersistentEffect: lockBack,
             ...(startingFree
               ? {
-                  onCredentialSaved: (saved) => {
-                    savedFreeSignIn = saved;
+                  onCredentialSaved: () => {
+                    mayReuse = true;
                   },
                 }
               : {}),
@@ -284,17 +290,16 @@ export async function runManualStage(params: {
         t("wizard.guided.repliedIn", { seconds: (result.latencyMs / 1000).toFixed(1) }),
       ];
     }
-    if (startingFree) {
-      // Another try checks the account this sign-in saved, never an older one that may cost money.
-      // Only a refused account needs a new sign-in.
-      if (result.status === "auth") {
-        savedFreeSignIn = undefined;
-      }
-    } else if (candidate?.kind.startsWith("saved-auth:")) {
+    // A refused account needs a new sign-in, so another free try must not offer it again.
+    if (startingFree && result.status === "auth") {
+      mayReuse = false;
+    }
+    // Another free try looks up its own account, never an older one that may cost money.
+    if (!startingFree && candidate?.kind.startsWith("saved-auth:")) {
       if (!candidate.free) {
         savedRetryKinds.add(candidate.kind);
       }
-    } else if (!candidate && params.refreshSavedCandidates) {
+    } else if (!startingFree && !candidate && params.refreshSavedCandidates) {
       const saved = await params.refreshSavedCandidates();
       for (const entry of saved) {
         candidatesByKind.set(entry.kind, entry);

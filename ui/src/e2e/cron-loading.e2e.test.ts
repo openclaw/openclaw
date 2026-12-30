@@ -1,8 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Page } from "playwright";
+import type { JSHandle, Page } from "playwright";
 import { expect, it } from "vitest";
+import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 import type { CronJob } from "../api/types.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
   createControlUiE2eContextOptions,
@@ -72,13 +74,23 @@ suite.define(() => {
     });
   });
 
-  it.each(
-    (["saved", "conflict", "error"] as const).flatMap((outcome) => [
-      { navigation: "same editor", goBack: false, outcome },
-      { navigation: "browser Back to another automation", goBack: true, outcome },
+  it.each([
+    ...(["saved", "conflict", "error"] as const).flatMap((outcome) => [
+      { navigation: "same editor", goBack: false, drawerOpen: false, outcome },
+      {
+        navigation: "browser Back to another automation",
+        goBack: true,
+        drawerOpen: false,
+        outcome,
+      },
     ]),
-  )("settles a held automation save after $navigation ($outcome)", async ({ goBack, outcome }) => {
-    await suite.withPage(contextOptions, async ({ page }) => {
+    { navigation: "opening the drawer", goBack: false, drawerOpen: true, outcome: "saved" },
+  ])("settles a held automation save after $navigation ($outcome)", async (scenario) => {
+    const { goBack, drawerOpen, outcome } = scenario;
+    const options = drawerOpen
+      ? { ...contextOptions, viewport: { width: 412, height: 860 } }
+      : contextOptions;
+    await suite.withPage(options, async ({ page }) => {
       const job = (id: string, name: string) =>
         cronJob(id, name, {
           configRevision: `revision-${id}`,
@@ -122,6 +134,19 @@ suite.define(() => {
       if (!instance) {
         throw new Error("The automation page did not mount");
       }
+      let navigationObservation:
+        | JSHandle<{
+            attempts: NavigateEvent[];
+            commits: number;
+            popstates: number;
+            overflow: boolean;
+            before: {
+              length: number;
+              entries: Array<{ key: string; index: number; url: string | null }>;
+            };
+            stop: () => void;
+          }>
+        | undefined;
       const observe = async () => ({
         url: page.url(),
         name: await name.inputValue(),
@@ -137,6 +162,20 @@ suite.define(() => {
           history.pushState(null, "", url);
           window.dispatchEvent(new PopStateEvent("popstate"));
         }, aUrl);
+        const historyTarget = drawerOpen
+          ? await page.evaluate(() => {
+              const entry = window.navigation?.currentEntry;
+              if (!entry) {
+                throw new Error("Automation history requires the Navigation API");
+              }
+              return {
+                key: entry.key,
+                index: entry.index,
+                url: location.href,
+                state: history.state,
+              };
+            })
+          : null;
         await openEditor();
         await expect.poll(() => name.inputValue()).toBe(a.name);
         expect((await observe()).samePage).toBe(true);
@@ -151,6 +190,47 @@ suite.define(() => {
         });
         await expect.poll(() => editor.getAttribute("aria-busy")).toBe("true");
         expect(page.url()).toBe(aEditorUrl);
+        if (drawerOpen) {
+          await navigationDrawerToggle(page).click();
+          await expect
+            .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
+            .toBe("true");
+          navigationObservation = await page.evaluateHandle(() => {
+            const navigation = window.navigation;
+            if (!navigation) {
+              throw new Error("Automation history requires the Navigation API");
+            }
+            const result = {
+              attempts: [] as NavigateEvent[],
+              commits: 0,
+              popstates: 0,
+              overflow: false,
+              before: {
+                length: history.length,
+                entries: navigation.entries().map(({ key, index, url }) => ({ key, index, url })),
+              },
+            };
+            const attempt = (event: NavigateEvent) => {
+              if (result.attempts.length < 4) {
+                result.attempts.push(event);
+              } else {
+                result.overflow = true;
+              }
+            };
+            const commit = () => result.commits++;
+            const popstate = () => result.popstates++;
+            navigation.addEventListener("navigate", attempt);
+            navigation.addEventListener("currententrychange", commit);
+            window.addEventListener("popstate", popstate);
+            return Object.assign(result, {
+              stop: () => {
+                navigation.removeEventListener("navigate", attempt);
+                navigation.removeEventListener("currententrychange", commit);
+                window.removeEventListener("popstate", popstate);
+              },
+            });
+          });
+        }
         if (goBack) {
           await page.goBack();
           await page.waitForURL(aUrl);
@@ -178,6 +258,59 @@ suite.define(() => {
             .poll(async () => (await page.locator(".cron-detail-title").textContent())?.trim())
             .toBe(saved.name);
           expect(page.url()).toBe(aUrl);
+          if (navigationObservation) {
+            const observed = await navigationObservation.evaluate((result) => {
+              const navigation = window.navigation!;
+              const entry = navigation.currentEntry!;
+              return {
+                before: result.before,
+                attempts: result.attempts.map((event) => ({
+                  kind: event.navigationType,
+                  userInitiated: event.userInitiated,
+                  cancelable: event.cancelable,
+                  prevented: event.defaultPrevented,
+                  sameDocument: event.destination.sameDocument,
+                  key: event.destination.key,
+                  index: event.destination.index,
+                  url: event.destination.url,
+                })),
+                current: {
+                  key: entry.key,
+                  index: entry.index,
+                  url: location.href,
+                  state: history.state,
+                },
+                length: history.length,
+                entries: navigation.entries().map(({ key, index, url }) => ({ key, index, url })),
+                commits: result.commits,
+                popstates: result.popstates,
+                overflow: result.overflow,
+              };
+            });
+            expect(observed.current).toEqual(historyTarget);
+            expect(observed.attempts).toEqual([
+              {
+                kind: "traverse",
+                userInitiated: false,
+                cancelable: true,
+                prevented: false,
+                sameDocument: true,
+                key: historyTarget!.key,
+                index: historyTarget!.index,
+                url: historyTarget!.url,
+              },
+            ]);
+            expect(observed.length).toBe(observed.before.length);
+            expect(observed.entries).toEqual(observed.before.entries);
+            expect({
+              commits: observed.commits,
+              popstates: observed.popstates,
+              overflow: observed.overflow,
+            }).toEqual({ commits: 1, popstates: 1, overflow: false });
+            await expect
+              .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
+              .toBe("false");
+          }
         } else {
           await expect.poll(() => editor.getAttribute("aria-busy")).toBe("false");
           const settled = await observe();
@@ -206,7 +339,13 @@ suite.define(() => {
         expect(await toasts.count()).toBe(expectsToast ? 1 : 0);
         expect(await gateway.getRequests("cron.update")).toHaveLength(1);
       } finally {
-        await instance.dispose();
+        await runQaGatewayFixture(
+          async () => {
+            await navigationObservation?.evaluate(({ stop }) => stop());
+          },
+          () => navigationObservation?.dispose(),
+          () => instance.dispose(),
+        );
       }
     });
   });
