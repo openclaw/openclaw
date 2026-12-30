@@ -57,8 +57,8 @@ vi.mock("../state/user-preferences.js", async (importOriginal) => ({
   getUserPreferenceValues: mocks.preferences,
 }));
 
-// mock-isolation: Approval routing uses synthetic session facts without opening session stores.
 let approvalSessionPrivate = false;
+// mock-isolation: Approval routing uses synthetic session facts without opening session stores.
 vi.mock("./session-sharing-preparation.js", () => ({
   prepareSessionMutationFacts: async ({ sessionKey }: { sessionKey: string }) => ({
     prepareRead: () => undefined,
