@@ -412,19 +412,6 @@ describe("channel-auth", () => {
     );
   });
 
-  it("points to the Gateway's account IDs when a Gateway logout clears nothing", async () => {
-    mocks.loadConfig.mockReturnValue({ gateway: { mode: "remote" }, channels: { whatsapp: {} } });
-    mocks.callGateway.mockResolvedValue({ cleared: false });
-
-    await runChannelLogout({ channel: "whatsapp", account: "客服" }, runtime);
-
-    expectNoCalls(mocks.logoutAccount);
-    expect(runtime.log.mock.calls).toEqual([
-      ["No saved auth was cleared for whatsapp/客服."],
-      ["To see the Gateway's account IDs, run openclaw channels status --channel whatsapp."],
-    ]);
-  });
-
   it("does not report completion or clear local auth when remote logout fails", async () => {
     mocks.loadConfig.mockReturnValue({ gateway: { mode: "remote" }, channels: { whatsapp: {} } });
     mocks.callGateway.mockRejectedValue(new Error("remote gateway unreachable"));

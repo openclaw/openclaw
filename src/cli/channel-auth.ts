@@ -273,7 +273,6 @@ export async function runChannelLogout(
   const accountId =
     normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
   let result: { cleared: boolean; loggedOut?: boolean } | null;
-  let gatewayAnswered = false;
   const channelId = plugin.id;
   try {
     result = await callGateway<{ cleared: boolean; loggedOut?: boolean }>({
@@ -288,7 +287,6 @@ export async function runChannelLogout(
       clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
       deviceIdentity: null,
     });
-    gatewayAnswered = result !== null && result !== undefined;
   } catch (error) {
     if (cfg.gateway?.mode === "remote") {
       throw error;
@@ -313,9 +311,4 @@ export async function runChannelLogout(
       result.loggedOut === false ? " Other credentials may still be active." : ""
     }`,
   );
-  if (gatewayAnswered && !result.cleared) {
-    runtime.log(
-      `To see the Gateway's account IDs, run ${formatCliCommand(`openclaw channels status --channel ${channelId}`)}.`,
-    );
-  }
 }
