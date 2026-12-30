@@ -194,9 +194,13 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  it.each([false, true])(
-    "finishes plugin user questions after caller authority changes (revoked=%s)",
-    async (revoked) => {
+  it.each([
+    ["onBlockReply", false],
+    ["onBlockReply", true],
+    ["onToolResult", false],
+  ] as const)(
+    "finishes plugin user questions shown through %s after caller authority changes (revoked=%s)",
+    async (route, revoked) => {
       const { context } = await createExecution({
         runId: "plugin-user-input",
         nativeTools: ["AskUserQuestion"],
@@ -206,10 +210,10 @@ describe("plugin-owned CLI execution host boundary", () => {
       context.params.runtimePolicySessionKey =
         "agent:main:telegram:default:direct:canonical-sender";
       const promptDelivered = createDeferred();
-      const onBlockReply = vi.fn(async () => {
+      const show = vi.fn(async () => {
         promptDelivered.resolve();
       });
-      context.params.onBlockReply = onBlockReply;
+      context.params[route] = show;
       mockCallGatewayTool.mockImplementation(async (method, _opts, rawParams) => {
         const params = rawParams as { id: string; sessionKey?: string };
         if (method === "question.request") {
@@ -246,7 +250,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       );
 
       expect(result).toEqual({ status: "answered", answers: { one: ["one"] } });
-      expect(onBlockReply).toHaveBeenCalledOnce();
+      expect(show).toHaveBeenCalledOnce();
     },
   );
 

@@ -113,17 +113,17 @@ function serializePreparedMessageEvent(envelope: TranscriptMessageEnvelope, mess
   return `${JSON.stringify(envelope).slice(0, -1)},"message":${messageJson}}`;
 }
 
-function persistRequesterSettleRecovery(
+function persistRequesterRecovery(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
-  recovery: NonNullable<SessionPendingInputAppend["requesterSettleRecovery"]>,
+  recovery: NonNullable<SessionPendingInputAppend["requesterRecovery"]>,
 ): void {
   const { runId, originSourceJson } = recovery;
   const selected = readSessionEntryRow(database, scope.sessionKey);
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
-    entry.activeWriterRunId !== runId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {
@@ -412,8 +412,8 @@ export function appendTranscriptMessageInTransaction<TMessage>(
 ): TranscriptMessageCommit<TMessage> | undefined {
   const pending = resolveSessionPendingInputAppend(database, resolved, options.message);
   const consumePending = (input: SessionPendingInputAppend) => {
-    if (input.requesterSettleRecovery) {
-      persistRequesterSettleRecovery(database, resolved, input.requesterSettleRecovery);
+    if (input.requesterRecovery) {
+      persistRequesterRecovery(database, resolved, input.requesterRecovery);
     }
     consumeSessionPendingInput(database, input);
   };

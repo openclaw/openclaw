@@ -81,6 +81,7 @@ export type PluginToolRegistration = PluginRegistrationOwner & {
   optional: boolean;
   workspaceAccess?: boolean | "execute";
   promptGuidance?: string;
+  nodeToolOffer?: import("./tool-types.js").OpenClawPluginToolOptions["nodeToolOffer"];
   origin?: PluginOrigin;
 };
 export type PluginHttpRouteRegistration = {

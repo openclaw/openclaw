@@ -188,7 +188,9 @@ struct OpenClawChatComposer: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat-composer-model-sign-in-notice")
             }
+            #if !os(iOS)
             self.viewModel.inlineComposerNotice.map(ChatComposerRestoredNotice.init)
+            #endif
             self.lifecycleComposer
             if self.viewModel.modelCatalogMessage != nil || self.showsModelSignInRow {
                 HStack {
@@ -663,7 +665,7 @@ struct OpenClawChatComposer: View {
         ChatComposerSection { self.editorContent }
             #if os(iOS)
                 .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { bounds in
-                    self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil
+                    .init(panel: self.isSlashPopoverPresented ? .init(editor: bounds, composer: self) : nil)
                 }
                 .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
                     self.postSlashCommandsStatus(unavailable: unavailable)

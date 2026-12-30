@@ -1604,6 +1604,7 @@ esac
     expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(result.stdout).toContain("apk called");
     expect(result.stdout).toContain("Alpine Node package must provide Node >=");
+    expect(result.stdout).toContain("Use the node:26.15.1-alpine container");
     expect(readlinkSync(join(prefix, "tools", "node"))).toBe(oldRuntime);
     expect(readlinkSync(join(oldRuntime, "bin", "node"))).toBe(nodeExecutable);
     expect(existsSync(join(prefix, "tools", "node-v24.24.0"))).toBe(false);

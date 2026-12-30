@@ -1,11 +1,20 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  prepareAgentRunAdmission,
+} from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { prepareReplySubagentContinuation } from "../auto-reply/reply/agent-runner-subagent.js";
+import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fixtures.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import { createReplyActorFixture } from "../auto-reply/reply/reply-actor.test-support.js";
+import { createReplyInputAdmission } from "../auto-reply/reply/reply-input-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -15,6 +24,7 @@ import {
 } from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadExactSessionEntry,
   readLatestSessionTranscriptReport,
@@ -36,6 +46,10 @@ import {
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -48,7 +62,9 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import * as runErrors from "../sessions/session-run-error.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -60,6 +76,7 @@ import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { registerChatAbortController } from "./chat-abort.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
@@ -204,6 +221,203 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     expect(report.ok && report.value).toBeTruthy();
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
+
+it.each(["interrupted", "earlier"] as const)(
+  "resumes a crashed independent session beside an older registry row of its %s run",
+  (rowRun) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const worker = { agentId: "main", sessionKey: "agent:main:dashboard:independent" };
+      const runId = "interrupted-follow-up";
+      const rowRunId = rowRun === "interrupted" ? runId : "earlier-follow-up";
+      const ownSource = { ...recordedRestartSource, permissionCeiling: "read-only" as const };
+      replaceSessionEntrySync(worker, {
+        sessionId: "independent",
+        updatedAt: 110,
+        startedAt: 110,
+        lifecycleRunId: runId,
+        createdVia: "spawn",
+        createdIndependently: true,
+        spawnedBy: "agent:main:dashboard:creator",
+      });
+      if (rowRun === "earlier") {
+        replaceSessionEntrySync(worker, {
+          ...loadExactSessionEntry(worker)!.entry,
+          resumeAfterRestart: { sourceRunId: runId, admittedSource: ownSource },
+        });
+      }
+      subagentRuns.set(
+        rowRunId,
+        createSubagentRunRecord({
+          runId: rowRunId,
+          childSessionKey: worker.sessionKey,
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "independent" },
+          requesterSessionKey: "agent:main:dashboard:creator",
+          requesterAgentId: "main",
+          requesterOperatorSource: recordedRestartSource,
+        }),
+      );
+      const { resume, resumedSources } = spyOnResumeSources("older-registry-resume");
+      const warn = vi.fn();
+      try {
+        const context = createContext([], () => cfg);
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+        expect(resumedSources).toEqual([recordedRestartSource]);
+        expect(
+          readSessionEventTargetPermissionCeiling(resume.mock.calls[0]![1].expectedTarget!),
+        ).toBe(rowRun === "earlier" ? "read-only" : undefined);
+
+        const [text, options] = resume.mock.calls[0]!;
+        const ctx = buildSessionEventContext({
+          cfg,
+          ...worker,
+          text,
+          options,
+          occurrenceId: "restart-continuation",
+          target: options.expectedTarget!,
+          assertCurrent() {},
+        });
+        const followupRun = createTestFollowupRun({
+          ...worker,
+          config: cfg,
+          sessionId: "independent",
+          inputProvenance: ctx.InputProvenance,
+        });
+        await prepareReplySubagentContinuation(
+          {
+            followupRun,
+            sessionCtx: ctx,
+            sessionKey: worker.sessionKey,
+            getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
+          },
+          "resumed-run",
+          cfg,
+          prepareAgentRunAdmission({
+            cfg,
+            operationalRunInstance: createOperationalRunInstanceRef("resumed-run"),
+            facts: {
+              runId: "resumed-run",
+              agentId: "main",
+              ingress: { kind: "system", boundary: "test", state: "present" },
+            },
+          }),
+        );
+        const creatorRuns = [...subagentRuns.values()].filter(
+          (run) => run.childSessionKey === worker.sessionKey,
+        );
+        expect(creatorRuns).toMatchObject([
+          {
+            runId: rowRun === "interrupted" ? "resumed-run" : rowRunId,
+            requesterSessionKey: "agent:main:dashboard:creator",
+          },
+        ]);
+      } finally {
+        resume.mockRestore();
+        subagentRuns.delete(rowRunId);
+        subagentRuns.delete("resumed-run");
+      }
+    }),
+);
+
+it.each(["gateway", "channel-owner"] as const)(
+  "saves a %s sender's access when an approved opening message is committed by its recorder",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const registry = createEmptyPluginRegistry();
+      registry.typedHooks.push({
+        pluginId: "policy-gate",
+        hookName: "before_agent_run",
+        handler: async () => ({ outcome: "pass" }),
+        source: "test",
+      });
+      initializeGlobalHookRunner(registry);
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:opening",
+        sessionId: "opening",
+        storePath: resolveDefaultSessionStorePath("main"),
+      };
+      const operatorAuthority =
+        kind === "gateway"
+          ? (await recoveryFixture(stateDir, ensureGatewayOwnerProfile(null).id, { config: cfg }))
+              .sourceAuthority
+          : createTestOperatorAuthority({
+              profileId: "gateway-owner",
+              scopes: ["operator.admin"],
+              channelOwner: { channelId: "telegram", accountId: "default", senderId: "owner" },
+            });
+      const entry = {
+        sessionId: target.sessionId,
+        updatedAt: Date.now(),
+        createdVia: "spawn" as const,
+        createdIndependently: true as const,
+      };
+      replaceSessionEntrySync(target, entry);
+      const runId = "opening-run";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "Do the work",
+          idempotencyKey: `${runId}:user`,
+          provenance: { kind: "inter_session", sourceTool: "sessions_create" },
+        },
+        target: { ...target, sessionEntry: entry },
+      });
+      await recorder.stageApproved!({ runId, assertCurrent() {} });
+      await using actor = createReplyActorFixture({
+        ...target,
+        getSessionId: () => target.sessionId,
+      });
+      const { operation } = await actor.bind();
+      const rpc = registerChatAbortController({
+        ...target,
+        runId,
+        kind: "chat-send",
+        timeoutMs: 30_000,
+        target: captureSessionTarget({
+          ...target,
+          storeScope: target.storePath,
+          physicalStorePath: target.storePath,
+          incarnation: target.sessionId,
+        }),
+      });
+      try {
+        const followupRun = createTestFollowupRun({
+          ...target,
+          config: cfg,
+          inputProvenance: { kind: "inter_session", sourceTool: "sessions_create" },
+        });
+        followupRun.controllerInput = rpc.entry!.input;
+        followupRun.operatorAuthority = operatorAuthority;
+        followupRun.originatingChannel = "webchat";
+        await createReplyInputAdmission({
+          ...target,
+          followupRun,
+          replyOperation: operation,
+          runId,
+          setEntry() {},
+        }).admitUserTurn(recorder);
+        expect(recorder.hasPersisted()).toBe(false);
+        await recorder.persistApproved();
+        expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+          lifecycleRunId: runId,
+          resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind } },
+        });
+      } finally {
+        rpc.cleanup();
+        resetGlobalHookRunner();
+      }
+    }),
+);
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

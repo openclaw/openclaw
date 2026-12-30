@@ -56,6 +56,7 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { FailoverError } from "../../failover/error.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../../openai-completions-payload-policy.js";
 import {
+  clearPromptCacheKeepWarmState,
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
@@ -420,7 +421,10 @@ async function fixture(
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
-    beforeBoundaryCompaction?: () => Promise<string>;
+    beforeBoundaryCompaction?: Parameters<
+      typeof createRequestBoundaryCompaction
+    >[0]["beforeBoundaryCompaction"];
+    modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
     projectedHistory?: true;
     shortenedHistory?: true;
     onFallbackRequested?: Parameters<
@@ -507,6 +511,7 @@ async function fixture(
           reserveTokens: settingsManager.getCompactionReserveTokens(),
           isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
+          modelSwitch: options.modelSwitch,
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
@@ -932,6 +937,50 @@ describe("history guard compaction at the request boundary", () => {
       ["RequestBoundaryCompactedSignal", "sent"],
       ["RequestBoundaryCompactedSignal", "sent"],
     ]);
+  });
+
+  it("leaves room for more images after a compaction for stored size", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Check each screen", timestamp: 1 });
+    const compactedAt: number[] = [];
+    for (let step = 0; step < 30; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+      });
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: SettingsManager.inMemory({
+          compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+          retry: { enabled: false },
+        }),
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      replies = ["summary"];
+      await f.prepareRequest(100).catch((error: unknown) => {
+        expect(error).toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+        compactedAt.push(step);
+      });
+      f.session.dispose();
+    }
+    expect(compactedAt.length).toBeGreaterThan(1);
+    const stepsBetween = compactedAt.slice(1).map((step, index) => step - compactedAt[index]!);
+    expect(Math.min(...stepsBetween)).toBeGreaterThanOrEqual(6);
   });
 
   it("sends unseen images with a later message that has images of its own", async () => {
@@ -2830,11 +2879,67 @@ describe("warm text compaction at the request boundary", () => {
     expect(checkpoint).not.toHaveBeenCalled();
     expect(compact).not.toHaveBeenCalled();
     await expect(send(6_988)).resolves.toBeUndefined();
-    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, true);
     expect(compact).toHaveBeenCalledOnce();
     expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(
       compact.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("keeps memory notes off the chat's prompt once the request is over the window", async () => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "over the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "over-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 9_000 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
+  });
+
+  it.each([
+    { room: "a smaller provider window", limit: { contextWindow: 7_500, maxTokens: 512 } },
+    { room: "no room for a reply", limit: { contextWindow: 8_000, maxTokens: 1_500 } },
+  ])("keeps memory notes off the chat's prompt with $room", async ({ limit }) => {
+    const f = await fixture({ history: SessionManager.inMemory() });
+    vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const checkpoint = vi.fn(async () => "flushed");
+    const messages = [{ role: "user" as const, content: "near the limit", timestamp: 1 }];
+    await createRequestBoundaryCompaction({
+      session: f.session,
+      runId: "small-window-memory-flush",
+      contextTokenBudget: 8_000,
+      reserveTokens: 2_000,
+      resolveOutputTokens: () => limit,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      beforeBoundaryCompaction: checkpoint,
+      assertActive: () => {},
+      withTranscriptWrite: <T>(write: () => Promise<T>) => write(),
+      onCompacted: () => {},
+    })(
+      f.session.agent.streamFn,
+      { ...model, contextWindow: 8_000 },
+      { messages },
+      { maxTokens: 512 },
+      { requestIndex: 1, messageCount: messages.length, contextTokens: 7_200 },
+    ).catch(() => undefined);
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(undefined, false);
   });
 
   it("warns and still compacts when the memory checkpoint fails", async () => {
@@ -3020,7 +3125,11 @@ describe("idle summary held by keep-warm", () => {
       callableToolNames?: ReadonlySet<string>;
       config?: OpenClawConfig;
       toolSafe?: boolean;
-      beforeBoundaryCompaction?: () => Promise<string>;
+      beforeBoundaryCompaction?: NonNullable<
+        Parameters<typeof fixture>[0]
+      >["beforeBoundaryCompaction"];
+      modelSwitch?: NonNullable<Parameters<typeof fixture>[0]>["modelSwitch"];
+      extension?: NonNullable<Parameters<typeof fixture>[0]>["extension"];
       summary?: string;
       resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
     } = {},
@@ -3064,6 +3173,8 @@ describe("idle summary held by keep-warm", () => {
         callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
+        modelSwitch: options.modelSwitch,
+        extension: options.extension,
         resolveOutputTokens: options.resolveOutputTokens,
       })),
     };
@@ -3184,6 +3295,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3234,6 +3346,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3486,8 +3599,42 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(reopened)).toBeUndefined();
   });
 
-  it("discards a cold idle summary and compacts once under the history guard", async () => {
+  it("names the history guard when a prepared summary is used for it", async () => {
     const f = await idleSession();
+    vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValue({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests).toHaveLength(0);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it.each([
+    { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    {
+      name: "a chat with background summaries off",
+      key: "agent:main:main",
+      config: { agents: { defaults: { promptCacheKeepWarm: false } } },
+      noted: 0,
+    },
+  ])("notes a large history only where a summary can start: $name", async (row) => {
+    promptCacheKeepWarmState.nearHistoryGuard.clear();
+    const { manager } = await storedManager();
+    vi.spyOn(manager, "isNearHistoryGuard").mockReturnValue(true);
+    const f = await fixture({ history: manager, config: row.config, sessionKey: row.key });
+    await f.prepareRequest(100);
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(row.noted);
+    clearPromptCacheKeepWarmState();
+    expect(promptCacheKeepWarmState.nearHistoryGuard.size).toBe(0);
+  });
+
+  it("discards a cold idle summary that leaves too much history under the guard", async () => {
+    const f = await idleSession();
+    vi.spyOn(f.manager, "fitsHistoryGuardFrom").mockReturnValue(false);
     vi.spyOn(f.manager, "getHistoryGuardPressure").mockReturnValueOnce({
       shouldCompact: true,
       historyDropped: false,
@@ -3540,6 +3687,34 @@ describe("idle summary held by keep-warm", () => {
     expect(heldFor(f.manager)).toBe(held);
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(requests).toHaveLength(0);
+  });
+
+  it("asks a plugin once when it cancels the compaction that applies a held summary", async () => {
+    const before = vi.fn().mockReturnValueOnce({ cancel: true });
+    const f = await idleSession({
+      endedAt: Date.now(),
+      extension(api) {
+        api.on("session_before_compact", before);
+      },
+    });
+    await expect(f.prepareRequest(7_000)).resolves.toBeUndefined();
+    expect(before).toHaveBeenCalledOnce();
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("saves the notes of a switched chat on the account that served it", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    const previous = { provider: model.provider, model: model.id, authProfileId: "work" };
+    const f = await idleSession({
+      endedAt: Date.now(),
+      beforeBoundaryCompaction: checkpoint,
+      modelSwitch: { previous, previousAvailable: true },
+    });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await expect(f.prepareRequest(7_000)).rejects.toThrow();
+    expect(checkpoint).toHaveBeenCalledExactlyOnceWith(previous, true);
+    expect(compactionEntries(f.manager)).toHaveLength(1);
   });
 
   it("applies a held summary without the threshold memory checkpoint", async () => {

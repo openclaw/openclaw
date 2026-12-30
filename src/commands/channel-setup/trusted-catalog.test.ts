@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeMeta } from "../../flows/channel-setup.test-helpers.js";
 
 const getChannelPluginCatalogEntry = vi.hoisted(() => vi.fn());
@@ -71,6 +72,7 @@ function mockTelegramShadowFallback(params: {
   pluginId: string;
   origin: Exclude<MockCatalogOrigin, "bundled">;
   localPath: string;
+  bundledPluginId?: string;
 }) {
   mockCatalogFallback({
     rejected: createCatalogEntry({
@@ -82,7 +84,7 @@ function mockTelegramShadowFallback(params: {
     }),
     fallback: createCatalogEntry({
       id: "telegram",
-      pluginId: "@openclaw/telegram",
+      pluginId: params.bundledPluginId ?? "@openclaw/telegram",
       origin: "bundled",
       label: "Telegram",
       localPath: "./bundled/telegram",
@@ -107,6 +109,16 @@ function mockTeamsConfigFallback() {
       localPath: "./bundled/msteams",
     }),
     expectedExtraPaths: ["/tmp/load-path-a"],
+  });
+}
+
+function expectBundledEntry(id: string, pluginId: string, cfg: OpenClawConfig) {
+  expect(
+    getTrustedChannelPluginCatalogEntry(id, { cfg, workspaceDir: "/tmp/workspace" }),
+  ).toMatchObject({
+    id,
+    pluginId,
+    origin: "bundled",
   });
 }
 
@@ -207,21 +219,8 @@ describe("trusted-catalog load-path discovery", () => {
   it("falls back past an untrusted config-origin shadow to the bundled entry", () => {
     mockTeamsConfigFallback();
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("msteams", {
-        cfg: {
-          plugins: {
-            load: {
-              paths: ["/tmp/load-path-a"],
-            },
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "msteams",
-      pluginId: "bundled-msteams",
-      origin: "bundled",
+    expectBundledEntry("msteams", "bundled-msteams", {
+      plugins: { load: { paths: ["/tmp/load-path-a"] } },
     });
     expect(getChannelPluginCatalogEntry).toHaveBeenNthCalledWith(1, "msteams", {
       env: undefined,
@@ -237,38 +236,15 @@ describe("trusted-catalog load-path discovery", () => {
   });
 
   it("keeps origin-specific fallback when local and bundled entries share a plugin id", () => {
-    mockCatalogFallback({
-      rejected: createCatalogEntry({
-        id: "telegram",
-        pluginId: "telegram",
-        origin: "config",
-        label: "Telegram Shadow",
-        localPath: "./plugins/telegram-shadow",
-      }),
-      fallback: createCatalogEntry({
-        id: "telegram",
-        pluginId: "telegram",
-        origin: "bundled",
-        label: "Telegram",
-        localPath: "./bundled/telegram",
-      }),
+    mockTelegramShadowFallback({
+      pluginId: "telegram",
+      origin: "config",
+      localPath: "./plugins/telegram-shadow",
+      bundledPluginId: "telegram",
     });
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("telegram", {
-        cfg: {
-          plugins: {
-            load: {
-              paths: ["/tmp/load-path-a"],
-            },
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "telegram",
-      pluginId: "telegram",
-      origin: "bundled",
+    expectBundledEntry("telegram", "telegram", {
+      plugins: { load: { paths: ["/tmp/load-path-a"] } },
     });
     expect(getChannelPluginCatalogEntry).toHaveBeenNthCalledWith(2, "telegram", {
       excludePluginRefs: [{ pluginId: "telegram", origin: "config" }],
@@ -312,23 +288,12 @@ describe("trusted-catalog load-path discovery", () => {
   it("falls back past a denylisted config-origin shadow even when it is explicitly allowed", () => {
     mockTeamsConfigFallback();
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("msteams", {
-        cfg: {
-          plugins: {
-            allow: ["config-shadow"],
-            deny: ["config-shadow"],
-            load: {
-              paths: ["/tmp/load-path-a"],
-            },
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "msteams",
-      pluginId: "bundled-msteams",
-      origin: "bundled",
+    expectBundledEntry("msteams", "bundled-msteams", {
+      plugins: {
+        allow: ["config-shadow"],
+        deny: ["config-shadow"],
+        load: { paths: ["/tmp/load-path-a"] },
+      },
     });
   });
 
@@ -339,26 +304,9 @@ describe("trusted-catalog load-path discovery", () => {
       localPath: "./plugins/telegram-shadow",
     });
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("telegram", {
-        cfg: {
-          channels: {
-            telegram: {
-              enabled: true,
-            },
-          },
-          plugins: {
-            load: {
-              paths: ["/tmp/load-path-a"],
-            },
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "telegram",
-      pluginId: "@openclaw/telegram",
-      origin: "bundled",
+    expectBundledEntry("telegram", "@openclaw/telegram", {
+      channels: { telegram: { enabled: true } },
+      plugins: { load: { paths: ["/tmp/load-path-a"] } },
     });
   });
 
@@ -369,20 +317,7 @@ describe("trusted-catalog load-path discovery", () => {
       localPath: "./state/extensions/telegram",
     });
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("telegram", {
-        cfg: {
-          plugins: {
-            enabled: true,
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "telegram",
-      pluginId: "@openclaw/telegram",
-      origin: "bundled",
-    });
+    expectBundledEntry("telegram", "@openclaw/telegram", { plugins: { enabled: true } });
   });
 
   it("falls back past an explicitly disabled workspace shadow", () => {
@@ -392,22 +327,8 @@ describe("trusted-catalog load-path discovery", () => {
       localPath: "./workspace/telegram",
     });
 
-    expect(
-      getTrustedChannelPluginCatalogEntry("telegram", {
-        cfg: {
-          plugins: {
-            allow: ["workspace-shadow"],
-            entries: {
-              "workspace-shadow": { enabled: false },
-            },
-          },
-        },
-        workspaceDir: "/tmp/workspace",
-      }),
-    ).toMatchObject({
-      id: "telegram",
-      pluginId: "@openclaw/telegram",
-      origin: "bundled",
+    expectBundledEntry("telegram", "@openclaw/telegram", {
+      plugins: { allow: ["workspace-shadow"], entries: { "workspace-shadow": { enabled: false } } },
     });
   });
 
