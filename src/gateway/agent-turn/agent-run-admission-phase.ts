@@ -360,6 +360,7 @@ export async function prepareAgentRunDispatch(
       }
     : undefined;
   let admittedRunContext: ReturnType<typeof getAgentRunContext>;
+  let launchContinuation = false;
   if (!activeRunAbort.registered) {
     activeGatewayWorkAdmission?.release();
   } else {
@@ -377,6 +378,7 @@ export async function prepareAgentRunDispatch(
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
       });
+      launchContinuation = sendAdmission?.restrictedOrigin !== undefined;
       const delivery = sendAdmission?.delivery;
       const replyOwnedByPeerSession =
         delivery !== undefined && sessionSendReplyBelongsToPeer(delivery);
@@ -387,6 +389,7 @@ export async function prepareAgentRunDispatch(
       const entry: InternalSessionEntry | undefined = params.sessionEntry;
       if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
         const binding = entry.$subagentLaunchTurns?.find((turn) => turn.runId === params.runId);
+        launchContinuation ||= binding !== undefined;
         activeRunAbort.entry.adapter.subagentLaunchOrigin =
           binding?.origin ??
           binding?.restrictedOrigin ??
@@ -759,6 +762,7 @@ export async function prepareAgentRunDispatch(
       activeRunAbort.registered &&
       !parentResume &&
       !followupCompletion &&
+      !launchContinuation &&
       isFreshLaunchTaskInput(params, userTurn, admittedRunContext?.replyOwnedByPeerSession === true)
     ) {
       const { prepareLaunchTurn } =

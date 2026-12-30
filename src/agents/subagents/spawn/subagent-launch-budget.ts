@@ -67,7 +67,6 @@ function retainReplayable<T extends { updatedAt: number }>(
 }
 const missingTask =
   "sessions_spawn could not verify this task's launch budget. Start a new task in an active session.";
-const writeOptions = { preserveActivity: true, skipMaintenance: true };
 
 type LaunchTurn = {
   agentId?: string;
@@ -128,12 +127,13 @@ function scopedOrigin(origin: SubagentLaunchOrigin, scope: LaunchScope) {
 function patchLaunchEntry(
   scope: LaunchScope,
   update: (entry: InternalSessionEntry, target: LaunchSession) => ReturnType<SessionEntryUpdater>,
+  assertCommitAllowed?: () => void,
 ) {
   const patch = (selected: LaunchScope) =>
     patchSessionEntryCore(
       selected,
       (entry) => update(entry, { ...selected, sessionId: entry.sessionId }),
-      writeOptions,
+      { preserveActivity: true, skipMaintenance: true, assertCommitAllowed },
     );
   if (!isIncognitoSessionKey(scope.sessionKey)) {
     return patch(scope);
@@ -154,6 +154,7 @@ export type LaunchBinding = Pick<
 >;
 
 type ContinuationTurn = LaunchTurn & {
+  assertCommitAllowed?: () => void;
   restrictedOrigin?: SubagentLaunchOrigin;
   isReplay?: () => boolean;
 };
@@ -470,7 +471,7 @@ async function writeTurnBinding(
 ) {
   const scope = await launchScope(turn);
   let bound: boolean | undefined;
-  await patchLaunchEntry(scope, (entry, target) => {
+  const bind = (entry: InternalSessionEntry, target: LaunchSession) => {
     if (entry.sessionId !== turn.sessionId) {
       return null;
     }
@@ -533,7 +534,8 @@ async function writeTurnBinding(
     }
     bound = true;
     return patch;
-  });
+  };
+  await patchLaunchEntry(scope, bind, turn.assertCommitAllowed);
   if (bound === undefined) {
     throw new Error(missingTask);
   }
@@ -576,6 +578,8 @@ export async function reserveTaskLaunch(params: {
   if (resolved.untracked) {
     if (resolved.unboundPredecessor) {
       await writeTurnBinding(null, turn, "continuation", resolved.unboundPredecessor);
+    } else {
+      params.effects?.confirmNoWrite();
     }
     return { error: untrackedTurn };
   }

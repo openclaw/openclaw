@@ -393,6 +393,8 @@ describe("recursive spawn production boundary", () => {
     ["resumed sibling", "sender"],
     ["sibling", "both"],
     ["resumed sibling", "both"],
+    ["peer", "recipient"],
+    ["peer", "both"],
   ] as const)(
     "delivers an idle %s follow-up once with replayable %s history",
     async (kind, saturated) => {
@@ -417,12 +419,15 @@ describe("recursive spawn production boundary", () => {
         ...owner,
         taskId: kind === "owned" && saturated === "recipient" ? parentRunId : "root-task",
       };
-      const lineage = {
-        parentSessionKey: owner.sessionKey,
-        parentSessionId: owner.sessionId,
-        spawnedBy: owner.sessionKey,
-        spawnDepth: 1,
-      };
+      const lineage =
+        kind === "peer"
+          ? {}
+          : {
+              parentSessionKey: owner.sessionKey,
+              parentSessionId: owner.sessionId,
+              spawnedBy: owner.sessionKey,
+              spawnDepth: 1,
+            };
       const updatedAt = Date.now();
       const launches = [
         {
@@ -507,6 +512,15 @@ describe("recursive spawn production boundary", () => {
           }
         } else {
           expect(subagentRuns.has(input)).toBe(false);
+        }
+        if (kind === "peer") {
+          expect(live.adapter.questionRequester).toEqual({
+            agentId: sender.agentId,
+            sessionKey: sender.sessionKey,
+          });
+          expect(live.adapter.subagentLaunchOrigin).toEqual(
+            saturated === "recipient" ? origin : undefined,
+          );
         }
         const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "follow-up input");
         expect(params).toMatchObject({

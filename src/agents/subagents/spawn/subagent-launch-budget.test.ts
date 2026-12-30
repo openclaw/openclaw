@@ -542,6 +542,7 @@ it.each([
   "different root",
   "different task",
   "peer",
+  "stale send",
   "unset",
   "steered",
 ] as const)("shares a launch budget only for a new same-task follow-up (%s)", async (kind) => {
@@ -643,21 +644,40 @@ it.each([
       steer.mockRestore();
     });
   }
-  const sent = await createSessionsSendTool({
-    config,
-    agentId: sender.agentId,
-    agentSessionKey: sender.sessionKey,
-    agentSessionId: sender.sessionId,
-    requesterTurnRunId: senderRun,
-    idempotencyKey: followup,
-    ...(kind === "branches" ? { completionOwner: "caller" as const } : {}),
-    callGateway: gateway,
-  }).execute("send", {
-    sessionKey: target.sessionKey,
-    message: "delegate",
-    mode: kind === "steered" ? "steer" : "followup",
-    timeoutSeconds: 0,
-  });
+  const send = (assertSourceCurrent?: () => void) =>
+    createSessionsSendTool({
+      config,
+      agentId: sender.agentId,
+      agentSessionKey: sender.sessionKey,
+      agentSessionId: sender.sessionId,
+      requesterTurnRunId: senderRun,
+      assertSourceCurrent,
+      idempotencyKey: followup,
+      ...(kind === "branches" ? { completionOwner: "caller" as const } : {}),
+      callGateway: gateway,
+    }).execute("send", {
+      sessionKey: target.sessionKey,
+      message: "delegate",
+      mode: kind === "steered" ? "steer" : "followup",
+      timeoutSeconds: 0,
+    });
+  if (kind === "stale send") {
+    const sessions = await import("../../../config/sessions/session-accessor.sqlite-entry.js");
+    const original = await read(target);
+    using patch = vi.spyOn(sessions, "patchSessionEntryCore");
+    const stale = new Error("Send expired during target write");
+    const result = await send(() => {
+      if (patch.mock.calls.some(([scope]) => scope.sessionKey === target.sessionKey)) {
+        throw stale;
+      }
+    }).catch((error: unknown) => error);
+    expect(await read(target)).toEqual(original);
+    expect(result).toBe(stale);
+    expect(gateway.mock.calls.map(([request]) => request.method)).not.toContain("agent");
+    expect((await read(parent)).$subagentTaskLaunches).toEqual(before);
+    return;
+  }
+  const sent = await send();
   const methods = gateway.mock.calls.map(([request]) => request.method);
   if (kind === "blocked") {
     expect(sent.details).toMatchObject({ status: "forbidden" });

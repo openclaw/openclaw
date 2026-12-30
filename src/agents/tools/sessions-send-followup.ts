@@ -200,6 +200,7 @@ export async function dispatchSessionsSendFollowup(
       params.assertSendCurrent?.();
       const target = { agentId, sessionKey, sessionId: options.targetSession.sessionId };
       const bound = await bindContinuationTurn(prepared.origin, {
+        assertCommitAllowed: params.assertSendCurrent,
         restrictedOrigin: prepared.restrictedOrigin,
         isReplay: () =>
           getInProcessGatewayToolContext(caller?.gatewayContextResolver)?.dedupe.has(
@@ -213,8 +214,8 @@ export async function dispatchSessionsSendFollowup(
       if (nativeSelf) {
         selfLaunch = bound ? prepared : { origin: null, restrictedOrigin: related };
       }
-      if (!bound && related) {
-        restriction = { runId: params.runId, target, origin: related };
+      if (!bound) {
+        restriction = { runId: params.runId, target, origin: related ?? null };
       }
       launch = prepared.origin
         ? { launchOrigin: prepared.origin, restrictedLaunchOrigin: restriction?.origin }

@@ -18,9 +18,9 @@ type SessionSendDelivery = {
   message: string;
 };
 
-type Admission = { delivery: SessionSendDelivery; restrictedOrigin?: SubagentLaunchOrigin };
+type Admission = { delivery: SessionSendDelivery; restrictedOrigin?: SubagentLaunchOrigin | null };
 export type SessionSendLaunchRestriction = Pick<SessionSendDelivery, "runId" | "target"> & {
-  origin: SubagentLaunchOrigin;
+  origin: SubagentLaunchOrigin | null;
 };
 const admission = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionSendDeliveryAdmission"),

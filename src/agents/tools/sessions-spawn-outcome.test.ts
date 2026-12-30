@@ -171,32 +171,39 @@ describe("sessions_spawn terminal effects", () => {
     observeRecoveredSpawn(snapshotToolSearchTargetTranscriptResult(result), false);
   });
 
-  it.each([
-    { visible: false, bind: false, history: false },
-    { visible: true, bind: false, history: false },
-    { visible: false, bind: true, history: false },
-    { visible: true, bind: true, history: false },
-    { visible: false, bind: false, history: true },
-    { visible: true, bind: false, history: true },
-    { visible: false, bind: true, history: true },
-    { visible: true, bind: true, history: true },
-  ])(
-    "classifies a task refusal (visible=$visible, new binding=$bind, full history=$history)",
-    async ({ visible, bind, history }) => {
+  it.each(
+    [
+      { visible: false, bind: false },
+      { visible: true, bind: false },
+      { visible: false, bind: true },
+      { visible: true, bind: true },
+    ].flatMap((scope) => [
+      { ...scope, reason: "spent", error: "maxLaunchesPerTask (1/1)" },
+      { ...scope, reason: "full history", error: "older launches can still replay" },
+      { ...scope, reason: "saved denial", error: "cannot safely track this continuation" },
+    ]),
+  )(
+    "classifies a task refusal (visible=$visible, new binding=$bind, $reason)",
+    async ({ visible, bind, reason, error }) => {
       await withSpawnConfig(capped, async () => {
+        const untracked = reason === "saved denial";
         const runId = bind ? "resumed-turn" : "root-turn";
         const { DEDUPE_MAX } = await import("../../gateway/server-constants.js");
-        const launches = history
-          ? Array.from({ length: DEDUPE_MAX }, (_, index) => ({
-              taskId: "older-" + index,
-              updatedAt: Date.now(),
-              requests: ["spent"],
-            }))
-          : [{ taskId: "root-turn", updatedAt: 1, requests: ["spent"] }];
+        const launches =
+          reason === "full history"
+            ? Array.from({ length: DEDUPE_MAX }, (_, index) => ({
+                taskId: "older-" + index,
+                updatedAt: Date.now(),
+                requests: ["spent"],
+              }))
+            : [{ taskId: untracked ? "earlier" : "root-turn", updatedAt: 1, requests: ["spent"] }];
         await sessions.upsertSessionEntryCore(parent, {
           sessionId: parent.sessionId,
           updatedAt: 1,
           $subagentTaskLaunches: launches,
+          ...(untracked
+            ? { $subagentLaunchTurns: [{ runId: "root-turn", origin: null, updatedAt: 1 }] }
+            : {}),
         });
         const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
         const before = structuredClone(read());
@@ -221,9 +228,7 @@ describe("sessions_spawn terminal effects", () => {
           const result = await executeCappedSpawn({ requesterTurnRunId: runId, registerRun }, args);
           expect(result.details).toMatchObject({
             status: "forbidden",
-            error: expect.stringContaining(
-              history ? "older launches can still replay" : "maxLaunchesPerTask (1/1)",
-            ),
+            error: expect.stringContaining(error),
           });
           expect(isToolResultError(result)).toBe(true);
           expect(callGateway).not.toHaveBeenCalled();
@@ -234,9 +239,14 @@ describe("sessions_spawn terminal effects", () => {
           const after = read();
           expect(after?.$subagentTaskLaunches).toEqual(launches);
           if (bind) {
-            expect(after?.$subagentLaunchTurns).toMatchObject([
-              { runId, origin: { taskId: "root-turn" } },
-            ]);
+            expect(after?.$subagentLaunchTurns).toMatchObject(
+              untracked
+                ? [
+                    { runId: "root-turn", origin: null },
+                    { runId, origin: null },
+                  ]
+                : [{ runId, origin: { taskId: "root-turn" } }],
+            );
           } else {
             expect(after).toEqual(before);
           }
