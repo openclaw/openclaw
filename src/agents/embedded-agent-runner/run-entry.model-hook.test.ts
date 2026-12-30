@@ -167,6 +167,7 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
   ["bare string", "fixture/local-backup" as unknown as string[], ["local"], false, false],
   ["omitted", undefined, ["primary", "configured-backup"], true, false],
   ["locked", ["fixture/local-backup"], ["primary"], false, true],
+  ["refresh", ["fixture/local-backup"], ["local"], false, false],
 ])(
   "uses the %s hook fallback chain at the logical run boundary",
   async (name, fallbacksOverride, expected, succeeds, locked) => {
@@ -201,6 +202,7 @@ it.each<[string, string[] | undefined, string[], boolean, boolean]>([
           model: "primary",
           agentDir: state.agentDir(),
           ...(locked ? { fallbacksOverride: [] } : {}),
+          firstModelOnly: name === "refresh",
         },
         modelResolve: {
           prompt: "Synthetic local-only request",

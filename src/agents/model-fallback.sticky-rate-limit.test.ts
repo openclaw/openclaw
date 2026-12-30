@@ -200,6 +200,25 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
   });
 
+  it("tries only the active backup and leaves the session on it", async () => {
+    const sessionId = "sticky-first-model";
+    await runTurn(sessionId, failPrimary(), true);
+    const run = vi.fn(async (_provider: string, _model: string): Promise<string> => {
+      throw Object.assign(new Error("synthetic server error"), { status: 500 });
+    });
+    await expect(
+      runWithModelFallback({
+        ...stickySelection(sessionId),
+        skipAuthProfileRuntime: true,
+        stickySessionFallback: true,
+        firstModelOnly: true,
+        run,
+      }),
+    ).rejects.toThrow("synthetic server error");
+    expect(run.mock.calls.map(([, model]) => model)).toEqual(["backup"]);
+    await expectSelectedModel(sessionId, "backup");
+  });
+
   it("does not stick after other failures or without the opt-in", async () => {
     for (const { status, enabled } of [
       { status: 500, enabled: true },

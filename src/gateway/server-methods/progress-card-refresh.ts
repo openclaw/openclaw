@@ -79,7 +79,6 @@ export async function requestProgressCardRefresh(
         "read",
         "sessions_history",
         "sessions_list",
-        "session_status",
         "memory_search",
         "memory_get",
       ],

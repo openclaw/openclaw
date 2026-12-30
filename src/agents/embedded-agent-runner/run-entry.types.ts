@@ -88,6 +88,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     model: string;
     requestedRouteResolution?: ModelFallbackRouteResolution;
     fallbacksOverride?: string[];
+    firstModelOnly?: boolean;
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;

@@ -35,6 +35,7 @@ import {
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -434,7 +435,9 @@ export async function buildEmbeddedRunExecutionParams(params: {
   const job = automation?.job;
   const scheduledToolPolicy = resolveReplyScheduledToolPolicy(params.run);
   const { modelFallbackAvailability, fallbacksOverride: modelFallbacksOverride } =
-    resolveModelFallbackOptions(params.run);
+    isProgressCardRefreshInputProvenance(params.run.inputProvenance)
+      ? { modelFallbackAvailability: undefined, fallbacksOverride: [] }
+      : resolveModelFallbackOptions(params.run);
   let modelThinkingCapability: PreparedModelThinkingCapability | undefined;
   if (params.agentRuntime) {
     const { loadProviderScopedThinkingCatalog } =

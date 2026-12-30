@@ -161,6 +161,21 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
     vi.mocked(runPreparedReplyMock).mockReset().mockResolvedValue({ text: "ok" });
   });
 
+  it("refreshes progress on the saved fallback without probing the primary", async () => {
+    setupFallback();
+    await getReplyFromConfig(
+      fixtures.buildGetReplyCtx({
+        InputProvenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+      }),
+      undefined,
+      makeReasoningModelConfig(),
+    );
+    expect(vi.mocked(runPreparedReplyMock).mock.calls[0]?.[0]).toMatchObject({
+      provider: "anthropic",
+      model: "fallback-model",
+    });
+  });
+
   it("does not start a primary probe after cancellation while its thinking catalog is pending", async () => {
     setupFallback();
     const catalog = createDeferred<never[]>();

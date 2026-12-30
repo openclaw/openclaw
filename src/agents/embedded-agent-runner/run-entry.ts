@@ -185,7 +185,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           ...params.selection,
           provider: hookSelection.provider,
           model: hookSelection.modelId,
-          fallbacksOverride: hookSelection.fallbacksOverride,
+          fallbacksOverride: params.selection.firstModelOnly ? [] : hookSelection.fallbacksOverride,
           requestedRouteResolution:
             hookSelection.provider !== params.selection.provider ||
             hookSelection.modelId !== params.selection.model
@@ -640,7 +640,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                   }
                 },
                 resolvedModelSelection,
-                modelFallbacksOverride: selection.fallbacksOverride,
+                modelFallbacksOverride: selection.firstModelOnly ? [] : selection.fallbacksOverride,
                 agentHarnessRuntimeOverride,
                 plan,
                 route,
@@ -743,7 +743,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
               const actual = modelKey(attempted.provider, attempted.model);
               const route = options.modelRoutingProvenance;
-              if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {
+              if (
+                route.stage === "fallback" &&
+                !runOptions.forceFallbackRetry &&
+                !selection.firstModelOnly
+              ) {
                 const from =
                   previousModel ??
                   (!hookSelection || hookOwnsFallbacks
@@ -941,6 +945,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (
       stickySessionFallback &&
+      !params.selection.firstModelOnly &&
       (candidateResult.meta.agentMeta?.providerRefusal ||
         candidateResult.meta.error ||
         candidateResult.meta.aborted === true)

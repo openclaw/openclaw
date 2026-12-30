@@ -31,6 +31,7 @@ const suspensionState = resolveGlobalSingleton<SessionSuspensionRuntimeState>(
 
 const deferredSessionSuspension = new AsyncLocalStorage<{
   claimed: boolean;
+  discard?: true;
   onDeferred?: (params: SessionSuspensionParams) => void;
 }>();
 
@@ -64,6 +65,11 @@ export function runWithDeferredSessionSuspension<T>(
   return deferredSessionSuspension.run({ claimed: false, onDeferred }, run);
 }
 
+/** Failures inside `run` never mark the session as suspended. */
+export function runWithoutSessionSuspension<T>(run: () => Promise<T>): Promise<T> {
+  return deferredSessionSuspension.run({ claimed: false, discard: true }, run);
+}
+
 export function captureSessionSuspension(): (params: SessionSuspensionParams) => void {
   const scope = deferredSessionSuspension.getStore();
   if (!scope || scope.claimed) {
@@ -84,6 +90,9 @@ export function enableSessionSuspensionWritesForGatewayStart(): void {
 }
 
 export async function suspendSession(params: SessionSuspensionParams) {
+  if (deferredSessionSuspension.getStore()?.discard) {
+    return;
+  }
   const state = suspensionState;
   const run = state.suspensionWriteChain
     .then(() => suspendSessionQueued(params))

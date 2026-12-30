@@ -9,6 +9,8 @@ import type {
 } from "@openclaw/gateway-protocol";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sleepWithAbort } from "@openclaw/retry";
+import type { AgentWaitResult } from "../../../src/agents/run-wait.types.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
@@ -590,7 +592,7 @@ export function sessionProgressCardsForGateway(
       notify();
       void client
         .request<ProgressCardRefreshResult>("progressCard.refresh", params)
-        .then((result) => {
+        .then(async (result) => {
           if (!current()) {
             return;
           }
@@ -598,6 +600,24 @@ export function sessionProgressCardsForGateway(
           refresh.accepted = true;
           reconcileRefresh(entry);
           notify();
+          await entry.load?.catch(() => undefined);
+          const wait = { runId: result.runId, timeoutMs: REFRESH_TIMEOUT_MS };
+          while (current() && refresh.state === "pending") {
+            const run = await client
+              .request<AgentWaitResult>("agent.wait", wait, { timeoutMs: null })
+              .catch(() => undefined);
+            if (run?.status === "pending" || run?.pendingError) {
+              await sleepWithAbort(1_000);
+              continue;
+            }
+            if (current() && refresh.state === "pending" && run?.status === "error") {
+              clearTimeout(refresh.timer);
+              refresh.retryNewIntent = true;
+              refresh.state = "failed";
+              notify();
+            }
+            return;
+          }
         })
         .catch((error: unknown) => {
           if (current()) {

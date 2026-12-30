@@ -22,6 +22,7 @@ import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import {
   isExecCompletionInputProvenance,
   isHostGeneratedInputProvenance,
+  isProgressCardRefreshInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -107,7 +108,8 @@ export function resolveModelFallbackOptions(
   const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
     run,
     config,
-    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+    (!isHostGeneratedInputProvenance(run.inputProvenance) ||
+      isProgressCardRefreshInputProvenance(run.inputProvenance)) &&
       resolveReplyRunTrigger({ followupRun: { run } }) === "user"
       ? "chat"
       : undefined,
@@ -136,6 +138,7 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
+    firstModelOnly: isProgressCardRefreshInputProvenance(run.inputProvenance),
     cyberAccessProgram: run.cyberAccessProgram,
     userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };

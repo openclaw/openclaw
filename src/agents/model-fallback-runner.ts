@@ -71,6 +71,7 @@ import {
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
+  runWithoutSessionSuspension,
   suspendSession,
   type SessionSuspensionParams,
 } from "./session-suspension.js";
@@ -97,6 +98,11 @@ export async function runWithModelFallback<T>(
   params: RunWithModelFallbackParams<T>,
 ): Promise<ModelFallbackRunResult<T>> {
   const deferredSuspension: DeferredSessionSuspensionState = {};
+  if (params.firstModelOnly) {
+    return runWithoutSessionSuspension(() =>
+      runWithModelFallbackInternal(params, deferredSuspension),
+    );
+  }
   try {
     const result = await runWithModelFallbackInternal(params, deferredSuspension);
     if (result.outcome === "exhausted") {
@@ -417,6 +423,10 @@ async function runWithModelFallbackInternal<T>(
       }
       continue;
     }
+    // Skips above follow an ordinary turn; the first model that runs is also the last.
+    if (params.firstModelOnly) {
+      candidates = candidates.slice(0, i + 1);
+    }
     let attemptRun:
       | { success: ModelFallbackRunResult<T>; stopped?: true }
       | {
@@ -611,6 +621,7 @@ async function runWithModelFallbackInternal<T>(
     if (
       isKnownFailover &&
       !isPrimary &&
+      !params.firstModelOnly &&
       params.sessionId &&
       (normalized.reason === "auth" || normalized.reason === "auth_permanent")
     ) {
