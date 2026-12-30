@@ -7,7 +7,10 @@ import {
   resolveControlUiRootOverrideSync,
   resolveControlUiRootSync,
 } from "../infra/control-ui-assets.js";
-import type { HttpRepresentationEncoding } from "../infra/http-content-encoding.js";
+import type {
+  HttpContentEncoding,
+  HttpRepresentationEncoding,
+} from "../infra/http-content-encoding.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
@@ -51,13 +54,14 @@ type RootFiles = {
   pending: Map<string, Promise<ControlUiRootAsset | null>>;
   reading: Map<string, Promise<PreparedRepresentation | null>>;
   cached: LruCache<PreparedRepresentation>;
-  gzipAssets?: Promise<Set<string>>;
+  requestAssets: Partial<Record<HttpContentEncoding, Promise<Set<string>>>>;
   assetNames?: Promise<Map<string, fs.Dirent> | null>;
 };
 type FileRuntime = {
   pool?: WorkerTaskPool<ControlUiFileRead, ControlUiFileSnapshot | null>;
   roots: WeakMap<ControlUiRootState, RootFiles>;
 };
+const REQUEST_ASSET_LISTS = { br: "brotli.list", gzip: "gzip.list" } as const;
 const MAX_PREPARED_BYTES = 96 * 1024 * 1024;
 const MAX_PREPARED_ENTRIES = 2_048;
 const FINGERPRINTED_ASSET_NAME = /^[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/;
@@ -83,6 +87,7 @@ function rootFiles(runtime: FileRuntime, root: ControlUiRootState): RootFiles {
       cacheEnabled: true,
       pending: new Map(),
       reading: new Map(),
+      requestAssets: {},
       cached: new LruCache(MAX_PREPARED_ENTRIES, {
         maxBytes: MAX_PREPARED_BYTES,
         sizeOf: (entry) => entry.selected.body?.byteLength ?? 0,
@@ -97,8 +102,16 @@ function sameFile(a: ControlUiPreparedFile, b: ControlUiPreparedFile): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
 
-async function gzipAssetNames(owner: RootFiles, root: ReadyControlUiRoot) {
-  const files = await (owner.gzipAssets ??= readControlUiRootAsset(root, "assets/gzip.list", true)
+async function requestAssetNames(
+  owner: RootFiles,
+  root: ReadyControlUiRoot,
+  encoding: HttpContentEncoding,
+) {
+  const files = await (owner.requestAssets[encoding] ??= readControlUiRootAsset(
+    root,
+    `assets/${REQUEST_ASSET_LISTS[encoding]}`,
+    true,
+  )
     .then((index) => new Set(index?.file.body?.toString().split("\n")))
     .catch(() => new Set<string>()));
   owner.controller.signal.throwIfAborted();
@@ -214,8 +227,9 @@ export function readControlUiRootAsset(
           if (!file) {
             return null;
           }
+          const { sourceSize, ...snapshot } = file;
           const selected = {
-            ...file,
+            ...snapshot,
             body:
               file.body &&
               Buffer.from(file.body.buffer, file.body.byteOffset, file.body.byteLength),
@@ -223,7 +237,13 @@ export function readControlUiRootAsset(
           return publish(
             encoding,
             selected,
-            source && encoding !== "identity" ? source : selected,
+            encoding === "identity"
+              ? selected
+              : (source ?? {
+                  path: file.path,
+                  size: sourceSize ?? file.size,
+                  mtimeMs: file.mtimeMs,
+                }),
             encoding !== "identity" || includeBody || preferences[0] === "identity",
           );
         },
@@ -263,23 +283,40 @@ export function readControlUiRootAsset(
     owner.controller.signal.throwIfAborted();
     const requestedEntry = requestedNames?.get(requestedName.toLowerCase());
     const identityIndex = preferences.indexOf("identity");
+    const knownFile = requestedEntry?.name === requestedName && requestedEntry.isFile();
+    const hasSidecar = (encoding: HttpRepresentationEncoding) =>
+      requestedNames?.has(`${requestedName}.${encoding === "br" ? "br" : "gz"}`.toLowerCase());
+    const listed = new Set<HttpRepresentationEncoding>();
+    for (const encoding of knownFile ? preferences : []) {
+      if (
+        encoding !== "identity" &&
+        requestedNames?.has(REQUEST_ASSET_LISTS[encoding]) &&
+        (await requestAssetNames(owner, root, encoding)).has(fileRel)
+      ) {
+        listed.add(encoding);
+      }
+    }
+    const compress = preferences[0];
+    if (
+      readBody &&
+      compress &&
+      compress !== "identity" &&
+      listed.has(compress) &&
+      !hasSidecar(compress) &&
+      !owner.cached.peek(sourceKey)
+    ) {
+      const generated = await read({ ...location, compress }, compress, true).catch(() => null);
+      owner.controller.signal.throwIfAborted();
+      if (generated) {
+        return generated.asset;
+      }
+    }
     const knownIdentity =
-      requestedEntry?.name === requestedName &&
-      requestedEntry.isFile() &&
+      knownFile &&
       identityIndex >= 0 &&
-      preferences
+      !preferences
         .slice(0, identityIndex)
-        .every(
-          (encoding) =>
-            !requestedNames?.has(
-              `${requestedName}.${encoding === "br" ? "br" : "gz"}`.toLowerCase(),
-            ),
-        ) &&
-      !(
-        requestedNames?.has("gzip.list") &&
-        preferences.slice(0, identityIndex).includes("gzip") &&
-        (await gzipAssetNames(owner, root)).has(fileRel)
-      );
+        .some((encoding) => listed.has(encoding) || hasSidecar(encoding));
     const source = await read(
       location,
       "identity",
@@ -322,16 +359,21 @@ export function readControlUiRootAsset(
         }
       }
       if (
-        encoding === "gzip" &&
         owner.cacheEnabled &&
         (fileRel === "sw.js" ||
-          (assetNames?.has("gzip.list") !== false &&
-            (await gzipAssetNames(owner, root)).has(fileRel)))
+          (assetNames?.has(REQUEST_ASSET_LISTS[encoding]) !== false &&
+            (await requestAssetNames(owner, root, encoding)).has(fileRel)))
       ) {
         owner.controller.signal.throwIfAborted();
-        const generated = await read({ ...location, gzip: true }, "gzip", true, file).catch(
-          () => null,
-        );
+        if (!readBody) {
+          return { file, [encoding]: "pending" };
+        }
+        const generated = await read(
+          { ...location, compress: encoding },
+          encoding,
+          true,
+          file,
+        ).catch(() => null);
         owner.controller.signal.throwIfAborted();
         if (generated) {
           return generated.asset;
@@ -514,7 +556,7 @@ export function createGatewayControlUiRootLifecycle(
       files.cacheEnabled = enabled;
       files.cached.clear();
       files.assetNames = undefined;
-      files.gzipAssets = undefined;
+      files.requestAssets = {};
       if (enabled) {
         if (state.kind === "failed") {
           Object.assign(state, { kind: "preparing" });
@@ -531,7 +573,7 @@ export function createGatewayControlUiRootLifecycle(
       const files = rootFiles(fileRuntime(), state);
       files.controller.abort();
       files.assetNames = undefined;
-      files.gzipAssets = undefined;
+      files.requestAssets = {};
       await Promise.allSettled(files.pending.values());
       files.cached.clear();
     },

@@ -281,12 +281,15 @@ console.log(JSON.stringify({
         1,
         [
           "missing prepared Control UI .gz asset",
+          "missing required prepared artifact: dist/control-ui/assets/brotli.list",
           "missing required prepared artifact: dist/control-ui/assets/gzip.list",
         ],
         [packing],
       );
 
-      writeFileSync(join(root, "dist/control-ui/assets/gzip.list"), "assets/app.js");
+      for (const list of ["brotli.list", "gzip.list"]) {
+        writeFileSync(join(root, "dist/control-ui/assets", list), "assets/app.js");
+      }
       writeFileSync(join(root, "dist/control-ui/assets/app.js.gz"), "prepared gzip fixture");
       const result = await run();
       expectExit(result, 1, [packing, workerMissing], [badLinker]);

@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { collectControlUiPerformanceMetrics } from "../../scripts/check-control-ui-performance.mts";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { gzipControlUiAsset } from "../../ui/config/control-ui-gzip.ts";
+import { compressControlUiAssetOnRequest } from "../../ui/config/control-ui-gzip.ts";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import type { ControlUiFileRead } from "./control-ui-file.js";
 import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
@@ -207,7 +207,7 @@ describe.each([
       const sent = vi.spyOn(ServerResponse.prototype, "end");
       const [first, second] = await Promise.all([
         requestAsset(url, "GET", headers),
-        requestAsset(url, "GET", { "Accept-Encoding": "br, gzip" }),
+        requestAsset(url, "GET", { "Accept-Encoding": "br;q=0, gzip" }),
       ]);
       for (const { response, body } of [first, second]) {
         expect(response.statusCode).toBe(200);
@@ -240,6 +240,105 @@ describe.each([
       await expect(fs.access(path.join(root, `${file}.gz`))).rejects.toMatchObject({
         code: "ENOENT",
       });
+    });
+
+    it("compresses each asset only with the encodings whose list names it", async () => {
+      const root = tempDirs.make("control-ui-lazy-br-");
+      const file = "assets/lazy-Br0t1234.js";
+      const brotliOnly = "assets/route-Br0t1234.js";
+      const unlisted = "assets/plain-Br0t1234.js";
+      await fs.mkdir(path.join(root, "assets"));
+      for (const name of [file, brotliOnly, unlisted]) {
+        await fs.writeFile(path.join(root, name), lazyBody);
+        await fs.utimes(path.join(root, name), modifiedAt, modifiedAt);
+      }
+      await fs.writeFile(path.join(root, "assets/brotli.list"), `${file}\n${brotliOnly}`);
+      await fs.writeFile(path.join(root, "assets/gzip.list"), file);
+      await using fixture = await startControlUiFixture({
+        root: { kind, path: root, realPath: root },
+      });
+      const get = (name: string, accept: string, method: "GET" | "HEAD" = "GET") =>
+        requestAsset(`${fixture.origin}/${name}`, method, { "Accept-Encoding": accept });
+      const read = vi.spyOn(WorkerTaskPool.prototype, "run");
+      const [first, shared] = await Promise.all([
+        get(file, "gzip, deflate, br, zstd"),
+        get(file, "gzip, deflate, br, zstd"),
+      ]);
+      const compressions = () =>
+        read.mock.calls.flatMap(([input]) => (input as ControlUiFileRead).compress ?? []);
+      expect(compressions()).toEqual(["br"]);
+      for (const { response, body } of [first, shared]) {
+        expect(response.statusCode).toBe(200);
+        expect(response.headers).toMatchObject({
+          "content-encoding": "br",
+          "cache-control": cacheControl,
+          "last-modified": lastModified,
+          vary: "Accept-Encoding",
+        });
+        expect(brotliDecompressSync(body)).toEqual(lazyBody);
+      }
+      read.mockClear();
+      expect((await get(file, "br, gzip")).body).toEqual(first.body);
+      expect((await get(file, "br", "HEAD")).response.headers["content-length"]).toBe(
+        String(first.body.length),
+      );
+      expect(read).not.toHaveBeenCalled();
+      const gzip = await get(file, "gzip");
+      expect(gzip.response.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(gzip.body)).toEqual(lazyBody);
+      expect((await get(file, "br;q=0.5, gzip")).response.headers["content-encoding"]).toBe("gzip");
+      read.mockClear();
+      const gzipClient = await get(brotliOnly, "gzip");
+      expect(gzipClient.response.headers["content-encoding"]).toBeUndefined();
+      expect(gzipClient.body).toEqual(lazyBody);
+      expect(compressions()).toEqual([]);
+      for (const accept of ["br, gzip", "gzip, br;q=0.5, identity;q=0.1"]) {
+        const { response, body } = await get(brotliOnly, accept);
+        expect(response.headers["content-encoding"]).toBe("br");
+        expect(brotliDecompressSync(body)).toEqual(lazyBody);
+      }
+      expect(compressions()).toEqual(["br"]);
+      const plain = await get(unlisted, "br, gzip");
+      expect(plain.response.headers["content-encoding"]).toBeUndefined();
+      expect(plain.body).toEqual(lazyBody);
+    });
+
+    it("revalidates cold indexed assets without compressing them", async () => {
+      const root = tempDirs.make("control-ui-cold-304-");
+      const file = "assets/lazy-C0ld1234.js";
+      await fs.mkdir(path.join(root, "assets"));
+      await fs.writeFile(path.join(root, file), lazyBody);
+      await fs.utimes(path.join(root, file), modifiedAt, modifiedAt);
+      await fs.writeFile(path.join(root, "assets/brotli.list"), file);
+      await using fixture = await startControlUiFixture({
+        root: { kind, path: root, realPath: root },
+      });
+      const url = `${fixture.origin}/${file}`;
+      const read = vi.spyOn(WorkerTaskPool.prototype, "run");
+      const compressions = () =>
+        read.mock.calls.filter(([input]) => (input as { compress?: string }).compress).length;
+      for (const method of ["GET", "HEAD"] as const) {
+        const { response, body } = await requestAsset(url, method, {
+          "Accept-Encoding": "br, gzip",
+          "If-Modified-Since": lastModified,
+        });
+        expect(response.statusCode).toBe(304);
+        expect(body).toHaveLength(0);
+      }
+      expect(compressions()).toBe(0);
+      const head = await requestAsset(url, "HEAD", { "Accept-Encoding": "br, gzip" });
+      expect(compressions()).toBe(1);
+      const changed = await requestAsset(url, "GET", {
+        "Accept-Encoding": "br, gzip",
+        "If-Modified-Since": new Date(modifiedAt.getTime() - 60_000).toUTCString(),
+      });
+      expect(changed.response.statusCode).toBe(200);
+      expect(brotliDecompressSync(changed.body)).toEqual(lazyBody);
+      expect(head.response.headers).toMatchObject({
+        "content-encoding": "br",
+        "content-length": String(changed.body.length),
+      });
+      expect(compressions()).toBe(1);
     });
 
     it("keeps public content immutable across builds and revalidates changed versions", async () => {
@@ -414,7 +513,7 @@ describe.each([
         const expected = encoded
           ? encoding === "br"
             ? brotliCompressSync(assetBody)
-            : Buffer.from(gzipControlUiAsset(assetBody))
+            : Buffer.from(compressControlUiAssetOnRequest(assetBody, "gzip"))
           : assetBody;
         expect(response.headers["content-length"]).toBe(String(expected.byteLength));
         expect(body).toEqual(method === "HEAD" ? Buffer.alloc(0) : expected);

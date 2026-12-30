@@ -17,13 +17,24 @@ security headers, cache policy, and WebSocket behavior.
 The [UI build](https://github.com/openclaw/openclaw/blob/main/ui/vite.config.ts)
 produces Brotli quality 11 for the measured boot assets and service worker,
 quality 10 for other eligible assets, and libdeflate gzip level 12 sidecars.
-Maximum Brotli effort stays on the first-load graph to limit rebuild cost. The
+Maximum Brotli effort stays on the first-load graph to limit rebuild cost.
+Two lists name the assets the Gateway may compress on request, as it does for npm
+packages, which omit sidecars. `assets/gzip.list` holds every asset with a gzip
+sidecar. `assets/brotli.list` holds every asset with a Brotli sidecar, plus scripts
+from 1 KiB up. The file worker uses libdeflate gzip level 12 or Brotli quality 7
+and caches the result. The extra scripts stay out of `gzip.list` because
+compressing them with gzip costs more Gateway CPU, so clients without Brotli
+receive them uncompressed. The size report reads the same lists. A build without
+`brotli.list` predates request Brotli, so its assets count as uncompressed for
+Brotli unless they have a sidecar. Higher Brotli levels save little more, and
+Brotli 9 allocates larger search tables for every file, which makes the worker
+collect garbage often enough to more than double Gateway CPU. The
 [static response owner](https://github.com/openclaw/openclaw/blob/main/src/gateway/control-ui-static.ts)
 selects a representation using `Accept-Encoding`, emits `Vary: Accept-Encoding`,
 and serves versioned assets with immutable caching. HTML remains a separate
 representation because the Gateway inserts request-specific document data.
 On a bounded representation-cache miss, it uses Brotli quality 4 or gzip level 6;
-static assets are never recompressed per request.
+static assets reuse the cached result.
 
 | Resource                                                         | Cache policy                          |
 | ---------------------------------------------------------------- | ------------------------------------- |

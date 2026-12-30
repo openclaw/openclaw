@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { gzipControlUiAsset } from "../../ui/config/control-ui-gzip.js";
+import { compressControlUiAssetOnRequest } from "../../ui/config/control-ui-gzip.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import { readControlUiFile, type ControlUiFileSnapshot } from "./control-ui-file.js";
 
@@ -13,7 +13,7 @@ serveWorkerTasks<ControlUiFileSnapshot | null>(
         typeof input.filePath !== "string" ||
         typeof input.rejectHardlinks !== "boolean" ||
         typeof input.readBody !== "boolean" ||
-        (input.gzip !== undefined && typeof input.gzip !== "boolean")
+        (input.compress !== undefined && input.compress !== "br" && input.compress !== "gzip")
       ) {
         throw new Error("Invalid Control UI file read request");
       }
@@ -24,8 +24,9 @@ serveWorkerTasks<ControlUiFileSnapshot | null>(
         rejectHardlinks: input.rejectHardlinks,
         readBody: input.readBody,
       });
-      if (input.gzip && file?.body) {
-        file.body = gzipControlUiAsset(file.body);
+      if (input.compress && file?.body) {
+        file.sourceSize = file.size;
+        file.body = compressControlUiAssetOnRequest(file.body, input.compress);
         file.size = file.body.byteLength;
       }
       return file;

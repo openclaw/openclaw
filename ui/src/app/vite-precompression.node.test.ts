@@ -7,6 +7,7 @@ import {
   createControlUiBudgetNormalizer,
   measureControlUiBudgetAsset,
 } from "../../config/control-ui-asset-compression.ts";
+import { compressControlUiAssetOnRequest } from "../../config/control-ui-gzip.ts";
 import { createControlUiPrecompressedAssetVariants } from "../../vite.config.ts";
 
 it("keeps boot Brotli savings and cheaper deferred compression without changing JavaScript", async () => {
@@ -72,4 +73,15 @@ it("measures normalized assets with the gzip encoding the build ships", async ()
   expect(measure(true, true)).toBe(await shippedGzipBytes(new Set([file])));
   expect(measure(true, false)).toBe(await shippedGzipBytes());
   expect(measure(false, false)).toBe(normalized.byteLength);
+  expect(
+    measureControlUiBudgetAsset(
+      source,
+      normalize,
+      { gzipBytes: 1, brotliBytes: 1 },
+      { eligible: true, boot: false, indexedGzip: true, requestBrotli: true },
+    ),
+  ).toEqual({
+    gzipBytes: compressControlUiAssetOnRequest(normalized, "gzip").byteLength,
+    brotliBytes: compressControlUiAssetOnRequest(normalized, "br").byteLength,
+  });
 });

@@ -145,6 +145,36 @@ describe("createGatewayControlUiRootLifecycle", () => {
     }
   });
 
+  test.each([
+    { encoding: "br", list: "brotli.list" },
+    { encoding: "gzip", list: "gzip.list" },
+  ] as const)("rereads $list after the Control UI is re-enabled", async ({ encoding, list }) => {
+    const rootPath = await fs.promises.realpath(tempDirs.make("control-ui-asset-list-"));
+    fs.mkdirSync(path.join(rootPath, "assets"));
+    const fileRel = "assets/app-AbCd1234.js";
+    fs.writeFileSync(path.join(rootPath, fileRel), "source ".repeat(1_000));
+    const listPath = path.join(rootPath, "assets", list);
+    fs.writeFileSync(listPath, "");
+    controlUiAssetsMocks.resolveControlUiRootSync.mockReturnValue(rootPath);
+    controlUiAssetsMocks.isPackageProvenControlUiRootSync.mockReturnValue(true);
+    const { lifecycle } = createLifecycle();
+    const root = lifecycle.state;
+    if (root.kind !== "bundled") {
+      throw new Error("Expected a bundled root");
+    }
+    const read = () => readControlUiRootAsset(root, fileRel, true, [encoding, "identity"]);
+    try {
+      expect((await read())?.[encoding]).toBeNull();
+      fs.writeFileSync(listPath, fileRel);
+      lifecycle.setEnabled(false);
+      await enable(lifecycle);
+      expect((await read())?.[encoding]).toMatchObject({ body: expect.any(Buffer) });
+    } finally {
+      await lifecycle.stop();
+      await drainGlobalSingletonLifecycleState();
+    }
+  });
+
   test("shares sidecar discovery across files and falls back when discovery fails", async () => {
     const rootPath = await fs.promises.realpath(tempDirs.make("control-ui-sidecar-discovery-"));
     fs.mkdirSync(path.join(rootPath, "assets"));

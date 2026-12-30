@@ -195,6 +195,7 @@ it("omits local build artifacts through the root package files list without dele
   const { files } = JSON.parse(await fs.readFile(path.resolve("package.json"), "utf8"));
   await writeJson("package.json", { files });
   const shipped = [
+    "dist/control-ui/assets/brotli.list",
     "dist/control-ui/assets/gzip.list",
     "dist/control-ui/assets/index.js",
     "dist/control-ui/index.html",
