@@ -331,9 +331,9 @@ describeBrowser("chat transcript typography", () => {
             return 0.2126 * x! + 0.7152 * y! + 0.0722 * z!;
           };
           const background = getComputedStyle(document.documentElement).getPropertyValue("--bg");
-          const page = paint(background);
+          const surface = paint(background);
           const underline = paint(background, getComputedStyle(link).textDecorationColor);
-          return (Math.max(page, underline) + 0.05) / (Math.min(page, underline) + 0.05);
+          return (Math.max(surface, underline) + 0.05) / (Math.min(surface, underline) + 0.05);
         });
 
         expect(contrast).toBeGreaterThanOrEqual(3);
