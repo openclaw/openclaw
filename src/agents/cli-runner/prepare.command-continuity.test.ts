@@ -483,6 +483,13 @@ describe("direct CLI command continuity", () => {
 
   it.each([
     { name: "ordinary turn", expected: "automatic" },
+    {
+      name: "private exec wake",
+      privateExecWake: true as const,
+      messageChannel: "telegram",
+      currentChannelId: "telegram:123",
+      expected: "message-tool",
+    },
     { name: "private completion", privateCompletion: true as const },
     {
       name: "routed message-tool-only private completion",

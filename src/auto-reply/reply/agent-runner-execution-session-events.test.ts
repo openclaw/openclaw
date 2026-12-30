@@ -191,6 +191,27 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it("requests private guidance for an unmarked CLI exec wake without changing delivery", async () => {
+    const followupRun = createFollowupRun({
+      sessionKey: "agent:main:main",
+      messageProvider: "telegram",
+      sourceReplyDeliveryMode: "automatic",
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      internalEventExecution: {
+        ...createEventExecution(),
+        deliver: false,
+        privateParentCompletion: true,
+      },
+    });
+    useCliFallback(followupRun);
+    state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    expect(state.runCliAgentMock.mock.calls[0]?.[0]).toMatchObject({
+      privateExecWake: true,
+      sourceReplyDeliveryMode: "automatic",
+    });
+  });
+
   it.for(["embedded", "cli"] as const)(
     "requests a final update without lifting privacy for the next command on a marked %s exec wake",
     async (runtime) => {
@@ -217,6 +238,7 @@ describe("ordinary session event execution", () => {
         expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
       );
       const turn = runner.mock.calls[0]?.[0];
+      expect(turn).not.toHaveProperty("privateExecWake", true);
       expect(turn?.prompt).toContain("The user is waiting for this command");
       expect(turn?.prompt).not.toContain("message(action=send");
       expect(turn?.prompt).not.toContain("reply NO_REPLY only");
