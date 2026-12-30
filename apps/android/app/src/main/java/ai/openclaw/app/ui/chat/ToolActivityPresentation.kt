@@ -59,6 +59,7 @@ internal fun completedToolKind(name: String): CompletedToolKind =
 
 internal fun completedToolDisplayName(name: String): String =
   when (name.trim().lowercase()) {
+    "toolsearch", "tool_search" -> nativeString("Searches")
     "progress_card" -> "Progress Card"
     "cua_repl", "cua_repl.js" -> "Cua Repl.js"
     else -> readableToolName(name)
@@ -204,7 +205,14 @@ internal fun completedToolGroupSummary(
         }
       current[action.ordinal] = maxOf(current[action.ordinal], phase)
     } else {
-      val title = (if (status == null) tool.activity?.summary?.takeIf { it.isNotBlank() } else null) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      val preparedTitle = tool.activity?.title
+      val title =
+        (if (status == null) tool.activity?.summary?.takeIf { it.isNotBlank() } else null)
+          ?: when {
+            (preparedTitle == "ToolSearch" || preparedTitle == "Tool Search") && summaryToolName(tool).let { it == "toolsearch" || it == "tool_search" } -> completedToolDisplayName("ToolSearch")
+            preparedTitle != null -> preparedTitle
+            else -> completedToolDisplayName(tool.name)
+          }
       val named =
         when {
           status == "failed" || status == "blocked" || status == "skipped" -> nativeString("\$title (\$status)", title, status)

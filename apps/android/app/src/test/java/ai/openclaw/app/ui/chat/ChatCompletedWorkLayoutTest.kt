@@ -942,8 +942,8 @@ class ChatCompletedWorkLayoutTest {
   @Test
   fun successfulToolGroupDoesNotClaimFailure() {
     showToolResults(listOf(toolResult("cached-lookup", "ToolSearch", "Available tool: read", false)))
-    assertions.checkSucceeds { toolGroup().assert(hasText("ToolSearch")) }
-    inspectOutput("ToolSearch", "Available tool: read")
+    assertions.checkSucceeds { toolGroup().assert(hasText("Searches")) }
+    inspectOutput("Searches", "Available tool: read")
     resetLiveTools()
     val provisional = toolCall("provisional-progress", "progress_card", "{}")
     val items = """[{"itemId":"tool:provisional-progress","toolCallId":"provisional-progress","name":"progress_card","kind":"tool","phase":"end","title":"Progress Card","unpairedCall":true}]"""

@@ -78,9 +78,13 @@ class ToolActivityPresentationTest {
     assertEquals("Ran commands", summary(listOf(resolved, lookup)))
     assertEquals("Find tools", summary(listOf(lookup)))
     assertEquals("", summary(listOf(lookup.copy(activity = lookup.activity?.copy(hideFromChannelProgress = true)))))
-    for ((name, caption) in listOf("ToolSearch" to "ToolSearch", "tool_search" to "Tool Search")) {
+    for ((name, defaultTitle) in listOf("ToolSearch" to "ToolSearch", "tool_search" to "Tool Search")) {
       val restored = tool(name, result = "Available tool: read")
-      assertEquals(caption, summary(listOf(restored)))
+      val prepared = restored.copy(activity = ChatAgentActivity(name, "tool", "end", defaultTitle, name = name, status = "completed"), activityPrepared = true)
+      assertEquals("Searches", summary(listOf(prepared)))
+      assertEquals("Searches (failed)", summary(listOf(prepared.copy(activity = prepared.activity?.copy(status = "failed")))))
+      assertEquals("Outcome unknown", summary(listOf(prepared.copy(activity = prepared.activity?.copy(status = null, summary = "Outcome unknown")))))
+      assertEquals("Searches", summary(listOf(restored)))
       assertEquals("Commands", summary(listOf(restored, cached)))
       assertEquals("Commands", summary(listOf(cached, restored)))
     }
