@@ -108,6 +108,17 @@ it.each([
   expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
 });
 
+it.each([
+  ["us.openai.gpt-6.2-sol", "high", "low", "low"],
+  ["us.openai.gpt-6.2-sol", "max", "medium", "medium"],
+  ["global.openai.gpt-5.6-sol", "high", "none", "none"],
+  ["us.openai.gpt-6.2-sol", "high", "none", "low"],
+] as const)("maps %s effort %s → %s to %s", async (id, reasoning, mapped, effort) => {
+  const model = bedrockModel({ id, thinkingLevelMap: { [reasoning]: mapped } });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
 it("uses the declared GPT backing model for an opaque inference profile", async () => {
   const model = bedrockModel({
     id: opaqueProfile,

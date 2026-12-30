@@ -5,6 +5,7 @@ import {
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeThinkingProfile,
 } from "openclaw/plugin-sdk/claude-model-runtime";
+import type { ModelThinkingLevel } from "openclaw/plugin-sdk/llm";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderRuntimeModel,
@@ -100,22 +101,24 @@ function resolveOpenAiGptConverseModel(modelId: string, params?: Record<string, 
 }
 
 export function resolveBedrockGptEffort(
-  model: Pick<ProviderRuntimeModel, "id" | "params" | "reasoning">,
-  level?: string,
+  model: Pick<ProviderRuntimeModel, "id" | "params" | "reasoning" | "thinkingLevelMap">,
+  level?: ModelThinkingLevel,
 ): string | undefined {
   const offEffort = model.reasoning
     ? resolveOpenAiGptConverseModel(model.id, model.params)
     : undefined;
-  if (!offEffort) {
+  if (!offEffort || !level) {
     return undefined;
   }
-  if (level === "off") {
+  const mapped = model.thinkingLevelMap?.[level];
+  const effort = mapped === undefined ? level : mapped;
+  if (effort === "off" || effort === "none") {
     return offEffort;
   }
-  if (level === "minimal") {
+  if (effort === "minimal") {
     return "low";
   }
-  return nativeEffortLevels.find(({ id }) => id === level)?.id;
+  return nativeEffortLevels.find(({ id }) => id === effort)?.id;
 }
 
 export function resolveBedrockThinkingProfile(
