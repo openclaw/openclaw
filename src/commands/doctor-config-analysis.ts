@@ -17,6 +17,7 @@ import { formatConfigIssueLines } from "../config/issue-format.js";
 import { getRecord } from "../config/legacy.shared.js";
 import { getAuthoredConfigSecretRef, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -314,6 +315,9 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
   }
   const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
   const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
+  const olderConfig =
+    compareOpenClawVersions(cfg.meta?.lastTouchedVersion, "2026.8.1") === -1 &&
+    isQQBotMovedToTencent(cfg);
   for (const { entry, path: entryPath } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);
     const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
@@ -331,6 +335,17 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
       note(sanitizeDoctorNote(text), "QQBot");
     }
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
+    const named = groups.length > 0 ? groups : listed;
+    if (
+      olderConfig &&
+      (entry.groupPolicy ?? "open") === "open" &&
+      !Object.hasOwn(entry, "groupSenderAllowFrom") &&
+      !named.includes("*") &&
+      named.some((id) => id !== APPROVALS_DISABLED_SENTINEL)
+    ) {
+      const text = `Everyone in a group can use this bot. If you restored this config from before QQBot 2, list the people who may use it in ${entryPath}.groupSenderAllowFrom, and keep only people in ${entryPath}.allowFrom who may also approve requests.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
     if (
       entry.groupPolicy === "allowlist" &&
       !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone(cfg)) &&

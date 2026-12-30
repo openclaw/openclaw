@@ -497,6 +497,36 @@ describe("origin warnings", () => {
     );
   });
 
+  it.each<[string | undefined, string, Record<string, unknown>, boolean]>([
+    ["2026.7.35", "openclaw-qqbot", {}, true],
+    ["2026.7.35", "openclaw-qqbot", { groupPolicy: "open" }, true],
+    ["2026.7.35", "openclaw-qqbot", { allowFrom: [], groupAllowFrom: ["M1"] }, true],
+    ["2026.7.35", "openclaw-qqbot", { allowFrom: ["accessGroup:oncall"] }, true],
+    ["2026.8.1", "openclaw-qqbot", {}, false],
+    [undefined, "openclaw-qqbot", {}, false],
+    ["2026.7.35", "qqbot", {}, false],
+    ["2026.7.35", "openclaw-qqbot", { groupSenderAllowFrom: ["M1"] }, false],
+    ["2026.7.35", "openclaw-qqbot", { groupSenderAllowFrom: [] }, false],
+    ["2026.7.35", "openclaw-qqbot", { groupPolicy: "disabled" }, false],
+    ["2026.7.35", "openclaw-qqbot", { allowFrom: ["*"] }, false],
+    ["2026.7.35", "openclaw-qqbot", { allowFrom: ["openclaw:approval-disabled"] }, false],
+  ])(
+    "warns about open QQBot groups in a config from %s with %s and %j",
+    async (lastTouchedVersion, plugin, access, warned) => {
+      installed.records = { [plugin]: { version: "2.0.5" } };
+      const work = { appId: "app-2", allowFrom: ["M1"], ...access };
+      const notes = await collectWarnings({
+        meta: { lastTouchedVersion },
+        channels: { qqbot: { appId: "app-1", groupPolicy: "disabled", accounts: { work } } },
+      });
+      expect(notes.filter((text) => text.includes("Everyone in a group can use this bot"))).toEqual(
+        warned
+          ? [expect.stringContaining("in channels.qqbot.accounts.work.groupSenderAllowFrom, and")]
+          : [],
+      );
+    },
+  );
+
   it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
