@@ -1807,6 +1807,14 @@ it.each<{
   { text: "───", enforce: false, recover: true, delivered: [answer] },
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
+  ...[true, false].map((recover) => ({
+    text:
+      'Tool result: <tool_call>{\n  "query": "internal output"\n}</tool_call>' +
+      (recover ? "" : "\n" + answer),
+    enforce: false,
+    recover,
+    delivered: [answer],
+  })),
   { text: "Tool result: <final>Done.</final>", recover: true, delivered: [answer] },
   {
     text: "Tool result: <think>\nCounter B.",

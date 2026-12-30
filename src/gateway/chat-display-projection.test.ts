@@ -1024,6 +1024,18 @@ it("reopens unkeyed provider narration from a settled split only when progress i
   ]);
 });
 
+it("rejoins a split code opener in an ordinary signed final envelope", () => {
+  const source = assistant(
+    [
+      phasedText("<final>NO_REPLY\n``", "final_answer"),
+      phasedText("`ts\nconst n = 1;\n```\n</final>", "final_answer"),
+    ],
+    { stopReason: "stop" },
+  );
+  const [row] = projectStable([source]);
+  expect(extractProjectedAssistantPhaseText(row)?.trim()).toBe("```ts\nconst n = 1;\n```");
+});
+
 it("keeps an answer boundary across provider narration with and without progress", () => {
   const note = {
     ...text("Looking."),

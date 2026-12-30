@@ -228,6 +228,9 @@ function createResponsesTransportExecutor(config: {
           request.multi_agent?.enabled !== true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validateToolInput = options?.onPayload
+            ? persistent?.preserveCompactedToolInput(params)
+            : undefined;
           const validatePayload =
             persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
               ? preserveCompactedTransition(params, "hook")
@@ -240,6 +243,7 @@ function createResponsesTransportExecutor(config: {
             params = nextParams as typeof params;
           }
           validatePayload?.(params);
+          validateToolInput?.(params);
           params = sanitizeOpenAICodexResponsesParams(
             model,
             params as Record<string, unknown>,

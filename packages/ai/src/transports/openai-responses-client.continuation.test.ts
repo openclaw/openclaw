@@ -1823,7 +1823,7 @@ describe("native OpenAI Responses SSE continuation", () => {
   });
 
   it.each(
-    ["original", "replace", "prepend", "append", "remove"].flatMap((change) =>
+    ["original", "replace", "prepend", "append", "remove", "hook"].flatMap((change) =>
       [
         { pathway: "direct", asyncLookup: false },
         { pathway: "agent", asyncLookup: false },
@@ -1862,7 +1862,20 @@ describe("native OpenAI Responses SSE continuation", () => {
             apiKey: "synthetic",
             sessionId: "session-1",
             asyncToolExecution: asyncLookup,
-            onPayload: (payload) => (isRecord(payload) ? { ...payload, store: true } : payload),
+            onPayload: (payload) => {
+              if (!isRecord(payload)) {
+                return payload;
+              }
+              if (change === "hook" && Array.isArray(payload.input)) {
+                const callIndex = payload.input.findIndex(
+                  (item: unknown) => isRecord(item) && item.type === "function_call",
+                );
+                if (callIndex >= 0) {
+                  payload.input.splice(callIndex, 0, wireMessage("msg_inserted", "Extra."));
+                }
+              }
+              return { ...payload, store: true };
+            },
           },
         );
       const send = async (messages: Context["messages"]) => (await start(messages)).result();

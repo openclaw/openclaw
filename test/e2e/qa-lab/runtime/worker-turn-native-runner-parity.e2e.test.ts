@@ -152,9 +152,10 @@ function scriptedProvider() {
   return { server, requests, errors };
 }
 
-it.skipIf(process.platform === "win32")(
-  "runs a paired device session through the Gateway runner with the same results as local",
-  async (context) => {
+it.skipIf(process.platform === "win32").for([false, true])(
+  "runs a paired device session with the same results as local (recovery=%s)",
+  { timeout: PROOF_TIMEOUT_MS * 3 },
+  async (recovery, context) => {
     const owner = createQaGatewayChild();
     const provider = scriptedProvider();
     let node: PairedNodeWorkerHost | undefined;
@@ -186,7 +187,9 @@ it.skipIf(process.platform === "win32")(
           },
           mutateConfig: (config) => ({
             ...config,
-            tools: { ...config.tools, loopDetection: { recoveryAttempts: 1 } },
+            ...(recovery
+              ? { tools: { ...config.tools, loopDetection: { recoveryAttempts: 1 } } }
+              : {}),
             models: {
               ...config.models,
               providers: { ...config.models?.providers, [providerId!]: providerConfig },
@@ -233,6 +236,9 @@ it.skipIf(process.platform === "win32")(
             expect(dispatched.placement.state).toBe("active");
           }
           for (const kase of CASES) {
+            if (kase === "recovery" && !recovery) {
+              continue;
+            }
             const id = `${side}-${kase}`;
             const started = await operator.request<{ runId: string }>("chat.send", {
               sessionKey: key,
@@ -272,18 +278,17 @@ it.skipIf(process.platform === "win32")(
           .soft(steps("paired"), "paired provider sequence matches local")
           .toEqual(steps("local"));
         expect(steps("local")).toEqual([
-          "repeat:19",
-          "repeat:1",
-          "recovery:20:true",
-          "fresh:true:true",
+          ...(recovery ? ["repeat:19", "repeat:1", "recovery:20:true", "fresh:true:true"] : []),
           "exec",
           "final:RUNNER-TOOL-OUT",
           "image:true",
         ]);
-        expect(before.paired).toContain("assistant: RECOVERED");
-        expect(before.paired.join("\n")).not.toContain("different approach");
-        for (const dir of [workspaceDir, folder]) {
-          expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
+        if (recovery) {
+          expect(before.paired).toContain("assistant: RECOVERED");
+          expect(before.paired.join("\n")).not.toContain("different approach");
+          for (const dir of [workspaceDir, folder]) {
+            expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
+          }
         }
         // Each side's tool ran in its own workspace: the paired one on the node's folder.
         expect(await readFile(path.join(workspaceDir, "out.txt"), "utf8")).toBe(
@@ -312,7 +317,6 @@ it.skipIf(process.platform === "win32")(
       () => closeNativeProvider(provider.server),
     );
   },
-  PROOF_TIMEOUT_MS * 3,
 );
 
 const runFile = promisify(execFile);

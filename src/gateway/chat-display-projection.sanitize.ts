@@ -405,11 +405,20 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
       replacements.set(block, { ...block, text: visible });
     }
   }
+  const content = Array.isArray(entry.content)
+    ? entry.content.map((block) => replacements.get(block) ?? block)
+    : entry.content;
   return {
     ...entry,
-    content: Array.isArray(entry.content)
-      ? entry.content.map((block) => replacements.get(block) ?? block)
-      : entry.content,
+    content:
+      Array.isArray(content) && entry.openclawSplitAnswer !== true
+        ? sanitizeAssistantPhasedContentBlocks(
+            content,
+            entry.openclawSplitAnswer,
+            entry.phase,
+            "envelope",
+          )
+        : content,
     display: true,
   };
 }
@@ -660,7 +669,7 @@ export function sanitizeChatHistoryMessage(
           entry.content,
           entry.openclawSplitAnswer,
           entry.phase,
-          entry.display,
+          entry.display === true ? "display" : "source",
         );
         if (sanitizedPhases !== entry.content) {
           if (

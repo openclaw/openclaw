@@ -140,7 +140,12 @@ function isAdjacentToStrippedToolCallBlock(
   return true;
 }
 
-function findMatchingToolCallCloseIndex(text: string, start: number, tagName: string): number {
+function findMatchingToolCallCloseIndex(
+  text: string,
+  start: number,
+  tagName: string,
+  stopAtNextOpen = false,
+): number {
   for (let idx = start; idx < text.length; idx += 1) {
     if (text[idx] !== "<") {
       continue;
@@ -151,6 +156,9 @@ function findMatchingToolCallCloseIndex(text: string, start: number, tagName: st
     }
     if (tag.isClose && tag.tagName === tagName && !tag.isTruncated) {
       return idx;
+    }
+    if (stopAtNextOpen && !tag.isClose && tag.tagName === tagName) {
+      return -1;
     }
     idx = Math.max(idx, tag.end - 1);
   }
@@ -359,7 +367,14 @@ export function stripToolCallXmlTagsInternal(
     }
 
     const tag = parseToolCallTagAt(text, idx);
-    if (tag && !tag.isClose && toolCallBlockTagName === null && isInAssistantTraceLine(text, idx)) {
+    if (
+      tag &&
+      !tag.isClose &&
+      toolCallBlockTagName === null &&
+      isInAssistantTraceLine(text, idx) &&
+      !streaming &&
+      findMatchingToolCallCloseIndex(text, tag.end, tag.tagName, true) < 0
+    ) {
       continue;
     }
     if (projection && (tag?.isTruncated || isToolCallTagPrefix(text, idx))) {

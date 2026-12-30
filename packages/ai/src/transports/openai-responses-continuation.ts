@@ -959,6 +959,24 @@ export class PersistentResponsesTurn {
     return { ...base, input: [...history, update, ...input.slice(start)] };
   }
 
+  preserveCompactedToolInput(request: ResponsesContinuationRequest) {
+    if (!this.#compacted) {
+      return undefined;
+    }
+    const items = (payload: ResponsesContinuationRequest) =>
+      projectJsonObject(
+        (payload.input ?? []).filter(
+          (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
+        ),
+      );
+    const original = items(request);
+    return (payload: ResponsesContinuationRequest) => {
+      if (!projectedJsonEqual(original, items(payload))) {
+        throw persistentChainLostError();
+      }
+    };
+  }
+
   recordCompaction(messages: readonly Message[]) {
     this.#compacted = Boolean(
       this.#previous &&
