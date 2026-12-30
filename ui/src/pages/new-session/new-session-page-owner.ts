@@ -8,6 +8,7 @@ import { closeMenusWithin } from "../../components/solid/menu.tsx";
 import { t } from "../../i18n/index.ts";
 import { normalizeAgentTargetLabel, resolveAgentTextAvatar } from "../../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
+import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
@@ -382,7 +383,9 @@ export class NewSessionPageOwner {
         ownedMessage,
         ownedMentions,
       );
-      this.focusComposer();
+      if (!isMobileBrowserPlatform()) {
+        this.focusComposer();
+      }
       return;
     }
     if (this.openedGroupDefaults !== groupDefaults) {

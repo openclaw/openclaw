@@ -65,6 +65,21 @@ async function installScenario(page: Page, operatorScopes?: string[], team = fal
 }
 
 suite.define(() => {
+  it("waits for a tap before focusing a new draft on mobile", async () => {
+    await suite.withPage({ ...mobile, isMobile: true, userAgent: "iPhone" }, async ({ page }) => {
+      await installScenario(page);
+      await page.goto(suite.server.baseUrl + "new");
+      const editor = page.locator(".new-session-page__message");
+      await editor.waitFor();
+      await waitForLayoutSettled(page, ".new-session-page__composer");
+      const focused = () => editor.evaluate((field) => field === document.activeElement);
+      expect(await editor.getAttribute("autofocus")).toBeNull();
+      expect(await focused()).toBe(false);
+      await editor.tap();
+      expect(await focused()).toBe(true);
+    });
+  });
+
   it("docks the mobile New Session composer like the chat composer", async () => {
     await suite.withPage(mobile, async ({ page }) => {
       await installScenario(page, undefined, true);
