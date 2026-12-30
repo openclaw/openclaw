@@ -155,6 +155,17 @@ describe("bonjour-discovery", () => {
     expect(beacons.map((beacon) => beacon.instanceName)).toEqual(expected);
   });
 
+  it("ignores the lookup banner when the resolved service has no TXT", async () => {
+    const instance = "Office displayName=Studio";
+    mockCommands("darwin", {
+      "dns-sd -B _openclaw-gw._tcp local.": `Add 2 3 local. _openclaw-gw._tcp. ${instance}\n`,
+      [`dns-sd -L ${instance} _openclaw-gw._tcp local.`]: `Lookup ${instance}._openclaw-gw._tcp.local.\n${instance} can be reached at gateway.local:18789\n`,
+    });
+    const beacon = getOnlyBeacon(await discoverGatewayBeacons());
+    expect(beacon.displayName).toBe(instance);
+    expect(beacon.txt).toBeUndefined();
+  });
+
   it.each(["txtvers=1 ", "", "flag "])(
     "decodes native TXT records with prefix %j once",
     async (prefix) => {

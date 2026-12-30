@@ -233,7 +233,8 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
   const decodedInstanceName = decodeDnsSdEscapes(instanceName);
   const beacon: GatewayBonjourBeacon = { instanceName: decodedInstanceName };
   let txt: Record<string, string> = {};
-  for (const raw of stdout.split("\n")) {
+  const lines = stdout.split("\n");
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) {
       continue;
@@ -247,12 +248,10 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
       if (match?.[2]) {
         beacon.port = parseTcpPort(match[2]) ?? undefined;
       }
-      continue;
-    }
-
-    const tokens = raw.match(/(?:\\.|[^ \r\n\\])+/g) ?? [];
-    if (tokens.some((token) => token.includes("="))) {
-      txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
+      if (match) {
+        const tokens = lines[index + 1]?.match(/(?:\\.|[^ \r\n\\])+/g) ?? [];
+        txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
+      }
     }
   }
 
