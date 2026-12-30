@@ -669,6 +669,23 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("A newly indexed router displaced the moved app")
         record("restart keeps an earlier cached command ahead of newly discovered routers")
+        # XFCE selects the app, but the shared cache prefers the router.
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        desktop = preferences.with_name("xfce-mimeapps.list")
+        desktop.write_bytes(single_default)
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{router.name};{generated.name};\n")
+        expect_handler(router.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        expect_handler(router.name)
+        if preferences.exists() or desktop.read_bytes() != single_default:
+            raise RuntimeError("Restoring an XFCE command changed a saved preference")
+        desktop.unlink()
+        record("restart repairs an XFCE selection without changing the shared fallback")
         router.unlink()
         alternate_router.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")

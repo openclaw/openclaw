@@ -911,6 +911,21 @@ pub(crate) fn register_linux(
         Registration::Reindex {
             restore_order: true,
         } => Some(0),
+        Registration::Reindex { .. }
+            if cached && !(drops_url && current_id.as_deref() == Some(launcher.as_str())) =>
+        {
+            // A desktop-specific default can select us even though a
+            // different handler came first in the shared cache. Keep
+            // surviving predecessors ahead of us on other desktops.
+            let rebuilt = cached_handlers(&applications, &mime).unwrap_or_default();
+            Some(
+                prior_order
+                    .iter()
+                    .take_while(|id| *id != &generated)
+                    .filter(|id| rebuilt.contains(id))
+                    .count(),
+            )
+        }
         Registration::Reindex {
             restore_order: false,
         } => {
