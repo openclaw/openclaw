@@ -7,6 +7,7 @@ import {
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { compareOpenClawVersions } from "../../../config/version.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
@@ -86,40 +87,44 @@ export function resolveLegacyQQBotCommandsAllowFrom(
   return Array.isArray(allowFrom["*"]) ? normalizeLegacyAllowFrom(allowFrom["*"]) : undefined;
 }
 
-function readMovedQQBotRecord() {
+function isPreviousQQBotPackage(record: PluginInstallRecord): boolean {
+  return [record.resolvedName, record.resolvedSpec, record.spec, record.clawhubPackage].some(
+    (name) => name?.includes("@openclaw/qqbot"),
+  );
+}
+
+function readInstalledQQBot(raw: unknown): { moved?: PluginInstallRecord; previous: boolean } {
+  const version = getRecord(getRecord(raw)?.meta)?.lastTouchedVersion;
+  const order =
+    typeof version === "string" ? compareOpenClawVersions(version, "2026.8.1") : undefined;
+  let records: ReturnType<typeof loadInstalledPluginIndexInstallRecordsSync>;
   try {
-    const records = loadInstalledPluginIndexInstallRecordsSync();
-    return records.qqbot ? undefined : records["openclaw-qqbot"];
+    records = loadInstalledPluginIndexInstallRecordsSync();
   } catch {
-    return undefined;
+    return { previous: false };
   }
+  const current = records["openclaw-qqbot"];
+  const moved = current && !isPreviousQQBotPackage(current) ? current : undefined;
+  const previous = Boolean(records.qqbot || (current && !moved));
+  if (moved && previous) {
+    return typeof order === "number" && order >= 0
+      ? { moved, previous: false }
+      : { previous: true };
+  }
+  return moved || previous ? { moved, previous } : { previous: order === -1 };
 }
 
-export function isQQBotMovedToTencent(): boolean {
-  return Boolean(readMovedQQBotRecord());
+export function isQQBotMovedToTencent(raw: unknown): boolean {
+  return readInstalledQQBot(raw).moved !== undefined;
 }
 
-export function installedQQBotTreatsEmptyListAsEveryone(): boolean {
-  const record = readMovedQQBotRecord();
-  return /^2\.0\.[0-4]$/.test(record?.resolvedVersion ?? record?.version ?? "");
+export function installedQQBotTreatsEmptyListAsEveryone(raw: unknown): boolean {
+  const { moved } = readInstalledQQBot(raw);
+  return /^2\.0\.[0-4]$/.test(moved?.resolvedVersion ?? moved?.version ?? "");
 }
 
 function isEmptyList(value: unknown): boolean {
   return value == null || (Array.isArray(value) && value.length === 0);
-}
-
-function isFromPreviousQQBot(raw: Record<string, unknown> | undefined): boolean {
-  try {
-    const records = loadInstalledPluginIndexInstallRecordsSync();
-    const hasPrevious = Boolean(records.qqbot);
-    if (hasPrevious !== Boolean(records["openclaw-qqbot"])) {
-      return hasPrevious;
-    }
-  } catch {
-    return false;
-  }
-  const version = getRecord(raw?.meta)?.lastTouchedVersion;
-  return typeof version === "string" && compareOpenClawVersions(version, "2026.8.1") === -1;
 }
 
 function resolveLegacyGroupAccess(
@@ -128,15 +133,15 @@ function resolveLegacyGroupAccess(
 ): "open" | "disabled" | string[] | undefined {
   const { groupPolicy, groupAllowFrom } = entry;
   const ownList = !isEmptyList(groupAllowFrom);
-  if (isQQBotMovedToTencent()) {
-    return groupPolicy === "allowlist" && !ownList && installedQQBotTreatsEmptyListAsEveryone()
+  if (isQQBotMovedToTencent(raw)) {
+    return groupPolicy === "allowlist" && !ownList && installedQQBotTreatsEmptyListAsEveryone(raw)
       ? "open"
       : undefined;
   }
   if (
     Object.hasOwn(entry, "groupSenderAllowFrom") ||
     (groupPolicy !== undefined && groupPolicy !== "allowlist") ||
-    ((ownList || getRecord(raw?.meta)?.lastTouchedVersion) && !isFromPreviousQQBot(raw))
+    ((ownList || getRecord(raw?.meta)?.lastTouchedVersion) && !readInstalledQQBot(raw).previous)
   ) {
     return undefined;
   }
@@ -190,7 +195,11 @@ function hasConfiguredFilter(value: unknown): boolean {
 }
 
 function migrateExecApprovals(
-  params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[]; converting?: boolean },
+  params: QQBotConfigMigrationParams & {
+    commandsAllowFrom?: string[];
+    converting?: boolean;
+    moved?: boolean;
+  },
 ): void {
   const hasOwnLegacyConfig = Object.hasOwn(params.entry, "execApprovals");
   const hasLegacyConfig = hasOwnLegacyConfig || params.inheritedEntry?.execApprovals !== undefined;
@@ -229,7 +238,7 @@ function migrateExecApprovals(
   if (!hasLegacyConfig) {
     if (
       params.commandsAllowFrom !== undefined &&
-      (params.converting || allowFromWasOpen || !isQQBotMovedToTencent())
+      (params.converting || allowFromWasOpen || !params.moved)
     ) {
       const commandApprovers = params.commandsAllowFrom.filter((id) => id !== "*");
       const restrictiveChatAllowFrom = new Set(existingAllowFrom.filter((id) => id !== "*"));
@@ -639,7 +648,9 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
             const allowFrom = normalizeLegacyAllowFrom(
               Object.hasOwn(entry, "allowFrom") ? entry.allowFrom : inheritedEntry?.allowFrom,
             ).filter((id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL);
-            return allowFrom.some((id) => !commandApprovers.has(id)) && !isQQBotMovedToTencent();
+            return (
+              allowFrom.some((id) => !commandApprovers.has(id)) && !isQQBotMovedToTencent(root)
+            );
           });
         },
       },
@@ -685,6 +696,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       let listed = normalizeLegacyAllowFrom(qqbot.allowFrom);
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
+      const moved = isQQBotMovedToTencent(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
         const own = getRecord(item.entry.groups);
         const usesRootGroups =
@@ -697,7 +709,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateClientSecretFile({ raw, changes, ...item });
         migrateGroupAccess({ changes, ...item }, raw);
         listed = uniqueStrings([...listed, ...normalizeLegacyAllowFrom(item.entry.allowFrom)]);
-        migrateExecApprovals({ changes, commandsAllowFrom, converting, ...item });
+        migrateExecApprovals({ changes, commandsAllowFrom, converting, moved, ...item });
         const kept = normalizeLegacyAllowFrom(item.entry.allowFrom);
         const ignored = new Set(["*", APPROVALS_DISABLED_SENTINEL, ...kept]);
         const removed = listed.filter((id) => !ignored.has(id));

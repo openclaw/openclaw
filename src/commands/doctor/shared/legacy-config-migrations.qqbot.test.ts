@@ -112,6 +112,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     [{ "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", false],
     [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.12.23", false],
     [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", true],
+    [{ "openclaw-qqbot": { resolvedName: "@openclaw/qqbot" } }, "2026.12.23", true],
   ])("knows if a group list names people: records %j, version %s", (records, version, people) => {
     installed.load = () => records;
     const groups = { groupPolicy: "allowlist", groupAllowFrom: ["ID1"] };
@@ -266,6 +267,11 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ["only the Tencent plugin", () => ({ "openclaw-qqbot": {} }), true],
     ["only the previous plugin", () => ({ qqbot: {} }), false],
     ["both plugins", () => ({ qqbot: {}, "openclaw-qqbot": {} }), false],
+    [
+      "the previous plugin under the new ID",
+      () => ({ "openclaw-qqbot": { spec: "@openclaw/qqbot@1.9.0" } }),
+      false,
+    ],
     ["no plugin", () => ({}), false],
     [
       "unreadable records",
@@ -300,6 +306,17 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     const second = migrate(config);
     expect(second.changes).toEqual([]);
     expect(second.config).toEqual(config);
+  });
+
+  it("ignores a leftover record of the previous plugin in recent settings", () => {
+    installed.load = () => ({ qqbot: {}, "openclaw-qqbot": { version: "2.0.3" } });
+    const { config, qqbot } = migrate({
+      meta: { lastTouchedVersion: "2026.12.23" },
+      commands: operatorsM9,
+      channels: { qqbot: { allowFrom: ["M9", "M1"], groupPolicy: "allowlist" } },
+    });
+    expect(qqbot).toEqual({ allowFrom: ["M9", "M1"], groupPolicy: "open" });
+    expect(migrate(config).changes).toEqual([]);
   });
 
   it("leaves group access alone in recent settings without install records", () => {

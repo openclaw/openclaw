@@ -313,7 +313,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     return;
   }
   const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
-  const moved = operators !== undefined && isQQBotMovedToTencent();
+  const moved = operators !== undefined && isQQBotMovedToTencent(cfg);
   for (const { entry, path: entryPath } of accounts) {
     const listed = normalizeLegacyAllowFrom(entry.allowFrom);
     const accessGroups = listed.filter((id) => /^accessgroup:/iu.test(id));
@@ -333,7 +333,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     const groups = normalizeLegacyAllowFrom(entry.groupAllowFrom);
     if (
       entry.groupPolicy === "allowlist" &&
-      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone()) &&
+      !(groups.length === 0 && installedQQBotTreatsEmptyListAsEveryone(cfg)) &&
       groups.every((id) => id !== "*" && people.includes(id))
     ) {
       const text = `The bot answers in no group, because ${entryPath}.groupAllowFrom doesn't name one. QQBot 2 expects group OpenIDs there, not people. To allow a group, add its group OpenID. Everyone in that group can then use the bot, unless ${entryPath}.groupSenderAllowFrom is set; then only the people listed there can. To keep groups off, set ${entryPath}.groupPolicy to "disabled".`;
