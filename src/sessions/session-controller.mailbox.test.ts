@@ -18,6 +18,12 @@ import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
+import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { beginGatewayRestartSignalAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -185,6 +191,82 @@ describe("controller mailbox scheduling", () => {
       stop();
     }
   });
+
+  it.each(["idle", "busy"])(
+    "keeps the completion trace when the requester is %s",
+    async (state) => {
+      const active = state === "busy" ? activeOperation("busy") : undefined;
+      const completion = createDiagnosticTraceContext();
+      const started = vi.fn();
+      const pending = runWithDiagnosticTraceContext(completion, () =>
+        claimSessionControllerTask(
+          reserveSource({ protocolRunId: "announce:requester-settle:main:yield-1" }),
+          () => {
+            started(createDiagnosticTraceContextFromActiveScope());
+          },
+        ),
+      );
+      if (active) {
+        expect(started).not.toHaveBeenCalled();
+        active.complete();
+      }
+      await releaseClaim(await pending);
+      expect(started).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          traceId: completion.traceId,
+          parentSpanId: completion.spanId,
+          parentKind: "local",
+        }),
+      );
+      expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    },
+  );
+
+  it("keeps the reserved completion as parent when a queued Gateway turn resumes", async () => {
+    const active = activeOperation("requester");
+    const completion = createDiagnosticTraceContext();
+    const input = runWithDiagnosticTraceContext(completion, () => reserveSource());
+    const turn = withSessionTurn(
+      { sessionKey: key, sessionId: active.sessionId, controllerInput: input },
+      async () => createDiagnosticTraceContextFromActiveScope(),
+    );
+    expect(input.phase).toBe("waiting");
+    active.complete();
+    expect(await turn).toMatchObject({
+      traceId: completion.traceId,
+      parentSpanId: completion.spanId,
+      parentKind: "local",
+    });
+  });
+
+  it.each(["followup", "steer"] as const)(
+    "drains %s under its own trace, not the finishing turn's",
+    async (mode) => {
+      const active = activeOperation("draining");
+      const queued = source("follow-up");
+      const trace = mode === "steer" ? createDiagnosticTraceContext() : undefined;
+      const dispatched = vi.fn();
+      const dispatch = async () => {
+        dispatched(getActiveDiagnosticTraceContext());
+      };
+      const settings = { mode, debounceMs: 0 };
+      if (mode === "steer") {
+        const steer = runWithDiagnosticTraceContext(trace, () =>
+          reserveSteerCandidate(key, queued, settings, dispatch),
+        );
+        assert(steer);
+        expect(await steer.admit()).toBe("steer");
+        steer.fallback();
+      } else {
+        enqueueFollowupRun(key, queued, settings, "none", dispatch);
+      }
+      ownedInputs.push(queued.controllerInput!);
+      expect(dispatched).not.toHaveBeenCalled();
+      runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => active.complete());
+      await queued.controllerInput!.settlement.promise;
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(trace);
+    },
+  );
 
   it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
     const active = activeOperation("publishing");

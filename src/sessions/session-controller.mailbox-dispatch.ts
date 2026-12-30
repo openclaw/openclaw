@@ -11,6 +11,7 @@ import {
   type FollowupRun,
 } from "../auto-reply/reply/queue/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -281,11 +282,13 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     return;
   }
   mailbox.stalled = false;
-  if (selection.prepareDelivery) {
-    void prepareSessionControllerMailboxSelection(mailbox, selection);
-  } else {
-    claimSessionControllerMailboxSelection(mailbox, selection);
-  }
+  runWithDiagnosticTraceContext(first.diagnosticTrace, () => {
+    if (selection.prepareDelivery) {
+      void prepareSessionControllerMailboxSelection(mailbox, selection);
+    } else {
+      claimSessionControllerMailboxSelection(mailbox, selection);
+    }
+  });
 }
 
 async function prepareSessionControllerMailboxSelection(

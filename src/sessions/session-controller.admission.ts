@@ -1,3 +1,4 @@
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { runOutsideRetiredAsyncWorkScope } from "../shared/async-work-scope.js";
 import type {
   ReplyOperation,
@@ -201,9 +202,9 @@ export async function withSessionTurn<T>(
     if (params.abortSignal?.aborted) {
       abort();
     }
-    claim = input
-      ? await claimSessionControllerTask(input, materialize)
-      : await submitSessionControllerTask(sessionKey, {
+    const pending = input
+      ? claimSessionControllerTask(input, materialize)
+      : submitSessionControllerTask(sessionKey, {
           target,
           signal: params.abortSignal,
           projectSessionActive: params.projectSessionActive,
@@ -212,8 +213,14 @@ export async function withSessionTurn<T>(
           onSettled: params.onSettled,
           start: materialize,
         });
-    const admitted = claim;
-    return await runOutsideRetiredAsyncWorkScope(() => invoke(admitted));
+    const queued = input && !input.claim;
+    const admitted = await pending;
+    claim = admitted;
+    return await runOutsideRetiredAsyncWorkScope(() =>
+      queued
+        ? runWithDiagnosticTraceContext(input.diagnosticTrace, () => invoke(admitted))
+        : invoke(admitted),
+    );
   } catch (error) {
     if (claim?.operation && !claim.operation.result) {
       claim.operation.fail("run_failed", error);
