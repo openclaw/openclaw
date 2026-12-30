@@ -168,6 +168,7 @@ async function synthesizeSpeechInternal(
       prefsPath: params.prefsPath,
       providerOverride: params.overrides?.provider,
       disableFallback: params.disableFallback,
+      isTalk,
       agentId: params.agentId,
       channelId: params.channel,
       accountId: params.accountId,

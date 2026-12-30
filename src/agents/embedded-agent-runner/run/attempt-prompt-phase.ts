@@ -16,6 +16,10 @@ import {
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import {
+  noteServedRoute,
+  promptCacheKeepWarmCandidateKey,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import {
@@ -591,10 +595,12 @@ export async function runEmbeddedAttemptPromptPhase(
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
+                modelSwitch: preparedStreamRuntime.history.modelSwitch,
                 shortenedHistory:
                   forkHistoryBounded ||
                   preparedStreamRuntime.history.windowedHistory === true ||
                   preparedStreamRuntime.history.historyShortened === true,
+                discardsHistory: attempt.sessionForkRequest !== undefined,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
@@ -732,6 +738,18 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultPromptProjectionState,
         trajectoryRecorder,
       });
+      if (useRequestBoundary && attempt.sessionKey && !attempt.sessionForkRequest) {
+        const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
+        noteServedRoute(
+          promptCacheKeepWarmCandidateKey(sessionAgentId, attempt.sessionKey),
+          {
+            provider: attempt.provider,
+            model: attempt.modelId,
+            ...(authProfileId ? { authProfileId } : {}),
+          },
+          Date.now(),
+        );
+      }
     }
     publishDispatchState(state);
   } catch (error) {

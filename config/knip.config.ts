@@ -35,6 +35,12 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
 }
 
+// Linux App CI runs the Omarchy bridge suite, which symlinks its executable CLI fixture.
+const omarchyBridgeTestEntries = [
+  "apps/linux/omarchy/test-bridge.mjs",
+  "apps/linux/omarchy/fixture-cli.mjs",
+];
+
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
@@ -138,6 +144,7 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
+  ...omarchyBridgeTestEntries,
   // The proof-video skill invokes these image and video CLIs by path.
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
@@ -165,6 +172,8 @@ const repositoryScriptEntries = [
   "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
+  // The pinned POSIX staging action returns this package-free process entry.
+  ".github/actions/prepare-posix-git-owner/owner.mts!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
   ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
@@ -299,7 +308,10 @@ const repositoryScriptEntries = [
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-source-comments.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
+  "scripts/check-configurable-timeouts.mts!",
+  "scripts/generate-operation-timeout-catalog.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
@@ -781,6 +793,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
@@ -1437,6 +1450,8 @@ const config = {
         // shutdown-loaded-measure.ts uses the host fio utility for disk pressure.
         "fio",
         "lsattr",
+        // The transcript paint classifier reads frame dimensions and pixels with ImageMagick.
+        "magick",
         "mint",
         // Muse E2E setup installs this CLI outside npm (scripts/e2e/lib/muse-runtime/setup.sh).
         "muse",
@@ -1474,6 +1489,7 @@ const config = {
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        ...omarchyBridgeTestEntries,
         // The full-tree scan follows the installer workflows; their verifier is not shipped.
         "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
@@ -1718,26 +1734,22 @@ const config = {
       "src/mxc-spawn-launcher.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/nvidia`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: {
-      ...bundledPluginWorkspace([
-        // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
-        // contracts to runtime/plugin integration paths that Knip cannot trace.
-        "embedding-batch.ts!",
-        "media-understanding-provider.ts!",
-        "model-route-contract.ts!",
-        "native-web-search.ts!",
-        "openai-chatgpt-oauth-flow.runtime.ts!",
-        "openai-chatgpt-oauth.runtime.ts!",
-        "openai-chatgpt-provider.runtime.ts!",
-        "openai-provider.ts!",
-        "prompt-overlay.ts!",
-        "realtime-provider-shared.ts!",
-        "tts.ts!",
-        "usage.ts!",
-      ]),
-      // Werift loads the packaged binary codec through its runtime dependency graph.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "@shinyoshiaki/binary-data"],
-    },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: bundledPluginWorkspace([
+      // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
+      // contracts to runtime/plugin integration paths that Knip cannot trace.
+      "embedding-batch.ts!",
+      "media-understanding-provider.ts!",
+      "model-route-contract.ts!",
+      "native-web-search.ts!",
+      "openai-chatgpt-oauth-flow.runtime.ts!",
+      "openai-chatgpt-oauth.runtime.ts!",
+      "openai-chatgpt-provider.runtime.ts!",
+      "openai-provider.ts!",
+      "prompt-overlay.ts!",
+      "realtime-provider-shared.ts!",
+      "tts.ts!",
+      "usage.ts!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/onepassword`]: bundledPluginWorkspace([
       // Shipped resolver child process declared as a static plugin artifact.
       "onepassword-secret-ref-resolver.js!",

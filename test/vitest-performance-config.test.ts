@@ -6,7 +6,10 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createNodeEvalArgs } from "../src/test-utils/node-process.ts";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
-import { loadVitestPerformanceConfig } from "./vitest/vitest.performance-config.ts";
+import {
+  loadVitestPerformanceConfig,
+  VITEST_PROJECT_CACHE_IGNORED_FILES,
+} from "./vitest/vitest.performance-config.ts";
 
 const generationHelpers = `
 const generation = path.join(root, "dependency-generation.txt");
@@ -334,6 +337,29 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
     fs.writeFileSync(lockfile, "lockfileVersion: 2\n");
     runNode(root, second.checkout, vitestArgs(second.checkout));
     expect(fs.readFileSync(sentinel, "utf8")).toBe("owned by first checkout");
+  });
+
+  it("ignores only plain path lists in the project cache key", async () => {
+    const ignored = new Set(VITEST_PROJECT_CACHE_IGNORED_FILES.map((file) => `./${file}`));
+    const isPathData = (value: unknown): boolean =>
+      typeof value === "string" ||
+      (value instanceof Map
+        ? [...value].flat().every(isPathData)
+        : typeof value === "object" && value !== null && Object.values(value).every(isPathData));
+    const configKey = /^(?:alias|define|environment|esbuild|oxc|plugins|resolve)$/u;
+    for (const file of VITEST_PROJECT_CACHE_IGNORED_FILES) {
+      const url = new URL(`./vitest/${file}`, import.meta.url);
+      const source = fs.readFileSync(url, "utf8");
+      const imports = [...source.matchAll(/\bfrom\s+["']([^"']+)["']/gu)].map((match) => match[1]);
+      expect(imports.filter((specifier) => !ignored.has(specifier ?? ""))).toEqual([]);
+      expect(source).not.toMatch(/\b(?:import|require)\s*\(|\bimport\s+["']/u);
+      const exported = Object.entries((await import(url.href)) as Record<string, unknown>);
+      const other = exported.filter(
+        ([name, value]) =>
+          configKey.test(name) || !(typeof value === "function" || isPathData(value)),
+      );
+      expect(other.map(([name]) => `${file}: ${name}`)).toEqual([]);
+    }
   });
 
   it("reuses shared project transforms after a lock transition without serving a stale later project", () => {

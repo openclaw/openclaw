@@ -20,8 +20,8 @@ openclaw sandbox list --browser  # browser containers only
 openclaw sandbox list --json
 ```
 
-Shows each sandbox with its status, backend, config match, age, idle time, and session or agent. If Docker is not
-available, status is unknown (`running` and `imageMatch` are `null` in JSON).
+Shows each sandbox with its status, backend, age, idle time, and session or agent. For Docker and Podman,
+`imageMatch` checks only the image. If Docker is unavailable, `running` and `imageMatch` are `null` in JSON.
 
 ### `openclaw sandbox recreate`
 
@@ -43,6 +43,10 @@ Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 | `--agent <id>`    | Recreate all sandboxes of one agent.                      |
 | `--browser`       | Only browser containers.                                  |
 | `--force`         | Skip the confirmation.                                    |
+
+Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
+`--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
+answer exits with an error and keeps the runtimes.
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The
@@ -122,14 +126,25 @@ not create.
 
 `--session` also accepts short names such as `main` and channel names such as `telegram:slash:123`.
 
+For a Docker or Podman sandbox, `sandbox.configuredMemory` in JSON shows the flags OpenClaw would pass
+when creating a container. `memory` sets the RAM limit. A positive `memorySwap` sets the combined RAM and
+swap limit. Values are strings. `unset` (`null` in JSON) means OpenClaw omits that flag. The engine or host
+may still impose a limit.
+
+Check [sandbox settings](/gateway/config-agents/sandbox) for per-agent overrides. Shared sandboxes ignore
+per-agent Docker settings. To check a running container on Linux with cgroup v2, read `memory.max` and
+`memory.swap.max` in its cgroup. The latter counts swap alone.
+
 ## Why recreate is needed
 
-A config change does not affect existing sandboxes. An agent that you use often can keep an old one
-indefinitely.
+Changing memory settings leaves a running container's limits in place. On the next use, OpenClaw can
+keep a recently used container or replace an idle one. Save work stored only inside the container before
+changing settings. Restoring the previous settings cannot recover a replaced container.
 
 <a id="common-triggers" />
 
-Run `openclaw sandbox recreate --all` after you change:
+Use [sandbox recreate](#openclaw-sandbox-recreate) for the affected session or agent if it still uses old settings
+after a change to any of the following keys.
 
 - the image: `agents.defaults.sandbox.docker.image`
 - any other key under `agents.defaults.sandbox.*`, including `ssh.*` and `setupCommand`

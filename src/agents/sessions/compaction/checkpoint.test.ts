@@ -1173,6 +1173,38 @@ describe("checkpoint compaction", () => {
   });
 
   it.each([
+    { name: "drops a decision", size: 600, largerRoom: -650 },
+    { name: "shortens a decision", size: 700, largerRoom: -250 },
+  ])(
+    "keeps the normal request history when the larger reply $name",
+    async ({ size, largerRoom }) => {
+      const decision = "KEY ".repeat(size);
+      const history: AgentMessage[] = [
+        { role: "user", content: "OLD ".repeat(size), timestamp: 1 },
+        { role: "user", content: decision, timestamp: 2 },
+        { role: "user", content: "NEW ".repeat(size), timestamp: 3 },
+      ];
+      const full = (await sendCold(history)).reduce(
+        (sum, message) => sum + estimateMessageTokenPressure(message),
+        0,
+      );
+      const promptTokens = full - 1;
+      const normal = coldPayload(await sendCold(history, { promptTokens })).slice(0, -1);
+      const limits: Array<number | undefined> = [];
+      const sent = await sendCold(history, {
+        promptTokens,
+        largerReply: { maxTokens: 24_000, promptTokens: full + largerRoom },
+        onMaxTokens: (maxTokens) => limits.push(maxTokens),
+      });
+      const actual = coldPayload(sent).slice(0, -1);
+
+      expect(normal).toContainEqual({ role: "user", content: decision });
+      expect(actual).toEqual(normal);
+      expect(limits).toEqual([16_000]);
+    },
+  );
+
+  it.each([
     "Your input exceeds the context window of this model.",
     "input length and `max_tokens` exceed context limit: 180000 + 24000 > 200000",
   ])("returns to the original reply limit after a refusal: %s", async (refusal) => {

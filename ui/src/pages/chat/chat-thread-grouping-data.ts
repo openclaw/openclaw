@@ -471,8 +471,7 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
-    const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
+    const userTurnIdentity = role === "user" ? userTurnRunId(item.message) : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
@@ -541,6 +540,7 @@ function groupChatItemSegment(
           currentGroup.senderSession?.sessionKey !== normalized.senderSession?.sessionKey ||
           currentGroup.senderSession?.label !== normalized.senderSession?.label ||
           currentGroup.senderSession?.agentId !== normalized.senderSession?.agentId ||
+          currentGroup.sender?.nativeDirectThreadId !== sender?.nativeDirectThreadId ||
           senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender) ||
           senderIdentityKey(currentGroup.suggestedBy) !== senderIdentityKey(suggestedBy)))
     ) {

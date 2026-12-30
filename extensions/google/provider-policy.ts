@@ -193,9 +193,10 @@ export function resolveGoogleThinkingProfile({
       : undefined;
   const requestedDefaultLevel =
     reasoning === true &&
-    ((modelProfileDefaultThinkingLevel === "medium" &&
-      effectiveThinkingLevelMap?.medium !== null) ||
-      modelProfileDefaultThinkingLevel === defaultLevel)
+    modelProfileDefaultThinkingLevel !== undefined &&
+    levels.some(({ id }) => id === modelProfileDefaultThinkingLevel) &&
+    (modelProfileDefaultThinkingLevel === "adaptive" ||
+      effectiveThinkingLevelMap?.[modelProfileDefaultThinkingLevel] !== null)
       ? modelProfileDefaultThinkingLevel
       : undefined;
   return {

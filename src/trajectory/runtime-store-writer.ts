@@ -255,12 +255,26 @@ function buildSqliteTrajectoryRuntimeSink(
       discardPrevious = true;
     }
   };
+  // Several cleanup callers can wait on the same recorder. A later enqueue
+  // must not replace the stage of the batch that currently owns the log.
+  let logFlushes = 0;
+  let logStage: "queue" | "capture" | "append" | "release" = "queue";
+  const logHooks = {
+    onEnqueue() {
+      logFlushes++;
+    },
+    onSettle() {
+      logFlushes--;
+      logStage = "queue";
+    },
+  };
   const serialize = (task: () => Promise<void>) =>
     postgres
       ? runOpenClawAgentWriteAdmission(databaseOptions, task, true)
       : trajectoryLogQueue.enqueue(
           trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
           task,
+          logHooks,
         );
   const flushPending = async () => {
     if (unsettledAppend) {
@@ -290,6 +304,7 @@ function buildSqliteTrajectoryRuntimeSink(
           sessionId: marker.sessionId,
         };
         if (!postgres) {
+          logStage = "capture";
           const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
           try {
             using session = retainTrajectorySession(execution.path, input.sessionId, () => {
@@ -307,6 +322,7 @@ function buildSqliteTrajectoryRuntimeSink(
             const windowFacts = identity
               ? takeTrajectoryRuntimeWindowFacts(identity, input.sessionId)
               : undefined;
+            logStage = "append";
             const committed = await appendTrajectoryLog(
               databaseOptions,
               { ...input, windowFacts },
@@ -325,6 +341,7 @@ function buildSqliteTrajectoryRuntimeSink(
               });
             }
           } finally {
+            logStage = "release";
             await execution.release();
           }
           return;
@@ -382,10 +399,16 @@ function buildSqliteTrajectoryRuntimeSink(
       });
   };
   return {
-    describeFlushState: () =>
-      pendingEvents.size > 0 || inFlight
-        ? `pendingRows=${pendingEvents.size + (inFlight?.events.size ?? 0)} queuedBytes=${queuedBytes + (inFlight?.bytes ?? 0)} activeOperation=${postgres ? "sqlite-append" : "log-append"}`
-        : undefined,
+    describeFlushState: () => {
+      if (!pendingEvents.size && !inFlight && !logFlushes) {
+        return undefined;
+      }
+      const rows = pendingEvents.size + (inFlight?.events.size ?? 0);
+      const bytes = queuedBytes + (inFlight?.bytes ?? 0);
+      const operation = postgres ? "sqlite-append" : "log-append";
+      const stage = logFlushes ? ` flushStage=${logStage}` : "";
+      return `pendingRows=${rows} queuedBytes=${bytes} activeOperation=${operation}${stage}`;
+    },
     flush: async () => {
       await backgroundFlush;
       backgroundFailed = false;

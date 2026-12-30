@@ -9,7 +9,7 @@ import {
 import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
 import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
-import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
+import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CompactionResult } from "./runtime/index.js";
 
@@ -17,11 +17,15 @@ export const MAX_WARM_TTL_MS = 60 * 60_000;
 /** The shortest lifetime the scheduler's first wake after a settled turn can still warm. */
 export const MIN_WARM_TTL_MS = 5 * 60_000;
 
+export type ServedRoute = { provider: string; model: string; authProfileId?: string };
+
 export type PromptCacheKeepWarmCandidate = {
   agentId: string;
   sessionKey: string;
   storePath: string;
   dueAtMs: number;
+  forgetAtMs?: number;
+  waitsWith?: string;
 };
 
 type SummarizedPrefix = {
@@ -46,33 +50,48 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
-/** One summary request at the provider: the last message it covers and when it ended. */
-type SummaryRequest = { throughEntryId: string; ended: Promise<void>; end: () => void };
+/** One summary request at the provider: the history it covers and when it ended. */
+type SummaryRequest = {
+  throughEntryId: string;
+  tokensBefore: number;
+  ended: Promise<void>;
+  end: () => void;
+};
 
-export type EarlySummary = {
+/** A summary being written in the background for one chat. */
+export type BackgroundSummary = {
   route: { provider: string; model: string };
   /** The summary request now at the provider; absent while one is queued. */
   sent?: SummaryRequest;
+  /** When the provider last sent part of the summary. */
+  progressedAt?: number;
+  /** Settles when the idle summary ends; absent without a running one. */
+  idle?: Promise<void>;
+  /** An early summary runs, or continues once the idle one ends. */
+  early?: true;
+  /** A turn waits to apply it, so it stays usable beside that turn's message. */
+  awaited?: true;
+  signal: AbortSignal;
+  /** Runs when an attempt is queued, and again with its history size once its model call starts. */
+  onAttempt: (throughEntryId: string, tokensBefore?: number) => void;
+  onProgress: () => void;
+  /** Ends one writer; the summary is done once neither is left. */
+  end: (writer: "idle" | "early") => void;
   cancel: () => void;
   /** Cancels the summary when its chat was reset or deleted. */
   cancelIfReplaced: () => void;
-  done: Promise<boolean>;
-};
-
-/** An idle summary being written, and the early summary that waits to use it. */
-type RunningIdleSummary = {
-  sent?: SummaryRequest;
-  early?: EarlySummary;
-  cancel: () => void;
   done: Promise<void>;
 };
 
-/** Records that a summary request reached the provider, or without an entry that the last one ended. */
-export function trackSummaryRequest(owner: { sent?: SummaryRequest }, throughEntryId?: string) {
+/** Records that a summary request reached the provider, or without one that the last one ended. */
+export function trackSummaryRequest(
+  owner: { sent?: SummaryRequest },
+  request?: Pick<SummaryRequest, "throughEntryId" | "tokensBefore">,
+) {
   const previous = owner.sent;
-  if (throughEntryId) {
+  if (request) {
     const { promise: ended, resolve: end } = Promise.withResolvers<void>();
-    owner.sent = { throughEntryId, ended, end };
+    owner.sent = { ...request, ended, end };
   } else {
     delete owner.sent;
   }
@@ -295,26 +314,44 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
-    early: new Map<string, EarlySummary>(),
-    /** An early summary waits for its chat's idle summary instead of sending a second request. */
-    idleSummaries: new Map<string, RunningIdleSummary>(),
+    summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
-    recovered: false,
+    served: new Map<string, { route: ServedRoute; at: number }>(),
+    recoverAtMs: 0,
+    recoverUntilMs: 0,
+    unreadStores: new Set<{ agentId: string; storePath: string }>(),
   }),
 );
 
-sessionChanges.subscribeFacts((change) => {
-  if (!("all" in change) && change.scope === "transcript") {
-    promptCacheKeepWarmState.held.follow(change);
+export function cancelSummaries(): void {
+  for (const summary of promptCacheKeepWarmState.summaries.values()) {
+    summary.cancel();
   }
-});
+}
+
+export function noteServedRoute(key: string, route: ServedRoute, now: number): void {
+  const { served } = promptCacheKeepWarmState;
+  for (const [other, { at }] of served) {
+    if (now - at > MAX_WARM_TTL_MS) {
+      served.delete(other);
+    }
+  }
+  served.set(key, { route, at: now });
+}
 
 export function clearPromptCacheKeepWarmState(): void {
-  promptCacheKeepWarmState.candidates.clear();
+  cancelSummaries();
+  for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
+    if (candidate.dueAtMs !== Infinity) {
+      promptCacheKeepWarmState.candidates.delete(key);
+    }
+  }
   promptCacheKeepWarmState.held.clear();
   promptCacheKeepWarmState.notedSkips.clear();
+  promptCacheKeepWarmState.served.clear();
+  promptCacheKeepWarmState.recoverAtMs = 0;
 }
 
 export function resolvePromptCacheKeepWarmLeadMs(ttlMs: number): number {
@@ -332,6 +369,9 @@ export function notePromptCacheKeepWarmChange(
   if ("all" in change) {
     return undefined;
   }
+  if (change.scope === "transcript") {
+    promptCacheKeepWarmState.held.follow(change);
+  }
   const { sessionKey, storePath, facts } = change;
   const agentId = changedAgentId(change);
   if (!agentId) {
@@ -341,7 +381,7 @@ export function notePromptCacheKeepWarmChange(
     facts?.kind === "removed" ||
     (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
   ) {
-    promptCacheKeepWarmState.early
+    promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
   }

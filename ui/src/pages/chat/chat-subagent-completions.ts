@@ -272,7 +272,13 @@ export function projectSubagentCompletions(
         const runId = item.runId ?? soleActiveRunId;
         if (runId === continuation.runId) {
           if (!continuation.live) {
-            projected.push(projectedContinuationBoundary(continuation.key, continuation.timestamp));
+            projected.push(
+              projectedContinuationBoundary(
+                continuation.key,
+                continuation.timestamp,
+                continuation.source,
+              ),
+            );
             continuation.live = true;
           }
           if (!item.runId) {
@@ -286,7 +292,7 @@ export function projectSubagentCompletions(
       continue;
     }
     const completions = isSubagentCompletionMessage(item.message)
-      ? showToolCalls
+      ? showToolCalls || item.message.savedUpdate
         ? readSubagentCompletions(item.message.subagentCompletions)
         : []
       : undefined;
@@ -327,6 +333,9 @@ export function projectSubagentCompletions(
       projected.push(item);
       continue;
     }
+    if (hidden?.has(item.key) && matchesSearch?.(item.message)) {
+      hidden.delete(item.key);
+    }
     const fresh = completions.filter((completion) => {
       const key = JSON.stringify([completion.sessionKey, completion.runId]);
       if (seen.has(key)) {
@@ -344,9 +353,10 @@ export function projectSubagentCompletions(
     if (
       previous?.kind === "message" &&
       earlier.length &&
-      hidden?.has(previous.key) === hidden?.has(item.key) &&
-      transcriptRunId(previous.message) === transcriptRunId(item.message)
+      hidden?.has(previous.key) === hidden?.has(item.key)
     ) {
+      const itemRunId = transcriptRunId(item.message);
+      const sameRun = itemRunId !== undefined && transcriptRunId(previous.message) === itemRunId;
       const owner = asOptionalRecord(previous.message)!;
       const derivations = getMessageDerivations(owner);
       const cached = derivations.completedSubagentGroup;
@@ -359,16 +369,16 @@ export function projectSubagentCompletions(
         cached.completionsKey === completionsKey &&
         cached.sources.every((candidate, index) => candidate === sources[index])
           ? cached.message
-          : rebuildProjectedCompletion(previous.message, [
-              ...earlier.map(
-                (entry) => fresh.find((next) => next.sessionKey === entry.sessionKey) ?? entry,
-              ),
-              ...fresh.filter(
-                (next) => !earlier.some((entry) => entry.sessionKey === next.sessionKey),
-              ),
+          : rebuildProjectedCompletion((sameRun ? previous : item).message, [
+              ...new Map(
+                [...earlier, ...fresh].map((entry) => [
+                  sameRun ? entry.sessionKey : entry.runId,
+                  entry,
+                ]),
+              ).values(),
             ]);
       derivations.completedSubagentGroup = { sources, completionsKey, message };
-      projected[projected.length - 1] = { ...previous, message };
+      projected[projected.length - 1] = { ...(sameRun ? previous : item), message };
     } else {
       projected.push(
         fresh.length === completions.length

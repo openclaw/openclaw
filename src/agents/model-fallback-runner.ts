@@ -2,10 +2,7 @@ import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
-import {
-  assertAdmittedRunOperatorAuthority,
-  assertOperatorModelAllowed,
-} from "./admitted-run-context.js";
+import { assertAdmittedRunOperatorAuthority, assertModelPolicy } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
 import {
@@ -119,9 +116,10 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
-  const plan = planModelFallback(params, operatorAuthority?.modelPolicy);
-  if (operatorAuthority?.modelPolicy && plan.candidates.length === 0) {
-    assertOperatorModelAllowed(operatorAuthority, undefined);
+  const modelPolicy = operatorAuthority?.modelPolicy ?? params.modelPolicy;
+  const plan = planModelFallback(params, modelPolicy);
+  if (plan.candidates.length === 0) {
+    assertModelPolicy(modelPolicy, undefined);
   }
   using stickyFallback = plan.stickyFallback;
   stickyFallback?.logAttempt();
@@ -230,7 +228,7 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
-    if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
+    if (modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
     const nextCandidateIndex = resolveNextFallbackCandidateIndex({
@@ -404,7 +402,7 @@ async function runWithModelFallbackInternal<T>(
 
     let modelAllowed: boolean;
     try {
-      modelAllowed = operatorAuthority?.modelPolicy?.allows(candidateRef) !== false;
+      modelAllowed = modelPolicy?.allows(candidateRef) !== false;
     } catch (error) {
       if (probeReservation) {
         releaseProbeAttempt(probeReservation);
@@ -689,8 +687,8 @@ async function runWithModelFallbackInternal<T>(
   if (isAgentHarnessPreflightError(lastError)) {
     throw lastError;
   }
-  if (operatorAuthority?.modelPolicy && attempts.length === 0) {
-    assertOperatorModelAllowed(operatorAuthority, undefined);
+  if (attempts.length === 0) {
+    assertModelPolicy(modelPolicy, undefined);
   }
   const scope = { cfg: params.cfg, agentDir: params.agentDir, agentId: params.agentId };
   return throwFallbackFailureSummary({

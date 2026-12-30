@@ -214,6 +214,9 @@ export function applyJobResult(
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const occurrenceStopped =
+    result.errorClassification?.kind === "permanent" &&
+    result.errorClassification.recovery === "occurrence";
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -389,7 +392,9 @@ export function applyJobResult(
     const canRecover =
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
-        : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
+        : permanentFailure?.recovery === "occurrence" ||
+          (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
+    const ownerRefused = Boolean(job.ownerProfileId) && result.executionStarted === false;
     if (
       stopsAfterRun &&
       (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
@@ -403,10 +408,7 @@ export function applyJobResult(
         job: cronNotificationJob(job),
         text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
-    } else if (
-      permanentFailure &&
-      (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))
-    ) {
+    } else if (permanentFailure && (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -446,6 +448,7 @@ export function applyJobResult(
     } else if (
       learning &&
       runFailed &&
+      !occurrenceStopped &&
       (job.state.lastErrorReason === "rate_limit" ||
         result.rateLimitResetAt !== undefined ||
         previousConsecutiveErrors >= 2)
@@ -542,9 +545,13 @@ export function applyJobResult(
       opts.onExitWatcherCompletion &&
       result.status === "error"
     ) {
-      job.enabled = false;
+      job.enabled = result.failureNotificationDetail?.kind === "sender-not-owner";
       job.state.nextRunAtMs = undefined;
-      terminalOneShot = result.errorClassification?.kind !== "aborted";
+      if (job.enabled) {
+        delete job.state.oneShotEnded;
+      } else {
+        terminalOneShot = result.errorClassification?.kind !== "aborted";
+      }
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;

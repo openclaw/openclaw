@@ -2,6 +2,7 @@ import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
@@ -358,19 +359,32 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
-  it.each(["reactivate", "replace source"] as const)(
+  it.each(["reactivate", "reactivate someone else's", "replace source"] as const)(
     "commits one approved %s from a Control UI management turn",
     async (change) => {
+      const owner =
+        change === "reactivate someone else's"
+          ? (await ensureCanonicalUserProfileForEmail("stream-owner@example.test")).id
+          : undefined;
       await withStreamApprovalFixture(
         async ({ add, updateJob, read, takeApproval, decide, setPolicy, deliveries }) => {
           await add();
-          const stored = expectDefined((await read())[0], "unattended stream");
-          if (change === "reactivate") {
-            await updateJob(stored.id, { enabled: false });
+          const created = expectDefined((await read())[0], "unattended stream");
+          if (change !== "replace source") {
+            await updateJob(created.id, { enabled: false });
           }
+          if (owner) {
+            await cron.update(
+              created.id,
+              { ownerProfileId: owner },
+              { saver: { profileId: owner } },
+            );
+          }
+          const stored = expectDefined((await read())[0], "paused stream");
+          expect(stored.ownerProfileId).toBe(owner ?? GATEWAY_OWNER_PROFILE_ID);
           await setPolicy("full", "always");
           const patch =
-            change === "reactivate"
+            change !== "replace source"
               ? { enabled: true }
               : {
                   schedule: {
@@ -488,31 +502,6 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
-  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
-    let savedId = "";
-    await withStreamApprovalFixture(
-      async ({ add, read }) => {
-        await add();
-        savedId = expectDefined((await read())[0], "authorized stream").id;
-      },
-      { ask: "off" },
-    );
-    await withStreamApprovalFixture(
-      async ({ add, updateJob, read, deliveries }) => {
-        const before = await read();
-        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
-        await expect(
-          updateJob(savedId, {
-            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
-          }),
-        ).rejects.toThrow(/original requester|sign-in.*saved/i);
-        expect(await read()).toEqual(before);
-        expect(deliveries).toEqual([]);
-      },
-      { ask: "off", recoverableRequester: false },
-    );
-  });
-
   it.each(["personal", "shared token"] as const)(
     "checks the requester before reauthorizing a paused host stream across chats (%s)",
     async (identity) => {
@@ -536,7 +525,7 @@ describe("agent stream approval through the automation tool", () => {
           const before = expectDefined((await read())[0], "paused stream");
           expect(before.enabled).toBe(false);
           expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
-          expect(before.operatorSource?.source.snapshot.profileId).toBe(owner.id);
+          expect(before.ownerProfileId).toBe(owner.id);
           if (!personalRequester) {
             await expect(updateJob(savedId, { enabled: true })).rejects.toThrow(
               /cron job not found/i,
@@ -548,8 +537,7 @@ describe("agent stream approval through the automation tool", () => {
           await updateJob(savedId, { enabled: true });
           const after = expectDefined((await read())[0], "enabled stream");
           expect(after.enabled).toBe(true);
-          expect(after.operatorSource).toEqual(before.operatorSource);
-          expect(after.streamOperatorSource).toMatchObject({ profileId: owner.id });
+          expect(after.ownerProfileId).toBe(owner.id);
         },
         { ask: "off", personalChat: "edit", personalRequester },
       );

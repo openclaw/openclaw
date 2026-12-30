@@ -17,7 +17,7 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
-import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
+import { getTelegramAdoptedDmThreadId, isTelegramDmTopicMessage } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
 import {
   buildTelegramThreadParams,
@@ -30,6 +30,7 @@ import {
   buildSenderName,
   extractTelegramLocation,
   getTelegramTextParts,
+  isTelegramSharedCard,
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
@@ -98,6 +99,10 @@ export function shouldUseTelegramDmThreadSession(params: {
   botHasTopicsEnabled?: boolean;
 }): boolean {
   return params.dmThreadId != null && params.botHasTopicsEnabled === true;
+}
+
+export function usesTelegramDmTopics(message: Message, me: unknown): boolean {
+  return isTelegramDmTopicMessage(message) || resolveTelegramBotHasTopicsEnabled(me);
 }
 
 export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
@@ -499,7 +504,8 @@ export function describeReplyTarget(msg: Message): TelegramReplyTarget | null {
     quotePosition,
     quoteEntities,
     forwardedFrom,
-    quoteSourceText: replyTextParts?.text || undefined,
+    quoteSourceText:
+      replyLike && isTelegramSharedCard(replyLike) ? undefined : replyTextParts?.text || undefined,
     quoteSourceEntities: replyTextParts?.entities,
   };
 }

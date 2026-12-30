@@ -123,6 +123,7 @@ export function linkPrWrapperDependencies(destination: string): void {
     "entities",
     "execa",
     "hosted-git-info",
+    "iconv-lite",
     "import-meta-resolve",
     "ipaddr.js",
     "jiti",
