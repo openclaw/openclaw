@@ -781,7 +781,10 @@ const fd = openSync(anchor, "r");
 const stdio = ["pipe", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd];
 const owner = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
 const bootstrap = readFileSync(join(anchor, "scripts/pr"), "utf8").split("<<'EOF_TOOLING'\\n")[1].split("\\nEOF_TOOLING")[0];
-const installed = spawnSync(process.execPath, ["--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision, join(anchor, "scripts/pr-lib/cache-lifetime.mjs")], { input: bootstrap, encoding: "utf8", stdio });
+const installed = spawnSync(process.execPath, [
+  "--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision,
+  join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), revision, "bash", "-p", join(anchor, "scripts/pr-lib/export-tree.sh"),
+], { input: bootstrap, encoding: "utf8", stdio });
 if (installed.status !== 0) throw new Error(installed.stderr);
 const receiptPrefix = "Using frozen scripts/pr dependency installation: ";
 const installation = installed.stderr.split(String.fromCharCode(10)).find(line => line.startsWith(receiptPrefix))?.slice(receiptPrefix.length);
@@ -1079,6 +1082,12 @@ closeSync(fd);
           directories: [],
           presence: ["scripts"],
           runtime: JSON.parse(runtime.stdout),
+          manifestMetadata: {
+            "package.json": {
+              blob: fixture.gitText(["rev-parse", "HEAD:package.json"]),
+              field: "testCommands",
+            },
+          },
           auditSha256: createHash("sha256").update(inputs.join("\0")).digest("hex"),
         }),
       );
@@ -1094,7 +1103,7 @@ closeSync(fd);
         });
       };
 
-      const materialize = (revision: string, install: boolean) => {
+      const materialize = (revision: string, installScope?: string) => {
         const anchor = realpathSync(
           mkdtempSync(join(fixture.root, `openclaw-pr-anchor-v3.${process.pid}.`)),
         );
@@ -1128,6 +1137,10 @@ closeSync(fd);
             join(anchor, "node_modules"),
             revision,
             join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
+            revision,
+            "bash",
+            "-p",
+            join(anchor, "scripts/pr-lib/export-tree.sh"),
           ],
           bootstrap,
         );
@@ -1138,9 +1151,9 @@ closeSync(fd);
             .split("\n")
             .filter((line) => line.startsWith("Installing frozen scripts/pr dependencies for ")),
         ).toEqual(
-          install
+          installScope
             ? [
-                `Installing frozen scripts/pr dependencies for ${revision} (key scope: audited-inputs).`,
+                `Installing frozen scripts/pr dependencies for ${revision} (key scope: ${installScope}).`,
               ]
             : [],
         );
@@ -1148,15 +1161,18 @@ closeSync(fd);
         return anchor;
       };
       const firstRevision = fixture.gitText(["rev-parse", "HEAD"]);
-      const first = materialize(firstRevision, true);
+      const first = materialize(firstRevision, "audited-inputs");
       const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
       const entries = prCacheEntries(cache);
       expect(entries).toHaveLength(1);
       const installation = realpathSync(join(cache, entries[0]!));
-      fixture.write(sourceOnly, "second source revision\n");
-      fixture.commit([sourceOnly], true);
-      fixture.git(fixture.canonical, ["fetch", "origin", "main"]);
-      const secondRevision = fixture.gitText(["rev-parse", "HEAD"]);
+      const publish = (name: string, contents: string) => {
+        fixture.write(name, contents);
+        fixture.commit([name], true);
+        fixture.git(fixture.canonical, ["fetch", "origin", "main"]);
+        return fixture.gitText(["rev-parse", "HEAD"]);
+      };
+      const secondRevision = publish(sourceOnly, "second source revision\n");
       expect(secondRevision).not.toBe(firstRevision);
       expect(fixture.gitText(["rev-parse", `${secondRevision}^{tree}`])).not.toBe(
         fixture.gitText(["rev-parse", `${firstRevision}^{tree}`]),
@@ -1166,7 +1182,7 @@ closeSync(fd);
           fixture.gitText(["rev-parse", `${firstRevision}:${name}`]),
         );
       }
-      const second = materialize(secondRevision, false);
+      const second = materialize(secondRevision);
       expect(prCacheEntries(cache)).toEqual(entries);
       expect(jsonLines(fixture.calls)).toHaveLength(1);
       expect(readScript(guard.calls)).toContain("install-child --version\n");
@@ -1196,6 +1212,24 @@ closeSync(fd);
         expect(result.status, result.stderr).toBe(0);
         expect(existsSync(anchor)).toBe(false);
       };
+      const canReadLocalBlobs =
+        runCommand(guard.selected, ["--no-lazy-fetch", "--version"], guard.env).status === 0;
+      const fallback = "full-tree, audit-inputs-changed";
+      const installCount = canReadLocalBlobs ? 2 : 3;
+      const manifest = JSON.parse(fixture.gitText(["show", "HEAD:package.json"]));
+      manifest.scripts.test = "node --test updated.test.mjs";
+      const changed = materialize(
+        publish("package.json", `${JSON.stringify(manifest, null, 2)}\n`),
+        canReadLocalBlobs ? "audited-inputs" : fallback,
+      );
+      const next = materialize(
+        publish(sourceOnly, "another source change\n"),
+        canReadLocalBlobs ? undefined : fallback,
+      );
+      expect(prCacheEntries(cache)).toHaveLength(installCount);
+      expect(consumers()).toEqual([first, second].toSorted());
+      retire(changed);
+      retire(next);
       utimesSync(installation, new Date(0), new Date(0));
       retire(first);
       expect(consumers()).toEqual([second]);
@@ -1219,7 +1253,7 @@ closeSync(fd);
       expect(readPrCacheState(installation).settled).toBe(true);
       sweep();
       expect(existsSync(installation)).toBe(false);
-      expect(jsonLines(fixture.calls)).toHaveLength(1);
+      expect(jsonLines(fixture.calls)).toHaveLength(installCount);
     },
   );
 
@@ -1471,11 +1505,13 @@ EOF_HELD_PROJECTION
     (fault) => {
       const fixture = makeFrozenDependencyFixture();
       writeExecutable(
-        join(fixture.bin, "python3"),
+        join(fixture.bin, "bash"),
         `#!/bin/sh
-'${resolveCommand("python3")}' "$@" || exit
-case "\${7-}" in
-  */install-*) ${fault === "changed manifest" ? "printf 'changed manifest' > \"$7/package.json\"" : 'touch "$7/.pnpmfile.cjs"'} ;;
+case "\${2-}:\${6-}" in
+  */export-tree.sh:*/install-*)
+    '${resolveCommand("bash")}' "$@" || exit
+    ${fault === "changed manifest" ? "printf 'changed manifest' > \"$6/package.json\"" : 'touch "$6/.pnpmfile.cjs"'} ;;
+  *) exec '${resolveCommand("bash")}' "$@" ;;
 esac
 `,
       );

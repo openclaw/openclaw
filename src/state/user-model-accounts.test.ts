@@ -296,6 +296,15 @@ it.each([
     `${labelPrefix}🤖`,
     labelPrefix,
   ),
+  labelCase(
+    {
+      ...apiKeyCredential("synthetic-personal-api-key"),
+      provider: "openrouter",
+      metadata: { authFlow: "oauth-pkce", userId: "user_synthetic" },
+    },
+    "OpenRouter user_synthetic",
+    "OpenRouter",
+  ),
   ...["\ud83e", "\udd16"].map((surrogate) =>
     labelCase(tokenCredential(), `${labelPrefix}${surrogate}`, `${labelPrefix}\ufffd`),
   ),

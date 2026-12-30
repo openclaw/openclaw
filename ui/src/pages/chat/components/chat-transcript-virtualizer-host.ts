@@ -198,6 +198,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#scheduleEndReconcile();
         this.callbacks.onViewportResize?.();
       },
+      onHide: () => this.#position.hide(),
+      onReveal: () => this.#position.reveal(),
       layout: this.layout,
       invalidate,
     });
@@ -259,6 +261,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
+            followEnd: this.#followEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,
             cancelScroll: (preserveEnd) => this.cancelScroll(preserveEnd),
             onLayoutCorrection: this.#recordEndLayoutCorrection,

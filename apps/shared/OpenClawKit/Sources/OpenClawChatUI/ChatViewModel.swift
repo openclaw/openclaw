@@ -146,6 +146,7 @@ public final class OpenClawChatViewModel {
     /// That message takes the outbox route offline or behind another reply (`prepareLiveRoute`), so it shows in
     /// the queue from the tap.
     var optimisticSendWaitsForReply = false
+    var optimisticSendQueueMode: OpenClawChatQueueMode?
     /// Sends the Gateway reported holding for a later turn on the last outbox confirmation read.
     var gatewayHeldInputRunIDs = Set<String>()
     /// Held sends the Gateway already withdrew while the outbox still has to record it.
@@ -280,6 +281,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored private(set) var streamingPriorMessageIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
+    var shownReply: OpenClawChatMessage?
     /// What the Gateway says the selected run is doing before its first output.
     @ObservationIgnored var runStartup: ChatRunStartup? {
         didSet {
@@ -341,6 +343,10 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
+    @ObservationIgnored public var openedRow: OpenClawChatSessionEntry? {
+        didSet { self.adoptOpenedRow() }
+    }
+
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
@@ -586,6 +592,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
     @ObservationIgnored var heldReply: HeldReply?
+    var liveWake: ChatLiveWake?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000
@@ -1302,7 +1309,7 @@ extension OpenClawChatViewModel {
             if connected == false {
                 self.errorText = "not connected"
             } else if !history.cancelled {
-                self.reportChatLoadFailure(error)
+                self.reportChatLoadFailure(error, catchingUp: history.runIsPartial)
             }
             return
         }
@@ -1564,6 +1571,7 @@ extension OpenClawChatViewModel {
         self.explicitSessionAgentID = nextAgentID
         self.scopedSessionTransport = scopedTransport
         self.sessionKey = next
+        self.adoptOpenedRow()
         self.restoreComposerAfterSessionSwitch()
         if let composer = newChat?.composer { self.restoreNewChatComposer(composer) }
         if intent == .userInitiated {
@@ -1638,6 +1646,7 @@ extension OpenClawChatViewModel {
         self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.shownReply = nil
         self.sideQuestionIDsByReplyID.removeAll()
         resetOutboxPresentationForSessionSwitch()
         self.sessionId = nil
@@ -1673,6 +1682,7 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.shownReply = nil
         self.sideQuestionIDsByReplyID.removeAll()
         self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)

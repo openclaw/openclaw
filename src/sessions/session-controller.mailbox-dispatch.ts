@@ -59,12 +59,6 @@ function readSelectionRefusal(
   if (!admission.admitted) {
     return admission.reason;
   }
-  if (first.retirementRequested) {
-    return "retirement-requested";
-  }
-  if (first.phase !== "waiting") {
-    return `input-${first.phase}`;
-  }
   if (first.injection) {
     return "injection-pending";
   }

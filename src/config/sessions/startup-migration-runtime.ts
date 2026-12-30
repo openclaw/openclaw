@@ -20,6 +20,7 @@ import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { gatewayDiscoveryReadOptions } from "./combined-store-paths.js";
+import { explainMovedFolder } from "./foreign-agent-folder.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-read.js";
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
@@ -152,11 +153,14 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
+      const scope = { agentId: options.agentId, env, storePath: databasePath };
       const repaired = await repairLegacyStartupSessionEntries(
-        { agentId: options.agentId, env, storePath: databasePath },
+        scope,
         () => params.assertCurrent?.(),
         params.log.warn,
-      );
+      ).catch(async (error: unknown) => {
+        throw (await explainMovedFolder(params.cfg, scope)) ?? error;
+      });
       repairedSessions += repaired.repaired;
       if (repaired.terminalUnmatched > 0) {
         terminalUnmatched.set(

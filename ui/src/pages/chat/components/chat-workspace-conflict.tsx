@@ -70,6 +70,7 @@ export function WorkspaceConflictTranscriptMessage(props: {
         >
           <WorkspaceConflictPaths conflict={props.conflict} />
         </ChatLazyBoundary>
+        <p>{t("chat.workspaceConflict.folderCopyNote")}</p>
       </div>
     </div>
   );

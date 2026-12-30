@@ -4,6 +4,7 @@ import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { z } from "zod";
 import { inlineAuthProfileCredentialSchema } from "../agents/auth-profiles/credential-schema.js";
+import { readCredentialDisplayName } from "../agents/auth-profiles/identity.js";
 import { coerceProfileUsageStats } from "../agents/auth-profiles/profile-usage-stats.js";
 import type { AuthProfileCredential, UserModelAuthProfile } from "../agents/auth-profiles/types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -240,7 +241,9 @@ function credentialOwner(db: EngineConnection, authProfileId: string): string | 
 
 function accountSummary(authProfileId: string, value: string, links: UserModelLinks) {
   const { credential } = parseRecord(value, profileSchema);
-  const identity = [credential.email?.trim(), credential.displayName?.trim()].filter(Boolean);
+  const identity = [credential.email?.trim(), readCredentialDisplayName(credential)].filter(
+    Boolean,
+  );
   return {
     authProfileId,
     provider: credential.provider,

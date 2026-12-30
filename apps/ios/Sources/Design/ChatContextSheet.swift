@@ -228,12 +228,12 @@ struct ChatContextSheet: View {
     let compact: () -> Void
     @Environment(NodeAppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var loaded: (read: ChatContextWeightRead, used: Int, outcome: ChatContextWeightRead.Outcome)?
+    @State private var loaded: (read: ChatContextWeightRead, outcome: ChatContextWeightRead.Outcome)?
     @State private var attempt = 0
     @State private var expanded: Set<ChatContextCategory.Kind> = []
 
     private var outcome: ChatContextWeightRead.Outcome? {
-        guard let loaded, loaded.read == self.read, loaded.used == self.usage.usedTokens else { return nil }
+        guard let loaded, loaded.read == self.read else { return nil }
         return loaded.outcome
     }
 
@@ -307,11 +307,9 @@ struct ChatContextSheet: View {
     }
 
     private func reload() async {
-        let read = self.read
-        let used = self.usage.usedTokens
-        let outcome = await read.load(in: self.app)
-        guard !Task.isCancelled, read == self.read, used == self.usage.usedTokens else { return }
-        self.loaded = (read, used, outcome)
+        let outcome = await self.read.load(in: self.app)
+        guard !Task.isCancelled else { return }
+        self.loaded = (self.read, outcome)
     }
 
     private var meter: some View {

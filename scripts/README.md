@@ -43,6 +43,34 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Seal an install smoke candidate
+
+From a trusted harness checkout, `node scripts/install-smoke-candidate-payload.mts seal`
+requires Go 1.20 or newer on `PATH` to build its standard-library archive reader offline.
+To seal on a host with only Node, supply a reader built for that host's OS and
+architecture from the same trusted harness revision. On a matching build host, run:
+
+```sh
+CGO_ENABLED=0 GO111MODULE=off GOTOOLCHAIN=local GOPROXY=off \
+  go build -trimpath -o install-smoke-archive-reader scripts/docker/install-sh-smoke/archive-reader.go
+```
+
+Transfer that executable through your trusted tooling channel. Set `ARCHIVE_READER`
+to its absolute path. Supply the source archive, the directory containing
+`candidate.tgz`, an empty output directory, and the producer's identity:
+
+```sh
+node scripts/install-smoke-candidate-payload.mts seal \
+  --archive-reader "$ARCHIVE_READER" --archive "$SOURCE_ARCHIVE" \
+  --package-dir "$PACKAGE_DIR" --output-dir "$OUTPUT_DIR" \
+  --repository "$TARGET_REPOSITORY" --target-sha "$TARGET_SHA" \
+  --harness-repository "$HARNESS_REPOSITORY" --harness-sha "$HARNESS_SHA" \
+  --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
+```
+
+The workflow's `candidate-packager` image already contains the matching reader at
+`/usr/local/bin/install-smoke-archive-reader`. The `verify` command needs only Node.
+
 ## Compare packaged SDK runtime exports
 
 Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`
@@ -1299,6 +1327,27 @@ imports and CommonJS calls. It does not resolve computed names or infer runtime
 use. Only the selected guard rules affect the exit status.
 
 ## Script Families
+
+`pnpm check:source-comments --base origin/main` checks changed first-party JS and TS
+under `src`, `extensions`, `packages`, `ui/src`, `scripts` and `test`. Use `--staged`
+to check the index against `HEAD`. Agents run this before handoff; `pnpm lint`,
+`pnpm check:changed` and CI compare parsed comments with the base per file, so moving
+existing code does not force unrelated cleanup. New `@ts-ignore` and `@ts-nocheck`
+suppressions fail; fix the type error or use `@ts-expect-error` for a negative type
+test. Lint disables must name explicit rule(s); blanket or ruleless disables fail.
+`// SAFETY:` is accepted only when bound directly to a production non-const,
+non-unknown `as`/`<T>` assertion (the same consumer `check:assertion-safety` uses);
+detached, stacked, test-file, `as const` and `as unknown` `SAFETY:` comments fail.
+Replace narration, PR-history notes and regex restatements with clear code or a
+focused test. Keep legal notices, type tags and consumer-verified tool directives.
+Use `@module-tag` on Vitest test files.
+Put `// mock-isolation: reason` immediately above the first-party mock factory
+that needs isolation. A blank line breaks the association. The guard keeps
+JSDoc summaries attached to exported functions, classes, interfaces and type aliases
+and their public signature members. It still checks implementation comments,
+detached blocks, private members and untyped tag descriptions. If a required
+annotation is flagged, verify its consumer and add a narrow regression case rather
+than deleting it. The check never rewrites files.
 
 The database-worker ratchet always analyzes current sources, including personal
 credential writers. Its historical inventory reuses the build-artifact cache

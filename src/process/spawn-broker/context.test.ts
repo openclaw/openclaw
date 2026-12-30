@@ -62,7 +62,7 @@ it
       globalThis[Symbol.for(${JSON.stringify(stateKey)})] = state;
       Object.defineProperty(process,'platform',{value:'linux'});
       Object.defineProperty(process,'constrainedMemory',{value:()=>${failure === "low-memory" ? 768 * 1024 ** 2 : failure === "small-host" ? 2 * 1024 ** 3 : 0}});
-      ${failure === "small-host" ? "mock.method(os,'totalmem',()=>1024 ** 3);" : ""}
+      mock.method(os,'totalmem',()=>${failure === "small-host" ? 1 : 2} * 1024 ** 3);
       registerHooks({resolve(specifier,context,nextResolve) {
         if (${lowMemory} && context.parentURL === ${JSON.stringify(contextUrl)} &&
             new URL(specifier, context.parentURL).href === ${JSON.stringify(new URL("./host.js", contextUrl).href)}) {
@@ -97,7 +97,9 @@ it
         }) : undefined;
         if (attempted) mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
         for (let count=0;count<2;count++) {
-          const starting = startGatewayServer();
+          const starting = startGatewayServer(undefined, {
+            startupConfigSnapshotRead: { snapshot: { config: { gateway: { resources: { profile: 'standard' } } } } },
+          });
           if (attempted && count === 0) {
             await Promise.race([attempted, starting.then(() => {
               throw new Error('Gateway started before the broker readiness deadline');

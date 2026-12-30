@@ -68,6 +68,7 @@ const enCommandPalette = {
     },
   },
   sessionsView: {
+    viaChannel: registerSessionOrganizationSharedEnglish.catalog.sessionsView.viaChannel,
     transcriptSearchArchivedExcluded:
       registerSessionOrganizationSharedEnglish.catalog.sessionsView
         .transcriptSearchArchivedExcluded,

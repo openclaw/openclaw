@@ -15,6 +15,7 @@ import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
   createChatHistoryRecoveryProjection,
+  hasAssistantHistoryMaterial,
   isChatHistoryRecoveryUserBoundary,
 } from "./chat-display-projection.core.js";
 import {
@@ -27,6 +28,8 @@ import {
   ChatTurnVisibility,
   isChatTurnActivity,
   isSilentChatTurnEnd,
+  readSessionSendInputRunId,
+  readToolUseIds,
 } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
@@ -65,13 +68,28 @@ export function buildPaginatedSessionHistory(params: {
   };
 }
 
+function fillsPageSlot(message: unknown): boolean {
+  const row = asOptionalRecord(message);
+  return row?.role !== "assistant" || hasAssistantHistoryMaterial(row);
+}
+
+function isPageFilled(messages: unknown[], limit: number, maxRows: number): boolean {
+  return messages.length >= maxRows || messages.filter(fillsPageSlot).length >= limit;
+}
+
 function resolveChatHistoryPageStart(
   messages: unknown[],
   limit: number,
   endExclusive = messages.length,
   sequence = readChatHistoryMessageSeq,
+  maxRows = limit,
 ): number {
-  let start = Math.max(0, endExclusive - limit);
+  const earliestStart = Math.max(0, endExclusive - maxRows);
+  let start = endExclusive;
+  for (let slots = 0; start > earliestStart && slots < limit;) {
+    start -= 1;
+    slots += fillsPageSlot(messages[start]) ? 1 : 0;
+  }
   if (start > 0) {
     const pageSeqs = new Set<number>();
     let indexedStart = endExclusive;
@@ -190,6 +208,7 @@ export async function readChatHistoryAnchorPage(
   const next = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
     ...options,
     excludeAnchor: true,
+    historical: page.historical,
     expectedReadWindow: page.readWindow,
   });
   if (!next.found || next.windowReset || next.displaySource !== page.displaySource) {
@@ -207,6 +226,7 @@ export async function readChatHistoryAnchorPage(
 async function readAdjacentChatHistoryMessages(params: {
   direction: "older" | "newer";
   anchorId: string;
+  historical?: true;
   limit: number;
   readScope: SessionTranscriptReadScope;
   readers: SessionTranscriptPageReader;
@@ -216,6 +236,7 @@ async function readAdjacentChatHistoryMessages(params: {
 }): Promise<unknown[]> {
   const page = await readChatHistoryAnchorPage(params.readers, params.readScope, {
     messageId: params.anchorId,
+    historical: params.historical,
     maxMessages: params.limit + 1,
     direction: params.direction,
     expectedReadWindow: params.expectedReadWindow,
@@ -273,9 +294,14 @@ export function readChatHistorySilentReply({
   return turns.outcome(runId) === "silent" ? { runId, messageId } : undefined;
 }
 
-type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };
+type ChatHistoryRecoveryContext = {
+  newer: unknown[];
+  keepActivityFor?: Set<string>;
+  sessionSendRuns?: Map<string, ReadonlySet<string>>;
+};
 
 export async function readChatHistoryRecoveryContext(params: {
+  historical?: true;
   messages: unknown[];
   assistantErrorPending: boolean;
   hasOlder: boolean;
@@ -313,6 +339,7 @@ export async function readChatHistoryRecoveryContext(params: {
       turns.observe(runId, message);
     }
   }
+  const olderCalls = new Map<string, string[]>();
   let scannedBytes = 0;
   let scannedMessages = 0;
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
@@ -363,6 +390,17 @@ export async function readChatHistoryRecoveryContext(params: {
             continue;
           }
           context.newer.push(message);
+        } else {
+          const sentRunId = readSessionSendInputRunId(
+            message,
+            params.readers.subagentCoordination?.isSubagentSession,
+          );
+          if (sentRunId && firstRuns.has(sentRunId)) {
+            (context.sessionSendRuns ??= new Map()).set(
+              sentRunId,
+              new Set(olderCalls.get(sentRunId)),
+            );
+          }
         }
         if (isNewHistoryTurn(message)) {
           anchorId = undefined;
@@ -370,6 +408,10 @@ export async function readChatHistoryRecoveryContext(params: {
         }
         const runId = chatTurnRunId(message);
         turns.observe(runId, message);
+        if (!forward && runId) {
+          const { calls } = readToolUseIds(message);
+          olderCalls.set(runId, [...(olderCalls.get(runId) ?? []), ...calls]);
+        }
         if (!forward && runId && firstRuns.has(runId) && turns.outcome(runId) === "visible") {
           (context.keepActivityFor ??= new Set()).add(runId);
         }
@@ -389,6 +431,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   includePluginSteering?: boolean;
   includeCommentaryLineRanges?: boolean;
   max: number;
+  maxRows?: number;
   maxBytes: number;
   offset?: number;
   beforeSeq?: number;
@@ -407,6 +450,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
 }): Promise<IncrementalChatHistoryTail> {
   const { resolveCurrentUserProfileDisplay } = params;
   const readSequence = params.readMessageSequence ?? readChatHistoryMessageSeq;
+  const maxRows = params.maxRows ?? params.max;
   let offset = params.offset ?? 0;
   const requestedBeforeSeq = params.beforeSeq;
   const rawHistoryWindowMessages = Math.max(1, Math.floor(params.max)) * 20 + 20;
@@ -506,6 +550,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           : {}),
         turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
         keepActivityFor: recoveryContext?.keepActivityFor,
+        sessionSendRuns: recoveryContext?.sessionSendRuns,
       },
     );
     if (newerContext.length > 0) {
@@ -518,6 +563,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       params.max,
       undefined,
       readSequence,
+      maxRows,
     );
     const projected = start > 0 ? projection.messages.slice(start) : projection.messages;
     return { filteredRawMessages, projected, projection };
@@ -552,7 +598,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.newer.length && !context.keepActivityFor) {
+    if (!context.newer.length && !context.keepActivityFor && !context.sessionSendRuns) {
       return result;
     }
     return project(rawMessages, overreadContextMessage, true, context);
@@ -568,7 +614,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   while (rawPageMessages < availableMessages) {
     if (
       projectionDirty &&
-      (estimatedProjection.messages.length >= params.max ||
+      (isPageFilled(estimatedProjection.messages, params.max, maxRows) ||
         params.isPageFull?.(estimatedProjection))
     ) {
       result = await projectWindow();
@@ -576,7 +622,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       estimatedProjection = result.projection;
     }
     if (
-      result.projected.length >= params.max ||
+      isPageFilled(result.projected, params.max, maxRows) ||
       (!projectionDirty && params.isPageFull?.(result.projection))
     ) {
       break;

@@ -1440,7 +1440,11 @@ export function createAuthProfileStoreRuntime(
         ? listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner, publication)
         : [];
       if (credentialsChanged || stateChanged) {
-        noteRuntimeAuthProfileStorePersistedMutation(persistenceAgentDir, publication, owner);
+        noteRuntimeAuthProfileStorePersistedMutation(
+          persistenceAgentDir,
+          { ...publication, oauthRenewal: undefined },
+          owner,
+        );
       }
       try {
         assertAuthProfileMigrationStateAtDatabasePath(savedAuthPath);

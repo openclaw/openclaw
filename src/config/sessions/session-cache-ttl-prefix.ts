@@ -172,12 +172,12 @@ export function bindCacheTtlProjectionPrefixes(
   if (!prefixes?.length) {
     return prefixes;
   }
-  const visible = new Set(view.getBranch().map((entry) => entry.id));
-  const parents = new Map([...bounded.opaqueParents, ...bounded.parents]);
+  let visible: Set<string> | undefined;
   return prefixes.flatMap((prefix) => {
     if (prefix.anchorIds.some((id) => view.getEntry(id) !== undefined)) {
       return [prefix];
     }
+    visible ??= new Set(view.getBranch().map((entry) => entry.id));
     const seen = new Set<string>();
     let id = bounded.activeLeafEntryId;
     let anchorId: string | undefined;
@@ -189,7 +189,8 @@ export function bindCacheTtlProjectionPrefixes(
         return [{ ...prefix, anchorIds: anchorId ? [anchorId] : [] }];
       }
       seen.add(id);
-      id = parents.get(id) ?? null;
+      const parentId = bounded.parents.get(id);
+      id = parentId === undefined ? (bounded.opaqueParents.get(id) ?? null) : parentId;
     }
     return [];
   });

@@ -6,7 +6,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
-import { copyToClipboard } from "../clipboard.ts";
+import { beginClipboardCopy, copyToClipboard } from "../clipboard.ts";
 import { formatUiError } from "../format-error.ts";
 import { reserveExternalWindowForDeferredNavigation } from "../open-external-url.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
@@ -70,8 +70,9 @@ export async function runSessionNavigationAction<TRouteId extends string>(
       return;
     }
     if (kind === "copy-markdown" || kind === "copy-session-id") {
-      let copied: boolean;
+      let copied: boolean | undefined;
       if (kind === "copy-markdown") {
+        const currentCopy = beginClipboardCopy();
         const gateway = params.context.gateway;
         const { client, hello } = gateway.snapshot;
         const isCurrent = params.isCurrent;
@@ -86,7 +87,10 @@ export async function runSessionNavigationAction<TRouteId extends string>(
         const { copySessionMarkdown } = await retryControlUiImport(
           () => import("./session-menu-markdown.runtime.ts"),
         );
-        copied = await copySessionMarkdown(target);
+        copied = await copySessionMarkdown(target, currentCopy);
+        if (copied === undefined) {
+          return;
+        }
       } else {
         copied = await copyToClipboard(params.session.sessionId ?? "");
       }

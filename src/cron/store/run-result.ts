@@ -1,5 +1,5 @@
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { oneTimeRenewalStep } from "../failure-notification-text.js";
+import { ONE_TIME_RENEWAL_STEP } from "../failure-notification-text.js";
 import { cronRunLogEntryFromEvent } from "../run-event-codec.js";
 import {
   cronQuietTriggerDetail,
@@ -24,9 +24,7 @@ export function cronRunResultEvent(
     job.schedule.kind === "at" &&
     job.state.oneShotEnded
   ) {
-    summary = [summary, oneTimeRenewalStep(detail.requiresGatewayAuthorization)]
-      .filter(Boolean)
-      .join("\n");
+    summary = [summary, ONE_TIME_RENEWAL_STEP].filter(Boolean).join("\n");
   }
   return {
     jobId: job.id,

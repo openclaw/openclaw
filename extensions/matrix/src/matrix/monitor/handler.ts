@@ -283,6 +283,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         ctxPayload,
         replyTarget,
         sharedDmContextNotice,
+        showJoinedReaction,
       } = inboundContext;
       const mediaLocalRoots = getAgentScopedMediaLocalRoots(cfg, _route.agentId);
       const { onModelSelected, ...prefixOptions } = createReplyPrefixOptions({
@@ -503,6 +504,13 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       }
       const { dispatchResult } = turnResult;
       const { queuedFinal } = dispatchResult;
+      if (
+        dispatchResult.deferredToActiveRun === "steer" &&
+        !dispatchResult.sendPolicyDenied &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only"
+      ) {
+        void showJoinedReaction();
+      }
       const failedDeliveryKind = draftController.previewLifecycle.finalFailed
         ? "final"
         : !queuedFinal && replyDispatcher.nonFinalReplyDeliveryFailed()

@@ -9,6 +9,7 @@ import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -68,7 +69,11 @@ import {
   startDurableExecProcess,
 } from "./bash-process-durable.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
-import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
+import {
+  readBackgroundProcessActivity,
+  readBackgroundProcesses,
+  stopBackgroundProcess,
+} from "./bash-process-observation.js";
 import {
   getSession,
   getFinishedSession,
@@ -95,6 +100,7 @@ import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -582,31 +588,47 @@ void it("stops a service after a restart only for the person who started it", as
   });
 });
 
-void it("names a running service only when its record doesn't say who started it", async () => {
-  await scenario(async (state) => {
-    await initializeDurableProcesses();
-    await launch(state, false);
-    const store = createDurableProcessStore();
-    const restart = async () => {
-      await disposeDurableProcesses();
-      resetProcessRegistryForTests();
-    };
-    await restart();
-    await initializeDurableProcesses();
-    assert.deepEqual(await listServicesWithoutRequester(), []);
-    const [record] = await store.list();
-    assert.ok(record);
-    await restart();
-    // As saved before every launch recorded its requester.
-    await store.upsert({ ...record, operatorSource: undefined });
-    await initializeDurableProcesses();
-    assert.deepEqual(await listServicesWithoutRequester(), [record.unitName]);
-    assert.equal(getSession(record.id)?.exited, false);
-    await getSession(record.id)!.durable!.cancel();
-    await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
-    assert.deepEqual(await listServicesWithoutRequester(), []);
+for (const source of ["legacy", "unavailable"] as const) {
+  void it(`names a running service with an unprovable saved origin (${source})`, async () => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "local",
+            scopes: ["operator.write"],
+            localOwner: true,
+          }),
+        },
+        () => launch(state, false),
+      );
+      const store = createDurableProcessStore();
+      const restart = async () => {
+        await disposeDurableProcesses();
+        resetProcessRegistryForTests();
+      };
+      await restart();
+      await initializeDurableProcesses();
+      assert.deepEqual(await listServicesWithoutRequester(), []);
+      const [record] = await store.list();
+      assert.ok(record);
+      await restart();
+      await store.upsert({
+        ...record,
+        operatorSource:
+          source === "legacy" ? undefined : { kind: "unavailable", reason: "no-source" },
+      });
+      await initializeDurableProcesses();
+      assert.deepEqual(await listServicesWithoutRequester(), [record.unitName]);
+      assert.equal(getSession(record.id)?.exited, false);
+      await getSession(record.id)!.durable!.cancel();
+      await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
+      assert.deepEqual(await listServicesWithoutRequester(), []);
+    });
   });
-});
+}
 
 void it("knows who started a service that reports nothing when it ends", async () => {
   await scenario(async (state) => {
@@ -745,6 +767,10 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")).state, "running");
     await initializeDurableProcesses();
     assert.deepEqual(getSession(id)?.execDelivery, record.execDelivery);
+    assert.equal(
+      readBackgroundProcessActivity({ scopeKeys: [sessionKey], agentId: "main" }).waiting,
+      true,
+    );
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
     const list = await tool.execute("list", { action: "list" });
     assert.partialDeepStrictEqual(list.details, {
@@ -810,6 +836,24 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       cancellationRequested: true,
       notificationSettled: true,
     });
+  });
+});
+
+void it("still waits for a yielded command's result after a restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    const waiting = (chatAnswered = false) =>
+      readBackgroundProcessActivity({ scopeKeys: [sessionKey], agentId: "main", chatAnswered })
+        .waiting;
+    assert.equal(waiting(), false, "a command that merely keeps running is not awaited");
+    await markProcessAwaitedByYield(getSession(id)!, "yielded-run");
+    assert.equal(waiting(), true);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    assert.equal(waiting(), true);
+    assert.equal(waiting(true), false, "a later answer ends the wait after a restart too");
   });
 });
 
@@ -936,6 +980,55 @@ void it(
     });
   },
 );
+
+void it("returns only output no acknowledged poll returned on the first poll after restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const poll = (callId: string) => {
+      const args = { action: "poll", sessionId: id };
+      const toolCall = { type: "toolCall" as const, id: callId, name: "process", arguments: args };
+      const assistantMessage = makeAgentAssistantMessage({
+        content: [toolCall],
+        stopReason: "toolUse",
+      });
+      return runWithAgentToolExecutionContext({ toolCall, assistantMessage }, () =>
+        tool.execute(callId, args),
+      );
+    };
+    assert.match(JSON.stringify((await poll("unacknowledged")).content), /worker ready/);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    const [record] = await createDurableProcessStore().list();
+    assert.equal(record?.readOffset, undefined);
+    await initializeDurableProcesses();
+    const acknowledged = await poll("acknowledged");
+    assert.match(JSON.stringify(acknowledged.content), /worker ready/);
+    acknowledgeInternalToolResult(acknowledged);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await fs.appendFile(record!.logPath, "while down\n");
+    await initializeDurableProcesses();
+    const restored = await poll("restored");
+    assert.match(JSON.stringify(restored.content), /while down/);
+    assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
+    const log = await tool.execute("log", { action: "log", sessionId: id });
+    assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
+    acknowledgeInternalToolResult(restored);
+    await fs.appendFile(record!.logPath, "direct only\n");
+    const direct = await tool.execute("direct", { action: "poll", sessionId: id });
+    assert.match(JSON.stringify(direct.content), /direct only/);
+    await fs.appendFile(record!.logPath, "after direct\n");
+    acknowledgeInternalToolResult(await poll("after-direct"));
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const replayed = JSON.stringify((await poll("replayed")).content);
+    assert.match(replayed, /direct only\\nafter direct/);
+    assert.doesNotMatch(replayed, /while down/);
+  });
+});
 
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
