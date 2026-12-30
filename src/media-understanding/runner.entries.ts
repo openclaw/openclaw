@@ -63,6 +63,7 @@ import {
   resolveProviderExecutionAuth,
   resolveProviderRequestContext,
   type MediaExecutionContext,
+  type ResolveAudioAuthDir,
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
@@ -205,6 +206,7 @@ export async function runProviderEntry(params: {
   cache: MediaAttachmentCache;
   agentId?: string;
   agentDir?: string;
+  resolveAuthDir?: ResolveAudioAuthDir;
   workspaceDir?: string;
   providerRegistry: Map<string, MediaUnderstandingProvider>;
   assertCurrent?: () => void;
@@ -408,6 +410,9 @@ export async function runProviderEntry(params: {
       fetchFn,
       signal: params.execution?.signal,
     };
+    const agentDir = params.resolveAuthDir
+      ? await params.resolveAuthDir(providerId, authEntry.profile)
+      : params.agentDir;
     let result: AudioTranscriptionResult;
     if (provider.transcribeAudioWithContext) {
       const attempt = await withGuardedFetchRequestAuthority(
@@ -419,7 +424,7 @@ export async function runProviderEntry(params: {
           provider.transcribeAudioWithContext!({
             ...input,
             cfg,
-            agentDir: params.agentDir,
+            agentDir,
             workspaceDir: params.workspaceDir,
             profile: entry.profile,
             preferredProfile: entry.preferredProfile,
@@ -436,6 +441,7 @@ export async function runProviderEntry(params: {
       );
       const auth = await resolveProviderExecutionAuth({
         ...params,
+        agentDir,
         entry: authEntry,
         providerId,
         provider,

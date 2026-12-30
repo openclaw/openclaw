@@ -135,6 +135,29 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
   };
 });
 
+export type ResolveAudioAuthDir = (
+  provider: string,
+  profile?: string,
+) => Promise<string | undefined>;
+
+export function createAudioAuthDirResolver(
+  cfg: OpenClawConfig,
+  agentDir: string,
+): ResolveAudioAuthDir | undefined {
+  if (cfg.agents?.defaults?.authInheritance?.agentId?.trim()) {
+    return undefined;
+  }
+  return async (provider, profile) => {
+    const { listProfilesForProvider } = await import("../agents/auth-profiles/profile-list.js");
+    const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
+    const store = await resolveScopedAuthProfileStoreAsync({ provider, cfg, agentDir });
+    const hasLogin = profile
+      ? store.profiles[profile]
+      : listProfilesForProvider(store, provider).length > 0;
+    return hasLogin ? agentDir : undefined;
+  };
+}
+
 export async function hasProviderAuthAvailable(params: {
   capability: MediaUnderstandingCapability;
   provider: string;

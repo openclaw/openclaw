@@ -12,6 +12,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isAudioAttachment } from "./attachments.normalize.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
 import { preferredMediaModelRank } from "./entry-capabilities.js";
+import { createAudioAuthDirResolver } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveModelEntries } from "./resolve.js";
 import {
@@ -120,6 +121,8 @@ async function transcribeAudio(
         attachments: cache,
         media,
         agentDir,
+        resolveAuthDir:
+          agentDir && !params.agentDir ? createAudioAuthDirResolver(cfg, agentDir) : undefined,
         workspaceDir: params.workspaceDir,
         assertCurrent: params.assertCurrent,
         providerRegistry,
