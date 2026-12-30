@@ -139,6 +139,8 @@ const enChatSession = {
       eventTitleOne: "1 cloud workspace conflict",
       eventTitleMany: "{count} cloud workspace conflicts",
       eventDescription: "OpenClaw kept the local versions where changes conflicted.",
+      folderCopyNote:
+        "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
     },
     skillLearned: {},
     asyncQuestions: {
@@ -214,6 +216,7 @@ const enChatSession = {
       copyPath: en.chat.workspaceFiles.copyPath,
     },
     pendingInputs: {
+      steering: "Steering…",
       sendNow: "Send now",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",

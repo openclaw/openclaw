@@ -839,11 +839,17 @@ describe("watch node HTTP transport", () => {
       baseUrl,
       identity,
       deviceToken: String(connected.deviceToken),
+      client: { version: "1.0.1" },
       commands: ["device.info", "system.notify"],
     });
     expect(reconnectResponse.status).toBe(200);
     const reconnected = await readJson(reconnectResponse);
     expect(reconnected.deviceToken).toBe(connected.deviceToken);
+    await vi.waitFor(async () =>
+      expect(
+        (await listNodePairing(baseDir)).paired.find((entry) => entry.nodeId === identity.deviceId),
+      ).toMatchObject({ version: "1.0.1" }),
+    );
     expect(connectedNodes).toEqual([identity.deviceId, identity.deviceId]);
     expect(disconnectedNodes).toEqual([]);
     expect(nodeRegistry.get(identity.deviceId)?.commands).toEqual([]);

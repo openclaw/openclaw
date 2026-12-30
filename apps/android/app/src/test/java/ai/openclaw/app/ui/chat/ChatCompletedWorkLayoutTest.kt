@@ -182,6 +182,7 @@ class ChatCompletedWorkLayoutTest {
           if (chatVisible.value) {
             ChatScreen(
               viewModel = model,
+              offlineNotice = ChatOfflineNoticeKind.None,
               talkActive = false,
               showSidebarButton = true,
               onOpenSidebar = {},

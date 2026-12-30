@@ -3,7 +3,7 @@ import {
   getCanonicalGatewayContextResolver,
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
-import { hasSameRequesterOrigin } from "../../requester-origin.js";
+import { hasSameRequesterOrigin, resolveRequesterPrincipalKey } from "../../requester-origin.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -55,6 +55,45 @@ function hasSharedRequester(
     first && source?.requesterOrigin
       ? hasSameRequesterOrigin(first, source.requesterOrigin)
       : first === source?.requesterOrigin,
+  );
+}
+
+export function hasSameCompletionRequester(
+  entries: readonly SubagentRunRecord[],
+  custodies: ReadonlyMap<object, SubagentCompletionCustody>,
+): boolean {
+  const [first, ...others] = entries.map((entry) => {
+    const live = custodies.get(getSubagentRunRuntimeKey(entry))?.authority;
+    return {
+      live,
+      saved: entry.requesterOperatorSource,
+      person: resolveRequesterPrincipalKey({
+        requesterOrigin: live?.requesterOrigin,
+        operatorAuthority: live?.operatorAuthority,
+      }),
+      access: {
+        runtimePolicySessionKey: live?.runtimePolicySessionKey,
+        requesterCwd: live?.requesterCwd,
+        scopes: live?.scopes,
+        operatorScopes: live?.operatorAuthority?.scopes,
+      },
+    };
+  });
+  if (!first) {
+    return false;
+  }
+  const hasSavedSignIn = first.saved !== undefined && first.saved.kind !== "unavailable";
+  const isParticipant = entries.some((entry) => entry.requiresCompletionAuthority);
+  const operator = first.live?.operatorAuthority;
+  const hasLiveIdentity =
+    first.person !== undefined && (!operator || operator.source !== undefined);
+  return others.every(
+    ({ live, saved, person, access }) =>
+      person === first.person &&
+      isDeepStrictEqual(saved, first.saved) &&
+      (hasSavedSignIn && !isParticipant
+        ? isDeepStrictEqual(access, first.access)
+        : hasLiveIdentity && sameCompletionAuthority(first.live, live)),
   );
 }
 

@@ -189,6 +189,17 @@ it("keeps Stop normalization synchronous", () => {
   });
 });
 
+it.each(["!?? Really?", "!!!", "![diagram](image.png)"])(
+  "keeps working context on ordinary chat starting with punctuation: %s",
+  async (message) => {
+    const workContext = { page: "chat", title: "Parser work" };
+    expect(await normalizeValue({ message, workContext })).toMatchObject({
+      p: { message, workContext },
+      workContext: { snapshot: workContext, text: message },
+    });
+  },
+);
+
 it("keeps chat context out of authored text while preserving the model payload", async () => {
   const workContext = { page: "chat", title: "Parser work", sessionKey: "agent:main:parser" };
   const value = await normalizeValue({ message: "Explain this task", workContext });
@@ -354,6 +365,7 @@ it.each([
 
 it.each([
   { message: "/stop", workContext: { page: "chat" } },
+  { message: "!poll", workContext: { page: "chat" } },
   { workContext: { page: "chat", selection: "x".repeat(641) } },
   { workContext: { page: " " } },
 ])("rejects invalid context rather than accepting hidden control input: %j", async (input) => {

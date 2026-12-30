@@ -214,6 +214,20 @@ async function withCronHistory(
 }
 
 describe("cron.runs session visibility", () => {
+  it("rejects unrepresentable agent filters instead of returning main runs", async () => {
+    await withCronHistory(async ({ jobId, query }) => {
+      for (const selector of [{ scope: "all" }, { id: jobId }]) {
+        expectError(
+          await query({ ...selector, agentId: "客服" }),
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("agentId"),
+          }),
+        );
+      }
+    });
+  });
+
   it("lets an admitted job read its receipts across delivery accounts, but no other job", async () => {
     await withCronHistory(
       async ({ jobId, foreignJobId, query, owner }) => {

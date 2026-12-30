@@ -8,6 +8,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -31,6 +32,7 @@ async function withPins(
     ) => Promise<unknown>;
     save: (client: GatewayClient, entries: unknown[], expected?: unknown[]) => Promise<unknown>;
     shortcuts: (client: GatewayClient) => Promise<unknown>;
+    isAbsent: (sessionKey: string) => boolean;
   }) => Promise<void>,
   storeMode?: "loaded" | "missing" | "global" | "shared",
 ) {
@@ -99,6 +101,8 @@ async function withPins(
         alice,
         bob,
         rpc,
+        isAbsent: (sessionKey) =>
+          getSessionRowProjection(context)!.isConfirmedAbsent({ agentId: "main", key: sessionKey }),
         save: (client, entries, expected) =>
           rpc(client, "users.prefs.set", {
             entries: { [PREF]: entries },
@@ -170,9 +174,10 @@ it("rebases an oversized pin request if another tab already freed the slot", asy
 });
 
 it("recovers a list already filled by deleted sessions and keeps every other shortcut", async () => {
-  await withPins(async ({ alice, bob, rpc, save, shortcuts }) => {
+  await withPins(async ({ alice, bob, rpc, save, shortcuts, isAbsent }) => {
     const [deleted, archived] = keys as [string, string];
     await rpc(alice, "sessions.delete", { key: deleted });
+    expect(isAbsent(deleted)).toBe(true);
     await rpc(alice, "sessions.patch", {
       key: archived,
       expectedSessionId: archived.slice(-36),

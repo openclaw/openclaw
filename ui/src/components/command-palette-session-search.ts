@@ -3,6 +3,7 @@ import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
+  tokenizeTranscriptSearchText,
 } from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,7 +15,7 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
 const SESSION_CANDIDATE_LIMIT = 25;
-const ARCHIVED_SESSION_RESULT_LIMIT = 3;
+export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 
@@ -122,7 +123,115 @@ export async function searchPaletteWords(
   };
 }
 
-type SessionItem = CommandPaletteItem & { titleMatch?: boolean };
+type SessionItem = CommandPaletteItem & {
+  titleMatch?: boolean;
+  session: GatewaySessionRow;
+};
+
+function sessionItem(
+  session: GatewaySessionRow,
+  category: "chats" | "archived" | "messages",
+  messageHit?: SessionItem["messageHit"],
+): SessionItem {
+  return {
+    id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
+    label: resolveSessionDisplayName(session.key, session),
+    icon: "messageSquare",
+    category,
+    messageHit,
+    action: `${SESSION_ACTION_PREFIX}${session.key}`,
+    session,
+    description: messageHit
+      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
+      : undefined,
+  };
+}
+
+function normalizeMessage(text: string) {
+  return tokenizeTranscriptSearchText(normalizeSessionSearchLiteral(text))
+    .map(({ term }) => term)
+    .join(" ");
+}
+
+function rankMessages(
+  rows: readonly GatewaySessionRow[],
+  page: TranscriptPage | null | undefined,
+  query: string,
+  limit: number,
+) {
+  if (!limit || !rows.length || !page?.results.length) {
+    return [];
+  }
+  const search = normalizeMessage(query);
+  const words = search.split(" ");
+  const prefix = words.at(-1);
+  const terms = [...new Set(words.filter(Boolean))];
+  const hits = Map.groupBy(page.results, (hit) => hit.sessionKey);
+  const candidates = rows.map((row) => ({
+    row,
+    title: normalizeMessage(resolveSessionDisplayName(row.key, row)),
+    messages: (hits.get(row.key) ?? []).map((hit) => ({
+      hit,
+      text: normalizeMessage(hit.snippet),
+    })),
+  }));
+  const best = Math.max(Number.EPSILON, ...page.results.map((hit) => hit.score));
+  const weights = terms.map((term) => {
+    const contains = (text: string) => ` ${text} `.includes(` ${term} `);
+    const count = candidates.filter(
+      ({ title, messages }) => contains(title) || messages.some(({ text }) => contains(text)),
+    ).length;
+    return 1 + Math.log((1 + rows.length) / (1 + count));
+  });
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  function relevance(text: string) {
+    const last = new Map<string, number>();
+    const exact = new Set<string>();
+    let span = Infinity;
+    for (const [i, word] of text.split(" ").entries()) {
+      const term = terms.includes(word)
+        ? word
+        : prefix && word.startsWith(prefix)
+          ? prefix
+          : undefined;
+      if (term) {
+        last.set(term, i);
+        if (term === word) {
+          exact.add(term);
+        }
+        if (last.size === terms.length) {
+          span = Math.min(span, i + 1 - Math.min(...last.values()));
+        }
+      }
+    }
+    const coverage = terms.reduce(
+      (sum, term, i) => sum + weights[i]! * (exact.has(term) ? 1 : last.has(term) ? 0.75 : 0),
+      0,
+    );
+    const phrase = ` ${text} `.includes(` ${search} `);
+    const proximity = terms.length > 1 ? terms.length / span : 0;
+    return (0.32 * coverage) / total + 0.2 * (proximity + Number(phrase));
+  }
+  return candidates
+    .flatMap(({ row, title, messages }) => {
+      let score = -Infinity;
+      let hit: SessionItem["messageHit"];
+      for (const message of messages) {
+        const value =
+          relevance(message.text) +
+          0.28 * (message.hit.score / best) +
+          (message.hit.role === "user" ? 0.03 : 0);
+        if (value > score) {
+          score = value;
+          hit = message.hit;
+        }
+      }
+      return hit ? [{ row, hit, score: Math.max(relevance(title) + 0.06, score) }] : [];
+    })
+    .toSorted((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ row, hit }) => sessionItem(row, "messages", hit));
+}
 
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
@@ -130,6 +239,7 @@ export function buildCommandPaletteSessionItems(params: {
   transcriptResult: TranscriptPage | null;
   activeId?: string | null;
   archivedRows?: readonly GatewaySessionRow[];
+  archivedMessages?: TranscriptPage | null;
   search: string;
 }): SessionItem[] {
   const { visibleRows, visibleKeys, transcriptResult } = params;
@@ -153,10 +263,7 @@ export function buildCommandPaletteSessionItems(params: {
   ) =>
     Number(right.exact) - Number(left.exact) ||
     (right.row.updatedAt ?? 0) - (left.row.updatedAt ?? 0);
-  const transcriptHitByKey = indexFirstByKey(
-    transcriptResult?.results ?? [],
-    (hit) => hit.sessionKey,
-  );
+  const messageKeys = new Set(transcriptResult?.results.map((hit) => hit.sessionKey));
   const rowsByKey = new Map(visibleRows.map((row) => [row.key, row] as const));
   const transcriptTitles = new Map<string, string>();
   for (const { derivedTitle, ...row } of transcriptResult?.sessions ?? []) {
@@ -191,25 +298,19 @@ export function buildCommandPaletteSessionItems(params: {
         [row.category],
       );
       const found = title.found || details.found;
-      const transcriptHit = transcriptHitByKey.get(row.key);
       return {
         row,
         label,
         exact: title.exact || details.exact,
         titleMatch: title.found,
         found,
-        inMessages: Boolean(transcriptHit) && !found,
-        transcriptHit,
+        inMessages: messageKeys.has(row.key) && !found,
       };
     })
-    .filter(({ row, found, transcriptHit }) => visibleKeys.has(row.key) || found || transcriptHit)
+    .filter(({ row, found, inMessages }) => visibleKeys.has(row.key) || found || inMessages)
     .toSorted(
       (left, right) =>
-        Number(left.inMessages) - Number(right.inMessages) ||
-        (left.inMessages
-          ? (right.transcriptHit?.score ?? 0) - (left.transcriptHit?.score ?? 0)
-          : 0) ||
-        exactThenRecent(left, right),
+        Number(left.inMessages) - Number(right.inMessages) || exactThenRecent(left, right),
     );
   if (titleSearch && visibleRows.length > SESSION_SEARCH_LIMIT) {
     let best = -1;
@@ -239,47 +340,43 @@ export function buildCommandPaletteSessionItems(params: {
       ranked[SESSION_SEARCH_LIMIT - 1] = ranked[selected]!;
     }
   }
-  const live = ranked
-    .slice(0, SESSION_SEARCH_LIMIT)
-    .map<SessionItem>(({ row, label, titleMatch, inMessages, transcriptHit }) => {
-      const derivedTitle = transcriptTitles.get(row.key);
-      const session = derivedTitle ? { ...row, derivedTitle } : row;
-      return {
-        id: `session-${row.key}`,
-        label: derivedTitle ? resolveSessionDisplayName(row.key, session) : label,
-        icon: "messageSquare",
-        category: inMessages ? "messages" : "chats",
-        titleMatch,
-        messageHit: inMessages ? transcriptHit : undefined,
-        action: `${SESSION_ACTION_PREFIX}${row.key}`,
-        session,
-        description:
-          inMessages && transcriptHit
-            ? clampText(
-                transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
-                SESSION_SEARCH_SNIPPET_MAX_CHARS,
-              )
-            : undefined,
-      };
-    });
+  const chats: SessionItem[] = [];
+  const messages: GatewaySessionRow[] = [];
+  for (const { row, titleMatch, inMessages } of ranked) {
+    if (chats.length === SESSION_SEARCH_LIMIT) {
+      break;
+    }
+    const derivedTitle = transcriptTitles.get(row.key);
+    const session = derivedTitle ? { ...row, derivedTitle } : row;
+    if (inMessages) {
+      messages.push(session);
+    } else {
+      chats.push({ ...sessionItem(session, "chats"), titleMatch });
+    }
+  }
   const archived = (params.archivedRows ?? [])
     .filter((row) => !rowsByKey.has(row.key))
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
       const titles = [label, row.label, row.subject];
       const { exact, found } = match(titles, titles);
-      return { row, label, exact, found };
+      return { row, exact, found };
     })
     .filter(({ found }) => found)
     .toSorted(exactThenRecent)
     .slice(0, ARCHIVED_SESSION_RESULT_LIMIT)
-    .map<CommandPaletteItem>(({ row, label }) => ({
-      id: `session-${row.key}`,
-      label,
-      icon: "messageSquare",
-      category: "archived",
-      action: `${SESSION_ACTION_PREFIX}${row.key}`,
-      session: row,
-    }));
-  return [...live, ...archived];
+    .map(({ row }) => sessionItem(row, "archived"));
+  const extra = indexFirstByKey(params.archivedMessages?.sessions ?? [], (row) => row.key);
+  const excerpts = rankMessages(
+    [...extra.values()].filter((row) => !rowsByKey.has(row.key)),
+    params.archivedMessages,
+    params.search,
+    ARCHIVED_SESSION_RESULT_LIMIT,
+  );
+  return [
+    ...chats,
+    ...archived,
+    ...rankMessages(messages, transcriptResult, params.search, SESSION_SEARCH_LIMIT - chats.length),
+    ...excerpts,
+  ];
 }

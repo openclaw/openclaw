@@ -78,6 +78,23 @@ For ClawRouter operators, these catalog fields affect what users see:
 On OpenAI Responses routes, OpenClaw uses the fastest speed your key allows, up to
 your selection: Ultrafast, Fast, then Standard. Your saved speed does not change.
 
+## Reply length
+
+Agent replies from `openai/` GPT-5 and later models use `low` text verbosity by
+default, as they do with a direct OpenAI key. To change it for one model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "clawrouter/openai/gpt-6.3-astra": { params: { textVerbosity: "medium" } }, // or "high"
+      },
+    },
+  },
+}
+```
+
 ## Utility model
 
 When `agents.defaults.utilityModel` is unset, a ClawRouter primary model uses a small
@@ -195,12 +212,13 @@ Google/Gemini and WebSocket OpenCode transports are not supported.
 
 ## Hosted web search
 
-On a Responses route, OpenClaw uses OpenAI's hosted `web_search` only when the catalog
-advertises both:
+OpenAI Responses and first-party Anthropic Messages routes can use the upstream provider's
+hosted `web_search`. The catalog for your key must advertise both:
 
-- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search`
-  in `nativeCapabilities.endpoints.responses.hostedTools`
-- on the `/v1/responses` offer, `hostedToolAdmission.version`
+- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search` in the
+  selected endpoint's `hostedTools` (`nativeCapabilities.endpoints.responses.hostedTools` or
+  `nativeCapabilities.endpoints.messages.hostedTools`)
+- on the eligible Responses offer or the native `/v1/native/anthropic/v1/messages` offer, `hostedToolAdmission.version`
   `clawrouter.hosted-tool-admission.v1` and `hostedToolAdmission.web_search`
   `admitted`
 

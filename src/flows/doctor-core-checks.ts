@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
@@ -66,8 +67,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint:
-          "Run `openclaw configure` and set Gateway mode (local/remote), or `openclaw config set gateway.mode local`.",
+        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
@@ -595,14 +595,18 @@ const workspaceSuggestionsCheck: CoreHealthCheck = {
     "Workspace backup and memory-system suggestions are captured as structured findings.",
   defaultEnabled: false,
   async detect(ctx) {
-    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg);
+    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg, ctx.env);
     const { collectWorkspaceSuggestionNotes } =
       await import("../commands/doctor-workspace-suggestions.js");
     const findings = await Promise.all(
       scopes.map(async ({ agentId, workspaceDir, labelAgent }) => {
         const prefix = labelAgent ? `Agent "${agentId}": ` : "";
         const notes: string[] = [];
-        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir)) {
+        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir, {
+          cfg: ctx.cfg,
+          env: ctx.env,
+          agentId,
+        })) {
           notes.push(text);
         }
         return notes.map((text) =>
