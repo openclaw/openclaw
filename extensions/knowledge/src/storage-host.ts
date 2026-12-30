@@ -97,6 +97,7 @@ export const operations = {
       truncatedCount?: number;
       partialBefore?: number;
       coveredFrom?: number;
+      checkpointKeys?: string[];
     },
   ) =>
     budgeted(
@@ -108,6 +109,7 @@ export const operations = {
         window.truncatedCount,
         window.partialBefore,
         window.coveredFrom,
+        window.checkpointKeys,
       ),
     ),
   remember: (

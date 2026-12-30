@@ -585,6 +585,28 @@ it.each(["inline", "continuation"])(
   },
 );
 
+it("keeps a bare punctuated cutoff with its owner after it rolls into a new part", () => {
+  const full = key + ".";
+  const later = through + 10_000;
+  const listed = new Set([key, full]);
+  const root = note(1, `${key}\t${iso}\n`);
+  const part = note(2, `- ${full} ${new Date(later).toISOString()}\n${"x".repeat(9950)}\n`);
+  const pages = new Map([
+    [1, root],
+    [2, part],
+  ]);
+  const write = conversationCheckpoints(
+    pages,
+    receipts,
+    listed,
+  )(full).write(later + 1, later + 1, nextReceipt);
+  expect(write.title).toBe(note(3, "").title);
+  pages.set(3, note(3, write.body));
+  const resolve = conversationCheckpoints(pages, receipts, listed);
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(resolve(full).cursor?.through).toBe(later + 1);
+});
+
 it("does not give a single bare cutoff to either of two equally plausible listed keys", () => {
   const full = key + ".";
   const pages = new Map([[1, note(1, `- ${full} ${iso}\n`)]]);
@@ -1057,6 +1079,15 @@ it.each(["export unavailable until DATE", "export unavailable (retry after DATE)
     ).toThrow("ambiguous");
   },
 );
+
+it("separates a nested skip reason from same-line labeled progress", () => {
+  const later = new Date(through + 10_000).toISOString();
+  const body = `${key}\t${iso}\n- ${key} — skipped (export unavailable (retry after ${later})) Last learned: `;
+  const resolve = (date: string) =>
+    conversationCheckpoints(new Map([[1, note(1, body + date)]]), receipts)(key);
+  expect(resolve(iso).cursor?.through).toBe(through);
+  expect(() => resolve(later)).toThrow("ambiguous");
+});
 
 it("refuses a qualified last-learned continuation after a skip with an inline reason", () => {
   const body = `- ${key} — skipped: history unavailable\n\nLast learned: ${iso} (from archive)`;

@@ -118,6 +118,22 @@ export function createKnowledgeService(
     startedAt = new Date().toISOString();
   const attempts = new Map<string, Map<string, number>>();
   const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
+  const checkpointKeys = new WeakMap<object, Map<string, string[]>>();
+  function rememberCheckpointKeys(
+    finish: unknown,
+    sources: ReadonlyArray<{ sessionKey: string }>,
+    pending: readonly string[],
+  ) {
+    if (typeof finish !== "function" || !pending.length) {
+      return;
+    }
+    const keys = sources.map(({ sessionKey }) => sessionKey);
+    const bySource = checkpointKeys.get(finish) ?? new Map<string, string[]>();
+    for (const key of pending) {
+      bySource.set(key, keys);
+    }
+    checkpointKeys.set(finish, bySource);
+  }
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -358,10 +374,11 @@ export function createKnowledgeService(
           });
         }
       },
-      plan_conversations: (input, context) => {
+      plan_conversations: async (input, context) => {
         if (context.source !== "tool") {
-          return Promise.reject(chatOnly());
+          throw chatOnly();
         }
+        const finish = context.tool.toolBindings?.knowledge_finish_conversation;
         const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
         const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
         const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
@@ -400,6 +417,7 @@ export function createKnowledgeService(
             const { plan } = queue;
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            rememberCheckpointKeys(finish, batch.sources, pending);
             if (order) {
               const offeredAt = Date.now();
               for (const key of pending) {
@@ -463,7 +481,7 @@ export function createKnowledgeService(
           context.tool.toolBindings?.knowledge_conversation_required_after;
         const requiredAfter: unknown =
           typeof requiredAfterBinding === "function" ? requiredAfterBinding() : undefined;
-        return call("planConversations")(
+        const plan = await call("planConversations")(
           {
             sources,
             ...(typeof requiredAfter === "number" && Number.isSafeInteger(requiredAfter)
@@ -472,6 +490,8 @@ export function createKnowledgeService(
           },
           context,
         );
+        rememberCheckpointKeys(finish, sources, plan.pending);
+        return plan;
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {
@@ -510,6 +530,10 @@ export function createKnowledgeService(
           typeof observedObject.coveredFrom === "number"
             ? observedObject.coveredFrom
             : undefined;
+        const keys =
+          typeof window === "function"
+            ? checkpointKeys.get(window)?.get(input.sessionKey)
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
@@ -518,6 +542,7 @@ export function createKnowledgeService(
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               ...(partialBefore !== undefined ? { partialBefore } : {}),
               ...(coveredFrom !== undefined ? { coveredFrom } : {}),
+              ...(keys ? { checkpointKeys: keys } : {}),
               recoverOnly: observed === "covered",
             },
             context,

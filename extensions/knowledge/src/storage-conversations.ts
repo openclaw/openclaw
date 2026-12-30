@@ -249,6 +249,7 @@ export class StorageConversations extends StorageIngestion {
     truncatedCount?: number,
     partialBefore?: number,
     coveredFrom?: number,
+    checkpointKeys: readonly string[] = [],
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     const isPartial = input.partial === true;
     if (
@@ -363,7 +364,12 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          resolve: this.checkpoints(data, withdrawn, access, new Set([input.sessionKey])),
+          resolve: this.checkpoints(
+            data,
+            withdrawn,
+            access,
+            new Set([...checkpointKeys, input.sessionKey]),
+          ),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };

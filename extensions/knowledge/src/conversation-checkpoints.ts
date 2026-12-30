@@ -56,7 +56,13 @@ function isSkipStatus(cell: string | undefined) {
   const open = status.indexOf("(");
   if (open !== -1 && skipStatus.test(status.slice(0, open).trimEnd())) {
     const reason = parenthesizedReason(status, open);
-    return reason !== undefined && reason.detail.length > 0 && reason.end === status.length;
+    if (!reason?.detail) {
+      return false;
+    }
+    const progress = status.slice(reason.end).trimStart();
+    return (
+      !progress || qualifiedProgressField.test(progress) || namedLastProgressField.test(progress)
+    );
   }
   return skipStatus.test(status.replace(/(?:\s*:\s*\S.*|(?:\s*[—–]|\s+-)\s+\S.*)$/u, ""));
 }
@@ -250,6 +256,7 @@ function bareSeparator(line: string, next: string | undefined) {
   const exact = progress.trim();
   return {
     key,
+    through: Math.max(...dates),
     exactKey:
       (!exact && continued) || (exact && exact.match(timestamp)?.[0] === exact)
         ? key + suffix
@@ -539,7 +546,9 @@ export function conversationCheckpoints(
 ) {
   const index = new Map<string, Map<Page, { line: number; alias: boolean }[]>>();
   const owned = new Set<string>();
-  const separators: { page: Page; line: number; key: string; exactKey: string }[] = [];
+  const separators: { page: Page; line: number; key: string; exactKey: string; through: number }[] =
+    [];
+  const structured = new Map<string, { part: number; through: number }>();
   function add(key: string, page: Page, line: number, alias = false) {
     const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
     const positions = pages.get(page) ?? [];
@@ -558,7 +567,13 @@ export function conversationCheckpoints(
       const tab = partial ? undefined : tabCursor(line, receipts);
       const separator = tab || partial ? undefined : bareSeparator(line, page.lines[n + 1]);
       if (separator?.exactKey) {
-        separators.push({ page, line: n, key: separator.key, exactKey: separator.exactKey });
+        separators.push({
+          page,
+          line: n,
+          key: separator.key,
+          exactKey: separator.exactKey,
+          through: separator.through,
+        });
         continue;
       }
       const separatorKey = separator?.key;
@@ -569,6 +584,12 @@ export function conversationCheckpoints(
       const owner = partial?.key ?? tab?.owner ?? separatorKey;
       if (owner !== undefined) {
         owned.add(owner);
+        if (!tab?.skip && tab?.writable && tab.entry?.requestId && line.startsWith(owner + "\t")) {
+          const latest = structured.get(owner);
+          if (!latest || tab.entry.through > latest.through) {
+            structured.set(owner, { part, through: tab.entry.through });
+          }
+        }
       } else if (!tab && !partial && exact === undefined) {
         const [key, other] = [...keys].filter((name) => name.startsWith("agent:"));
         if (key !== undefined && other === undefined) {
@@ -598,18 +619,20 @@ export function conversationCheckpoints(
   }
   const ambiguousKeys = new Set<string>();
   const separatorOwners = [];
-  for (const { page, line, key, exactKey } of separators) {
+  for (const { page, line, key, exactKey, through } of separators) {
     if (!owned.has(key) && !owned.has(exactKey) && listed.has(exactKey) && listed.has(key)) {
       ambiguousKeys.add(key);
       ambiguousKeys.add(exactKey);
       continue;
     }
-    // If the shorter key already has its own row, its presence in a listing
-    // must not take the bare cutoff away from the listed punctuated key.
-    const owner =
-      listed.has(exactKey) && !owned.has(exactKey) && (!listed.has(key) || owned.has(key))
-        ? exactKey
-        : key;
+    const rolled = structured.get(exactKey);
+    const keepPunctuation = owned.has(exactKey)
+      ? owned.has(key) &&
+        rolled !== undefined &&
+        rolled.part > page.part &&
+        rolled.through > through
+      : listed.has(exactKey) && (!listed.has(key) || owned.has(key));
+    const owner = keepPunctuation ? exactKey : key;
     separatorOwners.push(owner);
     add(owner, page, line);
   }

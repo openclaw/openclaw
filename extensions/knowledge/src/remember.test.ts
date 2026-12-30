@@ -426,6 +426,50 @@ it.each(["", "\t"])(
   },
 );
 
+it("publishes the shorter listed chat without borrowing its punctuated neighbor's cutoff", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:notes";
+  const neighbor = { sessionKey: sessionKey + ".", updatedAt: through + 10_000 };
+  const sources = [{ sessionKey, updatedAt: through }, neighbor];
+  const root = await f.service.save_page(
+    {
+      title: checkpointTitle,
+      body: `${sessionKey}\t${new Date(through - 10_000).toISOString()}\n`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  const part = await f.service.save_page(
+    {
+      title: checkpointTitle + " · Part 2",
+      body: `- ${neighbor.sessionKey} ${new Date(neighbor.updatedAt).toISOString()}\n`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  const partId = part.id;
+  const before = (await f.record(partId)).record;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => through };
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [sessionKey],
+    covered: [{ ...neighbor, through: neighbor.updatedAt }],
+    previousCursors: [{ sessionKey, through: through - 10_000 }],
+  });
+  const result = await f.service.finish_conversation({ sessionKey, through, lessons: [] }, f.owner);
+  expect(result.items?.map(({ id }) => id)).toEqual([root.id]);
+  expect((await f.record(partId)).record).toEqual(before);
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject({
+    pending: [],
+    covered: [
+      { ...sources[0], through },
+      { ...neighbor, through: neighbor.updatedAt },
+    ],
+  });
+});
+
 it("plans unread history when a stale marker in the root matches the listing again", async () => {
   const f = await fixture();
   const through = 1_800_000_000_000;
