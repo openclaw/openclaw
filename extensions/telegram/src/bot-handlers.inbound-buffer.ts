@@ -186,7 +186,11 @@ export function createTelegramInboundBuffers({
       if (pending[0]?.debounceLane === "forward") {
         return forwarded;
       }
-      if (forwarded ? pending.some(isNearLimit) : pending.at(-1)?.debounceLane === "forward") {
+      if (
+        forwarded
+          ? pending.some((item) => item.debounceLane === "default" && isNearLimit(item))
+          : pending.at(-1)?.debounceLane === "forward"
+      ) {
         return false;
       }
       return (

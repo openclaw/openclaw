@@ -1685,11 +1685,11 @@ describe("createTelegramBot", () => {
       name: "joins forwards to the comment typed before them",
       messages: [
         { text: "what is this?" },
-        { text: "first post", forwarded: true },
+        { text: "B".repeat(4096), forwarded: true },
         { text: "second post", forwarded: true },
       ],
       turns: [
-        /what is this\?\n\[Forwarded from [^\]]*\]\nfirst post\n\[Forwarded from [^\]]*\]\nsecond post/,
+        /what is this\?\n\[Forwarded from [^\]]*\]\nB{4096}\n\[Forwarded from [^\]]*\]\nsecond post/,
       ],
     },
     {
