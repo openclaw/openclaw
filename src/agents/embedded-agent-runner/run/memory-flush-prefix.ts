@@ -6,7 +6,10 @@ import { resolveAgentToolSurfacePlan } from "../../tool-surface-model-plan.js";
 import { log } from "../logger.js";
 import { resolvePromptHistoryId } from "../session-prompt-history-id.js";
 import { matchesSystemPromptModel, parseSystemPromptRouteKey } from "../session-prompt-state.js";
-import { readToolCheckpointSource } from "../session-tool-checkpoint.js";
+import {
+  describeToolPolicyDifference,
+  readToolCheckpointSource,
+} from "../session-tool-checkpoint.js";
 import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -80,7 +83,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   );
   if (pin.toolPolicy !== toolPolicy) {
     return refuse(
-      `tool-rules saved=${String(pin.toolPolicy).slice(0, 8)} current=${toolPolicy.slice(0, 8)}`,
+      `tool-rules settings=${describeToolPolicyDifference(pin.toolPolicy, toolPolicy)}`,
     );
   }
   const plan = attempt.memoryFlushTools;

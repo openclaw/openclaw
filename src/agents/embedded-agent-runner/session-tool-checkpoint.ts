@@ -1,9 +1,9 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { collectChangedPaths } from "../../config/config-change-paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import type { CodeModeExecBudget } from "../code-mode-config.types.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
@@ -15,7 +15,6 @@ import {
 } from "../participation-ceiling.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { ToolSearchConfig } from "../tool-search-protocol.js";
-import { log } from "./logger.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
@@ -81,29 +80,37 @@ export function parseToolSurfaceCheckpoint(data: unknown) {
     : undefined;
 }
 
-const MAX_REPORTED_POLICY_PAIRS = 200;
-const MAX_REPORTED_POLICY_PATHS = 12;
-const lastToolPolicies = new Map<string, { digest: string; parts: Record<string, unknown> }>();
-const reportedPolicyPairs = new Set<string>();
+const MAX_REMEMBERED_TOOL_POLICIES = 32;
+const MAX_REPORTED_SETTINGS = 12;
+const rememberedToolPolicies = new Map<string, ReadonlyMap<string, string>>();
 
-function reportToolPolicyChange(agentId: string, digest: string, parts: Record<string, unknown>) {
-  const previous = lastToolPolicies.get(agentId);
-  lastToolPolicies.set(agentId, { digest, parts });
-  if (!previous || previous.digest === digest) {
-    return;
+function fingerprintSettings(
+  value: unknown,
+  path: string[],
+  output: Map<string, string>,
+): ReadonlyMap<string, string> {
+  const depth = path[0] === "plugins" ? (path[1] === "entries" ? 5 : 2) : 2;
+  if (path.length < depth && isRecord(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      fingerprintSettings(child, [...path, key], output);
+    }
+  } else {
+    output.set(path.join("."), sha256Hex(stableStringify([value])));
   }
-  const pair = [agentId, ...[previous.digest, digest].toSorted()].join(":");
-  if (reportedPolicyPairs.has(pair) || reportedPolicyPairs.size >= MAX_REPORTED_POLICY_PAIRS) {
-    return;
+  return output;
+}
+
+export function describeToolPolicyDifference(saved: unknown, current: string): string {
+  const before = typeof saved === "string" ? rememberedToolPolicies.get(saved) : undefined;
+  const after = rememberedToolPolicies.get(current);
+  if (!before || !after) {
+    return "unknown";
   }
-  reportedPolicyPairs.add(pair);
-  const changed = new Set<string>();
-  collectChangedPaths(previous.parts, parts, "", changed);
-  const paths = [...changed];
-  const hidden = paths.length - MAX_REPORTED_POLICY_PATHS;
-  log.info(
-    `[prompt-cache] tool rules differ between turns: agent=${agentId} from=${previous.digest.slice(0, 8)} to=${digest.slice(0, 8)} paths=${paths.slice(0, MAX_REPORTED_POLICY_PATHS).join(",") || "none"}${hidden > 0 ? `,+${hidden} more` : ""}`,
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
+    (path) => before.get(path) !== after.get(path),
   );
+  const hidden = changed.length - MAX_REPORTED_SETTINGS;
+  return `${changed.slice(0, MAX_REPORTED_SETTINGS).join(",") || "none"}${hidden > 0 ? `,+${hidden} more` : ""}`;
 }
 
 export function resolveSessionToolPolicyDigest(
@@ -145,18 +152,22 @@ export function resolveSessionToolPolicyDigest(
       ...(maxActiveTranscriptBytes ? [{ maxActiveTranscriptBytes }] : []),
     ]),
   );
-  reportToolPolicyChange(agentId, digest, {
-    tools: grants,
-    agentTools,
-    plugins: config?.plugins,
-    mcp: config?.mcp,
-    desktop: config?.desktop,
-    github,
-    scribe,
-    participation,
-    orchestrator,
-    advertisedLimits,
-    maxActiveTranscriptBytes,
-  });
+  if (!rememberedToolPolicies.has(digest)) {
+    const settings = {
+      tools: grants,
+      agentTools,
+      plugins: config?.plugins,
+      mcp: config?.mcp,
+      desktop: config?.desktop,
+      github,
+      scribe,
+      participation,
+      orchestrator,
+      advertisedLimits,
+      maxActiveTranscriptBytes,
+    };
+    rememberedToolPolicies.set(digest, fingerprintSettings(settings, [], new Map()));
+    pruneMapToMaxSize(rememberedToolPolicies, MAX_REMEMBERED_TOOL_POLICIES);
+  }
   return digest;
 }

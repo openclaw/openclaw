@@ -45,6 +45,7 @@ import {
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
 import {
+  describeToolPolicyDifference,
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
 } from "./session-tool-checkpoint.js";
@@ -2150,25 +2151,32 @@ describe("session tool surface", () => {
     ).toEqual(built);
   });
 
-  it("names the setting that gives turns different tool rules, once and without its value", () => {
-    using info = vi.spyOn(log, "info").mockImplementation(() => {});
-    const digest = (apiKey: unknown) =>
-      resolveSessionToolPolicyDigest(
-        { plugins: { entries: { search: { config: { webSearch: { apiKey } } } } } },
-        "policy-report",
+  it.each([
+    [
+      "a plugin key",
+      { plugins: { entries: { search: { config: { webSearch: { apiKey: "private-value" } } } } } },
+      "plugins.entries.search.config.webSearch",
+    ],
+    [
+      "a rule for one sender",
+      { tools: { toolsBySender: { "e164:+15550100": { deny: ["exec"] } } } },
+      "tools.toolsBySender",
+    ],
+  ] as const)(
+    "names the setting behind different tool rules after %s changes",
+    (_, config, path) => {
+      const base = {
+        tools: { toolsBySender: {} },
+        plugins: { entries: { search: { config: { webSearch: {} } } } },
+      };
+      const saved = resolveSessionToolPolicyDigest(base, "main");
+      const current = resolveSessionToolPolicyDigest(
+        { ...base, ...config } as OpenClawConfig,
+        "main",
       );
-    const reference = { source: "env", provider: "default", id: "SEARCH_KEY" };
-    const saved = digest(reference);
-    const filled = digest("private-value");
-    expect(filled).not.toBe(saved);
-    expect(digest(reference)).toBe(saved);
-    expect(digest("private-value")).toBe(filled);
-    expect(info.mock.calls).toEqual([
-      [
-        `[prompt-cache] tool rules differ between turns: agent=policy-report from=${saved.slice(0, 8)} to=${filled.slice(0, 8)} paths=plugins.entries.search.config.webSearch.apiKey`,
-      ],
-    ]);
-  });
+      expect(describeToolPolicyDifference(saved, current)).toBe(path);
+    },
+  );
 
   it.each([false, true])(
     "retains pinned definitions across an allowlist reorder (restored=%s)",
