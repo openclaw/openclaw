@@ -42,6 +42,7 @@ export function DesktopFrameControls(
       !props.callbacks?.promotePanel ||
       !props.layout.open ||
       props.layout.expanded ||
+      props.layout.stackedFrom ||
       isSidebarNewTabActive(props.layout) ||
       !side ||
       !(

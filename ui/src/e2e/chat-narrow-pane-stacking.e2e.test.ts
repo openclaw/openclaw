@@ -126,6 +126,55 @@ suite.define(() => {
     );
   });
 
+  it("acts on the swapped stack the user sees", async () => {
+    const keys = [KEY, "agent:main:neighbor", "agent:main:third"];
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 960, height: 900 } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          navWidth: 316,
+          sidebarSessionLayouts: {
+            [KEY]: {
+              ...savedPanel,
+              columns: [
+                {
+                  ...savedPanel.columns[0]!,
+                  panels: [...savedPanel.columns[0]!.panels, { id: "context", slot: "context" }],
+                  activePanelId: "conversation",
+                },
+              ],
+              mainPanelId: "workspace",
+            },
+          },
+          chatSplitLayout: splitColumns(
+            keys.map((key) => ({ key })),
+            0,
+          ),
+        });
+        await installMockGateway(page, {
+          sessionKey: KEY,
+          sessions: keys.map((key) => ({ key, label: key, kind: "direct", updatedAt: 1 })),
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, KEY));
+        const region = page.locator(".sidebar-region").first();
+        const chat = region.locator('.sidebar-region__primary[data-region="main"]');
+        const lower = region.locator('.side-panel__panel[data-region="side"]:not([hidden])');
+        await expect.poll(async () => (await geometry(page)).arrangement).toBe("stacked");
+
+        await region.getByRole("button", { name: "Expand Side panel" }).click();
+        await expect.poll(() => chat.isVisible()).toBe(false);
+        expect(await lower.getAttribute("id")).toMatch(/workspace$/);
+        await region.getByRole("button", { name: "Restore split", exact: true }).click();
+        await expect.poll(() => chat.isVisible()).toBe(true);
+
+        await region.getByRole("tab", { name: "Context" }).click();
+        await expect.poll(() => lower.getAttribute("id")).toMatch(/context$/);
+        expect(await chat.isVisible()).toBe(true);
+      },
+    );
+  });
+
   it("keeps a minimum-height panel stacked while its divider is resized", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1120, height: 520 } },
@@ -195,9 +244,9 @@ suite.define(() => {
 
         for (const [height, arrangement] of [
           [430, "beside"],
-          [560, "beside"],
-          [599, "beside"],
-          [600, "stacked"],
+          [519, "beside"],
+          [520, "stacked"],
+          [560, "stacked"],
           [660, "stacked"],
           [720, "stacked"],
         ] as const) {

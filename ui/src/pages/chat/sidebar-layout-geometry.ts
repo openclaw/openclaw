@@ -109,12 +109,6 @@ export function stackedPanelHeightLimit(paneHeight: number): number {
   );
 }
 
-function stackedBodiesFit(savedHeight: number, paneHeight: number): boolean {
-  const bodies = stackedBodiesHeight(paneHeight);
-  const panel = Math.min(clampHeight(savedHeight), bodies * SIDEBAR_STACKED_MAX_HEIGHT_RATIO);
-  return panel >= SIDEBAR_MIN_HEIGHT_PX && bodies - panel >= SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX;
-}
-
 export function stackSidebarLayout(
   layout: SidebarLayout,
   paneWidth: number,
@@ -128,7 +122,7 @@ export function stackSidebarLayout(
     !column ||
     layout.expanded ||
     dock === "bottom" ||
-    !stackedBodiesFit(column.height, paneHeight) ||
+    stackedPanelHeightLimit(paneHeight) < SIDEBAR_MIN_HEIGHT_PX ||
     !Number.isFinite(paneWidth) ||
     paneWidth <= 0 ||
     (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
@@ -145,7 +139,13 @@ export function stackSidebarLayout(
   if (!squeezed) {
     return layout;
   }
-  const stacked: SidebarLayout = { ...layout, dock: "bottom", stackedFrom: dock };
+  const height = Math.min(clampHeight(column.height), stackedPanelHeightLimit(paneHeight));
+  const stacked: SidebarLayout = {
+    ...layout,
+    columns: [{ ...column, height }],
+    dock: "bottom",
+    stackedFrom: dock,
+  };
   const conversation = column.panels.find((panel) => panel.slot === "conversation");
   return conversationInMain || !conversation
     ? stacked
@@ -153,7 +153,7 @@ export function stackSidebarLayout(
         ...stacked,
         stackedMainPanelId: layout.mainPanelId,
         mainPanelId: conversation.id,
-        columns: [{ ...column, activePanelId: layout.mainPanelId! }],
+        columns: [{ ...column, height, activePanelId: layout.mainPanelId! }],
       };
 }
 

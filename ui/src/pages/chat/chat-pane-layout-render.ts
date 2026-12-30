@@ -507,9 +507,24 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginPanels: this.context.plugins.registrations("panels"),
       isPluginPanelPresented: (slot) => slotPresentation(slot, "active"),
     });
+    const fitStackedLayout = () =>
+      this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
+        ? stackSidebarLayout(
+            savedLayout,
+            this.paneWidth,
+            state.sidebarLayout.columns[0]?.width,
+            this.paneHeight,
+          )
+        : savedLayout;
+    const shownLayout = () => {
+      const fitted = fitStackedLayout();
+      return fitted.stackedMainPanelId
+        ? promoteSidebarPanel(savedLayout, fitted.mainPanelId!)
+        : savedLayout;
+    };
     const nativeCallbacks: SidebarRegionCallbacks = {
       newTab: {
-        open: (options) => state.updateSidebarLayout(openSidebarNewTab(savedLayout, options)),
+        open: (options) => state.updateSidebarLayout(openSidebarNewTab(shownLayout(), options)),
         close: () => state.updateSidebarLayout(closeSidebarNewTab(state.sidebarLayout)),
         openPanel: (slot) => {
           openPanelSlot(slot);
@@ -532,14 +547,15 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (slot === "dashboard" && !isSidebarSlotVisible(savedLayout, "dashboard")) {
           openPanelSlot(slot);
         } else {
-          state.updateSidebarLayout(activatePanel(savedLayout, panelId));
+          const layout = panelId === savedLayout.mainPanelId ? savedLayout : shownLayout();
+          state.updateSidebarLayout(activatePanel(layout, panelId));
         }
         state.updateSidebarActivePanel(panelId);
       },
       promotePanel: (panelId) =>
         state.updateSidebarLayout(promoteSidebarPanel(savedLayout, panelId)),
       togglePanelExpanded: (panelId) => {
-        state.updateSidebarLayout(toggleSidebarPanelExpanded(savedLayout, panelId), {
+        state.updateSidebarLayout(toggleSidebarPanelExpanded(shownLayout(), panelId), {
           dashboardPresentation: "personal",
         });
         if (panelId !== undefined) {
@@ -547,7 +563,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         }
       },
       setDock: (dock) =>
-        state.updateSidebarLayout(setSidebarDock(savedLayout, dock), { geometryOnly: true }),
+        state.updateSidebarLayout(setSidebarDock(shownLayout(), dock), { geometryOnly: true }),
       closeSlot: (slot) => {
         if (slot === "conversation") {
           this.setChatSidePanelOpen(false, savedLayout);
@@ -564,14 +580,17 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           );
         }
       },
-      openSlot: openPanelSlot,
+      openSlot: (slot) => {
+        const layout = shownLayout();
+        if (layout !== savedLayout) {
+          state.updateSidebarLayout(layout);
+        }
+        openPanelSlot(slot);
+      },
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
       resizePanel: (columnId, size, options) => {
-        const rendered =
-          this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
-            ? stackSidebarLayout(savedLayout, this.paneWidth, undefined, this.paneHeight)
-            : savedLayout;
+        const rendered = fitStackedLayout();
         this.commitSidebarPanelResize(
           rendered,
           columnId,

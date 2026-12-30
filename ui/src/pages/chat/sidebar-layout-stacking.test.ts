@@ -52,17 +52,24 @@ describe("narrow pane stacking", () => {
       root.style.removeProperty("--openclaw-native-titlebar-height");
     });
     const saved = layout("conversation", 430);
-    expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe("bottom");
+    expect(stackSidebarLayout(saved, 570, undefined, 520).dock).toBe("bottom");
     root.classList.add("openclaw-native-macos");
     root.style.setProperty("--openclaw-native-titlebar-height", "52px");
-    expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe(saved.dock);
-    expect(stackSidebarLayout(saved, 570, undefined, 616).dock).toBe("bottom");
+    expect(stackSidebarLayout(saved, 570, undefined, 535).dock).toBe(saved.dock);
+    expect(stackSidebarLayout(saved, 570, undefined, 536).dock).toBe("bottom");
   });
 
   it("keeps columns when a cell is too short to hold both rows", () => {
     const saved = layout("conversation", 430);
     expect(stackSidebarLayout(saved, 570, undefined, 200).dock).toBe(saved.dock);
     expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe("bottom");
+  });
+
+  it("caps the presented height so both bodies keep their minimum", () => {
+    const saved = layout("conversation", 430);
+    expect(stackSidebarLayout(saved, 560, undefined, 560).columns[0]!.height).toBe(260);
+    expect(stackSidebarLayout(saved, 560, undefined, 900).columns[0]!.height).toBe(360);
+    expect(saved.columns[0]!.height).toBe(360);
   });
 
   it("projects each candidate width from the saved dock of a stacked layout", () => {
@@ -73,9 +80,8 @@ describe("narrow pane stacking", () => {
   });
 
   it.each([
-    [360, 432, undefined],
-    [360, 599, undefined],
-    [360, 600, "bottom"],
+    [360, 519, undefined],
+    [360, 520, "bottom"],
     [220, 519, undefined],
     [220, 520, "bottom"],
   ])("stacks a %i px panel in a %i px cell only when both bodies fit", (saved, cell, dock) => {
