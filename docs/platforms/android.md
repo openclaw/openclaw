@@ -166,7 +166,7 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 - To delete a chat, archive it, open **Threads → Archived**, long-press it, and choose **Delete…**.
 - Completed answers show up to eight source cards for cited web pages. Favicons honor `gateway.controlUi.automaticallyFetchFavicons`.
 - Mermaid code blocks render as zoomable diagrams, offline.
-- **Listen**: long-press answers to hear them through Gateway `tts.speak` or on-device TTS, even while locked. The notification stops playback.
+- **Listen**: long-press to hear answers through Gateway `tts.speak` or on-device TTS, even while locked if notifications show **Stop speaking**.
 
 ### Attachments and dictation
 

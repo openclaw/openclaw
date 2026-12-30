@@ -254,6 +254,31 @@ class MessageSpeechControllerTest {
     }
 
   @Test
+  fun losingAudioFocusWhilePreparingNeverStartsSpeaking() =
+    runTest {
+      val player = FakePlayer()
+      val local = FakeLocalSpeech()
+      val clip = CompletableDeferred<TalkSpeakAudio?>()
+      var loseFocus: () -> Unit = {}
+      val controller =
+        controller(player = player, local = local, synthesizer = { clip.await() }, requestAudioFocus = { onLost ->
+          loseFocus = onLost
+          {}
+        })
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      runCurrent()
+      assertEquals(MessageSpeechPhase.Preparing, controller.state.value?.phase)
+
+      loseFocus()
+      clip.complete(speechClip())
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertTrue(player.played.isEmpty())
+      assertTrue(local.spoken.isEmpty())
+    }
+
+  @Test
   fun deniedAudioFocusStaysRetryableWithoutSpeaking() =
     runTest {
       val player = FakePlayer()

@@ -127,15 +127,15 @@ internal class MessageSpeechController(
     job =
       scope.launch {
         try {
-          val clip = synthesizer.synthesize(spoken)
-          if (generation.get() != token) return@launch
-          _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
           val releaseAudioFocus = requestAudioFocus { if (generation.get() == token) stop() }
           if (releaseAudioFocus == null) {
             _state.value = MessageSpeechState(messageId, MessageSpeechPhase.AudioInUse)
             return@launch
           }
           try {
+            val clip = synthesizer.synthesize(spoken)
+            if (generation.get() != token) return@launch
+            _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
             if (!playClip(clip) && generation.get() == token) {
               localSpeech.speak(spoken)
             }
