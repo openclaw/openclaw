@@ -1318,6 +1318,21 @@ it.each([
   },
   { text: "Checking again. <final>NO_REPLY</final>", recover: false, delivered: [] },
   {
+    text: "Checking again. <final>NO_REPLY [[reply_to_current]]</final>",
+    recover: false,
+    delivered: [],
+  },
+  {
+    text: "<final>NO_REPLY [[reply_to:42]] [[audio_as_voice]]</final>",
+    recover: false,
+    delivered: [],
+  },
+  {
+    text: "<final>NO_REPLY `[[reply_to_current]]`</final>",
+    recover: false,
+    delivered: ["NO_REPLY `[[reply_to_current]]`"],
+  },
+  {
     text: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
     recover: false,
     delivered: [],

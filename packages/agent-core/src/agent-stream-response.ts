@@ -521,7 +521,7 @@ export async function streamAgentResponse(
               if (
                 !delivery &&
                 !signal?.aborted &&
-                message.display !== false &&
+                !("display" in message && message.display === false) &&
                 hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag) &&
                 (message.content.length === 1 ||
                   (resolvePostToolAnswer(
@@ -816,7 +816,7 @@ export async function streamAgentResponse(
             committedContentCount > 0 &&
             remainder.stopReason === "toolUse" &&
             !remainder.content.some((item) => item.type === "toolCall");
-          let finalMessage = prepareAssistantMessage(
+          let finalMessage: AssistantMessage & { display?: boolean } = prepareAssistantMessage(
             ensureToolTurnIdentity(
               removeNonExecutableToolCalls({
                 ...remainder,

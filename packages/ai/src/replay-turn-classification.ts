@@ -1,14 +1,5 @@
-import {
-  REPETITIVE_OUTPUT_ERROR_CODE,
-  type AssistantMessage,
-  type Context,
-} from "@openclaw/llm-core/types";
+import { REPETITIVE_OUTPUT_ERROR_CODE, type Context } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { joinReplyBlocks } from "../../markdown-core/src/reply-blocks.js";
-import { resolveReplyDisposition } from "../../markdown-core/src/reply-disposition.js";
-import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
-import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
-
 type AssistantTurnLike = {
   role?: unknown;
   stopReason?: unknown;
@@ -78,80 +69,6 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     }
   }
   return restored;
-}
-
-export function isUnphasedText(block: AssistantMessage["content"][number] | undefined): boolean {
-  return block?.type === "text" && !parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
-}
-
-export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): boolean {
-  if (message.stopReason !== "stop" || message.endTurn === false) {
-    return false;
-  }
-  let commentary = false;
-  let answer = false;
-  for (const block of message.content) {
-    if (block.type === "toolCall") {
-      return false;
-    }
-    if (block.type !== "text") {
-      continue;
-    }
-    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
-    if (phase === "final_answer") {
-      return false;
-    }
-    if (phase === "commentary" || readAnthropicProgressUpdateSignature(block.textSignature)) {
-      commentary = true;
-    } else if (block.text.trim()) {
-      answer = true;
-    }
-  }
-  return commentary && answer;
-}
-
-export function resolvePostToolAnswer(
-  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
-  enforceFinalTag = false,
-): "final_answer" | "unphased" | "silent" | "media" | undefined {
-  if (
-    message.endTurn === false ||
-    (message.stopReason !== "stop" && message.stopReason !== "toolUse")
-  ) {
-    return undefined;
-  }
-  const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
-  const answer: string[] = [];
-  let marked = false;
-  for (const block of message.content.slice(lastCall + 1)) {
-    if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
-      continue;
-    }
-    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
-    if (phase === "commentary" || (marked && !phase)) {
-      continue;
-    }
-    if (phase === "final_answer" && !marked) {
-      answer.length = 0;
-      marked = true;
-    }
-    answer.push(block.text);
-  }
-  if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
-    return "media";
-  }
-  const disposition = resolveReplyDisposition(joinReplyBlocks(answer), enforceFinalTag);
-  if (disposition === "visible") {
-    return marked ? "final_answer" : "unphased";
-  }
-  return disposition === "silent" ? "silent" : undefined;
-}
-
-export function hasFinalAnswerAfterToolCalls(
-  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
-  enforceFinalTag = false,
-): boolean {
-  return resolvePostToolAnswer(message, enforceFinalTag) !== undefined;
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {

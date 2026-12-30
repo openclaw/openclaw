@@ -56,6 +56,19 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it.each(["```", "~~~"])(
+    "keeps the language on a split %s opener with recovery off",
+    async (marker) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const message = textAssistant("<final>\n" + marker);
+      message.content.push({ type: "text", text: "ts\nconst n = 1;\n" + marker + "\n</final>" });
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(marker + "ts\nconst n = 1;\n" + marker);
+    },
+  );
+
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";
     const tail = "xml\n  <final>literal</final>\n  ~~~\n\n<think>private</think>After";

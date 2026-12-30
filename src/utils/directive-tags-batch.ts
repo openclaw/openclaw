@@ -3,7 +3,7 @@ import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createInlineReplyTagReader,
-  matchDeliveryAudioDirectiveEnd,
+  collectDeliveryDirectiveEdits,
 } from "../../packages/markdown-core/src/inline-reply-tags.js";
 import {
   createTextPartCodeRegionResolver,
@@ -343,60 +343,6 @@ export function sanitizeReplyDirectiveId(rawReplyToId?: string): string | undefi
   return sanitized.length <= MAX_REPLY_DIRECTIVE_ID_LENGTH
     ? sanitized
     : truncateCodePoints(sanitized, MAX_REPLY_DIRECTIVE_ID_LENGTH);
-}
-
-function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
-  if (!text.includes("[[")) {
-    return [];
-  }
-  const readReply = createInlineReplyTagReader(text);
-  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
-  const edits: NativeTextEdit[] = [];
-  let cursor = 0;
-  let searchFrom = 0;
-  let previousMatchEnd = 0;
-  while (searchFrom < text.length) {
-    const marker = text.indexOf("[[", searchFrom);
-    if (marker < 0) {
-      break;
-    }
-    let start = marker;
-    while (start > previousMatchEnd && /\s/u.test(text.charAt(start - 1))) {
-      start -= 1;
-    }
-    const audioEnd = matchDeliveryAudioDirectiveEnd(text, marker);
-    const reply = audioEnd !== undefined ? null : readReply(marker, true);
-    if (audioEnd === undefined && !reply) {
-      searchFrom = marker + 1;
-      continue;
-    }
-    const complete = audioEnd !== undefined || reply?.complete;
-    searchFrom = audioEnd ?? expectDefined(reply, "reply tag").end;
-    if (complete) {
-      while (searchFrom < text.length && /\s/u.test(text.charAt(searchFrom))) {
-        searchFrom += 1;
-      }
-    }
-    previousMatchEnd = searchFrom;
-    if (isInsideCode(marker, (codeRegions ??= findCodeRegions(text)))) {
-      continue;
-    }
-    const preserveCodePadding = codeRegions.some(
-      (region) => region.block && region.start > marker && region.start <= searchFrom,
-    );
-    cursor = preserveCodePadding
-      ? start + text.slice(start, searchFrom).trimEnd().length
-      : searchFrom;
-    edits.push({
-      start,
-      end: cursor,
-      text: !preserveCodePadding && complete ? " " : "",
-    });
-  }
-  if (cursor === 0) {
-    return [];
-  }
-  return edits;
 }
 
 export function stripInlineDirectivePartsForDelivery(

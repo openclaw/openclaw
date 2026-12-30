@@ -390,7 +390,6 @@ export interface AssistantMessage {
   content: (TextContent | ThinkingContent | ToolCall)[];
   openclawSplitAnswer?: true;
   openclawToolTurnEnded?: true;
-  display?: boolean;
   openclawDelivery?: {
     audioAsVoice?: true;
     mediaUrls?: string[];

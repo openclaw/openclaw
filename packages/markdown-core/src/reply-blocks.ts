@@ -1,5 +1,5 @@
 import { buildCodeSpanIndex } from "./code-spans.js";
-import { isMarkdownFenceOpener } from "./fences.js";
+import { scanFenceSpans, type FenceScanState } from "./fences.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -70,9 +70,15 @@ export function splitTrailingFenceFragment(
 export function replyBlockSeparator(state: {
   pendingTagFragment?: string;
   pendingFenceFragment?: string;
+  fence?: FenceScanState;
 }): string {
-  return !state.pendingTagFragment &&
-    (!state.pendingFenceFragment || isMarkdownFenceOpener(state.pendingFenceFragment))
+  if (state.pendingTagFragment) {
+    return "";
+  }
+  if (!state.pendingFenceFragment) {
+    return "\n";
+  }
+  return state.fence?.open && !scanFenceSpans(state.pendingFenceFragment, state.fence).state.open
     ? "\n"
     : "";
 }
@@ -87,7 +93,7 @@ export function joinReplyBlocks(blocks: readonly string[]): string {
   let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
   for (const [index, block] of blocks.entries()) {
     const separator = result
-      ? replyBlockSeparator({ pendingTagFragment, pendingFenceFragment })
+      ? replyBlockSeparator({ pendingTagFragment, pendingFenceFragment, fence: code?.fenceState })
       : "";
     result += separator + block;
     if (index === blocks.length - 1) {

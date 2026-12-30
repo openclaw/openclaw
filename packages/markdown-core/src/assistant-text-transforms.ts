@@ -4,7 +4,6 @@ import {
   isInsideMarkdownCodeRegion as isInsideCode,
   stripLinesOutsideCode,
 } from "./markdown-code-regions.js";
-import { escapeRegExp } from "./regexp.js";
 import { createQuotedStringScanner, parseXmlTagAt } from "./xml-tag-at.js";
 
 const MEMORY_TAG_RE = /<\s*(\/?)\s*relevant[-_]memories\b[^<>]*>/gi;
@@ -39,7 +38,7 @@ export const INTERNAL_TRACE_LINE_RE = new RegExp(
   `^(?:>\\s*)?(?:${traceLineRules
     .map(
       ({ heads, body }) =>
-        `(?:${heads.map((parts) => parts.map(escapeRegExp).join("\\s*")).join("|")})${body.source}`,
+        `(?:${heads.map((parts) => parts.join("\\s*")).join("|")})${body.source}`,
     )
     .join("|")})`,
   "i",
@@ -48,9 +47,7 @@ export const traceLineHeads = traceLineRules.flatMap(({ heads }) =>
   heads.flatMap((parts) => [parts, [">", ...parts]]),
 );
 const INTERNAL_TRACE_HEAD_RE = new RegExp(
-  `^[^\\S\\r\\n]*(?:${traceLineHeads
-    .map((parts) => parts.map(escapeRegExp).join("\\s*"))
-    .join("|")})`,
+  `^[^\\S\\r\\n]*(?:${traceLineHeads.map((parts) => parts.join("\\s*")).join("|")})`,
   "im",
 );
 

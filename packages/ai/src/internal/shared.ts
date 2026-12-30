@@ -10,6 +10,7 @@ export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
 export * from "../providers/transform-messages.js";
 export { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 export * from "../replay-turn-classification.js";
+export * from "../post-tool-answer.js";
 export { boundToolCallArgumentsForReplay } from "../tool-arguments-replay.js";
 export {
   projectPreparedDiagnosticValue,

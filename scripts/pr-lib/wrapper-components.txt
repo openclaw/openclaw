@@ -2835,6 +2835,7 @@ packages/ai/src/providers/simple-options.ts
 packages/ai/src/providers/tool-result-text.ts
 packages/ai/src/providers/transform-messages.ts
 packages/ai/src/providers/web-citation-link.ts
+packages/ai/src/post-tool-answer.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
@@ -2934,7 +2935,6 @@ packages/markdown-core/src/reasoning-tag-parser.ts
 packages/markdown-core/src/reasoning-tag-syntax.ts
 packages/markdown-core/src/reasoning-tags-batch.ts
 packages/markdown-core/src/reasoning-tags.ts
-packages/markdown-core/src/regexp.ts
 packages/markdown-core/src/reply-blocks.ts
 packages/markdown-core/src/reply-disposition.ts
 packages/markdown-core/src/reply-tokens.ts

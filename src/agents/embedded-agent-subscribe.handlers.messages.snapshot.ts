@@ -131,7 +131,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   );
   const silent =
     options?.final !== false &&
-    (message.display === false ||
+    (("display" in message && message.display === false) ||
       (ctx.params.enforceFinalTag &&
         isSilentReplyText(blockReply.text) &&
         resolveReplyDisposition(rawText, true) === "silent"));

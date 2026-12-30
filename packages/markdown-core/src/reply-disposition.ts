@@ -9,7 +9,7 @@ import {
 import { orderDeliveryStages } from "./delivery-stages.js";
 import { stripDowngradedToolCallText } from "./downgraded-tool-call-text.js";
 import { visibleFinalText } from "./final-tags.js";
-import { leadingDeliveryDirectiveEnd } from "./inline-reply-tags.js";
+import { stripDeliveryDirectives } from "./inline-reply-tags.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
 import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
@@ -54,8 +54,7 @@ export function resolveReplyDisposition(
   const hasMarkup = text.includes("<");
   const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
   const visible = selected === text ? text : filterDeliveryText(selected);
-  const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
-  const body = stripInvisibleAssistantText(visible.slice(start)).trim();
+  const body = stripInvisibleAssistantText(stripDeliveryDirectives(visible)).trim();
   if (isSilentReplyText(body)) {
     return "silent";
   }
