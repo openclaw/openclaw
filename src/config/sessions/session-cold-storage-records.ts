@@ -1,7 +1,6 @@
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -18,6 +17,7 @@ import {
   type TranscriptPayloadRecord,
   type PreparedTranscriptPayload,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
@@ -32,7 +32,7 @@ function createColdEventInserter(
   const inserts = new Map<number, ReturnType<typeof prepareInsert>>();
   const prepareInsert = (count: number) =>
     prepareSqliteQuerySync<readonly Row[]>(database.db, (parameter) =>
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .insertInto("transcript_events")
         .values(
           Array.from({ length: count }, (_, index) => ({
@@ -76,17 +76,20 @@ function createColdEventInserter(
       insert = prepareInsert(rows.length);
       inserts.set(rows.length, insert);
     }
-    insert(
-      rows.map((row) => ({
+    const events = rows.map((row) => {
+      const payload =
+        mode === "navigation"
+          ? prepareColdTranscriptPayload(database.db, row.eventJson)
+          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
+              .payload;
+      return {
         session_id: sessionId,
         seq: row.seq,
         created_at: row.createdAt,
-        ...(mode === "navigation"
-          ? prepareColdTranscriptPayload(database.db, row.eventJson)
-          : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
-              .payload),
-      })),
-    );
+        ...payload,
+      };
+    });
+    insert(events);
   };
 }
 
@@ -97,7 +100,7 @@ function invalidateSessionColdCleanupMarkInTransaction(
   if (isPostgresSqlConnection(database.db)) {
     return;
   }
-  const db = getNodeSqliteKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
+  const db = getTranscriptKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
     database.db,
   );
   if (
@@ -141,7 +144,7 @@ export function writeSessionColdRecordsInTransaction(
   records: Iterable<SessionColdWriteRecord>,
   mode: "restore" | "navigation",
 ): void {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   invalidateSessionColdCleanupMarkInTransaction(database, session_id);
   const insertEvents = createColdEventInserter(database, session_id, mode);
   const eventRows: Parameters<typeof insertEvents>[0][number][] = [];

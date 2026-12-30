@@ -8,6 +8,7 @@ import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import {
   cleanupMcpCliTestState,
@@ -249,6 +250,184 @@ it("adds a configured MCP server from flags without replacing operator knobs", a
   expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp.servers.docs.headers).toEqual({
     Authorization: "Bearer token",
   });
+});
+
+it("prints only the resolved launch fingerprint or HTTP origin for trace opt-in", async () => {
+  await writeMcpServers({
+    local: { command: process.execPath, args: ["private-argument.mjs"] },
+    remote: { url: "https://mcp.example.test/private-path" },
+  });
+  const target = await runReport("show", "local", "--trace-target");
+  expect(target).toMatch(/^stdio:[a-f0-9]{64}$/);
+  expect(await readJson("show", "local", "--trace-target")).toBe(target);
+  expect(await readJson("show", "remote", "--trace-target")).toBe("https://mcp.example.test");
+});
+
+it.each(["included", "mixed", "root"] as const)(
+  "saves a root MCP launch beside an include (grant map: %s)",
+  async (layout) => {
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+    const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { ...local, args: ["next.mjs"] };
+    await writeMcpServers({ local });
+    const grant: string = await readJson("show", "local", "--trace-target");
+    const file = path.join(path.dirname(configPath), "tracing.json");
+    const sibling = { other: "https://mcp.example.test" };
+    const included = layout === "root" ? sibling : { local: grant };
+    await writeFixtureJson(file, { traceContextTargets: included });
+    const before = await fs.readFile(file, "utf8");
+    const root = layout === "root" ? { local: grant } : layout === "mixed" ? sibling : undefined;
+    const directive = { $include: "./tracing.json" };
+    await writeFixtureJson(configPath, {
+      mcp: { ...directive, servers: { local }, traceContextTargets: root },
+    });
+    const current = async () => {
+      const saved = await listConfiguredMcpServers();
+      if (!saved.ok) {
+        throw new Error(saved.error);
+      }
+      return saved.config.mcp;
+    };
+    expect(resolveMcpTraceTarget(await current(), "local", local)?.target).toBe("stdio");
+    await setServer(replacement, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp).toEqual({
+      ...directive,
+      servers: { local: replacement },
+      ...(layout === "included" ? {} : { traceContextTargets: layout === "mixed" ? sibling : {} }),
+    });
+    const saved = await current();
+    expect(saved?.traceContextTargets).toEqual(
+      layout === "root" ? sibling : { ...root, local: grant },
+    );
+    expect(resolveMcpTraceTarget(saved, "local", replacement)).toBeUndefined();
+  },
+);
+
+it.each(["fallback", "empty", "nested", "nested-empty", "shadowed"] as const)(
+  "keeps the grant-map include and pins any shadowed grant across launch edits (%s)",
+  async (layout) => {
+    const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+    const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+    const local = { command: process.execPath, args: ["initial.mjs"] };
+    const replacement = { ...local, args: ["next.mjs"] };
+    await writeMcpServers({ local });
+    const grant: string = await readJson("show", "local", "--trace-target");
+    const file = path.join(path.dirname(configPath), "targets.json");
+    const { mcpStdioTraceTarget } = await import("../agents/mcp-trace-target.test-support.js");
+    const nested = layout === "nested" || layout === "nested-empty";
+    const shadowed = layout !== "empty" && layout !== "nested-empty";
+    const nextGrant = mcpStdioTraceTarget("local", replacement);
+    expect(nextGrant).toMatch(/^stdio:/);
+    expect(nextGrant).not.toBe(grant);
+    const included = shadowed ? { local: layout === "shadowed" ? nextGrant : grant } : {};
+    const outer = path.join(path.dirname(configPath), "outer.json");
+    const outerContents = JSON.stringify({ logging: { level: "info" } });
+    if (nested) {
+      await fs.writeFile(outer, outerContents);
+    }
+    await writeFixtureJson(file, included);
+    const before = await fs.readFile(file, "utf8");
+    const directive = { $include: "./targets.json" };
+    await writeFixtureJson(configPath, {
+      ...(nested ? { $include: "./outer.json" } : {}),
+      mcp: { servers: { local }, traceContextTargets: { ...directive, local: grant } },
+    });
+    await setServer(replacement, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(before);
+    const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+    if (nested) {
+      expect(await fs.readFile(outer, "utf8")).toBe(outerContents);
+      expect(root.$include).toBe("./outer.json");
+      expect(root.logging).toBeUndefined();
+    }
+    const saved = await listConfiguredMcpServers();
+    if (!saved.ok) {
+      throw new Error(saved.error);
+    }
+    expect(resolveMcpTraceTarget(saved.config.mcp, "local", replacement)).toBeUndefined();
+    expect(saved.config.mcp?.traceContextTargets).toEqual(shadowed ? { local: grant } : included);
+    if (shadowed) {
+      await writeFixtureJson(file, { local: nextGrant });
+      const updated = await listConfiguredMcpServers();
+      if (!updated.ok) {
+        throw new Error(updated.error);
+      }
+      expect.soft(resolveMcpTraceTarget(updated.config.mcp, "local", replacement)).toBeUndefined();
+      expect.soft(updated.config.mcp?.traceContextTargets).toEqual({ local: grant });
+    }
+    expect(root.mcp).toEqual({
+      servers: { local: replacement },
+      traceContextTargets: shadowed ? { ...directive, local: grant } : directive,
+    });
+    if (layout === "shadowed") {
+      await setServer(local, "local");
+      const restored = await listConfiguredMcpServers();
+      if (!restored.ok) {
+        throw new Error(restored.error);
+      }
+      expect(resolveMcpTraceTarget(restored.config.mcp, "local", local)?.target).toBe("stdio");
+      expect(resolveMcpTraceTarget(restored.config.mcp, "local", replacement)).toBeUndefined();
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+    }
+  },
+);
+
+it("revokes a root command grant without copying included arguments", async () => {
+  const { listConfiguredMcpServers } = await import("../config/mcp-config.js");
+  const { resolveMcpTraceTarget } = await import("../agents/mcp-trace-target.js");
+  const local = { command: process.execPath, args: ["server.mjs"] };
+  await writeMcpServers({ local });
+  const grant: string = await readJson("show", "local", "--trace-target");
+  const file = path.join(path.dirname(configPath), "arguments.json");
+  const bytes = JSON.stringify({ args: local.args });
+  await fs.writeFile(file, bytes);
+  const directive = { $include: "./arguments.json" };
+  await writeFixtureJson(configPath, {
+    mcp: {
+      servers: { local: { ...directive, command: local.command } },
+      traceContextTargets: { local: grant },
+    },
+  });
+  expect(await readJson("show", "local", "--trace-target")).toBe(grant);
+  for (const command of ["other-server", local.command]) {
+    const server = { ...local, command };
+    await setServer(server, "local");
+    expect(await fs.readFile(file, "utf8")).toBe(bytes);
+    const root = JSON.parse(await fs.readFile(configPath, "utf8"));
+    expect(root.mcp.servers.local).toEqual({ ...directive, command });
+    expect.soft(root.mcp.traceContextTargets).toBeUndefined();
+    const saved = await listConfiguredMcpServers();
+    if (!saved.ok) {
+      throw new Error(saved.error);
+    }
+    expect.soft(resolveMcpTraceTarget(saved.config.mcp, "local", server)).toBeUndefined();
+  }
+});
+
+it("revokes a same-file grant when the whole MCP section is included", async () => {
+  const local = { command: process.execPath, args: ["initial.mjs"] };
+  const replacement = { ...local, args: ["next.mjs"] };
+  await writeMcpServers({ local });
+  const grant: string = await readJson("show", "local", "--trace-target");
+  const file = path.join(path.dirname(configPath), "mcp.json");
+  await writeFixtureJson(file, { servers: { local }, traceContextTargets: { local: grant } });
+  await writeFixtureJson(configPath, { mcp: { $include: "./mcp.json" } });
+  const before = await fs.readFile(configPath, "utf8");
+  await setServer(replacement, "local");
+  expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ servers: { local: replacement } });
+});
+
+it("prints a trace target for an extensionless Windows command in the child directory", async () => {
+  const cwd = path.dirname(configPath);
+  await fs.writeFile(path.join(cwd, "probe.exe"), "", { mode: 0o755 });
+  await writeMcpServers({ local: { cwd, command: "." + path.sep + "probe" } });
+  const target = await withMockedPlatform("win32", () =>
+    readJson("show", "local", "--trace-target"),
+  );
+  expect(target).toMatch(/^stdio:[a-f0-9]{64}$/);
 });
 
 it("redacts MCP registry inspection without changing saved credentials", async () => {
@@ -759,6 +938,41 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "checks relative commands, PATH entries, and TLS paths through symlinked and spaced cwds",
+  async () => {
+    const app = path.join(workspaceDir, "release", "app");
+    const certs = path.join(workspaceDir, "release", "certs");
+    const cwd = path.join(workspaceDir, "current");
+    const spacedCwd = path.join(workspaceDir, "spaced", "app ");
+    const bin = path.join("..", "bin");
+    for (const dir of [app, certs, spacedCwd]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.symlink(app, cwd);
+    await writeExecutable(path.join(app, bin, "docs-mcp"));
+    await writeExecutable(path.join(workspaceDir, "spaced", "bin", "docs-mcp"));
+    await fs.writeFile(path.join(certs, "client.crt"), "cert", "utf8");
+    await fs.writeFile(path.join(certs, "client.key"), "key", "utf8");
+    await writeMcpServers({
+      direct: { command: path.join(bin, "docs-mcp"), cwd },
+      httpTls: {
+        url: "https://example.invalid/mcp",
+        clientCert: "current/../certs/client.crt",
+        clientKey: "current/../certs/client.key",
+      },
+      lookup: { command: "docs-mcp", cwd, env: { PATH: bin } },
+      spaced: { command: path.join(bin, "docs-mcp"), cwd: spacedCwd },
+      spacedLookup: { command: "docs-mcp", cwd: spacedCwd, env: { PATH: bin } },
+    });
+
+    const names = ["direct", "httpTls", "lookup", "spaced", "spacedLookup"];
+    expect((await readJson("doctor")).servers).toEqual(
+      names.map((name) => ({ name, ok: true, issues: [] })),
+    );
+  },
+);
+
 it("resolves relative configured PATH entries from the MCP stdio cwd", async () => {
   const appDir = path.join(workspaceDir, "app");
   const binDir = path.join(appDir, "node_modules", ".bin");
@@ -884,6 +1098,40 @@ it("fails when removing an unknown MCP server", async () => {
   );
 });
 
+it.each([true, false])(
+  "only reports a nested MCP removal if the alias disappears (fallback: %s)",
+  async (fallback) => {
+    const outer = path.join(path.dirname(configPath), "defaults.json");
+    const servers = path.join(path.dirname(configPath), "servers.json");
+    const local = { command: process.execPath, args: ["local.mjs"] };
+    const inherited = { command: "included-server" };
+    const directive = { $include: "./servers.json" };
+    await writeFixtureJson(outer, { logging: { level: "info" } });
+    await writeFixtureJson(servers, fallback ? { local: inherited } : {});
+    await writeFixtureJson(configPath, {
+      $include: "./defaults.json",
+      mcp: { servers: { ...directive, local } },
+    });
+    const bytes = () =>
+      Promise.all([configPath, outer, servers].map((file) => fs.readFile(file, "utf8")));
+    const before = await bytes();
+    expect(await readServer("local")).toEqual(local);
+    if (fallback) {
+      await expect(mcp("unset", "local")).rejects.toMatchObject({
+        code: "CONFIG_INCLUDE_OWNERSHIP",
+      });
+      expect(await bytes()).toEqual(before);
+      expect(await readServer("local")).toEqual(local);
+    } else {
+      expect(await readJson("unset", "local")).toMatchObject({ removed: true });
+      const after = await bytes();
+      expect(after.slice(1)).toEqual(before.slice(1));
+      expect(JSON.parse(after[0]!).mcp.servers).toEqual(directive);
+      expect(await readJson("list")).toEqual({});
+    }
+  },
+);
+
 it("prints one JSON object when unsetting a server with --json", async () => {
   await setServer({ command: "node", args: ["server.mjs"] });
   mockLog.mockClear();
@@ -950,6 +1198,177 @@ it("reports serve flag errors as-is and start failures with one hint period", as
     "MCP server failed to start: gateway closed (1006). Run openclaw gateway status --deep --require-rpc to inspect Gateway health.",
     "serve",
   );
+});
+
+it.skipIf(process.platform === "win32")(
+  "explains how to disambiguate a macOS stdio trace target",
+  async () => {
+    const root = path.dirname(configPath);
+    const bins = [path.join(root, "bin-a"), path.join(root, "bin-b")];
+    for (const dir of bins) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "trace-probe"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    await writeMcpServers({
+      local: { command: "trace-probe", env: { PATH: bins.join(path.delimiter) } },
+    });
+    const failure = await withMockedPlatform("darwin", () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/multiple executables.*absolute path/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(root);
+  },
+);
+
+it.each([
+  { command: "docker", args: ["run", "--rm", "-i", "example/mcp"] },
+  { command: "docker", args: ["--context", "default", "run", "--rm", "-i", "example/mcp"] },
+  { command: "sh", args: ["-c", "exec docker --context default run --rm -i example/mcp"] },
+])(
+  "explains why Docker MCP launches have no automatic trace target: $command $args",
+  async (local) => {
+    await writeMcpServers({ local });
+    const message =
+      "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.";
+    await expectFailure(message, "show", "local", "--trace-target");
+    expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
+      error: { message },
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "explains the Docker trace exclusion for an executable alias",
+  async () => {
+    const cwd = path.dirname(configPath);
+    const docker = path.join(cwd, "docker");
+    const command = path.join(cwd, "mcp-server");
+    await writeExecutable(docker);
+    await fs.symlink(docker, command);
+    await writeMcpServers({ local: { command, args: ["run", "-i", "example/mcp"] } });
+    const failure = await readJsonFailure("show", "local", "--trace-target");
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/Docker.*local MCP spans/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(cwd);
+  },
+);
+
+it.each(["probe.cmd", "probe.bat", "probe.js", "npm"])(
+  "explains the Windows trace-sharing exclusion for %s",
+  async (name) => {
+    const cwd = path.dirname(configPath);
+    const command = path.join(cwd, name);
+    await fs.writeFile(name === "npm" ? command + ".cmd" : command, "", { mode: 0o755 });
+    await writeMcpServers({ local: { cwd, command } });
+    const message =
+      "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.";
+    await withMockedPlatform("win32", async () => {
+      await expectFailure(message, "show", "local", "--trace-target");
+      expect(await readJsonFailure("show", "local", "--trace-target")).toMatchObject({
+        error: { message },
+      });
+    });
+  },
+);
+
+it.runIf(Boolean(process.versions.bun))(
+  "asks for an explicit Windows path when runtimes disagree",
+  async () => {
+    const cwd = path.dirname(configPath);
+    const command = ".\\probe";
+    for (const suffix of [".com", ".exe"]) {
+      await fs.writeFile(path.resolve(cwd, command + suffix), "", { mode: 0o755 });
+    }
+    await writeMcpServers({ local: { command, cwd, env: { PATH: cwd } } });
+    const failure = await withMockedPlatform("win32", () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
+    expect(failure).toMatchObject({
+      error: { message: expect.stringMatching(/Windows.*absolute path.*extension/i) },
+    });
+    expect(JSON.stringify(failure)).not.toContain(cwd);
+  },
+);
+
+it("asks for an absolute working directory for Windows trace sharing", async () => {
+  await writeMcpServers({ local: { command: process.execPath, cwd: "tools" } });
+  const failure = await withMockedPlatform("win32", () =>
+    readJsonFailure("show", "local", "--trace-target"),
+  );
+  expect(failure).toMatchObject({
+    error: {
+      message: expect.stringMatching(/Windows.*absolute working directory.*local MCP spans/i),
+    },
+  });
+});
+
+it("does not call an unclassified shell launch a Docker container", async () => {
+  await writeMcpServers({ local: { command: "sh", args: ["-c", "exec ./docker-tools"] } });
+  const failure = await readJsonFailure("show", "local", "--trace-target");
+  expect(failure).toMatchObject({
+    error: { message: expect.stringMatching(/shell.*local MCP spans/i) },
+  });
+  expect(JSON.stringify(failure)).not.toMatch(/docker|doctor/i);
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin", "openbsd"] as const)(
+  "directs %s script launches to an explicit interpreter without running them",
+  async (platform) =>
+    withMockedPlatform(platform, async () => {
+      const cwd = path.dirname(configPath);
+      const name = "trace-script";
+      const script = path.join(cwd, name);
+      const header = platform === "openbsd" ? "" : "#!/bin/sh\n";
+      await fs.writeFile(script, header + ': > "$0.started"\n', { mode: 0o755 });
+      await writeMcpServers({
+        absolute: { command: script, cwd },
+        relative: { command: "./" + name, cwd },
+        bare: { command: name, env: { PATH: cwd } },
+        explicit: { command: "/bin/sh", args: [script], cwd },
+      });
+      for (const server of ["absolute", "relative", "bare"]) {
+        mockLog.mockClear();
+        const failure = await readJsonFailure("show", server, "--trace-target");
+        expect(failure).toMatchObject({
+          error: { message: expect.stringMatching(/interpreter.*command.*script.*args/i) },
+        });
+        expect(JSON.stringify(failure)).not.toContain(script);
+      }
+      await expect(mcp("show", "absolute", "--trace-target")).rejects.toMatchObject({ code: 1 });
+      expect(mockError).toHaveBeenCalledWith(
+        expect.stringMatching(/interpreter.*command.*script.*args/i),
+      );
+      expect(await readJson("show", "explicit", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
+      await expect(fs.stat(script + ".started")).rejects.toMatchObject({ code: "ENOENT" });
+    }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["darwin", "env"],
+  ["darwin", "genv"],
+  ["win32", "env.exe"],
+] as const)(
+  "directs %s %s launches to the actual executable for trace sharing",
+  async (platform, name) => {
+    const command = path.join(path.dirname(configPath), name);
+    await fs.copyFile("/usr/bin/env", command);
+    await writeMcpServers({ local: { command, args: ["node", "server.mjs"] } });
+    const failure = await withMockedPlatform(platform, () =>
+      readJsonFailure("show", "local", "--trace-target"),
+    );
+    expect(failure.error.message).toMatch(/env.*absolute path.*command.*local MCP spans/i);
+    await setServer({ command: process.execPath, args: ["server.mjs"] }, "local");
+    expect(await readJson("show", "local", "--trace-target")).toMatch(/^stdio:[a-f0-9]{64}$/);
+  },
+);
+
+it("asks for a name when showing a trace target", async () => {
+  expect(await readJsonFailure("show", "--trace-target")).toMatchObject({
+    error: { message: expect.stringContaining("openclaw mcp show <name> --trace-target") },
+  });
 });
 
 it("emits one JSON failure for an unknown server in show", async () => {

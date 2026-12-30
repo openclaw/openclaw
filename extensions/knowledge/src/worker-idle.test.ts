@@ -101,7 +101,7 @@ it("unwatched storage keeps a queued multi-RPC upload and its verified catalog a
   expect(workerOf(runtime.client)).toBe(worker);
 });
 
-it("cancels an abandoned project scan and rechecks edits for subsequent recalls", async () => {
+it("cancels an abandoned trigger scan and rechecks edits for subsequent recalls", async () => {
   const base = dirs.make("knowledge-recall-expiry-");
   const { config, root } = await createVault(base, {
     writesEnabled: false,
@@ -131,7 +131,7 @@ it("cancels an abandoned project scan and rechecks edits for subsequent recalls"
     updated_at: "2026-01-01T00:00:00Z",
     recall: {
       summary: "Use the documented release procedure.",
-      projects: ["github.com/synthetic/release"],
+      triggers: ["release"],
       approved_by: "owner-private",
       approved_at: "2026-01-01T00:00:00Z",
     },
@@ -158,7 +158,7 @@ it("cancels an abandoned project scan and rechecks edits for subsequent recalls"
     });
   };
   afterTest(() => admission.mockRestore());
-  const request = { kind: "project" as const, limit: 48 };
+  const request = { limit: 48 };
   const recall = (access = current) =>
     stores.recallRead(runtime.vaultId, "memoryCandidates", access, request);
   expireAfterDispatch();

@@ -107,6 +107,7 @@ export function isPublicProviderFailureCode(code: unknown) {
   return (
     code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
     code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+    code === "invalid_provider_content_type" ||
     code === "item_conflict" ||
     code === "persistent_chain_lost"
   );

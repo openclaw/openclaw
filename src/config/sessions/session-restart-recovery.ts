@@ -154,7 +154,7 @@ export async function recordInterruptedShellNotice(
     text: string;
     deliver?: (
       route: NonNullable<PendingSessionShellCalls["notice"]>,
-      idempotencyKey: string,
+      idempotencyKey: `main-session-restart-recovery:${string}`,
       check: () => void,
     ) => Promise<void>;
   },
@@ -170,7 +170,7 @@ export async function recordInterruptedShellNotice(
   const scope = sha256Base64Url(
     JSON.stringify([target.agentId, target.sessionKey, entry.sessionId, runId]),
   );
-  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}`;
+  const idempotencyKey = `main-session-restart-recovery:shell-uncertain:${scope}` as const;
   const prepared = await captureSessionEntrySourceAssertion({
     scope: target,
     expected: checked,

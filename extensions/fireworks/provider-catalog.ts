@@ -1,12 +1,16 @@
 import {
   buildManifestModelProviderConfig,
   readManifestProviderDefaultModelRef,
+  type ProviderCatalogContext,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+
+const FIREWORKS_MODEL_RESOURCE =
+  /^(?:accounts\/([\w.-]+)\/(models|routers|deployments)|([\w.-]+))\/([\w.-]+)$/;
 
 const FIREWORKS_MANIFEST_PROVIDER = buildManifestModelProviderConfig({
   providerId: "fireworks",
@@ -47,9 +51,38 @@ export function buildFireworksCatalogModels(): ModelDefinitionConfig[] {
   return FIREWORKS_MANIFEST_PROVIDER.models;
 }
 
-export function buildFireworksProvider(): ModelProviderConfig {
+export function buildFireworksProvider(
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"],
+): ModelProviderConfig {
   return buildManifestModelProviderConfig({
     providerId: "fireworks",
     catalog: manifest.modelCatalog.providers.fireworks,
+    manifestModelDefaults,
   });
+}
+
+export function withFireworksCatalogNames(provider: ModelProviderConfig): ModelProviderConfig {
+  if (!isFireworksNativeModel(provider)) {
+    return provider;
+  }
+  const usedNames = new Set(provider.models.map(({ name }) => name.toLowerCase()));
+  const models = provider.models.map((model) => {
+    if (model.name !== model.id) {
+      return model;
+    }
+    const [, account, resource, namespace, label] = FIREWORKS_MODEL_RESOURCE.exec(model.id) ?? [];
+    if (!label) {
+      return model;
+    }
+    const qualifier = resource ? `${account} ${resource}` : namespace;
+    const name = [label, `${label} (${qualifier})`].find(
+      (candidate) => !usedNames.has(candidate.toLowerCase()),
+    );
+    if (!name) {
+      return model;
+    }
+    usedNames.add(name.toLowerCase());
+    return { ...model, name };
+  });
+  return { ...provider, models };
 }

@@ -388,6 +388,8 @@ struct ExecCommandResolution {
         }
     }
 
+    static let cwdBoundArgPatternPrefix = "sha256:cwd-argv:v2:"
+
     static func cwdBoundArgPattern(argv: [String], cwd: String) -> String {
         let normalizedCwd = self.canonicalApprovalCwd(cwd)
         let arguments = Array(argv.dropFirst())
@@ -396,7 +398,7 @@ struct ExecCommandResolution {
             .joined()
         let subject = "\(normalizedCwd.utf8.count)\0\(normalizedCwd)\0\(argvSubject)"
         let digest = SHA256.hash(data: Data(subject.utf8))
-        return "sha256:cwd-argv:v1:" + digest.map { String(format: "%02x", $0) }.joined()
+        return self.cwdBoundArgPatternPrefix + digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Path-only durable grants are too broad for tools that can execute code

@@ -68,7 +68,7 @@ openclaw doctor
     | Skipped run because the agent cannot be resolved                                          | Run `openclaw automations edit <jobId> --agent <id>`.                                                                                                                                                   |
     | `Automation migration is incomplete; run openclaw doctor --fix`                           | Complete Doctor's reported repair before running the job.                                                                                                                                               |
     | `plugin not loaded`, `account not listed`, or `no scope`                                  | The job creator's channel account is unavailable. Check the channel and account named in the error. The delivery `--account` does not change this.                                                      |
-    | `Scheduled account "<account>" is unavailable: the job has no recorded creator channel`   | Ask the agent in the creator's conversation to update the automation's `tools` to the same list, or recreate it from the intended account. `openclaw automations status` counts these as `reauthorizationRequired`. |
+    | `Scheduled account "<account>" is unavailable: the job has no recorded creator channel`   | [Renew the exact tool list](/automation/cron-jobs/payloads#channel-requesters-and-account-bound-jobs) in the creator's original chat. `openclaw automations status` counts these as `reauthorizationRequired`. |
 
   </Accordion>
   <Accordion title="Job fired but no delivery">
