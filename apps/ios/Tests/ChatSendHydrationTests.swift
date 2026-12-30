@@ -1034,6 +1034,7 @@ final class ChatSendHydrationTests: XCTestCase {
     func testOpeningTheAppReplacesAnUnresponsiveSocketWithoutRestartingTheRoute() async throws {
         let app = NodeAppModel()
         let fixture = try await self.holdForegroundHealth(app, phase: .inactive)
+        let probeStarted = ContinuousClock.now
         app.focusChatSession("agent:main:focused")
         let loop = Task<Void, Never> { _ = try? await Task.sleep(for: .seconds(60)) }
         defer { loop.cancel() }
@@ -1048,6 +1049,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let replacement = await app.operatorSession.currentRoute()
         XCTAssertNotNil(replacement)
         XCTAssertNotEqual(replacement, stale)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - probeStarted, .milliseconds(1400))
         XCTAssertTrue(app.isBackgrounded, "Opening is not microphone admission")
         XCTAssertFalse(loop.isCancelled)
         XCTAssertEqual(app.chatSessionKey, "agent:main:focused")
@@ -1077,7 +1079,7 @@ final class ChatSendHydrationTests: XCTestCase {
         app.setScenePhase(.active)
         await fixture.waitForHeldHealth()
         app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
-        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
+        try app.applyGatewayConnectConfig(XCTUnwrap(app.activeGatewayConnectConfig))
         XCTAssertTrue(app.isOperatorGatewayConnected)
         try await fixture.releaseHealth(ok: false)
 

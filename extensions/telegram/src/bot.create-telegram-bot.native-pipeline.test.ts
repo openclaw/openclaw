@@ -2,9 +2,14 @@ import { GrammyError, webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
 import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import {
+  createEmptyPluginRegistry,
+  withPluginRuntimeRegistryScope,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { registerPluginCommand } from "openclaw/plugin-sdk/plugin-runtime";
 import { addChannelAllowFromStoreEntry } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
@@ -1019,6 +1024,87 @@ describe("client-created DM topic adoption through the inbound handler", () => {
       );
     },
   );
+
+  it("runs plugin commands in the topic they were sent to when topic metadata is stale", async () => {
+    const topicId = 850;
+    const inTopic = { message_thread_id: topicId, is_topic_message: true };
+    const command = (messageId: number, text: string) => ({
+      ...commandMessage(text),
+      message_id: messageId,
+      date: 1736380800,
+    });
+    await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
+      const sessions = new Map<string | undefined, string | undefined>();
+      registerPluginCommand("where-fixture", {
+        name: "where",
+        description: "Records the conversation",
+        acceptsArgs: true,
+        handler: async ({ args, sessionKey }) => {
+          sessions.set(args, sessionKey);
+          return { text: `where:${args}` };
+        },
+      });
+      const bot = await createBot(true, true, dmTopicsConfig(false), false);
+      await admitSpooledUpdates(bot, [
+        { update_id: 3300, message: topicCreated(topicId) },
+        { update_id: 3301, message: command(topicId + 1, "/where first") },
+        { update_id: 3302, message: { ...command(topicId + 2, "/where second"), ...inTopic } },
+        { update_id: 3303, message: command(topicId + 3, "/where general") },
+      ]);
+      expect(sessions).toEqual(
+        new Map([
+          ["first", `agent:main:main:thread:${chat.id}:${topicId}`],
+          ["second", `agent:main:main:thread:${chat.id}:${topicId}`],
+          ["general", "agent:main:main"],
+        ]),
+      );
+    });
+  });
+
+  it("changes only the topic's model from a topic button when topic metadata is stale", async () => {
+    const storePath = resolveStorePath(undefined, { agentId: "main" });
+    const topicKey = `agent:main:main:thread:${chat.id}:900`;
+    for (const sessionKey of ["agent:main:main", topicKey]) {
+      await upsertSessionEntry({
+        storePath,
+        sessionKey,
+        entry: { sessionId: sessionKey, updatedAt: 1 },
+      });
+    }
+    harness.buildModelsProviderData.mockResolvedValue({
+      byProvider: new Map([["openai", new Set(["gpt-5", "gpt-4o"])]]),
+      providers: ["openai"],
+      resolvedDefault: { provider: "openai", model: "gpt-5" },
+      modelNames: new Map(),
+      modelCatalog: ["gpt-5", "gpt-4o"].map((id) => ({
+        provider: "openai",
+        id,
+        name: id,
+        reasoning: false,
+      })),
+    });
+    const bot = await createBot(
+      false,
+      true,
+      {
+        ...dmTopicsConfig(false),
+        agents: { defaults: { model: "openai/gpt-5" } },
+        session: { store: storePath },
+      },
+      false,
+    );
+    const pressed = callback("topic-model", "mdl_sel_openai/gpt-4o", "model-topic", 901);
+    await bot.handleUpdate({
+      update_id: 3400,
+      callback_query: {
+        ...pressed,
+        message: { ...pressed.message, message_thread_id: 900, is_topic_message: true },
+      },
+    });
+    const model = (sessionKey: string) => getSessionEntry({ storePath, sessionKey })?.modelOverride;
+    expect(model(topicKey)).toBe("gpt-4o");
+    expect(model("agent:main:main")).toBeUndefined();
+  });
 
   it("does not admit an unauthorized adopted DM topic message", async () => {
     const config = dmTopicsConfig(false);
