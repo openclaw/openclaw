@@ -1,3 +1,4 @@
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { transcribeFirstAudio } from "./audio-preflight.js";
@@ -5,6 +6,7 @@ import { transcribeFirstAudio } from "./audio-preflight.js";
 const runCapabilityMock = vi.hoisted(() => vi.fn());
 const sendTranscriptEchoMock = vi.hoisted(() => vi.fn());
 const voice = { path: "/tmp/voice.ogg", contentType: "audio/ogg" };
+const analystAgentDir = path.resolve("/tmp/analyst-agent");
 const voiceContext = () => ({ Body: "<media:audio>", media: [{ ...voice }] });
 function transcriptOutput(text: string) {
   runCapabilityMock.mockResolvedValueOnce({ outputs: [{ kind: "audio.transcription", text }] });
@@ -54,7 +56,7 @@ describe("transcribeFirstAudio", () => {
   });
 
   it.each([
-    { sessionKey: "agent:analyst:telegram:direct:42", expected: "/tmp/analyst-agent" },
+    { sessionKey: "agent:analyst:telegram:direct:42", expected: analystAgentDir },
     { sessionKey: undefined, expected: undefined },
     {
       sessionKey: "agent:analyst:telegram:direct:42",
@@ -67,7 +69,7 @@ describe("transcribeFirstAudio", () => {
       transcriptOutput("voice note transcript");
       await transcribeFirstAudio({
         ctx: { ...voiceContext(), SessionKey: sessionKey },
-        cfg: { agents: { entries: { main: {}, analyst: { agentDir: "/tmp/analyst-agent" } } } },
+        cfg: { agents: { entries: { main: {}, analyst: { agentDir: analystAgentDir } } } },
         agentDir,
       });
       expect(runCapabilityMock.mock.calls[0]?.[0].agentDir).toBe(expected);
