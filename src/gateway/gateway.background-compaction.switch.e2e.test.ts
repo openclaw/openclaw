@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
+import * as embeddedAgent from "../agents/embedded-agent.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -186,28 +187,48 @@ it.each(["with a ready summary", "without one"])(
   180_000,
 );
 
-it("has the previous model save notes and summarize a chat the new one has no room for", async () => {
-  fx.contextWindow = 1_000_000;
-  fx.otherWindow = 200_000;
-  fx.summaries = "write";
-  await start("memory");
-  const key = "agent:main:switch-large-notes";
-  await fillTasks(key, 300_000);
-  await send(key, "Asked on the previous model", 300_000);
-  const chatRequest = answers.at(-1)!;
-  requests.length = 0;
-  const previous = await switchModel(key);
+it.each(["chosen", "automatic"])(
+  "has the previous model save notes and summarize a chat the new one has no room for (%s speed)",
+  async (speed) => {
+    fx.contextWindow = 1_000_000;
+    fx.otherWindow = 200_000;
+    fx.summaries = "write";
+    fx.fastModeDefault = speed === "automatic" ? "auto" : undefined;
+    await start("memory");
+    const key = `agent:main:switch-large-notes-${speed}`;
+    await fillTasks(key, 300_000);
+    if (speed === "chosen") {
+      await chat.client.request("sessions.patch", { key, fastMode: true });
+    }
+    await send(key, "Asked on the previous model", 300_000);
+    const chatRequest = answers.at(-1)!;
+    requests.length = 0;
+    const previous = await switchModel(key);
+    expect(stored(key)!.fastMode).toBeUndefined();
+    const runs = vi.spyOn(embeddedAgent, "runEmbeddedAgent");
+    onTestFinished(() => runs.mockRestore());
 
-  await send(key, "Asked on the new model", 20_000);
-  expect(requests).toEqual(["summary", "notes", "answer"]);
-  expect(notesBodies).toHaveLength(1);
-  expect(JSON.parse(notesBodies[0]!)).toMatchObject({ model: previous.model });
-  expect(notesBodies[0]).not.toContain("Asked on the new model");
-  expectReusedPrefix(chatRequest, notesBodies[0]!);
-  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
-  expect(answers.at(-1)).toContain("carried-by-checkpoint");
-  expect(compactions(key)).toBe(1);
-}, 180_000);
+    await send(key, "Asked on the new model", 20_000);
+    expect(requests).toEqual(["summary", "notes", "answer"]);
+    expect(notesBodies).toHaveLength(1);
+    expect(JSON.parse(notesBodies[0]!)).toMatchObject({ model: previous.model });
+    expect(notesBodies[0]).not.toContain("Asked on the new model");
+    expect(runs.mock.calls.map(([run]) => ({ model: run.model, fastMode: run.fastMode }))).toEqual(
+      expect.arrayContaining([
+        { model: OTHER_MODEL, fastMode: speed === "chosen" ? false : "auto" },
+        { model: previous.model, fastMode: true },
+      ]),
+    );
+    expect(
+      runs.mock.calls.filter(([run]) => run.model === previous.model && run.fastMode !== true),
+    ).toEqual([]);
+    expectReusedPrefix(chatRequest, notesBodies[0]!);
+    expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
 
 const saveKey = (provider: string, name: string, value = `key-${name}`) =>
   upsertAuthProfile({

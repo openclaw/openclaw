@@ -27,6 +27,7 @@ import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
+import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -184,6 +185,27 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
     );
+  });
+
+  it("remembers the speed of the last request when automatic fast mode ends before its answer", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+    input.attempt.sessionKey = "agent:main:auto-speed";
+    let fast = true;
+    input.attempt.fastMode = () => fast;
+    mocks.submitPrompt.mockImplementation(async ({ onForegroundRequest }: PromptSubmissionCall) => {
+      onForegroundRequest?.();
+      fast = false;
+    });
+    promptCacheKeepWarmState.served.clear();
+    onTestFinished(() => promptCacheKeepWarmState.served.clear());
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect([...promptCacheKeepWarmState.served.values()]).toMatchObject([
+      { route: { fastMode: true } },
+    ]);
   });
 
   it.each(["whole", "limited", "forked", "engine"])(
