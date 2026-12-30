@@ -4140,6 +4140,16 @@ describe("qa mock openai server", () => {
         client_metadata: { session_id: id },
       });
     const ack = findToolCall(await replay("original", rejected), "message");
+    const muted = await respondOpenAi(server, rejected, {
+      tools: [SESSIONS_YIELD_TOOL],
+      client_metadata: { session_id: "muted" },
+    });
+    expectNoTool(muted);
+    for (const input of [[...rejected, ack, { ...receipt }], [receipt]]) {
+      const settled = await replay("muted", input);
+      expectNoTool(settled);
+      expect(outputText(settled)).toBe("");
+    }
     expectNoTool(await replay("restored", [...rejected, ack]));
     expectNoTool(await replay("restored", rejected));
     for (const sequence of [[...rejected, ack, { ...receipt }], rejected]) {

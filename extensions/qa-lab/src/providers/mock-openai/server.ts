@@ -2169,7 +2169,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.yields.push({
           ...echoedPlan,
           rejection: QA_YIELD_REJECTION_PROMPT_RE.test(taskPrompt),
-          ...(completion.yieldAcknowledged ? { acknowledged: true as const } : {}),
         });
       } else if (
         (canonicalWrite && (compactionTask || activeTask.prompt === undefined)) ||
@@ -2210,6 +2209,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
         ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
         : undefined;
+    if (currentYield && completion.yieldAcknowledged) {
+      currentYield.acknowledged = true;
+      delete currentYield.recheckHeldConnection;
+    }
     const currentExec =
       task.exec?.plannedToolCallId === completedToolCallId ? task.exec : undefined;
     const root = currentYield ?? (currentCompactionWrite ? task.write : currentExec);
@@ -2481,7 +2484,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           : undefined;
       const revokeUnsent = () => {
         if (reservedAck && task.issued.delete(recorded)) {
-          delete reservedAck.acknowledged;
+          if (reservedAck.recheckHeldConnection === recheck) {
+            delete reservedAck.acknowledged;
+          }
           recorded.outcome = "error";
           recorded.errorCode = "continuation_cancelled";
         }
@@ -2503,7 +2508,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } finally {
         connection?.closed.removeEventListener("abort", revokeUnsent);
         recheck();
-        if (reservedAck) {
+        if (reservedAck?.recheckHeldConnection === recheck) {
           delete reservedAck.recheckHeldConnection;
         }
       }
