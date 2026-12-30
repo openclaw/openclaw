@@ -5,6 +5,7 @@ import type {
   UsageOverviewOptions,
 } from "../../../../src/shared/usage-types.js";
 import * as downloads from "../../lib/download.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   cleanupUsagePageTest,
@@ -177,10 +178,14 @@ it("clears old rows and lets the active scope settle once across picker, creator
 });
 
 it("reports a failed breakdown locally and recovers on the regular refresh", async () => {
-  let outcome: "failed" | "partial" | "complete" = "failed";
+  let outcome: "failed" | "partial" | "complete" | "denied" = "failed";
+  let overviewRows = rows;
   const request = vi.fn(async (method: string, params?: Params) => {
     if (method !== "sessions.usage") {
       return { providers: [] };
+    }
+    if (outcome === "denied") {
+      throw gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read");
     }
     if (params?.creatorModel && outcome === "failed") {
       throw new Error("fixture error");
@@ -191,7 +196,7 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
         partial: { reason: "time-budget", message: "Partial results" },
       };
     }
-    return report(params);
+    return report(params, overviewRows);
   });
   const { page } = await loadUsagePage(request);
   await pick(page.element, "shared, first");
@@ -201,6 +206,15 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
     ),
   );
   expect(page.read().data.error).toBeNull();
+  expect(cells(page.element)).toEqual([]);
+  const beforeRefresh = usageCalls(request).length;
+  overviewRows = [...rows, session("Taylor", [["second", 10]])];
+  await page.refresh();
+  expect(usageCalls(request)).toHaveLength(beforeRefresh + 2);
+  expect(usageCalls(request).at(-1)?.[1]).not.toHaveProperty("creatorModel");
+  expect(page.read().data.error).toBeNull();
+  expect(page.read().data.totals?.totalTokens).toBe(121 + 106 + 10);
+  expect(page.read().data.sessions).toHaveLength(3);
   expect(cells(page.element)).toEqual([]);
   outcome = "partial";
   await page.refresh();
@@ -214,4 +228,10 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
   outcome = "complete";
   await page.refresh();
   await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  const beforeDenial = usageCalls(request).length;
+  outcome = "denied";
+  await page.refresh();
+  expect(usageCalls(request)).toHaveLength(beforeDenial + 1);
+  expect(page.read().data.totals).toBeNull();
+  expect(page.read().data.creatorModelScope).toBeNull();
 });
