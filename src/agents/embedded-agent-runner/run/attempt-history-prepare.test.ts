@@ -25,8 +25,12 @@ import {
   isPlainData,
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
+import * as authProfiles from "../../auth-profiles/store-runtime.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
-import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
+import {
+  promptCacheKeepWarmCandidateKey,
+  promptCacheKeepWarmState,
+} from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -458,6 +462,10 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionKey: "agent:main:fork-1",
       sandboxSessionKey: "agent:main:main",
       sessionPersistence: "detached",
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
       ...fork,
     });
     fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =
@@ -651,6 +659,10 @@ it.each([
       userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },
       contextTokenBudget: 64_000,
       onAgentEvent,
+      config: {
+        ...fixture.input.attempt.config,
+        agents: { defaults: { contextHandoff: { windowShare: 0.08 } } },
+      },
     });
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: SessionManager.inMemory("/tmp/s11-hierarchy"),
@@ -1447,6 +1459,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
     });
+    fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(["sessions_history"]),
       replayAllowedToolNames: new Set(["sessions_history"]),
@@ -1455,12 +1468,74 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
   };
 
-  const defaultRun = await runCase();
-  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
-  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+  const limitedRun = await runCase({ maxBytes: "48kb" });
+  expect(limitedRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(limitedRun.sent[0])).toContain("[OpenClaw context handoff]");
 
-  const raisedRun = await runCase({ maxBytes: "256kb" });
-  expect(raisedRun.handoffRecord).toBeUndefined();
-  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
-  expect(raisedRun.sent.length).toBe(9);
+  for (const limits of [undefined, { maxBytes: "256kb" }]) {
+    const wholeRun = await runCase(limits);
+    expect(wholeRun.handoffRecord).toBeUndefined();
+    expect(JSON.stringify(wholeRun.sent)).not.toContain("[OpenClaw context handoff]");
+    expect(wholeRun.sent.length).toBe(9);
+  }
+});
+
+it.each([
+  { chat: "on a plain key", expected: true },
+  { chat: "on a plain key, with an account saved since", saved: true, expected: false },
+  { chat: "on a saved account", saved: true, authProfileId: "anthropic:work", expected: true },
+  { chat: "answered after its account was noted", servedAt: 1, expected: false },
+  { chat: "from a shortened view", view: true, expected: undefined },
+  { chat: "one reply into a shortened view", view: true, later: true, expected: undefined },
+])("asks the previous model of a chat $chat: $expected", async (row) => {
+  const fixture = createFixture();
+  mocks.readEntry.mockResolvedValue(undefined);
+  vi.spyOn(authProfiles, "ensureAuthProfileStoreAsync").mockResolvedValue({
+    version: 1,
+    profiles: row.saved
+      ? { "anthropic:work": { type: "api_key", provider: "anthropic", key: "sk-test" } }
+      : {},
+  });
+  const answer = createAssistantOutput(anthropicModel);
+  answer.content = [{ type: "text", text: "Noted." }];
+  fixture.messages.push(
+    row.view
+      ? Object.assign({ ...answer }, { __openclaw: { contextHandoff: { omitted: 4 } } })
+      : answer,
+    ...(row.later
+      ? [
+          { role: "user" as const, content: "And then?", timestamp: 18 },
+          { ...answer, timestamp: 19 },
+        ]
+      : []),
+    { role: "user", content: "continue", timestamp: 20 },
+  );
+  Object.assign(fixture.input.attempt, {
+    replayCurrentTranscript: true,
+    config: {
+      ...fixture.input.attempt.config,
+      agents: { defaults: { model: "test-provider/test-model" } },
+    },
+  });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+  });
+  fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(["sessions_history"]),
+    replayAllowedToolNames: new Set(["sessions_history"]),
+  });
+  const key = promptCacheKeepWarmCandidateKey("main", "agent:main:main");
+  const route = {
+    provider: anthropicModel.provider,
+    model: anthropicModel.id,
+    authProfileId: row.authProfileId,
+  };
+  promptCacheKeepWarmState.served.set(key, { route, at: row.servedAt ?? Date.now() });
+  try {
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    expect(result.modelSwitch?.previousAvailable).toBe(row.expected);
+  } finally {
+    promptCacheKeepWarmState.served.delete(key);
+  }
 });
