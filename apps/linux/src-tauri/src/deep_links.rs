@@ -673,14 +673,11 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    // When an indexed image moves, GIO can fall back to an installed
-    // package while XDG still opens the old path. Only a saved choice
-    // should prevent us from repairing our own launcher in that case.
-    let implicit_package = installed
-        && xdg == generated
-        && gio == package
-        && matches!(launcher, PackageLauncher::ForwardsUrl);
-    if !selected && (offline_choice || (!others.is_empty() && !implicit_package)) {
+    // XDG can still open our missing command while GIO uses the next
+    // available app. Repair that entry in place only after ruling out
+    // a saved preference. No XDG result means no such evidence.
+    let stale_target = installed && xdg == generated && gio != generated && !*installed_xdg;
+    if !selected && (offline_choice || (!others.is_empty() && !stale_target)) {
         query?;
         return Ok(Registration::Keep);
     }
