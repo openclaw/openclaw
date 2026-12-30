@@ -14,6 +14,10 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import {
+  createLiveRestartResumeMarker,
+  selectRestartResumeOperatorSource,
+} from "../config/sessions/session-restart-resume-scope.js";
+import {
   projectSessionLifecyclePatch,
   type SessionLifecyclePatchInput,
 } from "../config/sessions/session-run-lifecycle-projection.js";
@@ -1077,14 +1081,25 @@ it("binds a wake start only to the current eligible run and preserves its restri
       lifecycleRunId: "wake",
       resumeAfterRestart: {
         sourceRunId: "wake",
-        admittedSource: { kind: "gateway", permissionCeiling: "guarded" },
+        admittedSource: { kind: "unavailable", reason: "no-source" },
         wakePolicy: {
+          requester: { kind: "gateway", permissionCeiling: "guarded" },
           settings: { permissionMode: "read-only" },
           toolGrants: [["read", "exec"], ["read"]],
         },
       },
     });
-    for (const admittedSource of [
+    const live = createLiveRestartResumeMarker(
+      { lifecycleRunId: "wake", resumeAfterRestart: execWake },
+      { sourceRunId: "wake", operatorSource: execWake?.wakePolicy?.requester },
+    );
+    expect(live.operatorSource).toEqual({ kind: "unavailable", reason: "no-source" });
+    expect(selectRestartResumeOperatorSource(entry, live)).toMatchObject({
+      kind: "gateway",
+      permissionCeiling: "guarded",
+    });
+    const policy = expectDefined(execWake?.wakePolicy, "wake policy");
+    for (const requester of [
       { kind: "unavailable" },
       { kind: "local-owner", snapshot: { profileId: "gateway-owner", scopes: ["operator.read"] } },
       {
@@ -1093,8 +1108,10 @@ it("binds a wake start only to the current eligible run and preserves its restri
       },
     ] satisfies NonNullable<InternalSessionEntry["resumeAfterRestart"]>["admittedSource"][]) {
       expect(
-        projectSessionLifecyclePatch(entry, { ...start, execWake: { ...execWake, admittedSource } })
-          .patch?.resumeAfterRestart,
+        projectSessionLifecyclePatch(entry, {
+          ...start,
+          execWake: { ...execWake, wakePolicy: { ...policy, requester } },
+        }).patch?.resumeAfterRestart,
       ).toBeUndefined();
     }
     for (const fields of [
@@ -1113,6 +1130,18 @@ it("binds a wake start only to the current eligible run and preserves its restri
       expect(project({ lastRunId: "wake", status })).toBeNull();
     }
     expect(project({}, { ts: 21, data: {} })).toBeNull();
+    for (const data of [
+      { phase: "assistant", text: "first" },
+      { phase: "tool" },
+      { phase: "assistant", text: "first second" },
+    ]) {
+      expect(
+        project(
+          { lifecycleRunId: "wake", resumeAfterRestart: execWake },
+          { runId: "wake", ts: 21, data },
+        ),
+      ).toBeNull();
+    }
   }));
 
 const testSender = { channelId: "telegram", accountId: "default", senderId: "owner" };

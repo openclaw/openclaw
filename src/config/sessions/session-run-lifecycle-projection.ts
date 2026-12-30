@@ -438,7 +438,7 @@ export function projectSessionLifecyclePatch(
   if (
     patch.lifecycleRunId &&
     params.execWake?.sourceRunId === patch.lifecycleRunId &&
-    params.execWake.admittedSource?.kind === "gateway" &&
+    params.execWake.wakePolicy?.requester.kind === "gateway" &&
     entry.resumeAfterRestart?.sourceRunId !== patch.lifecycleRunId &&
     !restartResumeSkipReason(params.canonicalKey, entry, false)
   ) {

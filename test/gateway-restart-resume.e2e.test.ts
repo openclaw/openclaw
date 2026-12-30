@@ -1549,7 +1549,7 @@ it
             const savedMarker = asRecord(savedEntries[cycle]?.resumeAfterRestart);
             expect(savedMarker).toMatchObject({
               sourceRunId: runIds.get(cycle),
-              admittedSource: { kind: "gateway" },
+              admittedSource: { kind: cycle >= restrictedWake ? "unavailable" : "gateway" },
             });
             expect(savedMarker?.operatorSource).toBeUndefined();
           } else {
@@ -1562,7 +1562,7 @@ it
             wakePolicy: { settings: { toolOverrides: { webSearch: false } } },
           });
           expect(savedEntries[refusedWake]?.resumeAfterRestart).toMatchObject({
-            admittedSource: { snapshot: { profileId: deniedProfileId } },
+            wakePolicy: { requester: { snapshot: { profileId: deniedProfileId } } },
           });
           expect(
             provider.calls.find((call) => call.cycle === 5 && call.resumeInput)?.tools,

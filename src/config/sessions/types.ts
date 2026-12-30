@@ -563,6 +563,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
     wakePolicy?: {
+      requester: QueuedOperatorRecoverySource;
       settings: Pick<SessionEntry, "permissionMode" | "toolOverrides">;
       toolGrants: readonly import("../../shared/tool-grant.js").ToolGrant[];
     };

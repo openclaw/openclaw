@@ -184,10 +184,12 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                   mode === "managed"
                     ? { kind: "memory", sources: ["memory-md", "dreams"] }
                     : undefined,
-                operatorSource: source,
+                operatorSource:
+                  mode === "prepared" ? { kind: "unavailable", reason: "no-source" } : source,
                 wakePolicy:
                   mode === "prepared"
                     ? {
+                        requester: source ?? assert.fail("Missing prepared requester"),
                         settings: {
                           permissionMode: "read-only",
                           toolOverrides: { webSearch: false },

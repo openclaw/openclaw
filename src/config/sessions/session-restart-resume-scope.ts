@@ -162,7 +162,9 @@ export function createLiveRestartResumeMarker(
         marker.directChat ??
         (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
       operatorSource:
-        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
+        (exact?.wakePolicy || exact?.memoryImport || exact?.admittedSource
+          ? captured
+          : undefined) ??
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
@@ -226,6 +228,7 @@ export function selectRestartResumeOperatorSource(
   marker: RestartResumeMarker,
 ): NonNullable<RestartResumeMarker["operatorSource"]> {
   return (
+    marker.wakePolicy?.requester ??
     marker.operatorSource ??
     selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
       kind: "unavailable",

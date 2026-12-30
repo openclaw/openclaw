@@ -75,26 +75,29 @@ export function captureChatRunRecoveryStart(params: {
   const recoverable =
     admittedSource?.kind === "gateway" ||
     (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
-  return admittedSource && recoverable
-    ? {
-        resumeAfterRestart: createRestartResumeMarker({
-          sourceRunId: params.runId,
-          admittedSource: params.permissionCeiling
-            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
-            : admittedSource,
-          ...(memoryImport && { memoryImport }),
-          ...(wake && {
-            wakePolicy: {
-              settings: {
-                permissionMode: wake.run.permissionMode,
-                toolOverrides: wake.run.toolOverrides,
-              },
-              toolGrants: tools ? (readToolAllowlistIntersection(tools) ?? [tools]) : [],
-            },
-          }),
-        }),
-      }
-    : undefined;
+  if (!admittedSource || !recoverable) {
+    return undefined;
+  }
+  const requester = params.permissionCeiling
+    ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+    : admittedSource;
+  return {
+    resumeAfterRestart: createRestartResumeMarker({
+      sourceRunId: params.runId,
+      admittedSource: wake ? { kind: "unavailable", reason: "no-source" } : requester,
+      ...(memoryImport && { memoryImport }),
+      ...(wake && {
+        wakePolicy: {
+          requester,
+          settings: {
+            permissionMode: wake.run.permissionMode,
+            toolOverrides: wake.run.toolOverrides,
+          },
+          toolGrants: tools ? (readToolAllowlistIntersection(tools) ?? [tools]) : [],
+        },
+      }),
+    }),
+  };
 }
 
 /** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
