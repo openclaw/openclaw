@@ -318,19 +318,16 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     }
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
-  if (plainText && details.status !== "error") {
-    const diagnostic = source.originalContent
-      ? joinText(
-          source.originalContent.filter(
-            (block) => isTextBlock(block) && !parseErrorJson(block.text),
-          ),
-        )
-      : plainText;
-    if (diagnostic && details.error !== diagnostic) {
-      return bounded;
-    }
+  const originalPlainText = source.originalContent
+    ? joinText(
+        source.originalContent.filter((block) => isTextBlock(block) && !parseErrorJson(block.text)),
+      )
+    : undefined;
+  const diagnostic = originalPlainText ?? plainText;
+  if (diagnostic && details.status !== "error" && details.error !== diagnostic) {
+    return bounded;
   }
-  const whole = typeof details.mcpServer === "string";
+  const whole = typeof details.mcpServer === "string" || Boolean(originalPlainText);
   const shown = new Map<number, string>();
   let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks

@@ -8,6 +8,7 @@ import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/to
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
+import { readRunningProcessOutput } from "../agents/bash-tools.process-output.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
@@ -84,7 +85,6 @@ function copyMiddlewareDetails(details: unknown): unknown {
     if (!isRecord(details)) {
       return undefined;
     }
-    // Keep usable fields when an opaque sibling (e.g. a callback) prevents a full copy.
     const fields: [string, unknown][] = [];
     for (const key of Object.keys(details)) {
       try {
@@ -186,6 +186,7 @@ export async function handleMcpJsonRpc(params: {
       const handlers = resultArgs
         ? listAgentToolResultMiddlewareRegistrations("openclaw", toolName)
         : [];
+      const live = readRunningProcessOutput(raw.details);
       let result = raw;
       if (resultArgs && handlers.length > 0) {
         const { agentId, sessionId, sessionKey, runId } = params.hookContext ?? {};
@@ -199,7 +200,9 @@ export async function handleMcpJsonRpc(params: {
               ...errorSource,
               args: copyMiddlewareValue(resultArgs),
               result: {
-                content: copyMiddlewareValue(raw.content),
+                content: live
+                  ? [{ type: "text", text: live.output }]
+                  : copyMiddlewareValue(raw.content),
                 details: copyMiddlewareDetails(raw.details),
               },
               isError: failed,
@@ -216,6 +219,21 @@ export async function handleMcpJsonRpc(params: {
         return toolError(presentToolError({ ...errorSource, text }));
       }
       const details = readToolResultDetails(result);
+      if (live && result !== raw && details?.middlewareError !== true) {
+        const first = content[0];
+        const last = content.at(-1);
+        if (first?.type === "text" && last?.type === "text") {
+          first.text = live.prefix + first.text;
+          last.text += live.suffix;
+        } else {
+          if (live.prefix) {
+            content.unshift({ type: "text", text: live.prefix });
+          }
+          if (live.suffix) {
+            content.push({ type: "text", text: live.suffix });
+          }
+        }
+      }
       const isError =
         failed || (result !== raw && resolveToolResultFailureKind(result) !== undefined);
       const rewrittenFailure = failed && result !== raw;
@@ -392,10 +410,19 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
     const status = readToolResultStatus(result);
+    const exec = isExecLikeToolName(toolName) ? readToolResultDetails(result) : undefined;
+    const denied =
+      exec?.code === "SYSTEM_RUN_DENIED" ||
+      exec?.approvalReviewOutcome === "denied" ||
+      exec?.reason === "policy-denied" ||
+      exec?.reason === "permission-missing" ||
+      exec?.reason === "not-dispatched";
     const output =
       !params.signal?.aborted &&
       (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
-      status !== "running" &&
+      !denied &&
+      status !== "approval-unavailable" &&
+      (status !== "running" || Boolean(readRunningProcessOutput(result.details))) &&
       status !== "approval-pending" &&
       status !== "invalid";
     return {

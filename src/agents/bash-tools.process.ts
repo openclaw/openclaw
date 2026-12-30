@@ -41,6 +41,7 @@ import {
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
 import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
+import { markRunningProcessOutput } from "./bash-tools.process-output.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -300,7 +301,11 @@ function processOutputResult(
   session: Pick<ProcessSession, "mcpTask"> | undefined,
   text: string,
   details: Record<string, unknown>,
+  live?: { prefix: string; output: string },
 ): AgentToolResult<unknown> {
+  if (live && details.status === "running") {
+    markRunningProcessOutput(details, text, live.prefix, live.output);
+  }
   const result = textResult(text, details);
   return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;
 }
@@ -627,16 +632,21 @@ export function createProcessTool(
               `\n\nProcess still running.${exitWakeHint}`) +
             (runtime.followUp ? `\n\n${runtime.followUp}` : "");
           return attachInternalToolResultAcknowledgement(
-            processOutputResult(scopedSession, text, {
-              status: "running",
-              sessionId,
-              output: text,
-              aggregated: scopedSession.aggregated,
-              name: deriveSessionName(scopedSession.command),
-              stdinWritable: runtime.stdinWritable,
-              waitingForInput: runtime.waitingForInput,
-              ...(poll ? { retryInMs: poll.retryInMs } : {}),
-            }),
+            processOutputResult(
+              scopedSession,
+              text,
+              {
+                status: "running",
+                sessionId,
+                output: text,
+                aggregated: scopedSession.aggregated,
+                name: deriveSessionName(scopedSession.command),
+                stdinWritable: runtime.stdinWritable,
+                waitingForInput: runtime.waitingForInput,
+                ...(poll ? { retryInMs: poll.retryInMs } : {}),
+              },
+              { prefix: aggregateOutputNote + retainedOutputNote, output },
+            ),
             () => delivery.acknowledge(),
           );
         }
@@ -659,8 +669,9 @@ export function createProcessTool(
           const runtime = scopedSession ? describeRunningSession(scopedSession) : undefined;
           const ended = record.exited && record.endedAt !== undefined;
           const emptyLog = scopedSession ? "(no output yet)" : "(no output recorded)";
+          const prefix = renderExecDroppedOutputNote(record);
           const text =
-            renderExecDroppedOutputNote(record) +
+            prefix +
             (totalLines > 0 ? slice : emptyLog) +
             defaultTailNote(totalLines, window.usingDefaultTail) +
             (ended ? `\n\n${finishedSessionText(record)}` : "");
@@ -669,22 +680,27 @@ export function createProcessTool(
               buildInputWaitHint(runtime.waitingForInput) +
               (runtime.followUp ? `\n\n${runtime.followUp}` : "")
             : appendExecTimeoutRetryGuidance(text, record.exitReason);
-          const result = processOutputResult(record, output, {
-            ...(runtime
-              ? {
-                  status: record.exited ? "completed" : "running",
-                  sessionId,
-                  name: deriveSessionName(record.command),
-                  stdinWritable: runtime.stdinWritable,
-                  waitingForInput: runtime.waitingForInput,
-                }
-              : finishedSessionDetails(sessionId, record)),
+          const result = processOutputResult(
+            record,
             output,
-            total: totalLines,
-            totalLines,
-            totalChars,
-            truncated: record.truncated,
-          });
+            {
+              ...(runtime
+                ? {
+                    status: record.exited ? "completed" : "running",
+                    sessionId,
+                    name: deriveSessionName(record.command),
+                    stdinWritable: runtime.stdinWritable,
+                    waitingForInput: runtime.waitingForInput,
+                  }
+                : finishedSessionDetails(sessionId, record)),
+              output,
+              total: totalLines,
+              totalLines,
+              totalChars,
+              truncated: record.truncated,
+            },
+            { prefix, output: slice },
+          );
           if (!ended) {
             return result;
           }

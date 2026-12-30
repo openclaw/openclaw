@@ -4,6 +4,11 @@ import {
   acknowledgeInternalToolResult,
   attachInternalToolResultAcknowledgement,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import { addSession, appendOutput } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
+import { buildExecApprovalDeniedToolResult } from "../agents/bash-tools.exec-approval-output.js";
+import { createProcessTool } from "../agents/bash-tools.process.js";
 import { presentToolError } from "../agents/tool-error-text.js";
 import { ToolInputError } from "../agents/tool-input-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -305,6 +310,68 @@ it.each(["exec", "process"])("preserves the session needed to poll %s", async (n
   const { response } = await call(async () => running, name);
   expect(response).toMatchObject({ result: { content: running.content, isError: false } });
   expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("keeps the exec owner's approval denial and recovery instructions", async () => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite, "exec");
+  const denial = buildExecApprovalDeniedToolResult(
+    "Approval required. Command did not run.",
+    undefined,
+    "approval_required",
+  );
+  const { response } = await call(async () => denial, "exec");
+  expect(response).toMatchObject({ result: { content: denial.content, isError: true } });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it.each(["poll", "log"] as const)(
+  "formats live process %s output without replacing its instructions",
+  async (action) => {
+    const session = createProcessSessionFixture({ id: "live-session", backgrounded: true });
+    addSession(session);
+    try {
+      appendOutput(session, "stdout", "marker");
+      const tool = createProcessTool();
+      const live = await tool.execute("live-call", { action, sessionId: session.id, timeout: 0 });
+      const text = live.content[0];
+      if (text?.type !== "text") {
+        throw new Error("expected process text");
+      }
+      expect(text.text).toContain("marker");
+      const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("formatted") }));
+      register(rewrite, "process");
+      const { response } = await call(async () => live, "process");
+      expect(response).toMatchObject({
+        result: {
+          content: result(text.text.replace("marker", "formatted")).content,
+          isError: false,
+        },
+      });
+      expect(rewrite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          result: expect.objectContaining({ content: result("marker").content }),
+        }),
+        expect.anything(),
+      );
+      expect(text.text).toContain("marker");
+    } finally {
+      resetProcessRegistryForTests();
+    }
+  },
+);
+
+it("bounds a diagnostic rewritten as a custom JSON field", async () => {
+  const long = "x".repeat(4000);
+  register(() => ({ result: result(JSON.stringify({ diagnostic: long })) }));
+  const { response } = await call(async () => result(long, { status: "failed", error: long }));
+  expect(response).toMatchObject({
+    result: {
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/^\{"diagnostic":".*omitted/s) }],
+    },
+  });
+  expect(JSON.stringify(response)).not.toContain(long);
 });
 
 it("preserves plain exec errors thrown during launch checks", async () => {
