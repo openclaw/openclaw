@@ -1158,6 +1158,37 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "honors manual rules for a relative node launcher and a child without reusable grants",
+  async () => {
+    const local = path.join(request.workdir, "nice");
+    await fs.writeFile(local, '#!/bin/sh\nprintf "wrapped "\nshift 2\nexec "$@"\n', {
+      mode: 0o700,
+    });
+    const policy = { security: "full", ask: "off" } as const;
+    const launcher = { pattern: local };
+    for (const [payload, pattern, output] of [
+      [`./nice -n 1 ${request.command}`, printfRealPath, "wrapped node-policy-proof"],
+      [
+        `${quoteCliArg(local)} -n 1 /usr/bin/find nice`,
+        await fs.realpath("/usr/bin/find"),
+        "wrapped nice\n",
+      ],
+    ] as const) {
+      const run = () =>
+        execute({ command: `/usr/bin/env ${payload}`, security: "allowlist", ask: "off" });
+      saveRules([{ pattern }], policy);
+      await expect(run()).rejects.toThrow("allowlist");
+      saveRules([launcher], policy);
+      await expect(run()).rejects.toThrow("allowlist");
+      saveRules([launcher, { pattern }], policy);
+      expect((await run()).details).toMatchObject({ status: "completed", aggregated: output });
+    }
+    expect(invokeCount).toBe(2);
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "offers recovery only on unattended legacy misses and reviews the original command",
   async () => {
     const invoke = rpc.getMockImplementation();

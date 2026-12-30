@@ -125,6 +125,7 @@ function resolveNodeDispatch(
 ) {
   const coverage = prepared.allowAlwaysCoverage;
   const resolved = new Map<string, ShellLauncher>();
+  let reusable = true;
   const claims = coverage?.dispatch;
   if (claims && claims.length !== launchers.length) {
     return null;
@@ -137,15 +138,19 @@ function resolveNodeDispatch(
       claim?.invocation ?? (absolute ? rawExecutable : `/usr/bin/${rawExecutable}`);
     const target = claim?.target ?? invocation;
     const selected = { ...launcher, resolvedPath: invocation, resolvedRealPath: target };
-    if (
-      claim &&
-      (!cwd ||
-        (absolute
-          ? invocation !== rawExecutable
-          : path.posix.basename(invocation) !== rawExecutable) ||
-        claim.binding !== preparedLauncherBinding(prepared.argv, cwd, index, selected))
-    ) {
-      return null;
+    if (claim) {
+      if (!cwd || !path.posix.isAbsolute(cwd) || cwd !== prepared.plan.cwd) {
+        return null;
+      }
+      const relative = !absolute && rawExecutable.includes("/");
+      const requested = relative ? path.posix.resolve(cwd, rawExecutable) : rawExecutable;
+      const reported = absolute || relative ? invocation : path.posix.basename(invocation);
+      if (
+        reported !== requested ||
+        claim.binding !== preparedLauncherBinding(prepared.argv, cwd, index, selected)
+      ) {
+        return null;
+      }
     }
     const covered =
       cwd &&
@@ -156,7 +161,10 @@ function resolveNodeDispatch(
           argPattern === buildCwdBoundHashedArgPattern(argv, cwd, platform, selected),
       );
     if (!covered && !((claim || absolute) && installedNodeLauncherName(selected) === "env")) {
-      return null;
+      if (!claim) {
+        return null;
+      }
+      reusable = false;
     }
     const key = JSON.stringify(argv);
     const prior = resolved.get(key);
@@ -165,7 +173,7 @@ function resolveNodeDispatch(
     }
     resolved.set(key, selected);
   }
-  return resolved;
+  return { resolved, reusable };
 }
 
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
@@ -629,7 +637,8 @@ export async function analyzeNodeApprovalRequirement(params: {
     : undefined;
   const coversDispatch =
     preparedDispatch !== null &&
-    dispatch.every(({ argv }) => preparedDispatch?.has(JSON.stringify(argv)));
+    preparedDispatch?.reusable !== false &&
+    dispatch.every(({ argv }) => preparedDispatch?.resolved.has(JSON.stringify(argv)));
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
@@ -695,7 +704,7 @@ export async function analyzeNodeApprovalRequirement(params: {
           bindingCommandEvals.map(async (entry) => {
             const allowlistEligible =
               !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
-            const evidence = allowlistEligible && preparedDispatch ? preparedDispatch : undefined;
+            const evidence = allowlistEligible ? preparedDispatch?.resolved : undefined;
             const allowlistEval = await evaluateCommand(
               entry.command,
               entry.cwd,
