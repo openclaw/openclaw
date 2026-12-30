@@ -9,6 +9,10 @@ import {
   MODEL_CATALOG_THINKING_LEVELS,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { resolveOpenAIModelReasoningEfforts } from "./providers/openai-reasoning-effort.js";
+import {
+  ANTHROPIC_MESSAGES_API,
+  resolveAnthropicWireApi,
+} from "./transports/anthropic-messages-api.js";
 import type { Api, Model, ModelThinkingLevel, Usage } from "./types.js";
 
 export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
@@ -32,7 +36,7 @@ export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unkno
 }
 
 function resolveThinkingLevelMap<TApi extends Api>(model: Model<TApi>) {
-  return model.api === "anthropic-messages"
+  return resolveAnthropicWireApi(model.api) === ANTHROPIC_MESSAGES_API
     ? (resolveClaudeNativeThinkingLevelMap(model) ?? model.thinkingLevelMap)
     : model.thinkingLevelMap;
 }
@@ -41,7 +45,8 @@ export function getSupportedThinkingLevels<TApi extends Api>(
   model: Model<TApi>,
 ): ModelThinkingLevel[] {
   const mandatoryAdaptiveContract =
-    model.api === "anthropic-messages" && requiresClaudeMandatoryAdaptiveThinking(model);
+    resolveAnthropicWireApi(model.api) === ANTHROPIC_MESSAGES_API &&
+    requiresClaudeMandatoryAdaptiveThinking(model);
   if (!model.reasoning && !mandatoryAdaptiveContract) {
     return ["off"];
   }
