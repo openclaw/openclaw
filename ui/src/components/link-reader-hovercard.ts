@@ -12,8 +12,6 @@ const defaults: HovercardProperties = {
   claimedReaders: EMPTY_LINK_READERS,
 };
 
-// This host owns behavior, not its caller's DOM. Lazy activation must not mount a
-// second renderer over the transcript and disturb the pointer that requested it.
 export class LinkReaderHovercardProvider
   extends HTMLElement
   implements HovercardProperties, HovercardMethods
@@ -64,9 +62,7 @@ export class LinkReaderHovercardProvider
     this.#owner.connect();
   }
 
-  connectedMoveCallback(): void {
-    // Atomic pane parking retains the same owner and caller-owned subtree.
-  }
+  connectedMoveCallback(): void {}
 
   disconnectedCallback(): void {
     this.#owner.disconnect();

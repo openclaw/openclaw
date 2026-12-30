@@ -1,9 +1,5 @@
 import { expressionBuilder } from "kysely";
-import {
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
@@ -19,8 +15,8 @@ import {
   readWithCanonicalSessionReaderContinuation,
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
-/** Select listing facts without hydrating the store; creation retains only its target payloads. */
 export function readSelectedSessionEntriesInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   sessionKeys: readonly string[],
@@ -37,9 +33,9 @@ export function readSelectedSessionEntriesInDatabase(
     const keys = new Set(sessionKeys);
     const fullEntryKeys = new Set(options.fullEntryKeys);
     const query = selectSessionEntryRows(database, "list", options.fullEntryKeys)
-      .select("updated_at")
+      .select(["current_session_id", "updated_at"])
       .orderBy("session_key");
-    const db = getNodeSqliteKysely<DB>(database.db);
+    const db = getTranscriptKysely<DB>(database.db);
     const pending = db.selectFrom("session_canonical_validation_pending").select("session_key");
     let selected = db
       .selectFrom("session_nodes")
@@ -94,9 +90,6 @@ export function readSelectedSessionEntriesInDatabase(
           ),
       );
     }
-    // Warm admission permits raw metadata changes. The listing contract still
-    // rejects delivery-canonical sibling drift, so include its existing dirty set.
-    // Older readers have no dirty set and retain their full validation inventory.
     const selectedQuery = query.select((eb) =>
       options.transcriptSessionIds === undefined
         ? eb.val(0).as("transcript_selected")

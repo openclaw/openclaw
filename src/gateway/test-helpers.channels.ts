@@ -60,7 +60,6 @@ export function createDefaultGatewayTestChannels() {
     { id: "matrix", label: "Matrix" },
     { id: "zalo", label: "Zalo" },
     { id: "zalouser", label: "Zalo Personal" },
-    { id: "imessage", label: "iMessage" },
   ];
   return channels.map((channel) => ({
     pluginId: channel.id,

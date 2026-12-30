@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDirectRunUrl } from "../lib/direct-run.mjs";
 import { parseGithubResponse } from "./gh-api-preflight.mjs";
-import { execPrGh, execPrGhAsync, execPrGhJson } from "./github.mjs";
+import { execPrGh, execPrGhAsync, execPrGhJson, writerLogin } from "./github.mjs";
 
 const OID = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -17,6 +17,17 @@ const RULE_TYPES = new Set([
   "required_linear_history",
   "pull_request",
   "required_status_checks",
+]);
+// Only these workflow-job events can fulfill PR checks; merge queues have their
+// own event. External App checks and commit statuses do not use this restriction.
+const REQUIRED_CHECK_EVENTS = new Set([
+  "push",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_target",
+  "deployment",
+  "deployment_status",
+  "merge_group",
 ]);
 
 function requireEvidence(condition, message) {
@@ -86,6 +97,187 @@ function read(repo, endpoint, paginate = false) {
     {},
     "plain",
   );
+}
+
+function readWriterResponse(repo, endpoint) {
+  return parseGithubResponse(
+    execPrGh(apiArgs(repo, endpoint, ["--include"]), { encoding: "utf8" }, "plain"),
+  );
+}
+
+function readHeadOwnership(repo, pr, head) {
+  const current = read(repo, `/pulls/${pr}`);
+  const base = current?.base?.repo;
+  const source = current?.head?.repo;
+  requireEvidence(
+    current?.number === pr &&
+      nonemptyString(current.node_id) &&
+      current.html_url === `${repo.url}/pull/${pr}` &&
+      current.base?.ref === "main" &&
+      positiveInteger(base?.id) &&
+      nonemptyString(base.node_id) &&
+      (repo.id === base.id || repo.id === base.node_id) &&
+      base.full_name === repo.nameWithOwner &&
+      base.html_url === repo.url &&
+      current.head?.sha === head &&
+      nonemptyString(current.head.ref) &&
+      positiveInteger(source?.id) &&
+      nonemptyString(source.node_id),
+    "PR head or base repository identity changed",
+  );
+  const { body: canonicalBase, status } = readWriterResponse(repo, "");
+  requireEvidence(
+    status === "200" &&
+      canonicalBase?.id === base.id &&
+      canonicalBase.node_id === base.node_id &&
+      canonicalBase.full_name === repo.nameWithOwner &&
+      canonicalBase.html_url === repo.url,
+    "canonical base repository identity changed",
+  );
+  const repository = { id: source.id, nameWithOwner: source.full_name, url: source.html_url };
+  const headRepo = parseMergeRepository(JSON.stringify(repository));
+  const same = source.id === base.id;
+  requireEvidence(
+    headRepo.host === repo.host &&
+      new URL(headRepo.url).pathname === `/${headRepo.nameWithOwner}` &&
+      (source.node_id === base.node_id) === same &&
+      (source.full_name.toLowerCase() === base.full_name.toLowerCase()) === same &&
+      (!same || (source.html_url === base.html_url && current.head.ref !== current.base.ref)),
+    "inconsistent head repository ownership",
+  );
+  let metadata = canonicalBase;
+  if (!same) {
+    metadata = repositoryAuthority(headRepo, readWriterResponse(headRepo, ""));
+    requireEvidence(
+      metadata.node_id === source.node_id && source.fork === true && metadata.fork === true,
+      "contributor fork identity unavailable",
+    );
+  }
+  return {
+    remote: {
+      repository,
+      repositoryNodeId: source.node_id,
+      ref: `refs/heads/${current.head.ref}`,
+      head,
+    },
+    ownership: same ? "same" : "fork",
+    headRepo,
+    branchName: current.head.ref,
+    metadata,
+  };
+}
+
+function readEnforcedDeletionProtection(headRepo, branchName, branchPath, isFork) {
+  const pages = read(
+    headRepo,
+    `/rules/branches/${encodeURIComponent(branchName)}?per_page=100`,
+    true,
+  );
+  requireEvidence(
+    Array.isArray(pages) && pages.every(Array.isArray),
+    "retention rules unavailable",
+  );
+  const deletionRules = pages.flat().filter((rule) => rule?.type === "deletion");
+  if (deletionRules.length) {
+    // Bound scope: repository rulesets only. Unknown inherited/bypass authority refuses.
+    const ids = deletionRules
+      .filter(
+        (entry) =>
+          entry.ruleset_source_type === "Repository" &&
+          entry.ruleset_source === headRepo.nameWithOwner &&
+          positiveInteger(entry.ruleset_id),
+      )
+      .map((entry) => entry.ruleset_id);
+    requireEvidence(ids.length, "retention deletion ruleset authority unsupported");
+    for (const id of new Set(ids)) {
+      const { body: policy, status } = readWriterResponse(headRepo, `/rulesets/${id}`);
+      requireEvidence(
+        status === "200" &&
+          policy?.id === id &&
+          policy.source === headRepo.nameWithOwner &&
+          policy.source_type === "Repository" &&
+          policy.target === "branch" &&
+          policy.enforcement === "active" &&
+          ["always", "pull_requests_only", "exempt", "never"].includes(
+            policy.current_user_can_bypass,
+          ) &&
+          Array.isArray(policy.bypass_actors) &&
+          Array.isArray(policy.rules) &&
+          policy.rules.some((entry) => entry.type === "deletion"),
+        "retention deletion ruleset enforcement or bypass authority uncertain",
+      );
+      if (policy.current_user_can_bypass === "never" && policy.bypass_actors.length === 0) {
+        return { kind: "ruleset", ruleset: id };
+      }
+      // A confirmed bypassable ruleset cannot override a separate enforced deletion ban.
+      requireEvidence(
+        isFork,
+        "retention deletion ruleset enforcement or bypass authority uncertain",
+      );
+    }
+  }
+  const policy = read(headRepo, `${branchPath}/protection`);
+  requireEvidence(
+    policy.allow_deletions?.enabled === false && policy.enforce_admins?.enabled === true,
+    "retention requires enforced no-deletion branch protection",
+  );
+  return { kind: "classic" };
+}
+
+function readRetentionEvidence(repo, pr, head, mode) {
+  const { remote, ownership, headRepo, branchName, metadata } = readHeadOwnership(repo, pr, head);
+  const branchPath = `/branches/${encodeURIComponent(branchName)}`;
+  const branch = read(headRepo, branchPath);
+  requireEvidence(
+    branch.name === branchName && branch.commit?.sha === head,
+    "retention repository or branch changed",
+  );
+  if (mode === "retained-fork") {
+    requireEvidence(ownership === "fork", "retained contributor fork identity changed");
+    return remote;
+  }
+  const omittedForkSetting =
+    ownership === "fork" && !Object.hasOwn(metadata, "delete_branch_on_merge");
+  if (metadata.delete_branch_on_merge === false) {
+    return { ...remote, protection: { kind: "auto-delete-disabled" } };
+  }
+  requireEvidence(
+    metadata.delete_branch_on_merge === true || omittedForkSetting,
+    "retention auto-deletion policy unavailable",
+  );
+  const permissions = metadata.permissions;
+  const writerCannotPush =
+    permissions?.push === false && permissions.admin === false && permissions.maintain === false;
+  const canUseWriter = omittedForkSetting && writerCannotPush;
+  if (branch.protected === true) {
+    if (mode !== "retention-sync" || !canUseWriter) {
+      try {
+        const protection = readEnforcedDeletionProtection(
+          headRepo,
+          branchName,
+          branchPath,
+          ownership === "fork",
+        );
+        return { ...remote, protection };
+      } catch (error) {
+        if (mode !== "retention-select" || !canUseWriter) {
+          throw error;
+        }
+      }
+    }
+  } else {
+    requireEvidence(
+      omittedForkSetting && branch.protected === false,
+      "retention requires effective head-branch deletion protection",
+    );
+  }
+  requireEvidence(canUseWriter, "cannot verify the merge writer has no write access to the fork");
+  const writer = writerLogin(repo.host);
+  requireEvidence(
+    /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?$/.test(writer),
+    "invalid retention writer",
+  );
+  return { ...remote, protection: { kind: "fork-writer-no-push", writer } };
 }
 
 function request(repo, endpoint, paginate = false, raw = false) {
@@ -204,9 +396,7 @@ function* mergePolicySteps(repo) {
 
 function readPullRequest(repo, authority, pr) {
   // Mergeability depends on the writer; pooled readers can see a different policy projection.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, `/pulls/${pr}`, ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, `/pulls/${pr}`);
   return validatePullRequest(repo, authority, pr, response);
 }
 
@@ -293,9 +483,7 @@ function beginRead(repo, pr, observe) {
   const startedAtMs = Date.now();
   // Included headers select the protected writer route, so pooled-reader
   // permissions cannot establish the actor's repository write access.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, "", ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, "");
   const authority = repositoryAuthority(repo, response);
   const mainSha = readMain(repo);
   const record = readPullRequest(repo, authority, pr);
@@ -428,7 +616,7 @@ function* latestRequiredChecksSteps(repo, head, checks) {
     }
     names.add(name);
   }
-  if (repeated.size === 0) {
+  if (repeated.size === 0 && !checks.some((check) => check.app.slug === "github-actions")) {
     return checks;
   }
   const runs = yield* checkPagesSteps(
@@ -457,11 +645,17 @@ function* latestRequiredChecksSteps(repo, head, checks) {
   const groups = new Map();
   const unique = [];
   for (const check of checks) {
+    const run = suites.get(check.check_suite?.id);
+    if (check.app.slug === "github-actions") {
+      requireEvidence(run, "cannot establish required-check workflow or start time");
+      if (!REQUIRED_CHECK_EVENTS.has(run.event)) {
+        continue;
+      }
+    }
     if (!repeated.has(JSON.stringify([check.app.id, check.name]))) {
       unique.push(check);
       continue;
     }
-    const run = suites.get(check.check_suite?.id);
     const started = Date.parse(check.started_at);
     requireEvidence(
       check.app.slug === "github-actions" && run && Number.isFinite(started),
@@ -869,6 +1063,30 @@ async function main([
   expectedObservation,
   ...extra
 ]) {
+  if (
+    ["retention", "retention-select", "retention-sync", "retained-fork", "head-ownership"].includes(
+      mode,
+    )
+  ) {
+    requireEvidence(
+      /^[1-9][0-9]*$/.test(prValue ?? "") &&
+        OID.test(head ?? "") &&
+        bodySnapshot === undefined &&
+        expectedObservation === undefined &&
+        extra.length === 0,
+      "invalid retention arguments",
+    );
+    const repo = parseMergeRepository(repository);
+    const pr = Number(prValue);
+    if (mode === "head-ownership") {
+      const { remote, ownership } = readHeadOwnership(repo, pr, head);
+      process.stdout.write(`${JSON.stringify({ ...remote, ownership })}\n`);
+    } else {
+      const evidence = readRetentionEvidence(repo, pr, head, mode);
+      process.stdout.write(`${JSON.stringify(evidence)}\n`);
+    }
+    return;
+  }
   if (mode === "merge-result") {
     requireEvidence(
       /^[1-9][0-9]*$/.test(prValue ?? "") &&

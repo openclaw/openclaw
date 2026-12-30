@@ -10,7 +10,6 @@ import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
 
 const mocks = vi.hoisted(() => {
-  // Shared workers must import the graph after this file's mocks are installed.
   vi.resetModules();
   return { registry: vi.fn(), manifests: vi.fn() };
 });
@@ -22,7 +21,7 @@ vi.mock("./manifest-registry-installed.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./manifest-registry-installed.js")>()),
   loadPluginManifestRegistryForInstalledIndex: (params: unknown) => mocks.manifests(params),
 }));
-import { resolveExternalAuthProfilesWithPlugins } from "./provider-runtime.js";
+import { nativePluginBindings } from "./loader-runtime-load.js";
 import { isPluginProvidersLoadInFlight } from "./providers.runtime.js";
 
 let request = { config: {}, env: {}, workspaceDir: "/workspace/a" };
@@ -62,7 +61,7 @@ it.each(["in-flight check", "external auth profiles"])(
       expect(mocks.manifests).not.toHaveBeenCalled();
     } else {
       expect(
-        resolveExternalAuthProfilesWithPlugins({
+        nativePluginBindings.externalProfiles.resolveExternalAuthProfilesWithPlugins({
           ...request,
           context: { env: {}, store: { version: 1, profiles: {} } },
         }),

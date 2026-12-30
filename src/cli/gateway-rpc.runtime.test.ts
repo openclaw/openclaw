@@ -3,7 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 
-const callGatewayMock = vi.fn(async () => ({ ok: true }));
+const callGatewayMock = vi.fn(
+  async (_options: import("../gateway/call-options.js").CallGatewayOptions) => ({ ok: true }),
+);
 // mock-isolation: Exercise CLI request construction without a real Gateway connection.
 vi.mock("../gateway/call.js", () => ({
   callGateway: callGatewayMock,
@@ -17,6 +19,24 @@ const auth = { token: "test-gateway-token", password: "test-gateway-password" };
 const credentials = ["--token", auth.token, "--password", auth.password];
 const expectCall = (fields: Record<string, unknown>) =>
   expect(callGatewayMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(fields));
+
+it.each(["node.pair.list", "node.pair.approve"])(
+  "keeps CLI trace intent on backend-mode %s",
+  async (method) => {
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    vi.stubEnv("TRACEPARENT", traceparent);
+    await call(method, {}, {}, { mode: "backend", clientName: "gateway-client" });
+    expectCall({
+      method,
+      mode: "backend",
+      clientName: "gateway-client",
+      traceRequest: expect.any(Function),
+    });
+    const [opts] = callGatewayMock.mock.calls[0]!;
+    expect(opts.traceRequest?.("connect")).toBeUndefined();
+    expect(opts.traceRequest?.(method)?.traceparent).toBe(traceparent);
+  },
+);
 
 beforeEach(() => {
   callGatewayMock.mockClear().mockResolvedValue({ ok: true });
@@ -68,9 +88,16 @@ const forwardingCases: Forwarding[] = [
   timeoutCase(undefined, undefined, 30_000),
   timeoutCase(undefined, 10_000, 10_000),
   timeoutCase("15000", 600_000, 15_000),
-  [["node.list", target, {}, extra], { ...target, ...extra }],
+  [["node.list", target, {}, extra], { ...target, ...extra, caps: ["personal-session-pins"] }],
+  [
+    ["sessions.list", target, { pinned: true }, { caps: [] }],
+    { ...target, method: "sessions.list", params: { pinned: true }, caps: [] },
+  ],
   [["sessions.send", {}, message], { method: "sessions.send", params: message }],
   [["sessions.history", {}, message], { method: "sessions.history", params: message }, "subagent"],
+  ...["sessions.send", "sessions.steer", "chat.send", "agent", "sessions.create"].map(
+    (method): Forwarding => [[method, {}, message], { method, params: message }, "exec"],
+  ),
   [["health", {}, message], { method: "health", params: message }, "exec"],
   [["sessions.create", {}, { key: "agent:main:empty", message: " ", attachments: [] }], {}, "exec"],
 ];
@@ -87,16 +114,6 @@ const subagentRefusal = (method: string): Refusal => [
   "task completion path",
   "subagent",
 ];
-const execRefusal = (method: string): Refusal => [
-  [
-    method,
-    { json: true, url: "wss://gateway.example/ws", token: "fixture-token" },
-    { message: "[Inter-session message] Worker result", sourceSessionKey: "agent:main:worker" },
-    { clientName: "gateway-client", mode: "backend", scopes: ["operator.admin"] },
-  ],
-  /inter-session attribution/,
-  "exec",
-];
 it.each([
   [["cron.status", { port: " \t " }], "--port must be an integer between 1 and 65535."],
   [
@@ -111,17 +128,6 @@ it.each([
   subagentRefusal("sessions.send"),
   subagentRefusal("sessions.steer"),
   subagentRefusal("chat.send"),
-  execRefusal("sessions.send"),
-  execRefusal("sessions.steer"),
-  execRefusal("chat.send"),
-  execRefusal("agent"),
-  [["sessions.create", {}, { message: "Worker result" }], /inter-session attribution/, "exec"],
-  [["sessions.create", {}, { task: "Worker task" }], /inter-session attribution/, "exec"],
-  [
-    ["sessions.create", {}, { attachments: [{ type: "image", content: "fixture" }] }],
-    /inter-session attribution/,
-    "exec",
-  ],
 ] satisfies Refusal[])(
   "refuses %j before connecting (%s, source=%s)",
   async (args, error, source) => {

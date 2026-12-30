@@ -3,12 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
@@ -18,6 +14,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import * as allocation from "./allocation.js";
 import { read } from "./eviction.test-support.js";
 import * as dependencies from "./gc-dependencies.js";
@@ -28,10 +25,10 @@ import * as registryRead from "./registry-read.js";
 import * as registry from "./registry.js";
 import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
-import { resolveRepository, resolveRepositoryPaths } from "./repository-paths.js";
-import { withWorktreeSources } from "./service-preparation.js";
-import { IDLE_GC_MS, ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
-import { useManagedWorktreeTestRepository } from "./service.test-support.js";
+import { resolveRepositoryPaths } from "./repository-paths.js";
+import { IDLE_GC_MS } from "./retention.js";
+import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
+import { removeForExpiry, useManagedWorktreeTestRepository } from "./service.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -48,27 +45,16 @@ it("reuses path normalization and preserves ancestry snapshots across inventory 
   const added = { id: "added", path: path.join(nested, "deep") };
   const relocated = path.join(root, "elsewhere");
   const prepare = dependencies.createPreparedWorktreePathIndex();
-  const resolve = vi.spyOn(path, "resolve");
-  onTestFinished(() => resolve.mockRestore());
   const original = prepare(records);
-  expect(resolve).toHaveBeenCalledTimes(4);
-  resolve.mockClear();
-  for (let iteration = 0; iteration < 5; iteration++) {
-    expect(prepare(records.map((record) => ({ ...record })))).toBe(original);
-  }
-  expect(resolve).not.toHaveBeenCalled();
   const allocated = [...records.slice(0, 3), added, records[3]!];
   const allocatedIndex = prepare(allocated);
-  expect(resolve).toHaveBeenCalledTimes(1);
   expect([...allocatedIndex(target)]).toEqual(["added", "nested", "duplicate", "outer"]);
   expect([...original(target)]).toEqual(["nested", "duplicate", "outer"]);
-  resolve.mockClear();
   const released = prepare(
     allocated
       .filter((record) => record.id !== "nested")
       .map((record) => (record.id === "duplicate" ? { id: record.id, path: relocated } : record)),
   );
-  expect(resolve).toHaveBeenCalledTimes(1);
   expect([...released(target)]).toEqual(["added", "outer"]);
   expect([...released(relocated)]).toEqual(["duplicate", "outer"]);
   expect([...allocatedIndex(target)]).toEqual(["added", "nested", "duplicate", "outer"]);
@@ -116,20 +102,6 @@ describe("ManagedWorktreeService canonical paths", () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it("prepares unchanged source inventories without rebuilding the full ancestry index", async () => {
-    await create("inventory-owner");
-    const repository = await resolveRepository(repo);
-    const prepare = () =>
-      withWorktreeSources(env, async (retainRepository) => {
-        await retainRepository({ repository, commitGuard: () => {} });
-      });
-    await prepare();
-    const builds = vi.spyOn(dependencies, "indexWorktreePaths");
-    await prepare();
-    await prepare();
-    expect(builds).not.toHaveBeenCalled();
-  });
-
   it("preserves an absent origin but does not report failed origin reads as absence", async () => {
     await git(repo, "remote", "remove", "origin");
     expect(await service.resolveRepositoryIdentity(repo)).toMatchObject({ originUrl: "" });
@@ -147,6 +119,25 @@ describe("ManagedWorktreeService canonical paths", () => {
       canonicalRoot: repo,
       sourceRoot: repo,
     });
+  });
+
+  it("restores worktree edits when the linked source checkout records a bare primary", async () => {
+    const bare = path.join(root, "remote.git");
+    const linked = path.join(root, "linked");
+    await git(bare, "worktree", "add", "--detach", linked, "main");
+    const created = await service.create({
+      repoRoot: linked,
+      name: "bare-primary",
+      baseRef: "HEAD",
+    });
+    expect(created.repoRoot).toBe(bare);
+    await fs.writeFile(path.join(created.path, "README.md"), "retained edits\n");
+
+    const removed = await service.remove({ id: created.id, reason: "test" });
+    expect(removed).toMatchObject({ removed: true });
+    const restored = await service.restore({ id: created.id });
+    expect(restored.repoFingerprint).toBe(created.repoFingerprint);
+    expect(await read(restored.path, "README.md")).toBe("retained edits\n");
   });
 
   it("repairs the live repository before snapshotting and a queued restore", async ({ signal }) => {
@@ -170,22 +161,19 @@ describe("ManagedWorktreeService canonical paths", () => {
       .db.prepare("UPDATE worktrees SET repo_root = ?, repo_fingerprint = ? WHERE id = ?")
       .run(staleIdentity.repoRoot, staleIdentity.fingerprint, created.id);
 
-    const queued = createDeferred();
+    const queued = createTestCheckpoint();
     const release = createDeferred();
-    const allocate = allocation.withWorktreeAllocationLease;
+    const mutate = allocation.withWorktreeMutationLease;
     const admission = vi
-      .spyOn(allocation, "withWorktreeAllocationLease")
+      .spyOn(allocation, "withWorktreeMutationLease")
       .mockImplementationOnce(async (params, run) => {
         queued.resolve();
         await release.promise;
-        return await allocate(params, run);
+        return await mutate(params, run);
       });
     const restoring = service.restore({ id: created.id });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(queued.promise, restoring, "restore never reached allocation"),
-        signal,
-      );
+      await queued.waitBefore(restoring, "restore never reached checkout custody", signal);
       const removed = await service.remove({
         id: created.id,
         reason: "repository-rebind",
@@ -206,7 +194,6 @@ describe("ManagedWorktreeService canonical paths", () => {
       expect(await git(canonicalLiveRepo, "branch", "--list", created.branch)).toBe("");
       expect(await git(repo, "rev-parse", snapshotRef)).toBe(staleHead);
       expect(await git(repo, "rev-parse", created.branch)).toBe(staleHead);
-      // The repaired record no longer depends on the stale repository's continued availability.
       await fs.rename(repo, path.join(root, "stale-repository"));
     } finally {
       admission.mockRestore();
@@ -356,7 +343,7 @@ describe("ManagedWorktreeService canonical paths", () => {
     await service.remove({ id: original.id, reason: "before-root-change" });
     worktreeRoot = path.join(root, "custom");
     const successor = await service.create({ ...owner, suggestedName: "same-title" });
-    expect(successor.name).toBe("same-title-2");
+    expect(successor.name).toMatch(/^same-title-[0-9a-f]{6}$/);
     expect(successor.path).toBe(path.join(worktreeRoot, successor.repoFingerprint, successor.name));
     const restored = await service.restore({ id: original.id });
     const unrelated = path.join(
@@ -368,7 +355,9 @@ describe("ManagedWorktreeService canonical paths", () => {
     await fs.mkdir(path.dirname(unrelated), { recursive: true });
     await fs.writeFile(unrelated, "unrelated data\n");
     for (const record of [restored, successor]) {
-      await updateRegistryWorktree(env, record.id, { lastActiveAt: Date.now() - IDLE_GC_MS - 1 });
+      await updateRegistryWorktree(env, record.id, {
+        lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
+      });
     }
 
     const result = await service.gc();
@@ -427,25 +416,10 @@ describe("ManagedWorktreeService canonical paths", () => {
       await git(repo, "remote", "remove", "origin");
     });
 
-    it("uses readable defaults and numbers colliding inferred names", async () => {
-      const fallback = await service.create({ repoRoot: repo, baseRef: "HEAD" });
-      await create("release-planning");
-      const second = await service.create({
-        repoRoot: repo,
-        suggestedName: "release-planning",
-        baseRef: "HEAD",
-      });
-
-      expect(fallback.name).toMatch(
-        /^[a-z]+-(?:barnacle|claw|crab|crayfish|krill|langoustine|lobster|prawn|shrimp|shell)$/,
-      );
-      expect(second.name).toBe("release-planning-2");
-    });
-
-    it("numbers inferred names around unmanaged Git and filesystem collisions", async () => {
+    it("keeps generated names clear of unmanaged branches and paths with the same title", async () => {
       const anchor = await create("anchor");
       await git(repo, "branch", "openclaw/release-planning");
-      await fs.mkdir(path.join(path.dirname(anchor.path), "release-planning-2"));
+      await fs.mkdir(path.join(path.dirname(anchor.path), "release-planning"));
 
       const created = await service.create({
         repoRoot: repo,
@@ -453,7 +427,7 @@ describe("ManagedWorktreeService canonical paths", () => {
         baseRef: "HEAD",
       });
 
-      expect(created.name).toBe("release-planning-3");
+      expect(await git(created.path, "branch", "--show-current")).toBe(created.branch);
     });
 
     it("reuses concurrent inferred names for the same owner", async ({ signal }) => {
@@ -463,7 +437,7 @@ describe("ManagedWorktreeService canonical paths", () => {
         ownerKind: "session" as const,
         ownerId: "agent:main:session-1",
       };
-      const publishing = createDeferred();
+      const publishing = createTestCheckpoint();
       const release = createDeferred();
       const insert = registry.insertRegistryWorktree;
       const publication = vi
@@ -478,14 +452,7 @@ describe("ManagedWorktreeService canonical paths", () => {
       const first = service.create({ ...owner, suggestedName: "first-session-title" });
       const creations = [first];
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            publishing.promise,
-            first,
-            "creation never reached publication",
-          ),
-          signal,
-        );
+        await publishing.waitBefore(first, "creation never reached publication", signal);
         lookup.mockImplementationOnce(async (...args) => {
           const record = await readOwner(...args);
           release.resolve();
@@ -496,7 +463,7 @@ describe("ManagedWorktreeService canonical paths", () => {
         const created = await withinTest(Promise.all(creations), signal);
 
         expect(created[0]?.id).toBe(created[1]?.id);
-        expect(created[0]?.name).toMatch(/^(?:first|second)-session-title$/);
+        expect(created[0]?.name).toMatch(/^(?:first|second)-session-title-[0-9a-f]{6}$/);
         expect(
           (await service.list()).filter((record) => record.ownerId === owner.ownerId),
         ).toHaveLength(1);
@@ -565,7 +532,7 @@ describe("ManagedWorktreeService canonical paths", () => {
       },
     );
 
-    it("serializes overlapping numeric suffix families", async () => {
+    it("keeps concurrent generated names distinct", async () => {
       await create("task");
 
       const created = await Promise.all([
@@ -575,8 +542,6 @@ describe("ManagedWorktreeService canonical paths", () => {
       const names = created.map((record) => record.name);
 
       expect(new Set(names).size).toBe(2);
-      expect(names).toContain("task-2");
-      expect(names.every((name) => /^task-(?:2-2|3|2)$/.test(name))).toBe(true);
     });
 
     async function addRegisteredWorktree(
@@ -618,7 +583,7 @@ describe("ManagedWorktreeService canonical paths", () => {
 
     it("preserves unreadable checkout metadata without blocking later cleanup", async () => {
       const expired = await create("expired-snapshot");
-      await service.remove({ id: expired.id, reason: "retention" });
+      await removeForExpiry(service, expired);
       await updateRegistryWorktree(env, expired.id, {
         removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
       });

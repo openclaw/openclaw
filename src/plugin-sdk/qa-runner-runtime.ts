@@ -133,11 +133,6 @@ type QaRunnerTransportAdapterDefinition = {
   requiredPluginIds: readonly string[];
   supportedActions: readonly ("delete" | "edit" | "react" | "thread-create")[];
   assertTransportHealthy?: () => void;
-  /**
-   * Resolve (do not reject) with a terminal failure to abort active flow admission.
-   * The adapter still settles owned requests during cleanup. Omission leaves
-   * explicit health checks and scenario deadlines in effect.
-   */
   whenUnhealthy?: Promise<Error>;
   describeTransportState?: () => string;
   resetTransport?: () => void | Promise<void>;
@@ -200,27 +195,14 @@ type QaRunnerTransportAdapterDefinition = {
     concurrency: number;
     isolatedWorkers?: boolean;
   }) => string[];
-  /** Stop new actions before Gateway shutdown; retain the lease and ownership of pending writes. */
   cleanup?: () => Promise<void>;
-  /**
-   * Host-final-teardown hook after confirmed Gateway stop, before temporary-file removal.
-   * A successful capture runs once per Gateway lifetime. Throwing retains runtime
-   * evidence and reports teardown failure; post-stop adapter cleanup still runs.
-   * Omission means no adapter-specific snapshot, not a request to retain scratch state.
-   */
   captureBeforeGatewayCleanup?: () => Promise<void>;
-  /**
-   * Settle fixture cleanup and release the lease after confirmed Gateway stop.
-   * Not called when process shutdown is unconfirmed; errors join the teardown result.
-   */
   cleanupAfterGatewayStop?: () => Promise<void>;
 };
 
 type QaRunnerTransportFactory = {
   id: string;
-  /** Enables module-backed scenarios; every created adapter must implement `prepareFlow`. */
   supportsModuleFlows?: true;
-  /** Each create() call owns isolated runtime state and may run concurrently. */
   isolatesInstances?: boolean;
   matches: (context: { channelId: string; driver: string }) => boolean;
   create: (context: {
@@ -233,14 +215,12 @@ type QaRunnerTransportFactory = {
   }) => Promise<QaRunnerTransportAdapterDefinition>;
 };
 
-/** CLI registration and optional transport adapter factory exported by a QA runner plugin. */
 export type QaRunnerCliRegistration = {
   commandName: string;
   adapterFactory?: QaRunnerTransportFactory;
   register(qa: Command): void;
 };
 
-/** Normalized options passed from live-transport QA CLIs into lane runners. */
 export type LiveTransportQaCommandOptions = {
   channelDriver?: string;
   concurrency?: number;
@@ -287,16 +267,13 @@ type LiveTransportQaCommanderOptions = Omit<
   sutAccount?: string;
 };
 
-/** Commander registration hook for one live-transport QA subcommand. */
 export type LiveTransportQaCliRegistration = QaRunnerCliRegistration;
 
-/** Help text customizations for live credential source and role flags. */
 export type LiveTransportQaCredentialCliOptions = {
   sourceDescription?: string;
   roleDescription?: string;
 };
 
-/** Declarative command metadata and runner used to install a live-transport QA CLI. */
 export type LiveTransportQaCliRegistrationOptions = {
   commandName: string;
   concurrency?: {
@@ -308,12 +285,7 @@ export type LiveTransportQaCliRegistrationOptions = {
   defaultProviderMode: string;
   description: string;
   providerModeHelp: string;
-  /** When set, registers `--list-scenarios` with this help text. */
   listScenariosHelp?: string;
-  /**
-   * Preserve the standard command payload shape when selection flags are inactive.
-   * Specialized registrations may leave this false to preserve their legacy option shape.
-   */
   normalizeInactiveSelectionOptions?: boolean;
   outputDirHelp: string;
   profileHelp?: string;
@@ -325,7 +297,6 @@ export type LiveTransportQaCliRegistrationOptions = {
   run: (opts: LiveTransportQaCommandOptions) => Promise<void>;
 };
 
-/** Memoize a lazy CLI runtime import so repeated command paths share one loaded module. */
 export function createLazyCliRuntimeLoader<T>(load: () => Promise<T>) {
   let promise: Promise<T> | null = null;
   return async () => {
@@ -422,7 +393,6 @@ function registerLiveTransportQaCli(
 
   command.action(async (opts: LiveTransportQaCommanderOptions) => {
     try {
-      // The collector drops blanks; explicit selection must not broaden into a default run.
       if (command.getOptionValueSource("scenario") === "cli" && opts.scenario?.length === 0) {
         throw new Error("--scenario must name at least one non-empty scenario id.");
       }
@@ -430,14 +400,12 @@ function registerLiveTransportQaCli(
         mapLiveTransportQaCommanderOptions(opts, params.normalizeInactiveSelectionOptions === true),
       );
     } catch (error) {
-      // The root CLI hides unclassified errors; QA failures are the operator's diagnostics.
       process.stderr.write(`${formatErrorMessage(error)}\n`);
       process.exitCode = 1;
     }
   });
 }
 
-/** Build a Commander registration object for one live-transport QA command. */
 export function createLiveTransportQaCliRegistration(
   params: LiveTransportQaCliRegistrationOptions,
 ): LiveTransportQaCliRegistration {
@@ -475,7 +443,6 @@ type QaRuntimeSurface = {
   runLiveTransportQaSuiteCommand: (params: LiveTransportQaSuiteCommandOptions) => Promise<unknown>;
 };
 
-/** Resolved QA runner CLI contribution declared by plugin manifest metadata. */
 export type QaRunnerCliContribution =
   | {
       pluginId: string;
@@ -491,7 +458,6 @@ export type QaRunnerCliContribution =
       status: "blocked";
     };
 
-/** Load the private QA Lab runtime facade used by QA runner commands. */
 export function loadQaRuntimeModule(): QaRuntimeSurface {
   const env = resolvePrivateQaBundledPluginsEnv();
   return loadBundledPluginPublicSurfaceModuleSync<QaRuntimeSurface>({
@@ -501,7 +467,6 @@ export function loadQaRuntimeModule(): QaRuntimeSurface {
   });
 }
 
-/** Load a bundled QA runner plugin test API facade by plugin id. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- QA runtime loader uses caller-supplied test API surface type.
 export function loadQaRunnerBundledPluginTestApi<T extends object>(pluginId: string): T {
   const env = resolvePrivateQaBundledPluginsEnv();
@@ -512,7 +477,6 @@ export function loadQaRunnerBundledPluginTestApi<T extends object>(pluginId: str
   });
 }
 
-/** Returns whether the private QA Lab runtime facade is available in this build. */
 export function isQaRuntimeAvailable(): boolean {
   try {
     loadQaRuntimeModule();
@@ -530,7 +494,6 @@ export function isQaRuntimeAvailable(): boolean {
   }
 }
 
-/** Run a plugin-owned transport adapter through QA Lab's shared suite host. */
 export async function runLiveTransportQaSuiteCommand(params: LiveTransportQaSuiteCommandOptions) {
   return await loadQaRuntimeModule().runLiveTransportQaSuiteCommand(params);
 }
@@ -540,8 +503,6 @@ function listDeclaredQaRunnerPlugins(env: NodeJS.ProcessEnv | undefined): Array<
     qaRunners: NonNullable<PluginManifestRecord["qaRunners"]>;
   }
 > {
-  // Private QA is a source-checkout harness. Its command tree must be derived
-  // from repo-owned manifests before Commander pre-action hooks can run.
   const registry = env
     ? loadBundledPluginManifestRegistry({ env })
     : loadPluginManifestRegistryCore();
@@ -578,7 +539,6 @@ function indexRuntimeRegistrations(
   return registrationByCommandName;
 }
 
-/** List QA runner CLI contributions declared by manifests and backed by runtime registrations. */
 export function listQaRunnerCliContributions(): readonly QaRunnerCliContribution[] {
   const env = resolvePrivateQaBundledPluginsEnv();
   const contributions = new Map<string, QaRunnerCliContribution>();

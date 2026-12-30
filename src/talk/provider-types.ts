@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type { TalkClientCreateResult } from "../../packages/gateway-protocol/src/schema/channels.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RealtimeVoiceAudioOutputPort } from "./audio-output-port.js";
 import type { TalkTransport } from "./talk-events.js";
 
@@ -73,10 +72,6 @@ export type RealtimeVoiceToolCallEvent = {
 };
 
 export type RealtimeVoiceToolResultOptions = {
-  /**
-   * Submit the tool result without prompting the realtime provider to generate a new assistant
-   * response. Use when another channel has already delivered the user-visible answer.
-   */
   suppressResponse?: boolean;
   willContinue?: boolean;
 };
@@ -84,7 +79,6 @@ export type RealtimeVoiceToolResultOptions = {
 export type RealtimeVoiceCloseDisposition = "abort" | "detach";
 
 export type RealtimeVoiceCloseOptions = {
-  /** Whether closing the transport also cancels work already accepted by the host. */
   disposition?: RealtimeVoiceCloseDisposition;
 };
 
@@ -116,7 +110,6 @@ export type RealtimeVoiceResponseOutcome =
       message: string;
     });
 
-/** Normalizes OpenAI-style realtime response status details into the shared Talk contract. */
 export function normalizeRealtimeVoiceResponseOutcome(params: {
   providerLabel: string;
   response: unknown;
@@ -184,26 +177,19 @@ export type RealtimeVoicePlaybackItem = {
 
 export type RealtimeVoiceBridgeCallbacks = {
   onAudio: (audio: Buffer, metadata?: RealtimeVoiceAudioChunkMetadata) => void;
-  /** Retained native items in playback order; queued items have zero consumed duration.
-   * An empty snapshot is authoritative. Omit when the transport cannot measure playback.
-   */
   getPlaybackState?: () => readonly RealtimeVoicePlaybackItem[];
   onClearAudio: (reason?: RealtimeVoiceAudioClearReason) => void;
-  /** Scoped acknowledgments are valid only for the provider connection that emitted the mark. */
   onMark?: (markName: string, acknowledge?: () => void) => void;
-  /** Snapshot metadata replaces provisional text; omission retains incremental deltas. */
   onTranscript?: (
     role: RealtimeVoiceRole,
     text: string,
     isFinal: boolean,
     metadata?: { textMode: "snapshot" },
   ) => void;
-  /** Synchronously admits native control; only consult permits task fallthrough. Respond is call-bound. */
   handleDelegationInput?: (
     text: string,
     respond: (message: string) => void,
   ) => "control" | "consult";
-  /** Diagnostic observation; returning from this callback cannot veto an event. */
   onEvent?: (event: RealtimeVoiceBridgeEvent) => void;
   onResponseDone?: (outcome: RealtimeVoiceResponseOutcome) => void;
   onToolCall?: (event: RealtimeVoiceToolCallEvent) => void;
@@ -220,33 +206,11 @@ export type RealtimeVoiceProviderCapabilities = {
   outputAudioFormats: RealtimeVoiceAudioFormat[];
   supportsBrowserSession?: boolean;
   supportsBargeIn?: boolean;
-  /** True when the provider owns interruption from incoming audio. */
   handlesInputAudioBargeIn?: boolean;
   supportsToolCalls?: boolean;
-  /** True when user transcripts are reliable enough to gate responses on a leading wake name. */
   supportsActivationNameGating?: boolean;
   supportsVideoFrames?: boolean;
   supportsSessionResumption?: boolean;
-};
-
-export type RealtimeVoiceProviderResolveConfigContext = {
-  cfg: OpenClawConfig;
-  rawConfig: RealtimeVoiceProviderConfig;
-  /** Host-selected agent scope for account-aware defaults. */
-  agentId?: string;
-  /** Runtime surface whose defaults are being resolved; omission retains bridge behavior. */
-  surface?: "browser-session" | "gateway-relay" | "bridge";
-  /** False when the host needs to control when audio input receives a response. */
-  autoRespondToAudio?: boolean;
-  /** Session requirements used to choose a compatible default model. */
-  requiredCapabilities?: Pick<RealtimeVoiceProviderCapabilities, "supportsVideoFrames">;
-};
-
-export type RealtimeVoiceProviderConfiguredContext = {
-  cfg?: OpenClawConfig;
-  /** Host-selected agent scope for provider auth readiness. */
-  agentId?: string;
-  providerConfig: RealtimeVoiceProviderConfig;
 };
 
 export type RealtimeVoiceAgentConsultRunner = (params: {
@@ -254,50 +218,10 @@ export type RealtimeVoiceAgentConsultRunner = (params: {
   signal?: AbortSignal;
 }) => Promise<{ text: string }>;
 
-export type RealtimeVoiceBridgeCreateRequest = RealtimeVoiceBridgeCallbacks & {
-  cfg?: OpenClawConfig;
-  /** Host-selected agent scope for provider auth and agent-owned bridge state. */
-  agentId?: string;
-  providerConfig: RealtimeVoiceProviderConfig;
-  audioFormat?: RealtimeVoiceAudioFormat;
-  instructions?: string;
-  language?: string;
-  autoRespondToAudio?: boolean;
-  interruptResponseOnInputAudio?: boolean;
-  tools?: RealtimeVoiceTool[];
-  /** Host-injected agent delegation runner for provider-owned realtime control channels. */
-  runAgentConsult?: RealtimeVoiceAgentConsultRunner;
-};
-
-export type RealtimeVoiceBrowserSessionCreateRequest = {
-  cfg?: OpenClawConfig;
-  providerConfig: RealtimeVoiceProviderConfig;
-  instructions?: string;
-  tools?: RealtimeVoiceTool[];
-  model?: string;
-  voice?: string;
-  vadThreshold?: number;
-  silenceDurationMs?: number;
-  prefixPaddingMs?: number;
-  reasoningEffort?: string;
-  /** Host-injected agent delegation runner for provider-owned realtime control channels. */
-  runAgentConsult?: RealtimeVoiceAgentConsultRunner;
-} & (
-  | { clientControl?: undefined; gatewayControl?: RealtimeVoiceGatewayControl }
-  | {
-      /** Explicit ownership requires command binding; lifecycle callbacks alone do not select it. */
-      clientControl: { owner: "gateway" };
-      gatewayControl: RealtimeVoiceGatewayControl &
-        Required<Pick<RealtimeVoiceGatewayControl, "bindControl">>;
-    }
-);
-
-/** Narrow host/plugin seam for Gateway-owned control of a client-owned media session. */
 export type RealtimeVoiceGatewayControl = Omit<
   RealtimeVoiceBridgeCallbacks,
   "onAudio" | "onClearAudio" | "onMark" | "getPlaybackState"
 > & {
-  /** Bind only supported sideband commands; client-owned media needs no audio bridge. */
   bindControl?: (
     control: Partial<Pick<RealtimeVoiceBridge, "submitToolResult" | "sendUserMessage">>,
   ) => void;
@@ -310,7 +234,6 @@ export type RealtimeVoiceBrowserAudioContract = Extract<
   { transport: "provider-websocket" }
 >["audio"];
 
-/** Providers return transport details; the Gateway attaches client ownership fields. */
 export type RealtimeVoiceBrowserSession = SchemaContract<
   | (Omit<
       Extract<TalkClientCreateResult, { transport: "webrtc" }>,
@@ -322,17 +245,14 @@ export type RealtimeVoiceBrowserSession = SchemaContract<
 >;
 
 export type RealtimeVoiceBridge = {
-  /** Bind before connect: continuous PCM and interruption go to this call-bound worker sink,
-   * not onAudio/onClearAudio. Transcripts, delegation and lifecycle stay on the host. */
   setAudioOutputPort?(output: RealtimeVoiceAudioOutputPort): void;
-  /** Continuous audio has no response boundaries; the provider owns interruption. */
   outputAudioMode?: "response" | "continuous";
-  /** Buffers input at its sample rate and supplies silence between microphone writes. */
+  /** A continuous provider may ask playout sinks to compact digital silence beyond this lead. */
+  outputAudioTargetMs?: number;
+  announcesResponseStart?: boolean;
   pacesInputAudio?: boolean;
   supportsToolResultContinuation?: boolean;
-  /** False when the provider cannot accept a tool result without starting a response. */
   supportsToolResultSuppression?: boolean;
-  /** Per-session override for provider-confirmed input-audio barge-in handling. */
   handlesInputAudioBargeIn?: boolean;
   connect(): Promise<void>;
   sendAudio(audio: Buffer): void;
@@ -343,27 +263,17 @@ export type RealtimeVoiceBridge = {
   ): void;
   triggerGreeting?(instructions?: string): void;
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
-  /**
-   * Returns void when submission completes synchronously, or a Promise that resolves at the
-   * asynchronous completion boundary exposed by the provider and rejects on submission failure.
-   */
   submitToolResult(
     callId: string,
     result: unknown,
     options?: RealtimeVoiceToolResultOptions,
   ): void | Promise<void>;
   acknowledgeMark(markName?: string): void;
-  /** Stops admission immediately; an optional promise completes after final transcripts and cleanup. */
   close(options?: RealtimeVoiceCloseOptions): void | Promise<void>;
   isConnected(): boolean;
 };
 
 export type RealtimeVoiceBargeInOptions = {
-  /**
-   * The caller has already confirmed assistant audio is still playing in its output sink.
-   * This lets providers interrupt output even when the sink cannot provide real playback marks.
-   */
   audioPlaybackActive?: boolean;
-  /** Interrupt even when normal barge-in audio-duration guards would treat the event as echo. */
   force?: boolean;
 };

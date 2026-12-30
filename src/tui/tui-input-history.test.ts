@@ -1,4 +1,3 @@
-// Covers TUI input history navigation and persistence behavior.
 import { describe, expect, it } from "vitest";
 import { createSubmitHarness } from "./tui-submit-test-helpers.js";
 
@@ -17,7 +16,10 @@ describe("createEditorSubmitHandler", () => {
     onSubmit("/models");
 
     expect(editor.addToHistory).toHaveBeenCalledWith("/models");
-    expect(handleCommand).toHaveBeenCalledWith("/models", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/models",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expect(sendMessage).not.toHaveBeenCalled();
   });
 });

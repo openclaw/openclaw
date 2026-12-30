@@ -16,8 +16,6 @@ import { sessionRouteHints } from "./route-draft.ts";
 function sessionPage(face: BoardFace) {
   return definePage({
     ...routePageSpec(face),
-    // The application router temporarily maps dynamic session URLs onto the
-    // static face route. Both locations describe the same loader match.
     loaderDeps: (context: ApplicationContext, location: RouteLocation): string => {
       const search = new URLSearchParams(location.search);
       const bridgedPath =
@@ -33,13 +31,7 @@ function sessionPage(face: BoardFace) {
       }`;
     },
     loader: (context: ApplicationContext, options) => {
-      // Subscription acquisition owns errors and retries after this speculative load.
       void preloadSessionMessageSubscriptions().catch(() => undefined);
-      if (face === "dashboard") {
-        // Start both presentation boundaries together; their lazy views own load errors.
-        void import("./components/chat-sidebar-region.runtime.tsx").catch(() => undefined);
-        void import("../../components/board/board-view.tsx").catch(() => undefined);
-      }
       if (context.chatSubmissions.creating) {
         const mainKey = resolveUiConfiguredMainKey({
           agentsList: context.agents.state.agentsList,
@@ -68,21 +60,28 @@ function sessionPage(face: BoardFace) {
             face,
             creation,
           };
-          // The agent menu has already loaded its pending view. Ordinary draft
-          // creation enters a literal route directly and retains its preview until ready.
-          return target.kind === "main"
-            ? result
-            : PendingSessionCreate.preload().then(() => {
-                options.signal.throwIfAborted();
-                return result;
-              });
+          return PendingSessionCreate.preload().then(() => {
+            options.signal.throwIfAborted();
+            return result;
+          });
         }
       }
       return import("./route-loader.ts").then((module) =>
         module.loadSessionPage(context, face, options),
       );
     },
-    component: () => import("./route-entry.ts"),
+    component: () => {
+      const entry = import("./route-entry.ts");
+      if (face === "dashboard") {
+        void import("./chat-pane-sidebar-view.tsx")
+          .then(({ ChatSidebarRegion }) => ChatSidebarRegion.preload())
+          .catch(() => undefined);
+        void import("./board-session-surface.tsx")
+          .then(({ BoardView }) => BoardView.preload())
+          .catch(() => undefined);
+      }
+      return entry;
+    },
   });
 }
 

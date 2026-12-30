@@ -112,7 +112,6 @@ it.each(
       rotate(owner, ownerStore);
       owner.complete();
     } else if (barrier === "followup") {
-      // Commit rotation before handing off delivery.
       rotate(owner, ownerStore);
       owner.completeWithAfterClearBarrier(released.promise);
     }
@@ -120,7 +119,6 @@ it.each(
       expectedSessionId: sessionId,
       kind: "queued_followup",
     });
-    // Foreign stores neither wait on this owner nor inherit its rotation.
     const independent = sameStore ? undefined : await pending;
     if (sameStore) {
       await entered.promise;
@@ -175,7 +173,6 @@ it.each([true, false])(
     owner.updateSessionId(successorId);
     seed(ownerStore, successorId);
     if (!sameStore) {
-      // Matching UUIDs in another physical database do not establish rotation lineage.
       seed(targetStore, successorId);
     }
     owner.complete();
@@ -309,7 +306,6 @@ it.each(["completed", "user-aborted", "restart-aborted"] as const)(
     const waitingSource = reserve(storePath);
     second.updateSessionId("second-compaction");
     seed(storePath, "second-compaction");
-    // Lineage follows exact owners, not matching copied UUIDs.
     second.complete();
     releaseSessionControllerClaim(firstSource.claim!);
     await firstSource.claim!.settlement.promise;

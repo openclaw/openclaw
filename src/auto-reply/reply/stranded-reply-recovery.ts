@@ -4,6 +4,11 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import {
+  markReplyOperationUserReplyAccepted,
+  readReplyOperationAcceptedUserReply,
+} from "../../sessions/reply-operation-accepted-reply.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
@@ -19,9 +24,9 @@ type StrandedReplyRecovery =
   | { kind: "retry"; run: FollowupRun }
   | { kind: "diagnostic"; payload: ReplyPayload };
 
-/** Resolve the one allowed recovery action for a final that missed source delivery. */
 export function resolveStrandedReplyRecovery(params: {
   base: FollowupRun;
+  replyOperation?: ReplyOperation;
   payloads: readonly ReplyPayload[];
   finalText: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
@@ -30,12 +35,12 @@ export function resolveStrandedReplyRecovery(params: {
   successfulSourceReplyDelivery: boolean;
   isRoomEvent: boolean;
 }): StrandedReplyRecovery {
-  // Host-owned payloads can still be awaiting transport when completion bookkeeping runs.
   if (
     !isStrandedPrivateMessageToolFinal({
       ...params,
       replyExpectation: resolveReplyExpectation({
         ...params.base.run,
+        replyOperation: params.replyOperation,
         scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
       }),
     }) ||
@@ -53,6 +58,8 @@ export function resolveStrandedReplyRecovery(params: {
       payload: createMissingReplyNotice(),
     };
   }
+  const acceptedUserReply = readReplyOperationAcceptedUserReply(params.replyOperation);
+  const onOperationAdmitted = params.base.run.onOperationAdmitted;
   return {
     kind: "retry",
     run: {
@@ -65,10 +72,6 @@ export function resolveStrandedReplyRecovery(params: {
       transcriptPrompt: undefined,
       userTurnTranscriptRecorder: undefined,
       currentInboundContext: undefined,
-      // Internally generated system turn: the client turn's lifecycle (gateway cancel
-      // identity) completes with the parent run. turnAdoptionLifecycle is one-shot
-      // WeakSet-tracked, so a shared object would be double-owned and free cancel
-      // while the retry still runs.
       turnAdoptionLifecycle: undefined,
       replyOperationRunStates: undefined,
       run: {
@@ -79,6 +82,14 @@ export function resolveStrandedReplyRecovery(params: {
           params.base.run.skillLibraryAuthoring,
           "Skill authoring is unavailable while retrying an undelivered reply. Send a fresh message requesting the change.",
         ),
+        ...(acceptedUserReply
+          ? {
+              onOperationAdmitted: (operation: ReplyOperation) => {
+                onOperationAdmitted?.(operation);
+                markReplyOperationUserReplyAccepted(operation, acceptedUserReply);
+              },
+            }
+          : {}),
       },
     },
   };

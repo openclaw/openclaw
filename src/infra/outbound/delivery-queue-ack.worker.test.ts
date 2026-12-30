@@ -4,10 +4,12 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { deriveDeliveryQueueRetentionColumns } from "../delivery-queue-retention-columns.js";
 import { captureDeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
@@ -29,10 +31,7 @@ import {
 
 describe("outbound acknowledgement worker", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function claimedDelivery(
     extra: Partial<Parameters<typeof enqueueDelivery>[0]> = {},
@@ -54,13 +53,11 @@ describe("outbound acknowledgement worker", () => {
 
   it("settles a generation-bound owner without host data SQL after cold reopen", async () => {
     const { stateDir, id, claimId } = await claimedDelivery({
-      sessionGeneration: {
+      sessionGeneration: chatRef({
         agentId: "main",
         storePath: path.join(fixtures.tmpDir(), "agent.sqlite"),
         sessionKey: "agent:main:test",
-        sessionId: "test",
-        lifecycleRevision: null,
-      },
+      }),
     });
     expect(claimId).toEqual(expect.any(String));
     await closeOpenClawStateDatabaseAsync();

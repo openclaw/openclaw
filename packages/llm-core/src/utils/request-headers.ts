@@ -1,6 +1,5 @@
 import type { ModelRequestHeaders } from "../types.js";
 
-/** Materialize merged overrides for HTTP clients that cannot consume SDK deletion sentinels. */
 export function omitNullRequestHeaders(
   headers: ModelRequestHeaders | undefined,
 ): Record<string, string> | undefined {

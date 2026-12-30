@@ -55,7 +55,6 @@ vi.mock("../daemon/systemd-scope.js", async (importOriginal) => ({
 }));
 
 beforeEach(async () => {
-  // Competing helpers share this fixture's coordinator, never the operator's database.
   const tmpDirOwner = await import("./tmp-openclaw-dir.js");
   vi.spyOn(tmpDirOwner, "resolvePreferredOpenClawTmpDir").mockReturnValue(
     tempDirs.make("openclaw-handoff-coordinator-"),
@@ -184,7 +183,6 @@ function seedLease(
   payload: string,
   updatedAt = Date.now(),
 ) {
-  // startHandoff already created and secured this exact coordinator database.
   using database = new DatabaseSync(String(params.updateLeaseDatabasePath));
   database
     .prepare(
@@ -329,7 +327,7 @@ describe("managed service update handoff cross-process lease", () => {
           expect(helperPid).not.toBe(started.pid);
           expect(launcher?.pid).toBe(started.pid);
           expect(isPidAlive(helperPid)).toBe(true);
-          expect(claimManagedServiceUpdateHandoff(identity)).toBe(true);
+          expect(await claimManagedServiceUpdateHandoff(identity)).toBe(true);
 
           process.kill(helperPid, "SIGKILL");
           await withinTest(
@@ -343,7 +341,7 @@ describe("managed service update handoff cross-process lease", () => {
           await expect(fs.readFile(helperExitPath, "utf8")).resolves.toBe(String(helperPid));
           expect(isPidAlive(helperPid)).toBe(false);
           expect(isPidAlive(started.pid)).toBe(true);
-          expect(claimManagedServiceUpdateHandoff(identity)).toBe(false);
+          expect(await claimManagedServiceUpdateHandoff(identity)).toBe(false);
 
           let payload = current.payload_json;
           if (replacement === "owner") {
@@ -606,7 +604,6 @@ childProcess.spawnSync = function(command, args, options) {
           "(async () => {",
           `const { sendReceipt } = await import(${JSON.stringify(`data:text/javascript,${encodeURIComponent(receipts.clientSource() + "\nexport { sendReceipt };")}`)});`,
           `const pidPath = ${JSON.stringify(orphanPidPath)};`,
-          // File existence signals readiness; never expose an empty PID as a dead updater.
           'fs.writeFileSync(pidPath + ".tmp", String(process.pid));',
           'fs.renameSync(pidPath + ".tmp", pidPath);',
           'sendReceipt(pidPath, "started");',
@@ -675,8 +672,6 @@ childProcess.spawnSync = function(command, args, options) {
           first.kill("SIGKILL");
         }
         await firstClosed;
-        // Join the launcher before reading its last child receipt; a failed readiness
-        // assertion can otherwise leave an updater writing into a deleted fixture.
         orphanPid ||= Number(await fs.readFile(orphanPidPath, "utf8").catch(() => "0"));
         if (!orphanPid) {
           const row = readLease(baseParams, "payload_json", "handoff-orphan-first");
@@ -695,3 +690,10 @@ childProcess.spawnSync = function(command, args, options) {
     },
   );
 });
+
+vi.mock("./update-managed-service-handoff-worker.js", async (original) => ({
+  ...(await original<typeof import("./update-managed-service-handoff-worker.js")>()),
+  prepareManagedHandoffParentStore: (
+    await import("./update-managed-service-handoff-worker.test-support.js")
+  ).prepareManagedHandoffParentStoreForTest,
+}));

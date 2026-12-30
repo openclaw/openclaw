@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: tts-local-cli-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/8373faf7721dc449ac62f2cf3e695cf244a1e9a3/extensions/tts-local-cli/speech-provider.ts#L20-L26
+      revision: 8373faf7721dc449ac62f2cf3e695cf244a1e9a3
+extends: openclaw/base
+appliesTo:
+  providers: [tts-local-cli]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        outputFormat: mp3

@@ -1,4 +1,3 @@
-/** Serialized diagnostics and health observations for one ACPX runtime generation. */
 import type { AcpxRuntime, AcpRuntimeDoctorReport } from "acpx/runtime";
 
 type AcpxRuntimeProbeParams = {

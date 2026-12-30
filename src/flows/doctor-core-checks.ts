@@ -1,8 +1,12 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import {
   maybeRepairOwnedChromeExtensionNativeHosts,
   collectBrowserReadinessFindings,
 } from "../commands/doctor-browser.js";
-import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
+import {
+  formatCommandOwnerExample,
+  hasConfiguredCommandOwners,
+} from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
   shellCompletionStatusToHealthFindings,
@@ -27,13 +31,15 @@ import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
 import { bootstrapSizeCheck } from "./doctor-core-bootstrap-size-check.js";
+import { legacyCronStoreCheck } from "./doctor-cron-checks.js";
 import { detectGatewayAuthHealth } from "./doctor-gateway-auth.js";
 import { gatewayServicesExtraCheck } from "./doctor-gateway-services-check.js";
 import type { DoctorHealthCheckContext } from "./doctor-health-contribution-types.js";
 import { legacyOwnedRepair } from "./doctor-health-contribution.js";
+import { legacyOutputCapCheck } from "./doctor-legacy-output-cap-check.js";
 import { modelReferenceCheck } from "./doctor-model-reference-check.js";
 import { removedWorkspacesStateCheck } from "./doctor-removed-workspaces-state-check.js";
-import { skillWorkshopToolPolicyCheck } from "./doctor-skill-workshop-check.js";
+import { sessionArchiveCacheCheck } from "./doctor-session-archive-cache-check.js";
 import { runtimeToolSchemaCheck } from "./doctor-tool-schema-check.js";
 import { resolveDoctorWorkspaceSuggestionScopes } from "./doctor-workspace-suggestion-scopes.js";
 import { securityAuditFindingToHealthFinding } from "./health-check-adapter.js";
@@ -61,8 +67,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         severity: "warning",
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
-        fixHint:
-          "Run `openclaw configure` and set Gateway mode (local/remote), or `openclaw config set gateway.mode local`.",
+        fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
@@ -89,6 +94,7 @@ const commandOwnerCheck: CoreHealthCheck = {
     if (hasConfiguredCommandOwners(ctx.cfg)) {
       return [];
     }
+    const command = formatCommandOwnerExample();
     return [
       {
         checkId: "core/doctor/command-owner",
@@ -98,8 +104,7 @@ const commandOwnerCheck: CoreHealthCheck = {
         message:
           "No command owner is configured. Owner-only commands (/diagnostics, /export-trajectory, /config, exec approvals) have no allowed sender.",
         path: "commands.ownerAllowFrom",
-        fixHint:
-          "Set commands.ownerAllowFrom to your channel user id, e.g. `openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'`.",
+        fixHint: `Set commands.ownerAllowFrom to your channel user id, e.g. \`${command}\`.`,
       },
     ];
   },
@@ -146,7 +151,7 @@ const legacyStateCheck: CoreHealthCheck = {
   async detect(ctx) {
     const { detectLegacyStateMigrations } = await import("../infra/state-migrations.doctor.js");
     const { prepareLegacySessionSurfaces } = await import("../plugins/legacy-session-surfaces.js");
-    const legacySessionSurfaces = prepareLegacySessionSurfaces({ config: ctx.cfg });
+    const legacySessionSurfaces = await prepareLegacySessionSurfaces({ config: ctx.cfg });
     const detected = await detectLegacyStateMigrations({
       cfg: ctx.cfg,
       doctorOnlyStateMigrations: true,
@@ -321,17 +326,6 @@ const legacyWhatsAppCrontabCheck: CoreHealthCheck = {
   },
 };
 
-const legacyCronStoreCheck: CoreHealthCheck = {
-  id: "core/doctor/legacy-cron-store",
-  description: "Legacy cron store, run-log, and payload state is normalized.",
-  defaultEnabled: false,
-  async detect(ctx) {
-    const { collectLegacyCronStoreHealthFindings } =
-      await import("../commands/doctor/cron/index.js");
-    return collectLegacyCronStoreHealthFindings({ cfg: ctx.cfg });
-  },
-};
-
 const staleRuntimeBuildCheck: CoreHealthCheck = {
   id: "core/doctor/stale-runtime-build",
   description: "The loaded runtime was built from the checkout's current commit.",
@@ -386,7 +380,7 @@ const telegramGeneralTopicConversationsCheck: CoreHealthCheck = {
   async detect(ctx) {
     const { detectTelegramGeneralTopicConversationRepairs } =
       await import("../commands/doctor-telegram-general-topic-conversations.js");
-    const repairs = detectTelegramGeneralTopicConversationRepairs({
+    const repairs = await detectTelegramGeneralTopicConversationRepairs({
       cfg: ctx.cfg,
       ...(ctx.env ? { env: ctx.env } : {}),
     });
@@ -601,14 +595,18 @@ const workspaceSuggestionsCheck: CoreHealthCheck = {
     "Workspace backup and memory-system suggestions are captured as structured findings.",
   defaultEnabled: false,
   async detect(ctx) {
-    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg);
+    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg, ctx.env);
     const { collectWorkspaceSuggestionNotes } =
       await import("../commands/doctor-workspace-suggestions.js");
     const findings = await Promise.all(
       scopes.map(async ({ agentId, workspaceDir, labelAgent }) => {
         const prefix = labelAgent ? `Agent "${agentId}": ` : "";
         const notes: string[] = [];
-        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir)) {
+        for await (const text of collectWorkspaceSuggestionNotes(workspaceDir, {
+          cfg: ctx.cfg,
+          env: ctx.env,
+          agentId,
+        })) {
           notes.push(text);
         }
         return notes.map((text) =>
@@ -634,6 +632,7 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     gatewayAuthCheck,
     legacyStateCheck,
     removedWorkspacesStateCheck,
+    sessionArchiveCacheCheck,
     legacyWhatsAppCrontabCheck,
     legacyCronStoreCheck,
     staleRuntimeBuildCheck,
@@ -696,6 +695,7 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     bootstrapSizeCheck,
     modelReferenceCheck,
     acpAgentModelCheck,
+    legacyOutputCapCheck,
     {
       id: "core/doctor/provider-catalog-projection",
       description: "Provider catalog hooks project into unified text model catalog rows.",
@@ -716,7 +716,6 @@ export function createCoreHealthChecks(): readonly DoctorHealthCheck[] {
     },
     runtimeToolSchemaCheck,
     workspaceSuggestionsCheck,
-    skillWorkshopToolPolicyCheck,
     commandOwnerCheck,
     skillsReadinessCheck,
     finalConfigValidationCheck,

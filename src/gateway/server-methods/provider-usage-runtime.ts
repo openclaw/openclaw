@@ -1,4 +1,3 @@
-// Prepared provider-usage discovery and credential ownership for Gateway status RPCs.
 import { resolveAgentDir } from "../../agents/agent-scope-config.js";
 import {
   ensureAuthProfileStoreAsync,
@@ -16,6 +15,7 @@ import { resolveLegacyInheritedAuthAgentId } from "../../agents/legacy-inherited
 import { resolveEnvApiKey } from "../../agents/model-auth-env.js";
 import { resolveUsableCustomProviderApiKey } from "../../agents/model-auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import type { UsageProviderId } from "../../infra/provider-usage.types.js";
 import { listProviderUsagePluginDescriptors } from "../../plugins/provider-runtime.js";
 import { getActivePluginRegistryVersion } from "../../plugins/runtime.js";
@@ -28,6 +28,7 @@ type ProviderUsageRuntimeSnapshot = {
   configRef: OpenClawConfig;
   credentialKey: string;
   providerIds: UsageProviderId[];
+  accountProviders: ReadonlyMap<string, UsageProviderId>;
   store: AuthProfileStore;
 };
 
@@ -42,6 +43,29 @@ function sortedRecordEntries<T>(value: Record<string, T> | undefined) {
   return Object.entries(value ?? {}).toSorted(([left], [right]) => left.localeCompare(right));
 }
 
+export function publicUsageError(error: string): string {
+  switch (error) {
+    case "Timeout":
+    case "No usage data":
+    case "Token expired":
+    case "sign-in expired":
+    case "not signed in":
+      return error;
+    default:
+      return /(?:^|\()(HTTP [45]\d\d)(?::|\)$|$)/.exec(error)?.[1] ?? "Usage unavailable";
+  }
+}
+
+export function fingerprintUsageProfile(
+  profileId: string,
+  credential: AuthProfileStore["profiles"][string],
+): string | undefined {
+  return (
+    fingerprintAuthProfileCredential({ profileId, credential }) ??
+    fingerprintAuthProfileOwnerShape({ profileId, credential })
+  );
+}
+
 function fingerprintProviderUsageCredentials(params: {
   cfg: OpenClawConfig;
   directApiKeys: ReadonlyMap<string, ResolvedDirectApiKey>;
@@ -49,9 +73,7 @@ function fingerprintProviderUsageCredentials(params: {
   store: AuthProfileStore;
 }): string {
   const profiles = sortedRecordEntries(params.store.profiles).map(([profileId, credential]) => {
-    const fingerprint =
-      fingerprintAuthProfileCredential({ profileId, credential }) ??
-      fingerprintAuthProfileOwnerShape({ profileId, credential });
+    const fingerprint = fingerprintUsageProfile(profileId, credential);
     return fingerprint ?? `${profileId}:${credential.type}:${credential.provider}`;
   });
   const direct = [...params.directApiKeys]
@@ -64,9 +86,6 @@ function fingerprintProviderUsageCredentials(params: {
     provider,
     resolveAuthProfileOrder({ cfg: params.cfg, store: params.store, provider }),
   ]);
-  // Profile selection can switch accounts without changing the profile set.
-  // Record its resolved order so routine bookkeeping writes do not invalidate
-  // usage while a real account-selection change still does.
   return JSON.stringify({
     profiles,
     direct,
@@ -105,15 +124,11 @@ export async function getProviderUsageRuntimeSnapshot(params: {
 }): Promise<ProviderUsageRuntimeSnapshot> {
   const agentId = params.agentId ?? resolveLegacyInheritedAuthAgentId(params.config);
   const agentDir = params.agentDir ?? resolveAgentDir(params.config, agentId);
-  // Config publication replaces the object, so identity is the exact mutation signal.
   const configRef = params.config;
-  // Registry publication owns descriptor lifetime; request paths only compare its O(1) counter.
   const pluginRegistryGeneration = getActivePluginRegistryVersion();
-  // Auth writers and runtime overlay publishers advance this O(1) process generation.
   const authStoreGeneration = getRuntimeAuthProfileStoreSnapshotRevision(agentDir);
   if (
     current?.configRef === configRef &&
-    // Prepared owners can advance before the ambient snapshot; their exact store fences reuse.
     (params.store === undefined || current.store === params.store) &&
     current.agentDir === agentDir &&
     current.agentId === agentId &&
@@ -130,6 +145,19 @@ export async function getProviderUsageRuntimeSnapshot(params: {
     }));
   const descriptors = listProviderUsagePluginDescriptors({ config: configRef, env: process.env });
   const providerIds = descriptors.map((descriptor) => descriptor.provider);
+  const accountProviders = new Map<string, UsageProviderId>();
+  for (const [profileId, credential] of Object.entries(store.profiles)) {
+    if (credential.setup?.replacement) {
+      continue;
+    }
+    const provider = resolveUsageProviderId(credential.provider, {
+      credentialType: credential.type,
+    });
+    const descriptor = descriptors.find((item) => item.provider === provider);
+    if (descriptor?.profileTypes?.includes(credential.type)) {
+      accountProviders.set(profileId, descriptor.provider);
+    }
+  }
   const directApiKeys = resolveDirectApiKeys(configRef, providerIds);
   current = {
     agentDir,
@@ -142,8 +170,8 @@ export async function getProviderUsageRuntimeSnapshot(params: {
       store,
     }),
     providerIds,
+    accountProviders,
     store,
-    // Building can publish an external-auth overlay, so bind the finished snapshot to its result.
     authStoreGeneration: getRuntimeAuthProfileStoreSnapshotRevision(agentDir),
     pluginRegistryGeneration,
   };

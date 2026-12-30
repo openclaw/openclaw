@@ -42,8 +42,6 @@ try {
   assert.equal(methods("session/resume").at(-1).params.sessionId, sessionId);
   console.log("PASS durable native session resume after Gateway restart");
   const allowed = await harness.turn("fixture:approval", { decision: "allow-once" });
-  // A failed first attempt is retried by the Gateway with a fresh session; the
-  // approval must succeed on the original native session without an interrupt.
   assert.equal(methods("session/start").length, 1);
   assert.equal(methods("turn/interrupt").length, 0);
   assert.equal(allowed.approvals.length, 1);
@@ -58,7 +56,6 @@ try {
   assert.equal(methods("session/start").length, 2);
   assert.notEqual(methods("turn/start").at(-1).params.sessionId, sessionId);
   console.log("PASS session reset creates fresh native session");
-  // A write-only operator run can ask for review and must receive its own verdict.
   const writer = await harness.connect(["operator.read", "operator.write"]);
   try {
     const written = await harness.turn("fixture:approval", {
@@ -68,7 +65,6 @@ try {
     });
     assert.equal(written.approvals.length, 1);
     assert.equal(methods("approval/decide").at(-1).params.choiceId, "server-allow-id");
-    // Ending the run while it waits must keep the later allowance from reaching Muse.
     const decided = methods("approval/decide").length;
     const revoked = await harness.turn("fixture:approval", {
       via: writer,
@@ -81,7 +77,6 @@ try {
         await harness.client.request("agent.wait", { runId, timeoutMs: 30000 });
       },
     });
-    // The verdict was submitted after the run settled; give delivery time to reach Muse.
     await delay(1000);
     console.log(
       `revoked wait: run=${JSON.stringify(revoked.wait)} resolve=${revoked.approvalFailure ? String(revoked.approvalFailure) : "accepted"}`,

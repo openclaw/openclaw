@@ -1,9 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { nextEventLoopTurn } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { firstMockArg } from "./adapters/child.test-support.js";
 import { encodeServiceChildMessage } from "./service-child-protocol.js";
+import { closeStub, relayPeer } from "./service-child-relay-host.fixture.test-support.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
 import { createWritableRelayChild } from "./service-child-relay-host.test-support.js";
 
@@ -16,6 +18,42 @@ vi.mock("node:child_process", async (importOriginal) => ({
 afterEach(() => {
   mocks.spawn.mockReset();
   vi.restoreAllMocks();
+});
+
+it("does not launch after the relay closes during target preparation", async () => {
+  mockProcessPlatform("darwin");
+  const stub = createWritableRelayChild();
+  mocks.spawn.mockReturnValue(stub.child);
+  const preparingGate = createEnteredGate();
+  const writes = vi.spyOn(stub.control, "write");
+  const { adapter, ready } = await createServiceChildRelayAdapter({
+    command: "synthetic-command",
+    args: [],
+    stdinMode: "pipe-closed",
+    oomScoreWrapperSelected: false,
+    prepareTargetSpawn: preparingGate.wait,
+  });
+  const outcome = ready.catch((error: unknown) => error);
+  try {
+    const { emit } = relayPeer(stub);
+    emit({ type: "prepared" });
+    await preparingGate.entered;
+    emit({ type: "closing", reason: "lineage-lost" });
+    await nextEventLoopTurn();
+    preparingGate.release();
+    await nextEventLoopTurn();
+    expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+      false,
+    );
+  } finally {
+    preparingGate.release();
+    closeStub(stub);
+    stub.stdout.end();
+    stub.stderr.end();
+    await outcome;
+    await adapter.waitForExtinction().catch(() => undefined);
+    adapter.dispose();
+  }
 });
 
 it("joins failed POSIX startup cleanup before returning the original executable error", async () => {

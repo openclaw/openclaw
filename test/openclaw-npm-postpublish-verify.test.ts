@@ -180,6 +180,41 @@ it.each<[() => Response, { maxBodyBytes?: number; timeoutMs: number }, string]>(
   ).rejects.toThrow(error);
 });
 
+it.each(["", "private-user:private-token@"])(
+  "reports the registry endpoint and nested cause without credentials (%s)",
+  (credentials) => {
+    const root = makeInstalledPackageRoot({ name: "openclaw", version });
+    const preload = writeInstalledFile(
+      root,
+      "fetch-failure.mjs",
+      'globalThis.fetch = async () => { throw new Error("registry connection rejected", { cause: new Error("certificate has expired") }); };',
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        join(process.cwd(), "scripts/tsx.mjs"),
+        "--import",
+        preload,
+        join(process.cwd(), "scripts/openclaw-npm-postpublish-verify.ts"),
+        version,
+      ],
+      {
+        cwd: root,
+        encoding: "utf8",
+        timeout: 10_000,
+        env: { ...process.env, npm_config_registry: `https://${credentials}network.example/` },
+      },
+    );
+    expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
+    expect(result.stderr).toContain("https://network.example/openclaw/2026.3.23");
+    expect(result.stderr).toContain("registry connection rejected");
+    expect(result.stderr).toContain("Caused by: certificate has expired");
+    expect(result.stderr).not.toContain("private-user");
+    expect(result.stderr).not.toContain("private-token");
+  },
+);
+
 it("requires a trusted GitHub release identity for the exact SLSA provenance attestation", async () => {
   const verifyBundle = makeBundleVerifier();
   await verifyProvenance({ verifyBundle }).resolves.toBeUndefined();
@@ -226,12 +261,10 @@ it("derives attested release-publish tooling only after the trusted-source check
   }).rejects.toThrow("protected release tooling tag is missing or unreadable.");
   expect(verifyBundle).not.toHaveBeenCalled();
 
-  // An attested commit that does not match the tag's SHA prefix is never derived.
   await verify({
     attestations: attestationsFor(buildProvenancePayload(version, publishRef, "b".repeat(40))),
   }).rejects.toThrow("has no matching workflow revision to verify");
 
-  // A partial explicit override stays strict instead of falling back to derivation.
   verifyDerivedWorkflow.mockClear();
   await verify({ expectedWorkflowRef: publishRef }).rejects.toThrow(
     "does not match the approved workflow ref and SHA",
@@ -319,13 +352,56 @@ it.each([
   expect(read).toHaveBeenCalledOnce();
 });
 
-it("rejects an oversized worker before the full verifier reads its contents", () => {
+it.each(["dist/worker/target-helper.mjs", `dist/worker-artifacts/${"a".repeat(64)}.tar.gz`])(
+  "requires the installed worker file listed by the package: %s",
+  (entry) => {
+    const root = makeInstalledPackageRoot({ version, dependencies: {} });
+    writePackageFile(root, "dist/postinstall-inventory.json", [entry]);
+    writeInstalledFile(root, "dist/facade-activation-check.runtime.js");
+    const check = () =>
+      collectInstalledPackageErrors({
+        expectedVersion: version,
+        installedVersion: version,
+        packageRoot: root,
+      });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.mkdirSync(join(root, entry), { recursive: true });
+    expect(check()).toContainEqual(expect.stringContaining(entry));
+    fs.rmdirSync(join(root, entry));
+    writeInstalledFile(root, entry);
+    expect(check()).toEqual([]);
+  },
+);
+
+it("uses the installed worker inventory rather than the tooling checkout for scan limits", () => {
+  const root = makeInstalledPackageRoot();
+  const helper = "dist/worker/target-helper.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper]);
+  fs.truncateSync(writeInstalledFile(root, helper), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([]);
+  const chunk = "dist/worker/worker-chunk-abc.mjs";
+  writePackageFile(root, "dist/postinstall-inventory.json", [helper, chunk]);
+  const chunkPath = writeInstalledFile(root, chunk);
+  fs.truncateSync(chunkPath, 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+  fs.truncateSync(chunkPath, 0);
+  const extra = `dist/worker/${WORKER_BUNDLE_ENTRY_PATH}`;
+  fs.truncateSync(writeInstalledFile(root, extra), 6 * 1024 * 1024 + 1);
+  expect(contextErrors(root)).toEqual([expect.stringContaining("exceeds 6291456 bytes")]);
+});
+
+it.each([
+  `worker/${WORKER_BUNDLE_ENTRY_PATH}`,
+  "managed-handoff-runtime.mjs",
+  "package-update-activation-recovery.mjs",
+])("rejects oversized %s before the full verifier reads its contents", (entry) => {
   const packageRoot = makeInstalledPackageRoot();
 
   writeInstalledFile(packageRoot, "package.json", '{"version":"2026.3.23"}\n');
+  writePackageFile(packageRoot, "dist/postinstall-inventory.json", [`dist/${entry}`]);
   const workerPath = writeInstalledFile(
     packageRoot,
-    `dist/worker/${WORKER_BUNDLE_ENTRY_PATH}`,
+    `dist/${entry}`,
     "/* Failed to load legacy context engine runtime. */\n",
   );
   fs.truncateSync(workerPath, 80 * 1024 * 1024 + 1);
@@ -335,13 +411,36 @@ it("rejects an oversized worker before the full verifier reads its contents", ()
     installedVersion: version,
     packageRoot,
   });
-  const sizeError = `installed package root dist file 'worker/${WORKER_BUNDLE_ENTRY_PATH}' is invalid or exceeds 83886080 bytes.`;
+  const sizeError = `installed package root dist file '${entry}' is invalid or exceeds 83886080 bytes.`;
 
   expect(errors.filter((error) => error === sizeError)).toEqual([sizeError]);
   expect(errors).not.toContain(
     "installed package includes unresolved legacy context engine runtime loader; rebuild with a bundler-traceable LegacyContextEngine import.",
   );
 });
+
+it.each(["managed-handoff-runtime.mjs", "package-update-activation-recovery.mjs", "ordinary.js"])(
+  "applies the sealed bundle limit only to known entries (%s)",
+  (entry) => {
+    const root = makeInstalledPackageRoot({ version, dependencies: {} });
+    writePackageFile(root, "dist/postinstall-inventory.json", []);
+    writeInstalledFile(root, "dist/facade-activation-check.runtime.js");
+    writeInstalledFile(
+      root,
+      `dist/${entry}`,
+      "// sealed bundle\n".padEnd(6 * 1024 * 1024 + 1, " "),
+    );
+    const errors =
+      entry === "ordinary.js" ? [expect.stringContaining("exceeds 6291456 bytes")] : [];
+    expect(
+      collectInstalledPackageErrors({
+        expectedVersion: version,
+        installedVersion: version,
+        packageRoot: root,
+      }),
+    ).toEqual(errors);
+  },
+);
 
 it("verifies the published bundled inventory instead of the checker checkout", () => {
   const packageRoot = makeInstalledPackageRoot();
@@ -448,7 +547,6 @@ it("finishes vendor call graphs while retaining root dependency checks", () => {
     "dist/vendor.js",
     `${calls.join("\n")}\nrequire("root-runtime");`,
   );
-  // A subprocess deadline is necessary because the original synchronous graph scan never yields.
   expect(probeVerifier(packageRoot, "collectInstalledRootDependencyManifestErrors")).toEqual([
     "installed package root is missing declared runtime dependency 'root-runtime' for dist importers: vendor.js. Add it to package.json dependencies/optionalDependencies.",
   ]);
@@ -497,12 +595,12 @@ function makeLegacyFixture(source = legacyCompanionSource, fileName?: string) {
   };
 }
 
-it.each(["//#region", "//"])(
+it.each(["//#region", "//", "//!"])(
   "uses generated source ownership only when the compatibility gate is enabled (%s)",
   (label) => {
     const source = legacyCompanionSource
-      .replace("//#region", label)
-      .replace("//#endregion", label === "//" ? "" : "//#endregion");
+      .replace("//#region ", label === "//!" ? label : `${label} `)
+      .replace("//#endregion", label === "//#region" ? "//#endregion" : "");
     const { packageRoot, legacyErrors } = makeLegacyFixture(source);
     expectDependencyErrors(packageRoot, "@discordjs/voice");
     expect(legacyErrors()).toStrictEqual([]);

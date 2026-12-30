@@ -1,4 +1,3 @@
-// Same-run locale transport only. Never read another run or write a shared cache.
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -66,8 +65,6 @@ function validateArtifact(value: unknown, locale: string, identity: Identity): A
     artifact.locale !== locale ||
     artifact.sourceCommit !== identity.sourceCommit ||
     artifact.runId !== identity.runId ||
-    // A retried finalizer may consume completed workers from an earlier attempt
-    // of this same run and exact source, never a future attempt or another run.
     Number(artifact.runAttempt) > Number(identity.runAttempt)
   ) {
     throw new Error(
@@ -105,7 +102,6 @@ function validateArtifact(value: unknown, locale: string, identity: Identity): A
   return artifact;
 }
 
-/** Packs completed worker data; source and generated metadata are never restored. */
 export async function packControlUiLocaleArtifact(params: {
   root: string;
   directory: string;
@@ -143,7 +139,6 @@ export async function packControlUiLocaleArtifact(params: {
   await writeFile(path.join(directory, locale + ".json"), JSON.stringify(artifact) + "\n");
 }
 
-/** Import only compatible TM into a fresh main checkout, once per workflow run. */
 export async function restoreControlUiLocaleArtifacts(params: {
   root: string;
   directory: string;
@@ -160,8 +155,6 @@ export async function restoreControlUiLocaleArtifacts(params: {
   ) {
     throw new Error("Locale roster changed; defer to a fresh workflow run");
   }
-  // The workflow checks out canonical main. Artifact fields are consistency
-  // checks, not authority to select a repository, revision, or another run.
   const sourceCommit = git(root, ["rev-parse", "HEAD"]).trim();
   git(root, ["merge-base", "--is-ancestor", identity.sourceCommit, sourceCommit]);
   const files = await readdir(directory);
@@ -183,6 +176,7 @@ export async function restoreControlUiLocaleArtifacts(params: {
   const changed = git(root, [
     "diff",
     "--name-only",
+    "--no-renames",
     "-z",
     identity.sourceCommit,
     sourceCommit,
@@ -203,20 +197,14 @@ export async function restoreControlUiLocaleArtifacts(params: {
       artifact.memories.length !== expected.size ||
       artifact.memories.some((memory) => !expected.has(memory.path));
     const canonicalChanged = changed.some(
-      (file) =>
-        file === "ui/src/i18n/.i18n/glossary." + locale + ".json" ||
-        expected.has(file) ||
-        expected.has(file.replace(/\.meta\.json$/u, ".tm.jsonl")),
+      (file) => expected.has(file) || expected.has(file.replace(/\.meta\.json$/u, ".tm.jsonl")),
     );
     if (policyChanged || ownershipChanged || canonicalChanged) {
-      // A current canonical correction or policy change wins over worker data.
-      // The finalizer regenerates this locale; --force still applies when requested.
       invalidated.push(locale);
       continue;
     }
     writes.push(...artifact.memories);
   }
-  // Validate the complete fan-in before changing any canonical input files.
   for (const memory of writes) {
     const file = path.join(root, memory.path);
     await mkdir(path.dirname(file), { recursive: true });

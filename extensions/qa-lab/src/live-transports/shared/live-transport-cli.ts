@@ -30,7 +30,6 @@ type LiveTransportQaCliRegistrationOptions = Omit<
 
 export { createLazyCliRuntimeLoader };
 
-// All dedicated commands share one memoized import of the consolidated suite host.
 export const loadLiveTransportQaSuiteRuntime = createLazyCliRuntimeLoader<
   typeof import("./live-transport-suite.runtime.js")
 >(() => import("./live-transport-suite.runtime.js"));

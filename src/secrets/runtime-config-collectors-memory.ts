@@ -1,4 +1,3 @@
-/** Collects per-agent memory search secret refs from runtime config. */
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -42,8 +41,6 @@ function resolveMemoryEmbeddingProviderContract(params: {
       .filter((id): id is string => Boolean(id))
       .map(normalizeProviderId),
   );
-  // Manifest ownership is available before provider registration and stays
-  // unchanged afterward, so runtime activation cannot perturb owner digests.
   const credentialOwnerIds = (params.context.manifestRegistry?.plugins ?? []).flatMap((plugin) =>
     plugin.contracts?.embeddingProviders?.some((id) => lookupIds.has(normalizeProviderId(id)))
       ? plugin.providers
@@ -90,7 +87,6 @@ function resolveMemoryEmbeddingProviderContract(params: {
   };
 }
 
-/** Collects memory-search SecretRefs once for every agent that can inherit them. */
 export function collectAgentMemorySearchAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;

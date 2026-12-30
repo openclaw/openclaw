@@ -1,12 +1,13 @@
 import childProcess from "node:child_process";
 import os from "node:os";
+import { isUpdateCommandArgv } from "../infra/cli-root-options.js";
+import {
+  RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
+  resolveLauncherStopTimeoutMs,
+} from "../infra/gateway-shutdown-budget.js";
 import { attachChildProcessBridge } from "./child-process-bridge.js";
 import { signalProcessTree } from "./kill-tree.js";
 
-const RESPAWN_SIGNAL_EXIT_GRACE_MS = 1_000;
-const RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS = 1_000;
-
-/** Complete only after child stdio and any failed-spawn diagnostics have settled. */
 export function runRespawnChildWithSignalBridge(params: {
   command: string;
   args: string[];
@@ -25,8 +26,12 @@ export function runRespawnChildWithSignalBridge(params: {
     windowsHide: !stdioIsTerminal,
   });
 
-  // Let the child honor forwarded signals first; then terminate it so the
-  // wrapper process cannot stay alive indefinitely after the parent is signaled.
+  const signalExitGraceMs =
+    resolveLauncherStopTimeoutMs({
+      platform: process.platform,
+      foreground: false,
+      update: isUpdateCommandArgv(process.argv),
+    }) - RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
   let signalExitTimer: NodeJS.Timeout | undefined;
   let signalForceKillTimer: NodeJS.Timeout | undefined;
   let firstForwardedSignal: NodeJS.Signals | undefined;
@@ -45,9 +50,7 @@ export function runRespawnChildWithSignalBridge(params: {
       } else {
         child.kill(signal === "SIGKILL" && process.platform === "win32" ? "SIGTERM" : signal);
       }
-    } catch {
-      // Best-effort shutdown fallback.
-    }
+    } catch {}
   };
   const scheduleParentExit = (signal: NodeJS.Signals): void => {
     if (childExited) {
@@ -64,7 +67,7 @@ export function runRespawnChildWithSignalBridge(params: {
         signalChild("SIGKILL");
       }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
       signalForceKillTimer.unref?.();
-    }, RESPAWN_SIGNAL_EXIT_GRACE_MS);
+    }, signalExitGraceMs);
     signalExitTimer.unref?.();
   };
 
@@ -88,11 +91,8 @@ export function runRespawnChildWithSignalBridge(params: {
       failed = true;
       clearSignalTimers();
       try {
-        // Failed-spawn diagnostics belong to completion, including formatter failure.
         reporting = Promise.resolve(onError(error)).catch(() => undefined);
-      } catch {
-        // A synchronous formatter failure must still settle the failed spawn.
-      }
+      } catch {}
     });
     child.once("close", (code, signal) => {
       childExited = true;
@@ -118,7 +118,6 @@ export function runRespawnChildWithSignalBridge(params: {
       resolve(
         reporting.then(() => {
           bridge.detach();
-          // Supervisors distinguish Unix signal termination from explicit numeric failures.
           if (!failed && signal && process.platform !== "win32") {
             process.kill(process.pid, signal);
           }

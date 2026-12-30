@@ -1,4 +1,3 @@
-// Shared Vitest runtime capture helpers for CLI command output assertions.
 import { vi } from "vitest";
 import type { OutputRuntimeEnv } from "../runtime.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
@@ -44,7 +43,9 @@ export function createCliRuntimeCapture(): CliRuntimeCapture {
   };
 }
 
-export function createCliTtyMock(targets = [process.stdin, process.stdout]) {
+export function createCliTtyMock(
+  targets: Array<NodeJS.ReadStream | NodeJS.WriteStream> = [process.stdin, process.stdout],
+) {
   const streams = targets.map((stream) => ({
     stream,
     descriptor: Object.getOwnPropertyDescriptor(stream, "isTTY"),

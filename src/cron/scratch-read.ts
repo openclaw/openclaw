@@ -12,7 +12,6 @@ type CronScratchReadAdmission = {
   signal?: AbortSignal;
 };
 
-/** Keep first-use schema opening and the subsequent read on their existing workers. */
 export async function readCronScratchSnapshot(
   storePath: string,
   selector: CronScratchReadCommand["selector"],
@@ -25,7 +24,6 @@ export async function readCronScratchSnapshot(
   return readCronScratchSnapshotByKey(storeKey, selected, options, { ...admission, context });
 }
 
-/** Internal callers retain the opaque partition selected with their original admission. */
 export async function readCronScratchSnapshotByKey(
   storeKey: string,
   selector: CronScratchReadCommand["selector"],
@@ -47,8 +45,6 @@ export async function readCronScratchSnapshotByKey(
     context.admission.assertCurrent();
   };
   assertCurrent();
-  // The old mutable getter initialized missing/older state. Native actor readiness
-  // owns that opening; the independent reader never creates or migrates a schema.
   await runOpenClawStateWorkerOperation(context, async () => assertCurrent(), { assertCurrent });
   assertCurrent();
   const reply = await executeExistingOpenClawStateRead(

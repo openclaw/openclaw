@@ -3,8 +3,6 @@ import { markInboundContextLabel } from "../auto-reply/reply/inbound-context-mar
 
 const CLI_IMAGE_TURN_LABEL = "Image turn:";
 const CLI_IMAGE_TURN_HEADER = markInboundContextLabel(CLI_IMAGE_TURN_LABEL);
-// Only a complete producer block is correlation evidence. Conflicting or
-// malformed copies must fail open so history merge cannot hide a real turn.
 const CLI_IMAGE_TURN_BLOCK_PATTERN = new RegExp(
   `${CLI_IMAGE_TURN_HEADER}\\n\`\`\`json\\n\\{"turnKey":"([a-f0-9]{64})"\\}\\n\`\`\``,
   "g",

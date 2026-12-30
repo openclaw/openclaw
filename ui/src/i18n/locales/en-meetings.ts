@@ -3,26 +3,22 @@ import { en } from "./en.ts";
 
 const enMeetings = {
   meetings: {
-    emptyTitle: "Your meeting notes, together",
+    emptyTitle: "No meetings yet.",
     docs: "Set up meeting transcripts",
     inProgress: "In progress",
-    activeNotes:
-      "Summaries are generated about every 5 minutes when new speech is captured. Follow the Transcript tab for speech as it is saved.",
     liveCapture: "Live capture",
-    liveHint: "Updates automatically every 3 seconds.",
-    liveSummaryHint:
-      "Summary so far · Updates about every 5 minutes when there is new speech. Final notes are saved when capture ends.",
+    liveSummaryHint: "Summary so far",
     liveRetrying: "Updates are delayed. Retrying automatically.",
     waitingForSpeech: "Waiting for speech…",
     noSpeech: "No speech captured",
     listLabel: "Meetings by day",
-    newestFirst: "Newest first · grouped by meeting date",
+    moreActions: "More actions",
     loadingMeetings: "Loading meetings…",
     loadingSummary: "Loading summary…",
     loadingTranscript: "Loading transcript…",
     summaryPending: "Summary updates about every 5 minutes as new speech is captured.",
-    summaryUnavailable: "No saved summary preview is available.",
-    noResults: "No meetings match your search",
+    summaryUnavailable: "No saved summary preview yet.",
+    noResults: "No meetings match your search.",
   },
 } satisfies TranslationMap;
 

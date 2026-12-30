@@ -1,6 +1,6 @@
 import path from "node:path";
 import { z } from "zod";
-import { restartSentinelPayloadSchema } from "./restart-sentinel-store.js";
+import { restartSentinelPayloadSchema } from "./restart-sentinel-codec.js";
 import { processIdentitySchema } from "./update-managed-service-handoff-schema.js";
 import type { ManagedHandoffSentinelRequest } from "./update-managed-service-handoff-sentinel.js";
 
@@ -25,7 +25,6 @@ const boundedPayload = z
   .pipe(restartSentinelPayloadSchema)
   .refine((payload) => payload.kind === "update");
 
-/** Internal transport accepts bounded handoff facts, never database configuration or SQL. */
 export const managedHandoffSentinelRequestSchema = z.strictObject({
   operation: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("inspect"), input: identity }),

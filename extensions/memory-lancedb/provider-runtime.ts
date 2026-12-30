@@ -20,15 +20,12 @@ type MemorySearchHit = Awaited<ReturnType<MemoryProviderHandle["search"]>>["hits
 const PROVIDER_SEARCH_TIMEOUT_MS = 15_000;
 const DEFAULT_PROVIDER_SEARCH_RESULTS = 5;
 const MAX_PROVIDER_SEARCH_RESULTS = 50;
-// Matches memory_recall: filtered rows must not starve the requested page.
 const PROVIDER_SEARCH_OVERFETCH_EXTRA = 10;
 const DEFAULT_PROVIDER_MIN_SCORE = 0.1;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Only the time is kept: provider error text can name host paths and health reaches every caller.
 type EmbeddingFailure = { atMs: number };
 
-/** Records the latest embedding outcome per agent so health never spends a provider call. */
 export function createEmbeddingHealthTracker<T extends Embeddings>(inner: T) {
   const failures = new Map<string, EmbeddingFailure>();
   const embeddings: T = {
@@ -55,9 +52,7 @@ export type LanceDbMemoryProviderDeps = {
   db: Pick<MemoryDB, "search" | "query">;
   embeddings: Pick<Embeddings, "embed">;
   resolveCurrentConfig(): MemoryConfig;
-  /** Returns the normalized agent id only while memory is enabled for that agent. */
   resolveEnabledAgentId(rawAgentId: string | undefined): string | undefined;
-  /** Counts one agent's stored memories without creating or mutating the table. */
   countMemories(agentId: string): Promise<number>;
   lastEmbeddingFailure(agentId: string): EmbeddingFailure | undefined;
   readRecallCooldown(agentId: string): { error: string } | undefined;
@@ -66,10 +61,6 @@ export type LanceDbMemoryProviderDeps = {
   logger: { warn?: (message: string) => void };
 };
 
-/**
- * Stored memories belong to the agent owner. Operators act for the opened agent; a session
- * reads them only under a host-minted owner-private audience for that same agent.
- */
 function resolveReadDenial(authority: MemoryCallerAuthority, agentId: string): string | undefined {
   if (authority.kind === "operator") {
     return undefined;
@@ -103,7 +94,6 @@ function sliceLines(text: string, from: number | undefined, lines: number | unde
   };
 }
 
-/** Neutral host read access to the plugin's own store; its tools and hooks keep their paths. */
 export function createLanceDbMemoryProviderRuntime(
   deps: LanceDbMemoryProviderDeps,
 ): MemoryProviderRuntime {
@@ -139,8 +129,6 @@ export function createLanceDbMemoryProviderRuntime(
         },
         async search(request) {
           if (readDenial) {
-            // Like a legacy owner filtering every hit: consumers that search for any
-            // session (Memory Wiki, voice context) get no rows and no failure.
             assertCurrent();
             return {
               hits: [],
@@ -172,8 +160,6 @@ export function createLanceDbMemoryProviderRuntime(
                 currentCfg.embedding,
                 timeoutMs(),
               ),
-            // Authority may lapse while the query embeds or while the store prepares its
-            // table; never dispatch a read under a stale grant.
             beforeSearch: assertReadAllowed,
             search: (vector, timeoutMs) =>
               deps.db.search(
@@ -225,7 +211,6 @@ export function createLanceDbMemoryProviderRuntime(
         async get(request) {
           assertReadAllowed();
           const { id, revision } = request.reference;
-          // Rows carry no revisions; a revisioned reference cannot name current content.
           if (revision !== undefined || !UUID_PATTERN.test(id)) {
             return { status: "not_found" };
           }
@@ -251,7 +236,6 @@ export function createLanceDbMemoryProviderRuntime(
         async health(): Promise<MemoryHealth> {
           assertCurrent();
           const { embedding, autoCapture, autoRecall } = deps.resolveCurrentConfig();
-          // Health reaches every authenticated caller: no memory text, no host paths.
           const details: Record<string, unknown> = {
             backend: "lancedb",
             embedding: {
@@ -292,7 +276,6 @@ export function createLanceDbMemoryProviderRuntime(
           }
           return { status: "ready", details };
         },
-        // The store and embedding clients are shared with the plugin's tools and hooks.
         async close() {},
       };
       return { provider };

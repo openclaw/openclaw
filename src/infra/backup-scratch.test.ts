@@ -23,8 +23,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function inspect(root: string, repair = true, log?: (message: string) => void) {
-  return maintainBackupScratch({ roots: [root], repair, log });
+function inspect(root: string, log?: (message: string) => void) {
+  return maintainBackupScratch({ roots: [root], repair: true, log });
 }
 
 function pauseCreation(root: string) {
@@ -70,6 +70,32 @@ it("inspects a scratch creator awaiting lifetime admission without reclaiming it
   await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
+it("completes scratch creation during concurrent repair", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-concurrent-repair-"));
+  const { entered, resume } = pauseCreation(root);
+  const creating = createScratch(root);
+  void creating.catch(() => {});
+  try {
+    const originalDirectory = await entered.promise;
+    const report = await inspect(root, () => {});
+    expect(report.warnings).toEqual([]);
+    expect(report.reclaimed).toEqual([originalDirectory]);
+    resume.resolve();
+    const scratch = await creating;
+    expect(scratch.directory).not.toBe(originalDirectory);
+    const payload = path.join(scratch.directory, "config-0");
+    await fs.writeFile(payload, "synthetic config");
+    await expectContents(payload, "synthetic config");
+  } finally {
+    resume.resolve();
+    const scratch = await creating.catch(() => undefined);
+    if (scratch) {
+      await finishScratch(scratch, () => {});
+    }
+  }
+  await expect(fs.readdir(root)).resolves.toEqual([]);
+});
+
 it("reclaims scratch when the platform cannot rename onto an existing directory", async () => {
   const root = await fs.realpath(dirs.make("backup-scratch-windows-"));
   const scratch = await createScratch(root);
@@ -77,7 +103,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
   const nativePlatform = process.platform;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
   const createRoot = fsSafe.root;
-  // Keep filesystem admission native; emulate Windows only at the retirement move.
   vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
     const boundary = await createRoot(...args);
     if (args[0] === root) {
@@ -94,7 +119,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
     }
     return boundary;
   });
-  // A precreated target must reach EPERM even on hosts without Windows ACL helpers.
   vi.spyOn(privateDirs, "createPrivateSqliteTempDirectory").mockImplementation((parent, prefix) =>
     fs.mkdtemp(path.join(parent, prefix)),
   );
@@ -143,7 +167,6 @@ it("rejects replaced scratch after boundary observation without removing either 
     },
   });
   const creating = createScratch(root);
-  // The held creator can reject before the assertion joins its outcome.
   void creating.catch(() => {});
   try {
     const originalDirectory = await entered.promise;
@@ -244,7 +267,7 @@ it.each([
       });
     }
     const log = vi.fn();
-    const report = await inspect(root, true, log);
+    const report = await inspect(root, log);
     expect(observedRemoval).toBe(true);
     if (boundary === "token") {
       expect(open.mock.results.find((result) => result.type === "throw")?.value).toBeInstanceOf(
@@ -299,7 +322,7 @@ it("preserves a symlink target when scratch is replaced after transaction retire
   await expectContents(protectedFile, "unrelated data");
 });
 
-it("preserves retired scratch for maintenance instead of admitting it", async () => {
+it("preserves retired scratch for maintenance and admits only fresh scratch", async () => {
   const root = dirs.make("backup-scratch-admission-");
   const acquire = tokens.acquireSqliteStagingToken;
   let retired: string | undefined;
@@ -310,9 +333,191 @@ it("preserves retired scratch for maintenance instead of admitting it", async ()
     }
     return acquire(directory, mode, options);
   });
-  await expect(createScratch(root)).rejects.toBeInstanceOf(tokens.SqliteStagingRetiredError);
-  const report = await inspect(root);
-  expect(report).toMatchObject({ reclaimed: [retired], active: [] });
+  const fresh = await createScratch(root);
+  try {
+    expect(fresh.directory).not.toBe(retired);
+    const report = await inspect(root);
+    expect(report).toMatchObject({ reclaimed: [retired], active: [fresh.directory] });
+  } finally {
+    await finishScratch(fresh);
+  }
+});
+
+it("tells the operator to retry when cleanup removes both allocations", async () => {
+  const root = dirs.make("backup-scratch-lost-twice-");
+  const create = privateDirs.createPrivateSqliteTempDirectory;
+  const allocate = vi
+    .spyOn(privateDirs, "createPrivateSqliteTempDirectory")
+    .mockImplementation(async (...args) => {
+      const directory = await create(...args);
+      await fs.rmdir(directory);
+      return directory;
+    });
+  await expect(createScratch(root)).rejects.toMatchObject({
+    message: expect.stringContaining("Wait for it to finish, then try again."),
+    cause: { code: "not-found" },
+  });
+  expect(allocate).toHaveBeenCalledTimes(2);
+});
+
+it("surfaces an unrelated failure when its own cleanup finds the retired directory gone", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-unrelated-"));
+  const failure = new Error("synthetic token failure");
+  const acquire = vi.spyOn(tokens, "acquireSqliteStagingToken").mockImplementation(() => {
+    throw failure;
+  });
+  const rmdir = fs.rmdir;
+  vi.spyOn(fs, "rmdir").mockImplementation(async (...args) => {
+    await rmdir(...args);
+    return rmdir(...args);
+  });
+  await expect(createScratch(root)).rejects.toBe(failure);
+  expect(acquire).toHaveBeenCalledOnce();
+  await expect(fs.readdir(root)).resolves.toEqual([]);
+});
+
+it.each(["", "state-snapshot-no-legacy", "state-snapshot-attempt-1"])(
+  "reclaims abandoned SQLite discovery and copy files in scratch/%s",
+  async (relative) => {
+    const root = await fs.realpath(dirs.make("backup-scratch-copy-"));
+    const scratch = await createScratch(root);
+    scratch.release();
+    const dir = path.join(scratch.directory, relative);
+    const logs = path.join(dir, ".trajectory-backup-Abc123", "logs");
+    const publish = path.join(dir, ".sqlite-publish-Def456");
+    await fs.mkdir(logs, { recursive: true });
+    await fs.writeFile(path.join(logs, `${"a".repeat(64)}.log`), "log");
+    await fs.mkdir(publish);
+    await fs.writeFile(path.join(publish, "database.sqlite"), "copy");
+    await fs.writeFile(path.join(dir, "sqlite-header-index"), "index");
+    await fs.writeFile(path.join(dir, "sqlite-header-index-journal"), "journal");
+
+    expect(await maintainBackupScratch({ roots: [root], repair: false })).toMatchObject({
+      unchecked: [scratch.directory],
+      warnings: [],
+    });
+    await expectContents(path.join(dir, "sqlite-header-index"), "index");
+    expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+    expect(await fs.readdir(root)).toEqual([]);
+  },
+);
+
+it("reclaims an empty SQLite copy interrupted before token creation", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-empty-copy-"));
+  const scratch = await createScratch(root);
+  const copy = path.join(
+    scratch.directory,
+    "state-snapshot-attempt-1",
+    "openclaw-sqlite-readonly-v2-Abc123",
+  );
+  await fs.mkdir(copy, { recursive: true });
+  scratch.release();
+
+  expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("preserves a populated SQLite copy without its owner token", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-missing-token-"));
+  const scratch = await createScratch(root);
+  const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
+  await fs.mkdir(copy);
+  const file = path.join(copy, "database.sqlite");
+  await fs.writeFile(file, "keep");
+  scratch.release();
+
+  expect(await inspect(root, () => {})).toMatchObject({
+    reclaimed: [],
+    warnings: [expect.stringContaining("token ownership is unknown")],
+  });
+  await expectContents(file, "keep");
+});
+
+it("frees scratch payload before a nested SQLite retirement needs disk space", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-full-"));
+  const scratch = await createScratch(root);
+  const snapshot = path.join(scratch.directory, "state-snapshot-no-legacy");
+  const copy = path.join(snapshot, "openclaw-sqlite-readonly-v2-Abc123");
+  await fs.mkdir(copy, { recursive: true });
+  tokens.acquireSqliteStagingToken(copy, "create")();
+  scratch.release();
+  const partial = path.join(copy, "database.sqlite.partial");
+  const index = path.join(snapshot, "sqlite-header-index");
+  await fs.writeFile(partial, "copy");
+  await fs.writeFile(index, "index");
+  const owner = sqlite.resolveExistingSqliteFileUri(
+    path.join(copy, tokens.SQLITE_STAGING_TOKEN_FILES[0]),
+  );
+  const open = sqlite.openNodeSqliteDatabase;
+  const writes = vi.fn();
+  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
+    const db = open(...args);
+    if (args[0] === owner) {
+      const exec = db.exec.bind(db);
+      vi.spyOn(db, "exec").mockImplementation((sql) => {
+        if (sql === "PRAGMA user_version=1") {
+          writes();
+          if (fsSync.existsSync(partial) || fsSync.existsSync(index)) {
+            throw new Error("database or disk is full");
+          }
+        }
+        exec(sql);
+      });
+    }
+    return db;
+  });
+  expect(await inspect(root, () => {})).toMatchObject({
+    reclaimed: [scratch.directory],
+    warnings: [],
+  });
+  expect(writes).toHaveBeenCalledOnce();
+});
+
+const stagedCopy = ".fs-safe-01234567-89ab-4cde-8012-3456789abcde.tmp";
+
+it.each(["database.sqlite.partial", stagedCopy])(
+  "waits for an active SQLite copy before reclaiming %s",
+  async (name) => {
+    const root = await fs.realpath(dirs.make("backup-scratch-readonly-"));
+    const scratch = await createScratch(root);
+    const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
+    await fs.mkdir(copy);
+    const release = tokens.acquireSqliteStagingToken(copy, "create");
+    scratch.release();
+    const sibling = path.join(scratch.directory, "config-0");
+    await fs.writeFile(sibling, "config");
+    try {
+      const partial = path.join(copy, name);
+      await fs.writeFile(partial, "copy");
+      expect(await inspect(root)).toMatchObject({ active: [scratch.directory], warnings: [] });
+      await expectContents(partial, "copy");
+      await expectContents(sibling, "config");
+    } finally {
+      release();
+    }
+    expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+  },
+);
+
+it.each([
+  "sqlite-header-index.bak",
+  "state-snapshot-attempt-1/legacy-verification/sqlite-header-index",
+  ".trajectory-backup-Abc123/logs/other.log",
+  ".sqlite-publish-Abc123/other.sqlite",
+  "openclaw-sqlite-readonly-v2-Abc123/other.sqlite",
+  "openclaw-sqlite-readonly-v2-Abc123/.fs-safe-not-a-uuid.tmp",
+  `state-snapshot-no-legacy/${stagedCopy}`,
+])("preserves unexpected backup content at %s", async (relative) => {
+  const root = await fs.realpath(dirs.make("backup-scratch-unexpected-"));
+  const scratch = await createScratch(root);
+  scratch.release();
+  const file = path.join(scratch.directory, relative);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "keep");
+  const report = await inspect(root, () => {});
+  expect(report.reclaimed).toEqual([]);
+  expect(report.warnings).toEqual([expect.stringContaining(file)]);
+  await expectContents(file, "keep");
 });
 
 it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {
@@ -342,6 +547,24 @@ it("preserves unknown contents, legacy scratch, rollback directories and symboli
   for (const directory of [legacy, rollback]) {
     await expectContents(path.join(directory, "archive.tar.gz"), "preserved archive");
   }
+});
+
+it("preserves a verifier payload containing a symbolic link", async () => {
+  const root = dirs.make("backup-scratch-verifier-link-");
+  const scratch = await createScratch(root);
+  const input = path.join(root, "input");
+  await fs.mkdir(input);
+  await fs.writeFile(path.join(input, "archive.tar.gz"), "preserved archive");
+  const payload = path.join(scratch.directory, "payload");
+  await fs.mkdir(payload);
+  const link = path.join(payload, "redirected");
+  await fs.symlink(input, link, linkType);
+  scratch.release();
+  const report = await inspect(root);
+  expect(report.reclaimed).toEqual([]);
+  expect(report.warnings).toEqual([expect.stringContaining(link)]);
+  await expectContents(path.join(input, "archive.tar.gz"), "preserved archive");
+  await expect(fs.lstat(link)).resolves.toSatisfy((entry) => entry.isSymbolicLink());
 });
 
 it.each(["admitted", "creating"] as const)(
@@ -388,7 +611,6 @@ it.each(["admitted", "creating"] as const)(
       }
       if (args[0] === journal) {
         inspectedJournal = true;
-        // A live snapshot can commit between the maintainer's readdir and lstat.
         database?.exec("COMMIT");
       }
       return lstat(...args);
@@ -397,7 +619,7 @@ it.each(["admitted", "creating"] as const)(
       if (phase === "admitted") {
         startSnapshot();
       }
-      const report = await inspect(root, true, () => {});
+      const report = await inspect(root, () => {});
       expect(observedMissingToken).toBe(phase === "creating");
       expect(report).toMatchObject({
         warnings: [],

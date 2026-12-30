@@ -39,7 +39,6 @@ export function resolveBuzzAccountConfig(params: {
   const allowEnv =
     accountId === DEFAULT_ACCOUNT_ID && !Object.hasOwn(root.accounts ?? {}, accountId);
   const account = allowEnv ? undefined : root.accounts?.[accountId];
-  // Nested accounts own complete identities and room selection; only policy inherits.
   const merged = mergeAccountConfig<BuzzConfigInput>({
     channelConfig: root,
     accountConfig: account,
