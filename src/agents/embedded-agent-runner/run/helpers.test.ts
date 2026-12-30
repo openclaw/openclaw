@@ -175,6 +175,13 @@ describe("buildUsageAgentMetaFields", () => {
 });
 
 describe("buildErrorAgentMeta", () => {
+  it("retains the known subtotal without publishing it as the full cost of a failed run", () => {
+    const fields = errorMeta({
+      usageAccumulator: accumulated({ input: 10, costStatus: "partial", cost: { total: 0.007 } }),
+    });
+    expect(fields.usage).toMatchObject({ costStatus: "partial", cost: { total: 0.007 } });
+    expect(fields).not.toHaveProperty("costUsd");
+  });
   it.each(["available", "unavailable"] as const)(
     "does not reuse a prior prompt size when the latest report is %s with zero counters",
     (state) => {

@@ -9,9 +9,13 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
+import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
-import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import type {
+  RunFailureCause,
+  RunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
@@ -20,6 +24,19 @@ import type { IconName } from "../../components/icon-data.ts";
 import type { SenderIdentity } from "./sender-label.ts";
 
 export type { HumanMention };
+
+export type ChatRunError = {
+  kind?:
+    | "auth_refresh"
+    | "state_contention"
+    | "stop"
+    | "chatgpt_business_usage_limit"
+    | "chatgpt_consumer_usage_limit";
+  summary: string;
+  provider?: string;
+  failureCause?: RunFailureCause;
+  runId?: string;
+};
 
 export type BrowserAnnotationAttachment = {
   modelContext: string;
@@ -50,8 +67,11 @@ export type ChatAttachment = {
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
+  recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -59,7 +79,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };
@@ -99,6 +119,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
@@ -154,7 +175,7 @@ export type ChatGuardianNotice = {
   runId: string;
   timestamp: number;
   kind: "approved" | "denied" | "reviewing" | "strict-review-required" | "warning";
-  source?: "system";
+  source?: "system" | "webchat";
   command?: string;
   riskLevel?: string;
   rationale?: string;
@@ -165,6 +186,7 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  waitingFor?: "automation" | "background";
   removing?: boolean;
   cancelled?: true;
 };
@@ -190,10 +212,13 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
   retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
@@ -260,6 +285,7 @@ export type ChatItem =
       collapsedBody?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
+      continuationSource?: "exec" | "restart" | "subagent";
       activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
@@ -272,9 +298,11 @@ export type ChatItem =
       failure?: true;
       files?: string;
       runError?: RunFailureNotice;
+      fallbackRunError?: ChatRunError;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
-      retiredPendingInput?: { id: string; preview: string };
+      helperSessionKey?: string;
+      retiredPendingInput?: { id: string; preview?: string };
     }
   | {
       kind: "divider";
@@ -298,7 +326,6 @@ export type ChatItem =
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
-      boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
@@ -307,7 +334,6 @@ export type ChatItem =
       waitingOn?: "subagents";
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
-      boundaryId?: string;
     }
   | { kind: "question"; key: string; questionId: string; startedAt: number };
 
@@ -371,11 +397,13 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
+  recipientSession?: MessageGroup["senderSession"];
   sender?: SenderIdentity;
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
@@ -441,6 +469,7 @@ export type MessageContentItem =
     }
   | {
       type: "attachment";
+      nativeAudio?: boolean;
       attachment: {
         url: string;
         kind: Exclude<MediaKind, "sticker" | "unknown">;
@@ -487,6 +516,7 @@ export type NormalizedMessage = {
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
+  externalReply?: ExternalReplyReference;
   replyPreview?: { text: string; senderLabel?: string | null };
   replyTarget?:
     | {

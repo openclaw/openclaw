@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
@@ -5,6 +6,7 @@ import {
   withDatabaseEngineSelection,
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import { withStateMaintenanceWait } from "../infra/gateway-state-owner-cold-admission.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { readSqliteDatabaseIntegrityVerification } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
@@ -16,6 +18,7 @@ import { withFreshOpenClawAgentDatabaseReadOnly } from "./openclaw-agent-db-read
 import { readAgentDatabaseSchemaVersion } from "./openclaw-agent-db-schema-read.js";
 import {
   serializeAgentSchemaInspectionError,
+  serializeStateSchemaInspection,
   type AgentSchemaInspectionResponse,
 } from "./openclaw-agent-schema-inspection-response.js";
 import type { AgentSchemaInspectionSnapshot } from "./openclaw-agent-schema-inspection-worker.js";
@@ -57,17 +60,9 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
       const inspect = (database: DatabaseSync) => inspectStateDatabaseSchema(database, input);
       let inspection;
       if (snapshot) {
-        readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
-        inspection = withSqliteSourceReadDatabase(
-          snapshot.pathname,
-          "snapshot",
-          (database) => {
-            readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
-            return inspect(database);
-          },
-          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-        );
-        readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
+        const { inspectStateSchemaSnapshotInProcess } =
+          await import("./openclaw-state-schema-snapshot.worker.js");
+        inspection = await inspectStateSchemaSnapshotInProcess(snapshot, input);
       } else if (input.inspectInPlace || input.purpose === "runtime") {
         inspection = withSqliteSourceReadDatabase(
           input.pathname,
@@ -84,14 +79,7 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
         requestId,
         ok: true,
         inspection: null,
-        stateInspection: inspection
-          ? {
-              ...inspection,
-              inspectionErrors: inspection.inspectionErrors.map(
-                serializeAgentSchemaInspectionError,
-              ),
-            }
-          : null,
+        stateInspection: inspection ? serializeStateSchemaInspection(inspection) : null,
       });
       return;
     }
@@ -174,11 +162,16 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
   }
 }
 
+const inspectWithinWait = withStateMaintenanceWait(
+  () => AsyncResource.bind(inspectRequest),
+  Number(process.argv[2] ?? 0),
+);
+
 // SAFETY: Only the schema preflight owner sends this private IPC input.
 process.on("message", (request: InspectionRequest | { type: "close" }) => {
   if (request.type === "close") {
     disconnect();
     return;
   }
-  void inspectRequest(request);
+  void inspectWithinWait(request);
 });

@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -35,6 +36,68 @@ import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
+
+async function scheduleMaintenance(
+  context: FinalizeReplyAgentRunInput,
+  accounting: Awaited<ReturnType<typeof accountAgentTurn>>,
+  sessionEntry: FinalizeReplyAgentRunInput["activeSessionEntry"],
+  earlySummaryOnly = accounting.runResult.meta?.yielded,
+): Promise<void> {
+  const { cfg, execution, followupRun, replyOperation, sessionKey, storePath } = context;
+  const meta = accounting.runResult.meta;
+  const auth = execution.maintenanceAuthProfile;
+  if (
+    !sessionEntry ||
+    !sessionKey ||
+    !storePath ||
+    !accounting.providerUsed ||
+    !replyOperation.lifecycleGeneration ||
+    accounting.preserveUserFacingSessionState ||
+    execution.status !== "ok" ||
+    accounting.fallbackExhausted ||
+    accounting.autoCompactionCount > 0 ||
+    meta?.aborted ||
+    meta?.error ||
+    meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
+    auth === undefined ||
+    cfg.agents?.defaults?.compaction?.enabled === false
+  ) {
+    return;
+  }
+  const runtimePolicySessionKey = context.runtimePolicySessionKey;
+  const request = await prepareSessionMaintenanceRequest({
+    prepared: {
+      cfg,
+      sessionKey,
+      storePath,
+      timeoutMs: followupRun.run.timeoutMs,
+      runtimePolicySessionKey,
+    },
+    followupRun: createSessionMaintenanceFollowup({
+      run: followupRun.run,
+      sessionEntry,
+      cfg,
+      sessionKey,
+      runtimePolicySessionKey: runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey,
+      provider: accounting.providerUsed,
+      model: accounting.modelUsed,
+      auth,
+    }),
+    sessionId: sessionEntry.sessionId,
+    lifecycleRevision: sessionEntry.lifecycleRevision,
+    lifecycleGeneration: replyOperation.lifecycleGeneration,
+    startedAt: replyOperation.startedAtMs,
+    earlySummaryOnly,
+  });
+  if (request) {
+    scheduleSessionMaintenance(
+      request,
+      replyOperation.ownerSettlement.then(
+        () => replyOperation.result?.kind === "completed" && !replyOperation.abortSignal.aborted,
+      ),
+    );
+  }
+}
 
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
@@ -74,7 +137,8 @@ export async function finalizeReplyAgentRun(
           resolvedBlockStreamingBreak: context.resolvedBlockStreamingBreak,
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
-        await completion?.complete();
+        const entry = (await completion?.complete()) ?? accounting.activeSessionEntry;
+        await scheduleMaintenance(context, accounting, entry, true);
         if (!diagnostics) {
           return { result: prepared.value, accounting };
         }
@@ -111,7 +175,12 @@ export async function finalizeReplyAgentRun(
       const prefixNotices: ReplyPayload[] = [];
 
       if (verboseEnabled && activeIsNewSession) {
-        prefixNotices.push({ text: `🧭 New session: ${followupRun.run.sessionId}` });
+        prefixNotices.push(
+          setReplyPayloadMetadata(
+            { text: `🧭 New session: ${followupRun.run.sessionId}` },
+            { hostNotice: true },
+          ),
+        );
       }
 
       if (autoCompactionCount > 0) {
@@ -197,7 +266,8 @@ export async function finalizeReplyAgentRun(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
         const recovery =
-          prepared.replyCompletion.outcome === "pending"
+          prepared.replyCompletion.outcome === "pending" ||
+          hasPendingAutomationContinuation(runResult.meta)
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,
@@ -328,62 +398,7 @@ export async function finalizeReplyAgentRun(
       const reply = returnWithQueuedFollowupDrain(
         finalPayloads.length <= 1 ? finalPayloads[0] : finalPayloads,
       );
-      const { replyOperation } = current;
-      const meta = runResult.meta;
-      const auth = current.execution.maintenanceAuthProfile;
-      if (
-        !activeSessionEntry ||
-        !sessionKey ||
-        !storePath ||
-        !accounting.providerUsed ||
-        !replyOperation.lifecycleGeneration ||
-        accounting.preserveUserFacingSessionState ||
-        current.execution.status !== "ok" ||
-        accounting.fallbackExhausted ||
-        autoCompactionCount > 0 ||
-        meta?.aborted ||
-        meta?.yielded ||
-        meta?.error ||
-        meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
-        auth === undefined ||
-        cfg.agents?.defaults?.compaction?.enabled === false
-      ) {
-        return { result: reply, accounting };
-      }
-      const maintenancePrepared = {
-        cfg,
-        sessionKey,
-        storePath,
-        timeoutMs: followupRun.run.timeoutMs,
-        runtimePolicySessionKey,
-      };
-      const maintenanceRequest = await prepareSessionMaintenanceRequest({
-        prepared: maintenancePrepared,
-        followupRun: createSessionMaintenanceFollowup({
-          run: followupRun.run,
-          sessionEntry: activeSessionEntry,
-          cfg,
-          sessionKey,
-          runtimePolicySessionKey:
-            runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey,
-          provider: accounting.providerUsed,
-          model: accounting.modelUsed,
-          auth,
-        }),
-        sessionId: activeSessionEntry.sessionId,
-        lifecycleRevision: activeSessionEntry.lifecycleRevision,
-        lifecycleGeneration: replyOperation.lifecycleGeneration,
-        startedAt: replyOperation.startedAtMs,
-      });
-      if (maintenanceRequest) {
-        scheduleSessionMaintenance(
-          maintenanceRequest,
-          replyOperation.ownerSettlement.then(
-            () =>
-              replyOperation.result?.kind === "completed" && !replyOperation.abortSignal.aborted,
-          ),
-        );
-      }
+      await scheduleMaintenance(current, accounting, activeSessionEntry);
       return { result: reply, accounting };
     },
   );

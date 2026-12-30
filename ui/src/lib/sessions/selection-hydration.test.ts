@@ -11,6 +11,7 @@ import {
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionRequest } from "./hydration-family.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import {
@@ -382,11 +383,7 @@ describe("session selection hydration", () => {
         if (remembered === "after") {
           superseded = sessions.refreshReplacement().then(() => undefined);
         }
-        emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: { agentId: "writer", reason: "create" },
-        });
+        emitEvent(gatewayEventFrame("sessions.changed", { agentId: "writer", reason: "create" }));
         await vi.advanceTimersByTimeAsync(5_000);
         if (recover) {
           subscription.resolve({ subscribed: false });

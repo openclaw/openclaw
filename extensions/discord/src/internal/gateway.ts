@@ -173,6 +173,7 @@ export class GatewayPlugin implements GatewayPluginContract {
                 this.scheduleReconnect({ reason: "zombie", preferResume: true });
                 return;
               }
+              this.lastHeartbeatAck = false;
               this.sendHeartbeat();
               scheduleHeartbeatCycle();
             }, intervalMs);
@@ -181,6 +182,7 @@ export class GatewayPlugin implements GatewayPluginContract {
           this.firstHeartbeatTimeout = setTimeout(
             () => {
               this.firstHeartbeatTimeout = undefined;
+              this.lastHeartbeatAck = false;
               this.sendHeartbeat();
               scheduleHeartbeatCycle();
             },
@@ -308,7 +310,6 @@ export class GatewayPlugin implements GatewayPluginContract {
     if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
       return;
     }
-    this.lastHeartbeatAck = false;
     this.send({ op: GatewayOpcodes.Heartbeat, d: this.sequence }, true);
   }
 

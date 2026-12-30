@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import * as toast from "../../../lib/toast.ts";
 import { createApplicationGateway } from "../../../test-helpers/application-context-fixtures.ts";
+import { gatewayEventFrame } from "../../../test-helpers/gateway-frames.test-support.ts";
 import { installModelPickerLayout } from "../../../test-helpers/model-picker-layout.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -595,11 +596,9 @@ it("restores the star after a rejected write and retries a failed preference rea
   expect(view.star().getAttribute("aria-pressed") === "true").toBe(false);
   expect(view.star().disabled).toBe(false);
   view.request.mockRejectedValue(new Error("Favorite read rejected"));
-  view.gateway.publishEvent({
-    type: "event",
-    event: "users.prefs.changed",
-    payload: { profileId: "operator", keys: [key] },
-  });
+  view.gateway.publishEvent(
+    gatewayEventFrame("users.prefs.changed", { profileId: "operator", keys: [key] }),
+  );
   await waitForSolid(() => expect(view.star().disabled).toBe(true));
   await waitForSolid(() =>
     expect(view.showToast).toHaveBeenLastCalledWith(
@@ -623,11 +622,9 @@ it("refreshes an alias viewer when its canonical profile preferences change", as
   const view = await mount();
   await waitForSolid(() => expect(view.star().disabled).toBe(false));
   view.entries[key] = [model];
-  view.gateway.publishEvent({
-    type: "event",
-    event: "users.prefs.changed",
-    payload: { profileId: "canonical-operator", keys: [key] },
-  });
+  view.gateway.publishEvent(
+    gatewayEventFrame("users.prefs.changed", { profileId: "canonical-operator", keys: [key] }),
+  );
   await waitForSolid(() => expect(view.star().getAttribute("aria-pressed") === "true").toBe(true));
   expect(view.params.onModelSelect).not.toHaveBeenCalled();
 });

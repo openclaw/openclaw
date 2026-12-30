@@ -4,6 +4,7 @@ import type { RequestFrame } from "../../../../packages/gateway-protocol/src/sch
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { startConnect, useHandshakeHarness } from "../../api/gateway-handshake.test-support.ts";
 import { HealthRespondingWebSocket, wsInstances } from "../../api/gateway-socket.test-support.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -40,18 +41,15 @@ it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
       });
       host.client = client;
       const { ws, connectFrame } = await startConnect(client);
-      ws.emitMessage({
-        type: "res",
-        id: connectFrame.id,
-        ok: true,
-        payload: {
+      ws.emitMessage(
+        gatewaySuccessFrame(connectFrame.id, {
           type: "hello-ok",
           protocol: 4,
           auth: { role: "operator", scopes: ["operator.admin"], recoveryScope },
           policy: { tickIntervalMs: 1_000 },
           features: { capabilities: legacy ? [] : ["long-operation-receipts-v1"] },
-        },
-      });
+        }),
+      );
       await vi.advanceTimersByTimeAsync(0);
       return ws;
     };
@@ -115,12 +113,7 @@ it.each(["legacy audio", "unchanged", "newer input", "navigation", "account"])(
     if (change === "unchanged") {
       expect(getChatAttachmentBlob(host.chatAttachments[0]!)).toBe(bytes);
     }
-    ws.emitMessage({
-      type: "res",
-      id: first.id,
-      ok: true,
-      payload: { status: "started", runId: "late" },
-    });
+    ws.emitMessage(gatewaySuccessFrame(first.id, { status: "started", runId: "late" }));
     await vi.advanceTimersByTimeAsync(0);
     await resumeStoredChatOutboxes(host);
     expect(host.chatMessage).toBe(newer ? "New draft" : message);

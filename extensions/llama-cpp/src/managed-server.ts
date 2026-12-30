@@ -12,7 +12,10 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
+import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
+  hasManagedProviderLocalServices,
+} from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -32,6 +35,7 @@ import {
   resolveLlamaCppModelSource,
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
+import { lookupDirectIoDefault } from "./direct-io-default.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -48,6 +52,7 @@ import {
   buildLlamaServerPreset,
   hasManagedLlamaCppDraft,
   removeManagedLlamaCppDraft,
+  withoutDirectIoDefault,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
@@ -149,6 +154,14 @@ function parseHuggingFaceSource(source: string) {
     revision: revisionPart || "main",
     tag: tagParts.length > 0 ? tagParts.join(":") : undefined,
   };
+}
+
+export function isPinnedHuggingFaceFile(source: string): boolean {
+  if (!LLAMA_CPP_HF_PREFIX.test(source)) {
+    return false;
+  }
+  const { file, revision } = parseHuggingFaceSource(source);
+  return Boolean(file) && /^[a-f\d]{40}$/iu.test(revision);
 }
 
 async function resolveHuggingFaceArtifact(
@@ -305,12 +318,15 @@ async function resolveModelArtifact(source: string, signal?: AbortSignal): Promi
   throw new Error(`Unsupported remote model URI: ${source}`);
 }
 
+const modelArtifactKey = (source: string, cacheDir: string) =>
+  `${path.resolve(cacheDir)}\0${source}`;
+
 async function resolveCachedModelArtifact(
   source: string,
   cacheDir: string,
   signal?: AbortSignal,
 ): Promise<ModelArtifact> {
-  const key = `${path.resolve(cacheDir)}\0${source}`;
+  const key = modelArtifactKey(source, cacheDir);
   const artifact = resolvedModelArtifacts.get(key) ?? (await resolveModelArtifact(source, signal));
   resolvedModelArtifacts.set(key, artifact);
   return artifact;
@@ -348,10 +364,21 @@ export async function resolveLlamaCppModelDownloadSize(
   }
 }
 
+async function hasVerifiedModel(file: string, artifact: ModelArtifact): Promise<boolean> {
+  const stat = await fsp.stat(file).catch(() => undefined);
+  return Boolean(
+    stat?.isFile() &&
+    artifact.expectedSha256 &&
+    (artifact.expectedSize === undefined || stat.size === artifact.expectedSize) &&
+    (await sha256File(file)) === artifact.expectedSha256,
+  );
+}
+
 export async function ensureLlamaCppModel(params: {
   source: string;
   cacheDir: string;
   download: boolean;
+  refreshChanged?: boolean;
   signal?: AbortSignal;
   onProgress?: LlamaDownloadProgress;
 }): Promise<string> {
@@ -364,23 +391,29 @@ export async function ensureLlamaCppModel(params: {
     await assertGguf(localPath);
     return localPath;
   }
-  const artifact = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
-  const destination = path.join(params.cacheDir, artifact.fileName);
+  const key = modelArtifactKey(localSource, params.cacheDir);
+  const remembered = resolvedModelArtifacts.has(key);
+  const resolved = await resolveCachedModelArtifact(localSource, params.cacheDir, params.signal);
+  const destination = path.join(params.cacheDir, resolved.fileName);
   let load = modelPromises.get(destination);
   if (!load) {
     const shared = (async () => {
+      let artifact = resolved;
+      let verified = await hasVerifiedModel(destination, artifact);
+      if (!verified && remembered && params.refreshChanged && artifact.expectedSha256) {
+        const current = await resolveModelArtifact(localSource).catch(() => undefined);
+        if (current?.fileName === artifact.fileName) {
+          artifact = current;
+          verified = await hasVerifiedModel(destination, artifact);
+        }
+      }
       const exists = await fsp
         .stat(destination)
         .then((stat) => stat.isFile())
         .catch(() => false);
-      if (
-        exists &&
-        artifact.expectedSha256 &&
-        (artifact.expectedSize === undefined ||
-          (await fsp.stat(destination)).size === artifact.expectedSize) &&
-        (await sha256File(destination)) === artifact.expectedSha256
-      ) {
+      if (verified) {
         await assertGguf(destination);
+        resolvedModelArtifacts.set(key, artifact);
         return destination;
       }
       if (exists && !artifact.expectedSha256) {
@@ -405,6 +438,7 @@ export async function ensureLlamaCppModel(params: {
         onProgress: params.onProgress,
       });
       await assertGguf(destination);
+      resolvedModelArtifacts.set(key, artifact);
       return destination;
     })();
     modelPromises.set(destination, shared);
@@ -446,9 +480,30 @@ async function updatePreset(
       }
       throw error;
     });
-    const next = buildLlamaServerPreset(existing ?? params.initialContents, params);
+    // Different origins can share a preset. Only a live reader defers the default.
+    const routerTracked = [...presetRevisions].some(
+      ([origin, revision]) =>
+        revision.preset.startsWith(`${presetPath}\0`) && hasManagedProviderLocalServices(origin),
+    );
+    let next = buildLlamaServerPreset(existing ?? params.initialContents, {
+      ...params,
+      routerTracked,
+    });
     if (next !== existing) {
-      await writePreset(presetPath, next);
+      try {
+        await writePreset(presetPath, next);
+      } catch (error) {
+        // A preset this process cannot replace still starts the router when adding or removing
+        // the load-mode default is the only change.
+        if (
+          existing === undefined ||
+          !["EACCES", "EPERM", "EROFS"].includes(String(asOptionalRecord(error)?.code)) ||
+          withoutDirectIoDefault(next) !== withoutDirectIoDefault(existing)
+        ) {
+          throw error;
+        }
+        next = existing;
+      }
     }
     const { reconcileOrigin, chatModel } = params;
     if (!reconcileOrigin) {
@@ -794,6 +849,7 @@ export async function prepareManagedLlamaServer(params: {
   try {
     presetUpdate = await updatePreset(presetPath, {
       signal: params.signal,
+      defaultDirectIo: await lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,

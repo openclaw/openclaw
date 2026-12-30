@@ -389,6 +389,7 @@ describe("session-scoped method admission", () => {
     ["agent", { message: "/reset" }],
     ["tools.invoke", {}],
     ["openclawId.people", {}],
+    ["openclawId.formerPeople", { dismiss: true }],
     ["openclawId.authority", {}],
     ["plugins.sessionAction", { pluginId: "custom", actionId: "protected" }],
   ] as const)("does not turn the session grant into broader authority for %s", (method, params) => {

@@ -172,4 +172,31 @@ suite.define(() => {
         },
       ),
   );
+
+  it("snoozes until tomorrow even when tomorrow skips the current hour", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, locale: "en-US", timezoneId: "America/Nuuk" },
+      async ({ page }) => {
+        const nuukKey = "agent:main:docs";
+        await page.clock.setFixedTime(new Date("2025-03-29T01:30:00Z"));
+        const gateway = await installMockGateway(page, {
+          sessionKey: nuukKey,
+          sessions: [sessionRow(nuukKey, "Review documentation", Date.now())],
+        });
+        await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, nuukKey));
+        await page
+          .locator(
+            `.sidebar-session-content [data-session-key="${nuukKey}"] .sidebar-recent-session__link`,
+          )
+          .click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Snooze");
+        await page.getByRole("menuitem", { name: /tomorrow/i }).click();
+        const request = await waitForPatch(
+          gateway,
+          (p) => p.key === nuukKey && typeof p.snoozedUntil === "number",
+        );
+        expect(request.params).toMatchObject({ snoozedUntil: Date.parse("2025-03-29T11:00:00Z") });
+      },
+    ));
 });

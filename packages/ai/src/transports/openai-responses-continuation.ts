@@ -11,14 +11,17 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import type {
   OpenAIResponsesRequestParams,
   OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
 import {
   type CompactedDeadlineEvidence,
+  type CompactedTranscript,
   isTimingItem,
-  matchCompletedReplies,
+  matchCompactedDialogue,
+  persistentChainLostError,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
 import {
@@ -830,7 +833,7 @@ export class PersistentResponsesTurn {
     model: Model,
     context: Context,
     sessionId: string,
-    readHistory: Parameters<typeof restoreCompactedResponsesDeadline>[3],
+    transcript: CompactedTranscript,
     options: OpenAIResponsesOptions,
   ) {
     let takeCompactedInput: TakeCompactedInput | undefined;
@@ -839,13 +842,14 @@ export class PersistentResponsesTurn {
       context,
       model,
       sessionId,
-      readHistory,
-      (timingIds) => {
+      transcript,
+      (timingIds, newInput) => {
         const prepared = prepareCompactedInput(
           model,
           context,
           { ...options, sessionId },
           timingIds,
+          newInput,
         );
         if (!this.#discardsTiming(prepared.input, prepared.evidence)) {
           return false;
@@ -858,18 +862,29 @@ export class PersistentResponsesTurn {
     return { context: restored, missingDeadline, takeCompactedInput };
   }
 
-  #discardsTiming(
+  #activationIndex(
     input: NonNullable<ResponsesContinuationRequest["input"]>,
     evidence: CompactedDeadlineEvidence,
     source: "request" | "provider-replay" = "request",
   ) {
-    const start = persistentTransitionIndex(
-      input,
-      matchCompletedReplies(input, evidence.dialogue, source),
-    );
     const last = lastUnanchoredTiming(input, evidence.timingIds);
+    const { completed, activation } = matchCompactedDialogue(input, evidence, source);
+    return last < 0
+      ? undefined
+      : [persistentTransitionIndex(input, completed), activation].find(
+          (start) => start !== undefined && start > last,
+        );
+  }
+
+  #discardsTiming(
+    input: NonNullable<ResponsesContinuationRequest["input"]>,
+    evidence: CompactedDeadlineEvidence,
+    source?: "request" | "provider-replay",
+  ) {
+    const start = this.#activationIndex(input, evidence, source);
     return (
-      start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
+      start !== undefined &&
+      lastUnanchoredTiming(input, evidence.timingIds) < (this.#transitionIndex ?? start)
     );
   }
 
@@ -889,9 +904,7 @@ export class PersistentResponsesTurn {
             this.#replay ? "provider-replay" : "request",
           ))
       ) {
-        throw new Error(
-          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-        );
+        throw persistentChainLostError();
       }
     }
     if (this.#transitionIndex === undefined) {
@@ -923,6 +936,7 @@ export class PersistentResponsesTurn {
     );
   }
 
+  // Only commit() advances these: a failed request must stay retryable from the last confirmed response.
   #identity?: string;
   #previous?: ResponsesContinuationState;
   #replay?: readonly unknown[];
@@ -933,25 +947,22 @@ export class PersistentResponsesTurn {
       resumingTool: boolean;
       messages: readonly Message[];
       missingDeadline?: CompactedDeadlineEvidence;
+      cachePrewarm?: boolean;
     },
   ) {
     if (
       params.missingDeadline &&
       !this.#discardsTiming(params.request.input ?? [], params.missingDeadline)
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     const identity = connectionIdentity(params);
-    const compacted = this.#compacted;
-    this.#compacted = false;
     const previous =
-      compacted && this.#previous
+      this.#compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
         : this.#previous;
     const { request, continuationStatus } = resolveResponsesContinuationRequest(
-      previous && (params.resumingTool || compacted)
+      previous
         ? {
             ...previous,
             lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
@@ -963,20 +974,33 @@ export class PersistentResponsesTurn {
       (this.#identity !== undefined && this.#identity !== identity) ||
       ((this.#identity !== undefined || params.resumingTool) && continuationStatus !== "continued")
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     if (!previous) {
-      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
+      const input = params.request.input ?? [];
+      const opened = params.missingDeadline
+        ? this.#activationIndex(input, params.missingDeadline)
+        : undefined;
+      const transition = persistentTransitionIndex(input);
+      this.#transitionIndex =
+        opened === undefined ? transition : Math.max(transition ?? opened, opened);
+      if (
+        params.cachePrewarm &&
+        this.#transitionIndex !== undefined &&
+        !input
+          .slice(this.#transitionIndex)
+          .some((item: unknown) => isTimingItem(item) && item.type === "reasoning_deadline")
+      ) {
+        throw promptCachePrewarmRefusal("a new Persistent window");
+      }
     }
-    this.#identity = identity;
-    this.#previous = undefined;
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
     const wire = replay ? { ...params.request, input: replay } : request;
     return {
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
+        this.#identity = identity;
+        this.#compacted = false;
         this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored

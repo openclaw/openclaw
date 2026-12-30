@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { z } from "zod";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
@@ -24,7 +25,7 @@ import {
   GitHubToolIdentitySchema,
 } from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
-import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
+import { ExecMachineAccessSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
@@ -231,6 +232,7 @@ const ToolExecBaseShape = {
   security: z.enum(["deny", "allowlist", "full"]).optional(),
   ask: z.enum(["off", "on-miss", "always"]).optional(),
   node: z.string().optional(),
+  allowMachines: z.array(ExecMachineAccessSchema).optional(),
   pathPrepend: z.array(z.string()).optional(),
   safeBins: z.array(z.string()).optional(),
   strictInlineEval: z.boolean().optional(),
@@ -265,7 +267,7 @@ function addExecPolicyModeConflictIssue(
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
     path: ["mode"],
-    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
+    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "${formatRecoveryCommand("openclaw doctor --fix")}" only when the saved file still needs migration.`,
   });
 }
 
@@ -442,12 +444,11 @@ const MessageToolConfigSchema = z
 const AgentToolsSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
+    toolSearch: z.boolean().optional(),
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema.safeExtend({
-      allowMachines: z.array(ExecMachineNameSchema).optional(),
-    }).optional(),
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,

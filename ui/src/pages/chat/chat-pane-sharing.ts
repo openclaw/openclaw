@@ -93,12 +93,15 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     ) {
       return;
     }
-    this.sessionSharingHydrationTargets.set(cacheKey, sessionId);
-    const states = new Map(this.collaboration.sharingStates);
-    if (states.get(cacheKey)?.sessionId !== sessionId && states.delete(cacheKey)) {
+    const current = this.collaboration.sharingStates.get(cacheKey);
+    if (current && current.sessionId !== sessionId) {
+      const states = new Map(this.collaboration.sharingStates);
+      states.delete(cacheKey);
       this.collaboration.sharingStates = states;
     }
-    void this.loadSessionSharing(session, true);
+    if (!this.sessionDetailsDeferred) {
+      void this.loadSessionSharing(session, true);
+    }
   }
 
   protected sessionSuggestionChatProps(

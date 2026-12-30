@@ -31,6 +31,7 @@ import {
   dispatchInitialWorkerPlacement,
   createWorkerSessionTurnPlacementProvider,
   openSessionManager,
+  pairedDeviceEnvironment,
   placements,
   seedActivePlacement,
   sessionTarget,
@@ -228,9 +229,13 @@ describe("worker turn launcher claim admission", () => {
     ]);
     expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 
-    await expect(waitForPendingWorkerResult({ placements, sessionId: SESSION_ID })).rejects.toThrow(
-      "Workspace recovery is still pending",
-    );
+    await expect(
+      waitForPendingWorkerResult({
+        placements,
+        environments: { get: pairedDeviceEnvironment },
+        sessionId: SESSION_ID,
+      }),
+    ).rejects.toThrow("Workspace recovery is still pending");
     const runLocal = vi.fn(localResult);
     const provider = createLauncher();
     await expect(

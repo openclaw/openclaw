@@ -103,27 +103,36 @@ function kernelResult(source: string, consumer?: string, file = secondFile) {
   return inspectKernel({ [file]: source, ...(consumer ? { "src/consumer.ts": consumer } : {}) });
 }
 
-it("batches independent alias resolutions before classifying callers", () => {
-  const observed = new Map<string, number>();
-  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
-  const result = inspectDatabaseWorkerBoundaries(
+function inspectGraph(entries: [string, string][], observer?: InspectOptions[5]) {
+  return inspectDatabaseWorkerBoundaries(
     process.cwd(),
-    new Map([
-      [legacyFile, legacy],
-      ...consumers.map((file, index): [string, string] => [
-        file,
-        `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
-      ]),
-    ]),
+    new Map(entries),
     undefined,
     undefined,
     false,
-    (phase, facts) => {
-      if (typeof facts?.requestCount === "number") {
-        observed.set(phase, facts.requestCount);
-      }
-    },
+    observer,
   );
+}
+
+function inspectClassification(entries: [string, string][]) {
+  const observed = new Map<string, number>();
+  const result = inspectGraph(entries, (phase, facts) => {
+    if (typeof facts?.requestCount === "number") {
+      observed.set(phase, facts.requestCount);
+    }
+  });
+  return { result, observed };
+}
+
+it("batches independent alias resolutions before classifying callers", () => {
+  const consumers = Array.from({ length: 257 }, (_, index) => `src/consumer-${index}.ts`);
+  const { result, observed } = inspectClassification([
+    [legacyFile, legacy],
+    ...consumers.map((file, index): [string, string] => [
+      file,
+      `import { ${first} as renamed${index} } from './plugin-sdk/sqlite-runtime-legacy.js'; renamed${index}();`,
+    ]),
+  ]);
   expect(result.violations).toHaveLength(consumers.length);
   for (const file of consumers) {
     expect(result.violations).toContainEqual(expect.stringContaining(`${file}:1:`));
@@ -135,31 +144,19 @@ it("batches independent alias resolutions before classifying callers", () => {
 });
 
 it("batches shorthand values without losing callback escapes", () => {
-  const observed = new Map<string, number>();
   const callbacks = Array.from({ length: 257 }, () => "  { oldQuery },").join("\n");
-  const result = inspectDatabaseWorkerBoundaries(
-    process.cwd(),
-    new Map([
-      [legacyFile, legacy],
-      [
-        "src/consumer.ts",
-        `import { ${first} as oldQuery } from './plugin-sdk/sqlite-runtime-legacy.js';
+  const { result, observed } = inspectClassification([
+    [legacyFile, legacy],
+    [
+      "src/consumer.ts",
+      `import { ${first} as oldQuery } from './plugin-sdk/sqlite-runtime-legacy.js';
 export const callbacks = [
 ${callbacks}
 ];`,
-      ],
-      ["src/unrelated.ts", "function oldQuery() {} export const callbacks = [{ oldQuery }];"],
-      ["src/unresolved.ts", "export const callbacks = [{ oldQuery }];"],
-    ]),
-    undefined,
-    undefined,
-    false,
-    (phase, facts) => {
-      if (typeof facts?.requestCount === "number") {
-        observed.set(phase, facts.requestCount);
-      }
-    },
-  );
+    ],
+    ["src/unrelated.ts", "function oldQuery() {} export const callbacks = [{ oldQuery }];"],
+    ["src/unresolved.ts", "export const callbacks = [{ oldQuery }];"],
+  ]);
   expect(result.violations).toHaveLength(257);
   expect(result.violations.every((violation) => violation.startsWith("src/consumer.ts:"))).toBe(
     true,
@@ -455,9 +452,8 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
       },
     });
     const consumers = Array.from({ length: 337 }, (_, index) => `src/consumer-${index}.ts`);
-    const result = inspectDatabaseWorkerBoundaries(
-      process.cwd(),
-      new Map([
+    const result = inspectGraph(
+      [
         [kernelFile, kernel],
         [pluginStateLegacyFile, legacyStore],
         [
@@ -483,10 +479,7 @@ it("batches shorthand receiver types while rejecting typed receiver and paramete
           }
           export function missing({ lookupMany }: {}) { lookupMany(); }`,
         ],
-      ]),
-      undefined,
-      undefined,
-      false,
+      ],
       (phase, observed) => {
         if (observed) {
           facts.set(phase, observed);
@@ -928,24 +921,18 @@ it("reuses raw compiler symbols across graph phases without freezing forwarded b
       },
     });
     const scan = (body: string, observer?: InspectOptions[5]) =>
-      inspectDatabaseWorkerBoundaries(
-        process.cwd(),
-        new Map(
-          Object.entries({
-            [kernelFile]: kernel,
-            "src/infra/sqlite-transaction.ts":
-              "export function runSqliteReadSnapshotSync(db, callback) { return callback(); }",
-            "src/transaction-reader.ts": `const { runSqliteReadSnapshotSync: enterScope } = await import('./infra/sqlite-transaction.js');
+      inspectGraph(
+        Object.entries({
+          [kernelFile]: kernel,
+          "src/infra/sqlite-transaction.ts":
+            "export function runSqliteReadSnapshotSync(db, callback) { return callback(); }",
+          "src/transaction-reader.ts": `const { runSqliteReadSnapshotSync: enterScope } = await import('./infra/sqlite-transaction.js');
 import { readKernel } from './session-kernel.js';
 export function read() { return enterScope(db, () => { ${body} }); }`,
-            [legacyFile]: `import { read } from '../transaction-reader.js';
+          [legacyFile]: `import { read } from '../transaction-reader.js';
 /** @deprecated Use workers. */
 export function ${first}() { return read(); }`,
-          }),
-        ),
-        undefined,
-        undefined,
-        false,
+        }),
         observer,
       );
     const phases: string[] = [];
@@ -988,19 +975,13 @@ export function ${first}() { return read(); }`,
     ).toBeGreaterThan(1);
     expect([...unresolved].some((node) => node.getText() === "missing")).toBe(true);
     const consumers = Array.from({ length: 257 }, (_, index) => `src/reader-${index}.ts`);
-    const result = inspectDatabaseWorkerBoundaries(
-      process.cwd(),
-      new Map([
-        [legacyFile, legacy],
-        ...consumers.map((file): [string, string] => [
-          file,
-          `import { ${first} } from './plugin-sdk/sqlite-runtime-legacy.js'; ${first}(); missing.${first}();`,
-        ]),
+    const result = inspectGraph([
+      [legacyFile, legacy],
+      ...consumers.map((file): [string, string] => [
+        file,
+        `import { ${first} } from './plugin-sdk/sqlite-runtime-legacy.js'; ${first}(); missing.${first}();`,
       ]),
-      undefined,
-      undefined,
-      false,
-    );
+    ]);
     expect(result.violations).toHaveLength(consumers.length);
     const credentialResult = inspectSources({
       "src/state/user-model-accounts.ts": "export function connectUserModelAccount() {}",

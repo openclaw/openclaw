@@ -21,9 +21,6 @@ export function registerChatSendToolEventRecipients(
   });
   if (observeRun) {
     observeRun(runId);
-    if (selectedAgent.agentId === undefined) {
-      return;
-    }
     const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
     const chat = captureRuntimeSessionTarget(
       { storePath },

@@ -27,6 +27,7 @@ import {
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
 import { makeContextParams } from "../server-request-context.test-support.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
@@ -213,10 +214,7 @@ it("retains the accepted chat target through successive compactions during prepa
         expect.objectContaining({ runId, state: "error" }),
         expect.anything(),
       );
-      expect(context.dedupe.get(`chat:${runId}`)).toMatchObject({
-        ok: true,
-        payload: { runId, status: "ok" },
-      });
+      expectRpcSuccess(context.dedupe.get(`chat:${runId}`), { runId, status: "ok" });
       const transcript = await loadTranscriptEvents({ ...scope, sessionId: finalSessionId });
       expect(
         transcript.filter(

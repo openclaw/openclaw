@@ -8,8 +8,10 @@ import { SessionEntryChangedDuringReadError } from "../config/sessions/session-e
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionMember } from "../config/sessions/session-membership-facts.types.js";
 import { captureSessionStoreTargetInventory } from "../config/sessions/session-store-target-routing.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
-import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import type { ExistingAgentSessionStoreTargetResolver } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -287,6 +289,7 @@ export async function withGatewaySessionStoreTarget<T>(
   > & {
     includeMembership?: boolean;
     ordered?: boolean;
+    pointRead?: true;
     relatedKeys?: ReadonlyArray<
       Pick<GatewaySessionStoreLookupParams, "key" | "agentId" | "preserveQualifiedAddress">
     >;
@@ -352,20 +355,22 @@ export async function withGatewaySessionStoreTarget<T>(
     ],
     params.env,
   );
-  const preparedInventory = await prepareSessionStoreCandidatesInWorker({
-    inventory: true,
-    captureIdentity: false,
-    ...capturedInventory,
-  });
-  if (!preparedInventory.inventory) {
-    throw new Error("Session discovery worker did not return its prepared inventory");
-  }
+  const pointRead = related.length === 0 ? params.pointRead : undefined;
   const inventory = {
-    ...preparedInventory.inventory,
+    ...(await prepareSessionStorePointInventory(
+      { inventory: true, ...capturedInventory, captureIdentity: false },
+      { reuseAdmittedStore: pointRead, pointRead },
+    )),
     config: capturedInventory.config,
     env: capturedInventory.env,
   };
-  const inventoryRead = prepareSessionStoreTargetInventoryRead(inventory);
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    inventory,
+    undefined,
+    undefined,
+    undefined,
+    pointRead,
+  );
   return inventoryRead.withRead(async (sources, assertDiscoveryCurrent) => {
     const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
     for (const source of sources.agents) {
@@ -433,6 +438,7 @@ export async function withGatewaySessionStoreTarget<T>(
                   : params.projection === "list"
                     ? []
                     : undefined,
+              pointRead,
               includeMembers: params.includeMembership,
               includeAuthorization: true,
               env: inventory.env,

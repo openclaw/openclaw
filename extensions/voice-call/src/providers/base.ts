@@ -37,7 +37,7 @@ export interface VoiceCallProvider {
 
   hangupCall(input: HangupCallInput): Promise<void>;
 
-  playTts(input: PlayTtsInput): Promise<void>;
+  playTts(input: PlayTtsInput): Promise<void | { interrupted: true }>;
 
   playMessageAndHangup?(input: PlayTtsInput): Promise<void>;
 

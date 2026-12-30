@@ -13,22 +13,19 @@ title: "Slack QA"
 pnpm openclaw qa slack
 ```
 
-Targets one real private Slack channel with two distinct bots: a driver bot
-controlled by the harness and a SUT bot started by the child OpenClaw gateway
-through the bundled Slack plugin.
+Runs against one real private Slack channel with two separate bots: a driver bot
+controlled by the QA harness, and the bot under test (SUT), run by a child
+OpenClaw Gateway through the bundled Slack plugin.
 
-Once the Slack QA adapter loads, it requires async proxy capture support so write
-evidence can be read without running SQLite on the Gateway thread. If that
-capability is missing, adapter creation asks you to upgrade before acquiring
-credentials or contacting Slack. This does not guarantee that the current QA CLI
-loads on older hosts: use a matching current source checkout and see the
+Use a current source checkout. If the command asks you to upgrade, or does not
+load on an older host, see the
 [older-host import limitation](/concepts/qa-e2e-automation/operator-flow#operator-flow).
 
 ### Agent E2E recipes
 
-Use `.agents/skills/slack-e2e/SKILL.md` from the checkout under test for reusable
-native fixtures, Gateway replies, and runtime/config experiments. With an
-existing authenticated Convex CLI that can access the QA broker:
+`.agents/skills/slack-e2e/SKILL.md` in the checkout under test has reusable
+fixtures, Gateway replies, and runtime experiments. With an authenticated Convex
+CLI that can access the QA broker:
 
 ```bash
 pnpm openclaw qa slack --doctor
@@ -36,138 +33,59 @@ pnpm openclaw qa slack \
   --scenario-file qa/scenarios/channels/slack-e2e-lifecycle.yaml
 ```
 
-These opt-in modes discover credentials in memory and default to Convex, the CI
-role, and `mock-openai`. Explicit flags or credential environment settings take
-precedence; ordinary `qa slack` defaults remain unchanged. Repeat
-`--scenario-file` for complete custom YAML flows declaring
-`execution.channel: slack` and `execution.config.agentE2e: true`. Native writes
-run once; positive `retryCount` values are rejected.
+- These two modes default to Convex credentials, the CI role, and `mock-openai`. Flags and credential environment variables override them.
+- Repeat `--scenario-file` to run several YAML flows. Each must declare `execution.channel: slack` and `execution.config.agentE2e: true`. Positive `retryCount` values are rejected, because native writes run once.
+- `--doctor` checks the bot identities, shared workspace, channel access, Gateway connection, and scopes.
+- The full lifecycle needs driver scopes `reactions:read`, `reactions:write`, `files:read`, and `files:write`. If an existing app lacks them, add them to the app and reinstall it. Basic text flows work without them.
 
-Readiness checks the actual lease's identities, shared workspace, channel access,
-Gateway connection, and advertised scopes. The full lifecycle additionally needs
-driver `reactions:read`, `reactions:write`, `files:read`, and `files:write`.
-The driver manifest below includes those capabilities. Existing installations
-need the app owner to add missing scopes and reinstall the app before rerunning
-the lifecycle. A missing scope blocks its operation and full lifecycle proof,
-not basic text flows. The runner does not grant permissions or rotate credentials
-to find a passing result. Bot OAuth scopes, not workspace-admin privileges,
-authorize these fixture operations.
-
-The driver uses Web API calls; the SUT alone owns Socket Mode. Stored
-message/file/reaction readback proves native state, while a correlated SUT reply
-proves Gateway ingress and delivery. Neither proves client rendering, human slash
-commands, button clicks, Agent View, or human typing. Use the
+Results show stored messages, files, and reactions, and prove that the Gateway
+received and replied. They do not prove client rendering, slash commands typed by
+a person, button clicks, or Agent View. Use the
 [manual client workflow](/concepts/qa-e2e-automation/operator-flow#mantis-slack-desktop-and-visual-task-runners)
-for those claims.
+for those.
 
-Cleanup captures final Gateway write receipts after process shutdown and before
-temporary capture state is removed, then removes only owned fixtures before
-releasing the lease. Private `<scenario-id>-slack-e2e.json` receipts distinguish
-accepted writes, stored state, and incomplete cleanup.
-
-With `agentE2e: true`, message scenarios in the leased channel also record their
-driver roots through the native receipt owner. Cleanup includes those roots and
-their captured SUT replies and standalone progress messages even when a scenario
-assertion fails. Capture reads acquire current database admission so Gateway
-restarts do not invalidate final cleanup.
+The run removes only the fixtures it created. `<scenario-id>-slack-e2e.json`
+records accepted writes, stored state, and incomplete cleanup.
 
 ### Direct credential setup
 
-Required env when `--credential-source env`:
+| Variable                                           | Required with `--credential-source env` | Purpose                                                                                                                                       |
+| -------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCLAW_QA_SLACK_CHANNEL_ID`                     | Yes                                     | Channel both bots belong to.                                                                                                                  |
+| `OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN`               | Yes                                     | Driver bot token.                                                                                                                             |
+| `OPENCLAW_QA_SLACK_SUT_BOT_TOKEN`                  | Yes                                     | SUT bot token.                                                                                                                                |
+| `OPENCLAW_QA_SLACK_SUT_APP_TOKEN`                  | Yes                                     | SUT app-level token.                                                                                                                          |
+| `OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_DIR`        | No                                      | Visual approval checkpoints for Mantis: writes `<scenario>.pending.json` and `<scenario>.resolved.json`, then waits for matching `.ack.json`. |
+| `OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS` | No (default `120000`)                   | Checkpoint acknowledgement timeout.                                                                                                           |
 
-- `OPENCLAW_QA_SLACK_CHANNEL_ID`
-- `OPENCLAW_QA_SLACK_DRIVER_BOT_TOKEN`
-- `OPENCLAW_QA_SLACK_SUT_BOT_TOKEN`
-- `OPENCLAW_QA_SLACK_SUT_APP_TOKEN`
+### Scenarios
 
-Optional:
+Shared scenarios: `thread-follow-up` and `thread-isolation`.
 
-- `OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_DIR` enables visual approval
-  checkpoints for Mantis. The adapter writes `<scenario>.pending.json` and
-  `<scenario>.resolved.json`, then waits for matching `.ack.json` files.
-- `OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_TIMEOUT_MS` overrides the checkpoint
-  acknowledgement timeout. The default is `120000`.
-
-Shared YAML scenarios exposed through the Slack live adapter:
-
-- `thread-follow-up`
-- `thread-isolation`
-
-Slack YAML module scenarios (`qa/scenarios/channels/slack-*.yaml`):
+Slack scenarios (`qa/scenarios/channels/slack-*.yaml`):
 
 - `slack-canary`
 - `slack-mention-gating`
-- `slack-mpim-app-mention-dedupe` - opens a real C-prefixed group DM, verifies
-  exactly one SUT reply after message/app-mention twin delivery, confirms a
-  native threaded follow-up can recall that bot reply, then closes the MPIM.
+- `slack-mpim-app-mention-dedupe`: exactly one reply in a real group DM, plus a threaded follow-up.
 - `slack-allowlist-block`
-- `slack-channel-disabled-warning` - opt-in real-Slack check that confirms a
-  configured disabled channel emits a structured warning without replying.
 - `slack-top-level-reply-shape`
 - `slack-restart-resume`
-- `slack-progress-commentary-true`, `slack-progress-commentary-false`,
-  `slack-progress-commentary-omitted`, and
-  `slack-progress-commentary-verbose-dedupe` / `slack-progress-commentary-verbose-full` - opt-in real-Slack checks for
-  independent commentary/tool-progress controls, the omitted-key legacy
-  default, and single-delivery behavior for durable verbose progress. The `on`
-  check requires a safe Exec summary without command text or output; the `full`
-  check requires the exact stdout marker in a separate tool-output message.
-  Both use the same command and require one commentary identity separate from
-  the final answer. Full verbosity allows the runtime's command metadata and
-  one separate start summary, while requiring a unique completed-output identity.
-  Slack may strip command-summary headers during delivery, so the exact output
-  line, not a tool label, identifies completed output.
-  Failures retain bounded
-  presentation facts without raw Slack messages or platform identities,
-  including marker formatting and `sleep` summaries missing the command marker.
-- `slack-reaction-glyph-native` - opt-in live message-tool reaction scenario.
-  Instructs the agent to pass the exact `✅` glyph and confirms Slack stored
-  `white_check_mark` for the SUT bot on the target message.
-- `slack-chart-presentation-native` - opt-in portable chart scenario that
-  verifies the native `data_visualization` block and exact accessible text.
-- `slack-table-presentation-native` - opt-in portable table scenario that
-  verifies the native `data_table` block, exact rows, and accessible text.
-- `slack-table-invalid-blocks-fallback` - opt-in direct-transport scenario
-  that sends a structurally readable over-limit raw table with 101 data rows
-  plus its header through the
-  production Slack send path, proves Slack itself returns `invalid_blocks`,
-  and verifies the stored formatting-disabled fallback is complete and has no
-  native data block. Scenario details keep only safe error-code, count, and
-  boolean evidence.
-- `slack-approval-exec-native` - opt-in native Slack exec approval scenario.
-  Requests an exec approval through the gateway, verifies the Slack message
-  has native approval buttons, resolves it, and verifies the resolved Slack
-  update.
-- `slack-approval-plugin-native` - opt-in native Slack plugin approval
-  scenario. Enables exec and plugin approval forwarding together so plugin
-  events are not suppressed by exec approval routing, then verifies the same
-  pending/resolved native Slack UI path.
-- `slack-codex-approval-exec-native` - opt-in Codex Guardian command approval
-  scenario. Enables the Codex plugin in Guardian mode, routes a
-  Slack-originated Gateway agent turn through the Codex app-server harness,
-  waits for the native Slack plugin approval prompt for
-  `codex`, resolves it, and verifies the Codex turn
-  finishes with the expected command-output and assistant markers.
-- `slack-codex-approval-plugin-native` - opt-in Codex Guardian file approval
-  scenario. Uses an outside-workspace `apply_patch` instruction so Codex emits
-  the app-server file-change approval route, then verifies the same native
-  Slack pending/resolved approval path, final assistant marker, and exact file
-  contents before cleanup.
 
-The Codex approval scenarios require an `openai/*` or `codex/*` `--model`, the
-normal live model credentials, and Codex auth or API-key auth accepted by the Codex plugin.
-The scenario details include the Codex app-server method, selected Codex model
-key, final Codex turn status, and operation-marker verification alongside the
-redacted Slack approval metadata.
+Opt-in Slack scenarios:
 
-Output artifacts:
+- `slack-channel-disabled-warning`: a disabled channel logs a warning and gets no reply.
+- `slack-progress-commentary-true`, `slack-progress-commentary-false`, `slack-progress-commentary-omitted`, `slack-progress-commentary-verbose-dedupe`, and `slack-progress-commentary-verbose-full`: commentary and tool-progress settings.
+- `slack-reaction-glyph-native`: the agent reacts with `✅` and Slack stores `white_check_mark`.
+- `slack-chart-presentation-native` and `slack-table-presentation-native`: native chart and table blocks with accessible text.
+- `slack-table-invalid-blocks-fallback`: a table over Slack's limit falls back to complete plain text.
+- `slack-approval-exec-native` and `slack-approval-plugin-native`: native approval buttons for exec and plugin approvals.
+- `slack-codex-approval-exec-native` and `slack-codex-approval-plugin-native`: Codex Guardian command and file approvals.
 
-- `qa-suite-report.md`
-- `qa-suite-summary.json`
-- `qa-evidence.json` - evidence entries for the live transport checks.
-- `approval-checkpoints/` - only when Mantis sets
-  `OPENCLAW_QA_SLACK_APPROVAL_CHECKPOINT_DIR`; contains checkpoint JSON,
-  acknowledgement JSON, and pending/resolved screenshots.
+The Codex approval scenarios need an `openai/*` or `codex/*` `--model`, live model
+credentials, and Codex or API-key auth that the Codex plugin accepts.
+
+Output artifacts are `qa-suite-report.md`, `qa-suite-summary.json`, and
+`qa-evidence.json`. Mantis checkpoint runs also write `approval-checkpoints/`.
 
 ### Setting up the Slack workspace
 
@@ -185,13 +103,8 @@ bots are members of:
 Prefer a Slack workspace dedicated to QA over reusing a production
 workspace.
 
-The SUT manifest below intentionally narrows the bundled Slack plugin's
-production install (`extensions/slack/src/setup-shared.ts:12`) to the
-permissions and events covered by the live Slack QA suite. For the
-production-channel setup as users see it, see
-[Slack channel quick setup](/channels/slack/setup#quick-setup); the QA Driver/SUT
-pair is intentionally separate because the lane needs two distinct bot user
-ids in one workspace.
+The manifests below are for QA only. To set up Slack for real use, see
+[Slack channel quick setup](/channels/slack/setup#quick-setup).
 
 **1. Create the Driver app**
 
@@ -232,16 +145,13 @@ then _Install to Workspace_:
 ```
 
 Copy the _Bot User OAuth Token_ (`xoxb-...`) - that becomes
-`driverBotToken`. The driver can read/write fixture messages, reactions, and files;
-it needs neither event subscriptions nor Socket Mode.
+`driverBotToken`. The driver needs neither event subscriptions nor Socket Mode.
 
 **2. Create the SUT app**
 
-Repeat _Create New App → From a manifest_ in the same workspace. This QA app
-intentionally uses a narrower version of the bundled Slack plugin's
-production manifest (`extensions/slack/src/setup-shared.ts:12`): reaction
-scopes and events are omitted because the live Slack QA suite does not cover
-reaction handling yet.
+Repeat _Create New App → From a manifest_ in the same workspace. This manifest
+leaves out reaction scopes. To run `slack-reaction-glyph-native`, add
+`reactions:read` and `reactions:write` to the bot scopes.
 
 ```json
 {
@@ -316,9 +226,8 @@ After Slack creates the app, do two things on its settings page:
   scope `connections:write` → save → copy the `xapp-...` value → that
   becomes `sutAppToken`.
 
-Verify the two bots have distinct user ids by calling `auth.test` on each
-token. The runtime distinguishes driver and SUT by user id; reusing one app
-for both will fail mention-gating immediately.
+Call `auth.test` on each token to check that the two bots have different user ids.
+One app cannot serve as both; mention gating would fail.
 
 **3. Create the channel**
 
@@ -331,9 +240,7 @@ bots from inside the channel:
 ```
 
 Copy the `Cxxxxxxxxxx` id from _channel info → About → Channel ID_ - that
-becomes `channelId`. A public channel works; if you use a private channel
-both apps already have `groups:history` so the harness's history reads will
-still succeed.
+becomes `channelId`. Public and private channels both work.
 
 **4. Register the credentials**
 
@@ -378,8 +285,8 @@ pnpm openclaw qa slack \
   --output-dir .artifacts/qa-e2e/slack-local
 ```
 
-A green run completes in well under 30 seconds and `qa-suite-report.md`
-shows both `slack-canary` and `slack-mention-gating` at status `pass`. If the
-lane hangs for ~90 seconds and exits with `Convex credential pool exhausted
-for kind "slack"`, either the pool is empty or every row is leased - `qa
-credentials list --kind slack --status all --json` will tell you which.
+A good run takes under 30 seconds, and `qa-suite-report.md` shows `slack-canary`
+and `slack-mention-gating` as `pass`. If the run hangs for about 90 seconds and
+exits with `Convex credential pool exhausted for kind "slack"`, the pool is empty
+or every row is leased. Run
+`qa credentials list --kind slack --status all --json` to see which.

@@ -4,7 +4,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, test, vi } from "vitest";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
-import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -21,8 +20,12 @@ import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
+import { createGatewayInstanceRuntime } from "./server-instance-runtime.js";
+import * as gatewayLifecycle from "./server-lifecycle-runtime-context.js";
+import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { writeSessionStore } from "./test-helpers.server.js";
 import {
@@ -64,12 +67,11 @@ test.each([false, true])(
       contents: ["Synthetic email summary"],
     });
     const history = () => directSessionReq("chat.history", { sessionKey: runKey });
-    expect(await history()).toMatchObject({
-      ok: true,
-      payload: { messages: [expect.objectContaining({ role: "assistant" })] },
+    expectRpcSuccess(await history(), {
+      messages: [expect.objectContaining({ role: "assistant" })],
     });
     const bind = vi
-      .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
+      .spyOn(gatewayLifecycle, "bindGatewayLifecycleRequest")
       .mockReturnValue(async <T>(request: { method: string; params?: unknown }) => {
         assert(isRecord(request.params));
         const response = await directSessionReq(request.method, request.params);
@@ -89,12 +91,10 @@ test.each([false, true])(
         }),
       ).toBe(deleteAfterRun ? "deleted" : "not-requested");
       await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
-      expect(
+      expectRpcSuccess(
         await directSessionReq("chat.history", { sessionKey: deleteAfterRun ? runKey : baseKey }),
-      ).toMatchObject({
-        ok: true,
-        payload: { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
-      });
+        { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
+      );
       if (deleteAfterRun) {
         expect(loadSessionEntry({ sessionKey: baseKey, storePath })).toBeUndefined();
         await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
@@ -187,6 +187,12 @@ test.each(["current", "revoked"] as const)(
       },
     });
     context.resolveGatewayContext = () => context;
+    const runtime = createGatewayInstanceRuntime({
+      getContext: () => context,
+      getMethodRegistry: createRequestGatewayMethodRegistry,
+      isDispatchAvailable: () => true,
+    });
+    context.lifecycleRuntime = runtime.lifecycle;
     const client = createOperatorClient({
       profileName: "cron-cleanup",
       scopes: ["operator.admin"],
@@ -267,16 +273,14 @@ test.each(["current", "revoked"] as const)(
             delivery: { mode: "none" },
           }),
         );
-        expect(
+        expectRpcFailure(
           await dispatchGatewayRequestInProcessRaw(
             "cron.remove",
             { id: nextJob.id },
             { client, context },
           ),
-        ).toMatchObject({
-          ok: false,
-          error: { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
-        });
+          { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
+        );
         expect(await cron.readJob(nextJob.id)).toEqual(nextJob);
       }
     } finally {
@@ -285,6 +289,7 @@ test.each(["current", "revoked"] as const)(
       await observed;
       await Promise.allSettled(executions);
       archiveGate.mockRestore();
+      runtime.close();
       cron.stop();
     }
   },

@@ -164,7 +164,6 @@ export function resolveEventNotificationIntent(
     );
     const questionText = questions.join("\n").trim();
     const sessionKey = normalizeOptionalString(value.sessionKey);
-    const detail = sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH);
     return {
       category: "agent-question",
       title: "Agent question",
@@ -178,7 +177,6 @@ export function resolveEventNotificationIntent(
       sessionScoped: true,
       ...routing,
       ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
-      ...(detail ? { detail } : {}),
       ...(sessionKey &&
       questionText &&
       (questions.length > 1 || questionText.length > QUESTION_DETAIL_MAX_LENGTH)
@@ -190,7 +188,7 @@ export function resolveEventNotificationIntent(
               question: questionText.slice(0, NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH),
             },
           }
-        : {}),
+        : { detail: sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH) }),
     };
   }
   if (
@@ -203,7 +201,7 @@ export function resolveEventNotificationIntent(
   ) {
     const sessionKey = normalizeOptionalString(value.sessionKey);
     const run = opts?.notificationRun;
-    if (!run || run.automation) {
+    if (!run || run.automation || run.hiddenHelper) {
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
@@ -408,11 +406,20 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       path: ACCESS_PAGE_PATH,
     };
   }
+  if (item.kind === "kit-used") {
+    return {
+      category: "account-security",
+      title: "Recovery kit used",
+      identifiedBody:
+        "A recovery kit was used to add a device to this claw or to replace a device’s keys. If someone else used a member’s kit, turn off that kit and remove the device in Remote access. If they used yours, reset remote access on the computer that runs this claw.",
+      path: ACCESS_PAGE_PATH,
+    };
+  }
   if (item.kind === "recovery-use") {
     return {
       category: "account-security",
       title: "Recovery kit used",
-      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to add ${label(item.deviceLabel) ?? "a browser"}.`,
+      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to set up ${label(item.deviceLabel) ?? "a browser"}.`,
       path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }

@@ -40,6 +40,7 @@ export type GatewayClient = Pick<
   | "remoteControlUiIngress"
   | "browserOrigin"
   | "presenceKey"
+  | "presenceDeferred"
   | "presenceSnapshot"
   | "includeSessionMessageBodies"
   | "clientIp"

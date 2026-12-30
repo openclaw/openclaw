@@ -146,3 +146,47 @@ it.each([
     expect(mutation).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([
+  ["create", ""],
+  ["update", ""],
+  ["import", ""],
+] as const)(
+  "rejects an empty %s source %j without uploading the current directory",
+  async (command, source) => {
+    const { directory, write } = inputFixture();
+    await write("SKILL.md", "current directory skill that must not be uploaded");
+    await write(".env", "SECRET=must-not-be-read");
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(directory);
+    const program = new Command().exitOverride();
+    registerSkillsLibraryCli(program.command("skills"));
+    try {
+      if (command === "update") {
+        await program.parseAsync(
+          [
+            "skills",
+            "library",
+            "update",
+            "skill-id",
+            source,
+            "--expected-revision",
+            "rev1",
+            "--json",
+          ],
+          { from: "user" },
+        );
+      } else {
+        await program.parseAsync(
+          ["skills", "library", command, source, "--slug", "skill", "--json"],
+          { from: "user" },
+        );
+      }
+    } finally {
+      cwdSpy.mockRestore();
+    }
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      expect.stringMatching(/Skill source path must not be empty/),
+    );
+    expect(rpc()).not.toHaveBeenCalled();
+  },
+);

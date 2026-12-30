@@ -11,7 +11,10 @@ import {
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 } from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
-import type { WorkerTaskOptions } from "../../infra/worker-task-pool.types.js";
+import type {
+  OwnedWorkerTaskOptions,
+  WorkerTaskOptions,
+} from "../../infra/worker-task-pool.types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import type { SessionContextMessagesWorkerInput } from "./session-history-read.types.js";
@@ -67,7 +70,8 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   return {
     async run(
       input: Input | (() => Input),
-      options: WorkerTaskOptions<Input>,
+      options: WorkerTaskOptions<Input> &
+        Pick<OwnedWorkerTaskOptions<Input>, "diagnosticOperation">,
       databases: {
         storePaths: readonly string[];
         admissionPaths: readonly string[];
@@ -149,7 +153,7 @@ export async function readSessionTranscriptModelContextInWorker(
           expectedIdentity,
           ...(forkRead ? { forkRead } : {}),
         },
-        { timeoutMs: 180_000, signal },
+        { diagnosticOperation: "model-context", timeoutMs: 180_000, signal },
         {
           storePaths: [target.storePath],
           admissionPaths: [
@@ -179,7 +183,12 @@ export async function resolveSessionSqliteTargetInWorker(
   const value = unwrapSessionTranscriptWorkerReply(
     await modelContextReads.run(
       { kind: "sqlite-target", ...input },
-      { inputBytes: JSON.stringify(input).length * 2, timeoutMs: 60_000, signal },
+      {
+        diagnosticOperation: "sqlite-target",
+        inputBytes: JSON.stringify(input).length * 2,
+        timeoutMs: 60_000,
+        signal,
+      },
       {
         storePaths: [input.storePath],
         admissionPaths: listSqliteTargetCandidatePathsForSessionStorePath(input.storePath),
@@ -204,7 +213,7 @@ export async function readSessionTranscriptContextMessagesInWorker(
   const value = unwrapSessionTranscriptWorkerReply(
     await modelContextReads.run(
       { kind: "context-messages", target, admission, expectedIdentity, seed },
-      { timeoutMs: 60_000, signal },
+      { diagnosticOperation: "context-messages", timeoutMs: 60_000, signal },
       {
         storePaths: [target.storePath],
         admissionPaths: [resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path],
@@ -238,6 +247,7 @@ export async function streamSessionEntriesInWorker(
         return { kind: "session-entries", entries: admitted };
       },
       {
+        diagnosticOperation: "session-entries",
         inputBytes: JSON.stringify(entries).length * 2,
         onRequest: async (progress) => {
           signal?.throwIfAborted();
@@ -304,7 +314,10 @@ export async function readSessionResetRecallCutoffInWorker(
         scope,
         ...(receipt ? { admission: { ...receipt } } : {}),
       },
-      { inputBytes: JSON.stringify(scope).length * 2 },
+      {
+        diagnosticOperation: "session-reset-recall",
+        inputBytes: JSON.stringify(scope).length * 2,
+      },
       {
         storePaths: [scope.storePath],
         admissionPaths: [resolveUnsuffixedSqliteTargetFromSessionStorePath(scope.storePath).path],

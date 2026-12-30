@@ -23,7 +23,8 @@ must perform (`disconnect`, `invalidate_tokens`, `cancel_runs`, `notify_owners`,
 The Gateway also runs the link ceremony (`linkClaw` and its first owner device) on
 `local_operator` for an administrator whose direct connection carries a verified personal
 identity (Tailscale, a trusted proxy, an enterprise principal), never for a shared token or
-password, a member or the tunnel. Every other `local_operator` write, re-bind and owner reset
+password, a member or the tunnel. First-time v2 setup follows the same rule: the Gateway checks
+the administrator's current role again before it saves the claw. Every other `local_operator` write, re-bind and owner reset
 stay on direct loopback.
 
 ### Write rules

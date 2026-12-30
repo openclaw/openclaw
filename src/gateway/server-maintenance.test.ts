@@ -1,5 +1,7 @@
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { getPreparedModelRuntimeHostThawEpoch } from "../agents/prepared-model-runtime.lifecycle.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
@@ -51,6 +53,9 @@ const {
 vi.mock("../infra/device-bootstrap.js", () => ({
   startDevicePairSetupMaintenance: startDevicePairSetupMaintenanceMock,
 }));
+
+// mock-isolation: Fake timers cannot settle the file worker; saved output has its own maintenance test.
+vi.mock("../infra/saved-output-cleanup.js", () => ({ cleanSavedOutput: async () => {} }));
 
 vi.mock("../media/store.js", async () => {
   const actual = await vi.importActual<typeof import("../media/store.js")>("../media/store.js");
@@ -259,7 +264,76 @@ describe("startGatewayMaintenanceTimers", () => {
     }
   });
 
+  it.each([false, true])(
+    "rechecks archive capacity before revisiting a refused page (still full: %s)",
+    async (stillFull) => {
+      const sweep = startArchiveSweep();
+      const capacityAvailable = Promise.resolve();
+      const recheckCapacity = vi.fn(() =>
+        stillFull ? { message: "queue still full", capacityAvailable } : undefined,
+      );
+      try {
+        sweep.reconcile
+          .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "a" })
+          .mockRejectedValueOnce(
+            new WorkerTaskError("queue full", "overloaded", { capacityAvailable, recheckCapacity }),
+          );
+        await sweep.tick();
+        await sweep.tick();
+        expect(sweep.visits()).toEqual([
+          ["first", undefined],
+          ["first", "a"],
+        ]);
+        expect(sweep.errors).not.toHaveBeenCalled();
+        expect(recheckCapacity).not.toHaveBeenCalled();
+
+        await sweep.tick();
+        expect(recheckCapacity).toHaveBeenCalledOnce();
+        if (stillFull) {
+          expect(sweep.visits()).toHaveLength(2);
+          expect(sweep.errors).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("queue still full"),
+          );
+        } else {
+          expect(sweep.visits().slice(2)).toEqual([["first", "a"]]);
+          expect(sweep.errors).not.toHaveBeenCalled();
+        }
+        await sweep.tick();
+        expect(sweep.visits().at(-1)).toEqual(["second", undefined]);
+      } finally {
+        await sweep.stop();
+      }
+    },
+  );
+
   it.each([
+    {
+      failure: "repeated worker refusal",
+      error: new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: () => undefined,
+      }),
+      attempts: 2,
+    },
+    {
+      failure: "overload without a capacity signal",
+      error: new WorkerTaskError("request too large", "overloaded"),
+      attempts: 1,
+    },
+    {
+      failure: "a preservation change after capacity recovers",
+      error: new WorkerTaskError("queue full", "overloaded", {
+        capacityAvailable: Promise.resolve(),
+        recheckCapacity: () => undefined,
+      }),
+      retryError: new SqliteSessionMutationConflictError("personal session pins changed"),
+      attempts: 2,
+    },
+    {
+      failure: "worker timeout",
+      error: new WorkerTaskError("deadline exceeded", "timeout"),
+      attempts: 1,
+    },
     {
       failure: "repeated conflict",
       error: new SqliteSessionMutationConflictError("personal session pins changed"),
@@ -275,11 +349,11 @@ describe("startGatewayMaintenanceTimers", () => {
       error: new Error("Session state changed while preparing personal session pins changed"),
       attempts: 1,
     },
-  ])("defers the failing archive store on $failure", async ({ error, attempts }) => {
+  ])("defers the failing archive store on $failure", async ({ error, retryError, attempts }) => {
     const sweep = startArchiveSweep();
     try {
       for (let i = 0; i < attempts; i++) {
-        sweep.reconcile.mockRejectedValueOnce(error);
+        sweep.reconcile.mockRejectedValueOnce(i === 0 ? error : (retryError ?? error));
       }
       for (let i = 0; i <= attempts; i++) {
         await sweep.tick();
@@ -502,6 +576,7 @@ describe("startGatewayMaintenanceTimers", () => {
     "resumes thaw recovery when admission closes %s recovery",
     async (when) => {
       const harness = await createThawScenario();
+      const initialEpoch = getPreparedModelRuntimeHostThawEpoch();
       const midRecovery = when === "during";
       if (midRecovery) {
         harness.deps.resetEventLoopHealth.mockImplementationOnce(() =>
@@ -513,6 +588,9 @@ describe("startGatewayMaintenanceTimers", () => {
       try {
         await harness.advance(TICK_INTERVAL_MS + 45_000);
         harness.expectRecoveryCount(0, 0, midRecovery ? 1 : 0);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(
+          midRecovery ? initialEpoch + 1 : initialEpoch,
+        );
         harness.setAdmissionClosed(false);
         await harness.advance(TICK_INTERVAL_MS);
         if (midRecovery) {
@@ -523,11 +601,39 @@ describe("startGatewayMaintenanceTimers", () => {
           await harness.advance(TICK_INTERVAL_MS);
         }
         harness.expectRecoveryCount(1, 1, midRecovery ? 2 : 1);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 1);
+
+        await harness.advance(TICK_INTERVAL_MS + 45_000);
+        expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 2);
       } finally {
         await harness.stop();
       }
     },
   );
+
+  it("notifies prepared model runtime before async thaw steps only on non-CPU-busy open-admission thaws", async () => {
+    const harness = await createThawScenario();
+    const initialEpoch = getPreparedModelRuntimeHostThawEpoch();
+    let epochAtEventLoopReset: number | undefined;
+    harness.deps.resetEventLoopHealth.mockImplementation(() => {
+      epochAtEventLoopReset = getPreparedModelRuntimeHostThawEpoch();
+    });
+    try {
+      await harness.advance(TICK_INTERVAL_MS + 45_000, 0.75);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch);
+
+      harness.setAdmissionClosed(true);
+      await harness.advance(TICK_INTERVAL_MS + 45_000, 0);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch);
+
+      harness.setAdmissionClosed(false);
+      await harness.advance(TICK_INTERVAL_MS, 0);
+      expect(epochAtEventLoopReset).toBe(initialEpoch + 1);
+      expect(getPreparedModelRuntimeHostThawEpoch()).toBe(initialEpoch + 1);
+    } finally {
+      await harness.stop();
+    }
+  });
 
   it("leaves admission untouched on busy thaw ticks and retries a failed idle pass", async () => {
     vi.useFakeTimers();
@@ -755,6 +861,9 @@ describe("startGatewayMaintenanceTimers", () => {
           "retained-creation",
         );
       }
+      for (let i = 0; i < 5; i++) {
+        progress.record("orphans", "failed", "permission denied", `blocked-${i}`);
+      }
       progress.record("snapshots", "failed", "snapshot unavailable", "latest");
       const { result } = progress;
       const original = structuredClone(result);
@@ -764,25 +873,36 @@ describe("startGatewayMaintenanceTimers", () => {
       expect(message).toContain("task-0: Interrupted creation");
       expect(message).not.toContain("worktrees/task-1");
       expect(message).toContain("latest: snapshot unavailable");
-      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("orphans (75 failed)");
+      expect(message).toContain("interrupted creations awaiting manual recovery: 70");
+      expect(message).toContain("blocked-4: permission denied");
       expect(message).toContain("plus 69 more");
       expect(result).toEqual(original);
       const full = formatWorktreeGcResult(result);
       expect(full).toContain("preserved checkout: worktrees/task-69");
       expect(full).toContain("task-1: Interrupted creation");
-      expect(full).toContain("plus 7 more");
+      expect(full).toContain("plus 12 more");
+      expect(full).not.toContain("interrupted creations awaiting manual recovery");
     } finally {
       await maintenance.stop();
       await deps.scheduler.stop();
     }
   });
 
-  it("records partial managed worktree cleanup in health logs", async () => {
-    vi.useFakeTimers();
+  it("reports partial cleanup, a stall and retired backlog growth separately", async () => {
+    // Maintenance rounds recurring jobs to ten-second slots. Start on a slot for a full hour.
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
     const deps = createMaintenanceTimerDeps();
-    deps.worktreeGc.mockResolvedValue({
+    let directories = 0;
+    deps.worktreeGc.mockImplementation(async () => ({
       ...deps.worktreeGcResult,
       outcome: "partial",
+      retiredCheckoutBacklog: {
+        directories: ++directories,
+        directoriesComplete: true,
+        bytes: 0,
+        bytesComplete: true,
+      },
       issues: [
         {
           id: "retained",
@@ -795,13 +915,19 @@ describe("startGatewayMaintenanceTimers", () => {
       eligibleCount: 1,
       failedCount: 1,
       limitsSatisfied: false,
-    });
+    }));
     const maintenance = prepareGatewayWorktreeMaintenance(deps);
     try {
       maintenance.startBackground();
-      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      await vi.advanceTimersByTimeAsync(WORKTREE_GC_INTERVAL_MS + 1);
       expect(deps.logHealth.error).toHaveBeenCalledWith(
         expect.stringContaining("retained: cleanup-failed"),
+      );
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringContaining("reclamation stalled for 2 passes"),
+      );
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringMatching(/^Managed worktree retired backlog grew for 60 min to 2 directories/),
       );
     } finally {
       await maintenance.stop();

@@ -4,6 +4,7 @@ import type { GatewayTailscaleMode } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -88,8 +89,10 @@ export async function startGatewayEarlyRuntime(params: {
       await measureStartup(params.startupTrace, "runtime.early.lazy-runtime-imports", () =>
         Promise.all([import("../skills/runtime/remote.js"), import("../cron/maintenance.js")]),
       );
-    setSkillsRemoteRegistry(params.nodeRegistry);
-    void primeRemoteSkillsCache();
+    if (gatewaySubsystems.nodes) {
+      setSkillsRemoteRegistry(params.nodeRegistry);
+      void primeRemoteSkillsCache();
+    }
     if (!params.isClosing()) {
       startCronMaintenance(params.scheduler, params.getCronStorePath);
     }
@@ -115,6 +118,9 @@ export async function startGatewayEarlyRuntime(params: {
             return;
           }
           params.broadcast("skills.changed", { reason: event.reason });
+          if (!gatewaySubsystems.nodes) {
+            return;
+          }
           params.scheduler.schedule({
             id: "skills.remote-bin-refresh",
             delayMs: 30_000,

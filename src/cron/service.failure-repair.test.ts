@@ -12,6 +12,7 @@ import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
 import { authorCronRunCompletion } from "./service/timer-job-runner.js";
 import { applyOutcomeToAuthoritativeJob } from "./service/timer-outcomes.js";
+import * as cronReads from "./store/read-only.js";
 import type { CronJob } from "./types.js";
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
@@ -93,6 +94,69 @@ function applyOutcome(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["delivered", "not-delivered"] as const)(
+    "describes a previous %s notification in a terminal owner repair brief",
+    (previousStatus) =>
+      withRepair(async (f) => {
+        const alertFailed = previousStatus === "not-delivered";
+        f.sendCronFailureAlert.mockImplementationOnce(async ({ onDeliverySettled }) => {
+          await onDeliverySettled({
+            delivered: false,
+            status: "not-delivered",
+            error: "No configured channels",
+          });
+        });
+        f.runScriptJob.mockResolvedValue({
+          status: "error",
+          error: "Invalid automation input",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        const job = await f.addJob("retained one-shot", {
+          ...owned,
+          schedule: oneShot(),
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+          failureAlert: alertFailed
+            ? { ...owned.failureAlert, channel: "telegram" }
+            : owned.failureAlert,
+          payload: { kind: "script", script: "json({})" },
+        });
+
+        await f.cron.run(job.id, "force");
+        await vi.waitFor(() =>
+          expect(f.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+            previousStatus,
+          ),
+        );
+        expectNotifications(f, alertFailed ? 0 : 1, alertFailed ? 1 : 0);
+        vi.setSystemTime(Date.now() + 60_000);
+        await f.cron.update(job.id, {
+          enabled: true,
+          schedule: oneShot(),
+          ...(alertFailed ? { failureAlert: { channel: null } } : {}),
+        });
+
+        f.runScriptJob.mockResolvedValueOnce({
+          status: "error",
+          error: "Workspace unavailable",
+          ...cronScriptFailureMetadata("payload", "invalid_input"),
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, alertFailed ? 1 : 2, alertFailed ? 1 : 0);
+        const brief = f.runCronFailureRepair.mock.lastCall?.[0].message;
+        expect(brief).toContain("will not run again (now disabled)");
+        expect(brief).toContain(`Previous failure notification outcome: ${previousStatus}.`);
+        expect(brief).toContain(
+          "Last error:\n<prompt-data>\nWorkspace unavailable\n</prompt-data>",
+        );
+        if (alertFailed) {
+          expect(brief).toContain(
+            "Failure alert delivery error:\n<prompt-data>\nNo configured channels\n</prompt-data>",
+          );
+        }
+      }),
+  );
+
   it(
     "preserves the preceding failure cause across an effectful cancellation",
     repairCase(async (f) => {
@@ -220,6 +284,7 @@ describe("CronService failure repair", () => {
     ["inherited global destination", undefined, 1],
     ["threshold-only override", { after: 1, cooldownMs: 0 }, 1],
     ["mode-only override", { after: 1, mode: "announce" }, 1],
+    ["cleared webhook account", { after: 1, mode: "webhook", accountId: "webhook-account" }, 1],
     ["job opt-out", false, 0],
   ])("keeps repair policy for %s", (_name, failureAlert, repairs) =>
     withFailureAlertCron(
@@ -440,6 +505,65 @@ describe("CronService failure repair", () => {
     }),
   );
 
+  it.each([
+    ["recovery", false, "ok", 0],
+    ["recovery after reload", true, "ok", 0],
+    ["another alert after reload", true, "error", 1],
+    ["a skipped run after reload", true, "skipped", 1],
+    ["removal after a newer alert", true, "removed", 1],
+    ["an interrupted reload read", true, "interrupted", 1],
+  ] as const)("settles the original repair fallback after %s", async (_, reload, event, alerts) =>
+    withRepair(async (f) => {
+      const pending = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pending.promise);
+      const job = await f.addJob("daily report", owned);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 0);
+      if (event === "removed") {
+        vi.setSystemTime(Date.now() + 60_000);
+        await f.cron.run(job.id, "force");
+      }
+      const current = reload ? f.createService() : f.cron;
+      try {
+        if (reload) {
+          f.cron.handOver();
+          await current.start();
+        }
+        using read = vi.spyOn(cronReads, "loadCronJobsStoreWithConfigJobsReadOnlyByKey");
+        if (event === "removed") {
+          await current.remove(job.id);
+          expect(current.getJob(job.id)).toBeUndefined();
+        } else if (event === "interrupted") {
+          read.mockRejectedValueOnce(new Error("read worker unavailable"));
+        } else {
+          vi.setSystemTime(Date.now() + 60_000);
+          if (event === "skipped") {
+            f.runIsolatedAgentJob.mockResolvedValueOnce({
+              status: "skipped",
+              error: "nothing due",
+            });
+          } else if (event === "ok") {
+            f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+          }
+          await current.run(job.id, "force");
+          expect(current.getJob(job.id)?.state.lastRunStatus).toBe(event);
+        }
+        expect(f.runIsolatedAgentJob).toHaveBeenCalledTimes(event === "interrupted" ? 1 : 2);
+        expectNotifications(f, 1, event === "error" || event === "removed" ? 1 : 0);
+        pending.reject(new Error("repair failed"));
+        await pending.promise.catch(() => {});
+        await current.status();
+        expectNotifications(f, 1, alerts);
+      } finally {
+        pending.resolve();
+        if (reload) {
+          current.stop();
+          await current.waitForIdle();
+        }
+      }
+    }),
+  );
+
   it(
     "sends no fallback alert when a repair fails after the next failure already alerted",
     repairCase(async (f) => {
@@ -531,6 +655,64 @@ describe("CronService failure repair", () => {
         "will not run again (now disabled)",
       );
     }),
+  );
+
+  it.each(["timed", "timed with inherited webhook", "recurring"])(
+    "asks the creator to renew a missing channel without starting an owner repair (%s)",
+    async (scenario) => {
+      const timed = scenario !== "recurring";
+      const inherited = scenario === "timed with inherited webhook";
+      const url = "https://example.invalid/alerts";
+      await withFailureAlertCron(
+        {
+          failureAlert: inherited ? { mode: "webhook", to: url } : undefined,
+          runResult: {
+            status: "error",
+            error: "missing creator channel",
+            errorClassification: {
+              kind: "missing-creator-channel",
+              requiresGatewayAuthorization: false,
+            },
+            failureNotificationDetail: {
+              kind: "missing-creator-channel",
+              requiresGatewayAuthorization: false,
+            },
+          },
+        },
+        async (f) => {
+          const job = await f.addJob("report", {
+            ...owned,
+            schedule: timed ? oneShot() : { kind: "every", everyMs: 3_600_000 },
+          });
+          await f.cron.run(job.id, timed ? "due" : "force");
+          if (inherited) {
+            expectNotifications(f, 0, 1, 0);
+            const alert = alertCallArg(f.sendCronFailureAlert);
+            expect(alert).toMatchObject({ mode: "webhook", to: url });
+            await alert.onDeliverySettled({
+              delivered: false,
+              status: "not-delivered",
+              error: "HTTP 400",
+            });
+          }
+          expectNotifications(f, 0, Number(inherited), 1);
+          expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+            expect.stringContaining('toolsAllowMode to "exact"'),
+            expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
+          );
+          const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
+          expect(
+            text?.includes("enable this one-time automation again for one fresh attempt"),
+          ).toBe(timed);
+          if (timed) {
+            expectDisabled(await f.cron.readJob(job.id), 1);
+            await f.cron.run(job.id, "due");
+            expect(f.runIsolatedAgentJob).toHaveBeenCalledOnce();
+            expectNotifications(f, 0, Number(inherited), 1);
+          }
+        },
+      );
+    },
   );
 
   it.each<[string, Partial<CronJob>, [number, number, number], boolean?]>([
@@ -686,6 +868,39 @@ describe("CronService failure repair", () => {
             );
           }
         }),
+    );
+
+    it(
+      "settles an earlier alert while scheduled retries defer the next alert",
+      repairCase(async (f) => {
+        f.runIsolatedAgentJob.mockResolvedValue({
+          status: "error",
+          error: "HTTP 503 Service Unavailable",
+        });
+        const job = await f.addJob("outage sync", {
+          ...hourly,
+          delivery: { mode: "none" },
+          failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron", after: 1 },
+        });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 0, 1, 0);
+        const pending = alertCallArg(f.sendCronFailureAlert);
+        vi.setSystemTime(Date.now() + 1_000);
+        await f.cron.update(job.id, {
+          schedule: { kind: "every", everyMs: 7_200_000, anchorMs: Date.now() + 4_000 },
+        });
+        await runDue(f.cron, job.id);
+        expect(f.cron.getJob(job.id)?.state).toMatchObject({
+          consecutiveErrors: 2,
+          nextRunAtMs: Date.now() + 60_000,
+        });
+        await pending.onDeliverySettled({ delivered: false, status: "not-delivered" });
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 1, 1);
+        await runDue(f.cron, job.id);
+        expectNotifications(f, 0, 2, 1);
+      }),
     );
 
     it(

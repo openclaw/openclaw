@@ -8,30 +8,25 @@ import { expect, it } from "vitest";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { shouldCompact } from "../../plugin-sdk/agent-core.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useNativeProcessFixture } from "../harness/acp-native-process.test-support.js";
+import { acpxGeminiFallbackEntrypoints } from "./acpx-gemini-fallback-runtime.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
-// Match the compiled plugin loader's host module realm so its private turn authority is shared.
-const requireHost = createRequire(import.meta.url);
-const { setRuntimeConfigSnapshot } = requireHost(
-  "../../config/runtime-snapshot.ts",
-) as typeof import("../../config/runtime-snapshot.js");
-const { upsertSessionEntry, getSessionEntryAsync } = requireHost(
-  "../../plugin-sdk/session-store-runtime.ts",
-) as typeof import("../../plugin-sdk/session-store-runtime.js");
-const { readVisibleSessionTranscriptMessageEntries } = requireHost(
-  "../../plugin-sdk/session-transcript-runtime.ts",
-) as typeof import("../../plugin-sdk/session-transcript-runtime.js");
-const { agentCommandFromSystem } = requireHost(
-  "../agent-command.ts",
-) as typeof import("../agent-command.js");
-const { retirePreparedModelRuntimeAgent } = requireHost(
-  "../prepared-model-runtime.ts",
-) as typeof import("../prepared-model-runtime.js");
+const {
+  agentCommandFromSystem,
+  getSessionEntryAsync,
+  readVisibleSessionTranscriptMessageEntries,
+  retirePreparedModelRuntimeAgent,
+  setRuntimeConfigSnapshot,
+  upsertSessionEntry,
+} = createRequire(import.meta.url)(
+  fileURLToPath(resolveRuntimeWorkerUrl(acpxGeminiFallbackEntrypoints.host)),
+) as typeof import("./acpx-gemini-fallback-host.test-support.js");
 
 useNativeProcessFixture();
 
@@ -157,6 +152,39 @@ for (const item of [
 ]) process.stdout.write(JSON.stringify(item) + "\\n");
 `,
         );
+        const packageRoot = state.path("package");
+        const pluginsRoot = path.join(packageRoot, "extensions");
+        const compiledModules = {
+          pluginRuntime: path.join(packageRoot, "dist/plugins/runtime/index.js"),
+          acpx: path.join(pluginsRoot, "acpx/index.js"),
+          google: path.join(pluginsRoot, "google/index.js"),
+        } as const;
+        for (const [name, file] of Object.entries(compiledModules) as [
+          keyof typeof compiledModules,
+          string,
+        ][]) {
+          const compiled = JSON.stringify(
+            resolveRuntimeWorkerUrl(acpxGeminiFallbackEntrypoints[name]).href,
+          );
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(
+            file,
+            name === "pluginRuntime"
+              ? `export * from ${compiled};\n`
+              : `export { default } from ${compiled};\n`,
+          );
+        }
+        for (const pluginId of ["acpx", "google"]) {
+          await fs.copyFile(
+            new URL(`../../../extensions/${pluginId}/openclaw.plugin.json`, import.meta.url),
+            path.join(pluginsRoot, pluginId, "openclaw.plugin.json"),
+          );
+        }
+        await fs.mkdir(path.join(packageRoot, "src"));
+        await fs.writeFile(
+          path.join(packageRoot, "package.json"),
+          JSON.stringify({ name: "openclaw", type: "module" }),
+        );
         const bin = state.path("bin");
         await fs.mkdir(bin);
         if (process.platform === "win32") {
@@ -174,7 +202,12 @@ for (const item of [
           abortSignal: signal,
         });
         await withEnvAsync(
-          { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
+          {
+            OPENCLAW_BUNDLED_PLUGINS_DIR: pluginsRoot,
+            OPENCLAW_DEV_SOURCE_ROOT: packageRoot,
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          },
           async () => {
             try {
               const initial = await runCommand(cfg, options("Establish Gemini."));

@@ -5,9 +5,21 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const script = path.resolve("scripts/ci-xcodebuild.py");
+const script = path.resolve("scripts/ci-xcodebuild.mjs");
 
 describe.skipIf(process.platform === "win32")("CI Xcode diagnostics", () => {
+  it("reports a missing build tool on the workflow command stream and exits 127", () => {
+    const result = spawnSync(process.execPath, [script, "-version"], {
+      encoding: "utf8",
+      env: { PATH: tempDirs.make("openclaw-ci-xcodebuild-empty-") },
+    });
+    expect(result.status).toBe(127);
+    expect(result.stdout).toContain(
+      "::error::Unable to start xcodebuild: No such file or directory",
+    );
+    expect(result.stderr).toBe("");
+  });
+
   it.each([
     { buildExit: 0, diagnosticExit: 0 },
     { buildExit: 65, diagnosticExit: 1 },
@@ -29,22 +41,24 @@ describe.skipIf(process.platform === "win32")("CI Xcode diagnostics", () => {
       const executable = path.join(bin, command);
       writeFileSync(
         executable,
-        `#!/usr/bin/env python3
-import json, os, sys
-if ${JSON.stringify(command)} == "xcodebuild":
-    with open(os.environ["FIXTURE_TRACE"], "w") as trace:
-        json.dump({"args": sys.argv[1:], "cwd": os.getcwd()}, trace)
-    print("BUILD_OUTPUT", flush=True)
-    print("BUILD_STDERR", file=sys.stderr, flush=True)
-    raise SystemExit(${fixture.buildExit})
-print(${JSON.stringify(command)} + " " + " ".join(sys.argv[1:]), flush=True)
-raise SystemExit(${fixture.diagnosticExit})
+        `#!/usr/bin/env node
+const { writeFileSync } = process.getBuiltinModule("fs");
+const args = process.argv.slice(2);
+if (${JSON.stringify(command)} === "xcodebuild") {
+  writeFileSync(process.env.FIXTURE_TRACE, JSON.stringify({ args, cwd: process.cwd() }));
+  console.log("BUILD_OUTPUT");
+  console.error("BUILD_STDERR");
+  process.exitCode = ${fixture.buildExit};
+} else {
+  console.log([${JSON.stringify(command)}, ...args].join(" "));
+  process.exitCode = ${fixture.diagnosticExit};
+}
 `,
       );
       chmodSync(executable, 0o755);
     }
 
-    const result = spawnSync("python3", [script, ...args], {
+    const result = spawnSync(process.execPath, [script, ...args], {
       cwd: root,
       encoding: "utf8",
       env: {

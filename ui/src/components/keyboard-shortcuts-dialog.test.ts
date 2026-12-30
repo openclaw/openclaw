@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog.tsx";
 
@@ -18,11 +19,7 @@ function chips(dialog: HTMLElement, label: string) {
   return Array.from(row?.querySelectorAll("kbd") ?? [], (key) => key.textContent?.trim());
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 it.each([
   ["Win32", "Ctrl", "Enter"],

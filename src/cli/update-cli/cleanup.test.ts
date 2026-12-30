@@ -67,6 +67,24 @@ it("streams progress before one final JSON result", async () => {
   expectJson({ ...report, dryRun: false });
 });
 
+it.each([undefined, "default", "work"])(
+  "keeps refused cleanup recovery on profile %s",
+  async (profile) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const report = cleanupReport();
+    await expect(updateCleanupCommand({ json: true })).rejects.toEqual(new ExitError(1));
+    expectJson({ ...report, status: "refused", dryRun: false });
+    const command = profile
+      ? `openclaw --profile ${profile} update cleanup --dry-run`
+      : "openclaw update cleanup --dry-run";
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      `Nothing removed. Review with \`${command}\`; use --yes to acknowledge permanent rollback loss.`,
+    );
+    expect(retireSessionSqliteRecovery).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["refused", "blocked"] as const)("reports %s once", async (status) => {
   const report = cleanupReport();
   vi.mocked(retireSessionSqliteRecovery).mockResolvedValue({ ...report, status: "blocked" });

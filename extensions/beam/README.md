@@ -27,28 +27,17 @@ without access to the source computer or its tools.
 See the [Beam guide](https://docs.openclaw.ai/plugins/beam) for sender setup,
 authentication, visibility, and optional mirroring.
 
-## Package the native cleaner
+## Native cleaner
 
-OpenClaw's release packager stages the six cleaner executables listed in
-`beamNativeRelease` in this plugin's `package.json`. It verifies each gzip
-archive and its executable against their pinned sizes and SHA-256 digests.
-The installed plugin selects its platform's executable when outbound cleaning
-is first requested. Receiving and viewing snapshots work independently.
+Outbound cleaning uses Beam's native cleaner. OpenClaw lists the six
+`@openclaw/beam-clean-<platform>-<arch>` packages as optional dependencies, so
+npm installs only the one that matches the machine. The plugin checks that
+executable against the size and SHA-256 pinned in `beamNativeRelease` in this
+plugin's `package.json` the first time outbound cleaning is requested.
+Receiving and viewing snapshots work without it.
 
-To prepare an offline package, warm the cache on a connected build host:
-
-```bash
-node extensions/beam/scripts/package-cleaners.mjs --prefetch
-```
-
-Copy the complete `.artifacts/beam-cleaners/<version>/` directory to the
-same location in the packaging checkout. The normal npm package cache must
-also contain the dependency metadata and tarballs required by OpenClaw's
-packager. Run the release packaging command with `npm_config_offline=true`.
-A missing or changed cleaner archive stops packaging before npm writes its
-tarball.
-
-When upgrading the cleaner, verify the Beam release's `cleaners.json` against
-its published checksums and provenance. Copy its contents into
-`beamNativeRelease` and refresh the Beam section of `THIRD_PARTY_NOTICES.md`
-from that release's `CLEANER-NOTICE.txt`.
+To upgrade the cleaner, verify the Beam release's `cleaners.json` against its
+published checksums and provenance. Copy each platform's `executableBytes` and
+`executableSha256` into `beamNativeRelease`, and set the same version for the
+six packages in this plugin's and the root `package.json`
+`optionalDependencies`.

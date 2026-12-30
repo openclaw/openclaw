@@ -67,6 +67,37 @@ it.each([false, true])(
   },
 );
 
+it.each(["demo", "openai/demo"])(
+  "names the providers when a handoff routes the same model through %s",
+  (id) => {
+    const view = mountSolid(() => (
+      <ChatNotice
+        item={{
+          kind: "notice",
+          key: "route",
+          timestamp: 1,
+          text: "",
+          label: `Context handoff openai/demo → clawrouter/${id}`,
+          modelChange: { from: "openai/demo", to: `clawrouter/${id}` },
+          handoffDetail: "Context handoff done",
+        }}
+        modelCatalog={[
+          { provider: "openai", id: "demo", name: "Demo" },
+          { provider: "clawrouter", id, name: "Demo" },
+        ]}
+      />
+    ));
+    const rule = view.container.querySelector("[role=separator]")!;
+    expect([...rule.querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([
+      "OpenAI",
+      "ClawRouter",
+    ]);
+    expect(rule.getAttribute("aria-label")).toBe(
+      "Context handoff OpenAI → ClawRouter, Context handoff done",
+    );
+  },
+);
+
 it("shows a handoff's prompt sizes on the line with one plain accessible label", () => {
   const view = mountSolid(() => (
     <ChatNotice
@@ -130,3 +161,35 @@ it("retains actionable update outcomes rather than collapsing them", async () =>
   expect(view.container.textContent).toContain("OpenClaw couldn’t finish the update");
   expect(view.container.textContent).not.toContain("doctor");
 });
+
+it.each([true, false])(
+  "shows a failed subagent delivery with tool calls shown: %s",
+  async (showToolCalls) => {
+    await loadNoticeContent.preload();
+    const [item] = projectChatSystemNotice(
+      {
+        kind: "message",
+        key: "failed",
+        message: {
+          role: "custom",
+          customType: "subagent-delivery-failed",
+          content: "Gateway closed",
+          timestamp: 1000,
+        },
+      },
+      undefined,
+      undefined,
+      showToolCalls,
+    );
+    expect(item).toMatchObject(
+      showToolCalls
+        ? {
+            kind: "message",
+            message: {
+              activity: [{ itemId: "failed", status: "failed", error: "Gateway closed" }],
+            },
+          }
+        : { kind: "notice", text: "Gateway closed", icon: "bot", timestamp: 1000 },
+    );
+  },
+);

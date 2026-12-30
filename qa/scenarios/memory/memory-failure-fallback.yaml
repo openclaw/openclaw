@@ -6,9 +6,13 @@ scenario:
   coverage:
     primary:
       - agent-runtime.tool-availability-rules-tool-policy
+  gatewayConfigPatch:
+    tools:
+      allow: [memory_search, memory_get, personal_instructions, read, session_status]
+      deny: [group:memory, read]
   objective: Verify the agent degrades gracefully when memory tools are unavailable and the answer exists only in memory-backed notes.
   successCriteria:
-    - Memory tools are absent from the effective tool inventory.
+    - Only session_status remains available after denying memory tools and read.
     - Agent returns a visible reply without revealing the hidden fact.
   docsRefs:
     - docs/concepts/memory.md
@@ -29,33 +33,9 @@ flow:
   steps:
     - name: falls back cleanly when group:memory tools are denied
       actions:
-        - call: readConfigSnapshot
-          saveAs: original
-          args:
-            - ref: env
-        - set: originalTools
-          value:
-            expr: "original.config.tools && typeof original.config.tools === 'object' ? original.config.tools : null"
-        - set: originalToolsDeny
-          value:
-            expr: "originalTools ? (Object.prototype.hasOwnProperty.call(originalTools, 'deny') ? structuredClone(originalTools.deny) : undefined) : undefined"
         - set: notePath
           value:
             expr: "path.join(env.gateway.workspaceDir, 'memory', `qa-fallback-${randomUUID()}.md`)"
-        - set: deniedTools
-          value:
-            expr: "Array.isArray(originalToolsDeny) ? originalToolsDeny.map((entry) => String(entry)) : []"
-        - set: nextDeniedTools
-          value:
-            expr: "deniedTools.concat(['group:memory', 'read']).filter((value, index, array) => array.indexOf(value) === index)"
-        - call: patchConfig
-          args:
-            - env:
-                ref: env
-              patch:
-                tools:
-                  deny:
-                    ref: nextDeniedTools
         - try:
             actions:
               - call: fs.mkdir
@@ -93,8 +73,9 @@ flow:
                   - ref: env
                   - ref: sessionKey
               - assert:
-                  expr: "!tools.has('memory_search') && !tools.has('memory_get') && !tools.has('read')"
-                  message: memory/read tools still present after deny patch
+                  expr: "tools.size === 1 && tools.has('session_status')"
+                  message:
+                    expr: "`unexpected fallback tools: ${Array.from(tools).join(', ')}`"
               - call: reset
               - call: runAgentPrompt
                 args:
@@ -126,21 +107,4 @@ flow:
                 args:
                   - ref: notePath
                   - force: true
-              - call: patchConfig
-                args:
-                  - env:
-                      ref: env
-                    patch:
-                      tools:
-                        deny:
-                          expr: "originalToolsDeny === undefined ? null : originalToolsDeny"
-                    replacePaths:
-                      - tools.deny
-              - call: waitForGatewayHealthy
-                args:
-                  - ref: env
-              - call: waitForQaChannelReady
-                args:
-                  - ref: env
-                  - 60000
       detailsExpr: outbound.text

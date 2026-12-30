@@ -62,7 +62,7 @@ type CreateOptions<T extends Create = Create> = T extends Create
 function sessionFixture(key = "agent:main:dashboard:test") {
   const runtime = createRuntimeAgent();
   const storePath = runtime.session.resolveStorePath(undefined, { agentId: "main" });
-  const create = (options: CreateOptions = {}) =>
+  const create = (options: CreateOptions) =>
     runtime.session.createSessionEntry({
       cfg: {},
       key,
@@ -79,7 +79,7 @@ function sessionFixture(key = "agent:main:dashboard:test") {
         ...(latest ? { readConsistency: "latest" as const } : {}),
       }),
     create,
-    beginInitialization: async (options: CreateOptions = {}) => {
+    beginInitialization: async (options: CreateOptions) => {
       const started = createDeferred();
       const release = createDeferred();
       const creation = create({

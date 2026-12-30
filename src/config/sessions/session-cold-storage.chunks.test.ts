@@ -59,6 +59,11 @@ let fixture: Awaited<ReturnType<typeof createSessionColdStorageFixture>>;
 let original: ReturnType<typeof fixture.snapshot>;
 let seedPath: string;
 
+async function closeDatabases() {
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+}
+
 beforeAll(async () => {
   state = await createOpenClawTestState({ scenario: "minimal" });
   fixture = await createSessionColdStorageFixture(state.statePath("chunks.sqlite"));
@@ -89,18 +94,14 @@ beforeAll(async () => {
     )
     .run(historicalId);
   original = fixture.snapshot();
-  await closeOpenClawAgentDatabasesAsync();
-  await closeOpenClawStateDatabaseAsync();
+  await closeDatabases();
   seedPath = state.statePath("seed.sqlite");
   await fs.copyFile(fixture.scope.storePath, seedPath);
 });
 beforeEach(async () => {
   await fs.copyFile(seedPath, fixture.scope.storePath);
 });
-afterEach(async () => {
-  await closeOpenClawAgentDatabasesAsync();
-  await closeOpenClawStateDatabaseAsync();
-});
+afterEach(closeDatabases);
 afterAll(async () => {
   await state.cleanup();
 });
@@ -126,6 +127,19 @@ async function archive(maxBytes = 4096) {
       liveSessionKeys: [],
     },
     undefined,
+    () => {},
+  );
+}
+
+function readArchive() {
+  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
+  return { descriptor, chunks: readSessionColdChunks(fixture.database(), descriptor) };
+}
+
+function restore(plan: ReturnType<typeof restorationPlan>) {
+  return restoreSessionColdTranscriptInWorker(
+    plan,
+    async (run) => run(),
     () => {},
   );
 }
@@ -228,8 +242,7 @@ it("publishes large compressed windows in order during preparation and restores 
     );
   try {
     expect((await archive()).archivedTranscripts).toBe(1);
-    const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-    const chunks = readSessionColdChunks(fixture.database(), descriptor);
+    const { descriptor, chunks } = readArchive();
     expect(descriptor.archive_bytes).toBeGreaterThan(coldCodec.MAX_COLD_ARCHIVE_BYTES);
     expect(verification.mock.invocationCallOrder[0]).toBeLessThan(lastCompressionInSnapshot!);
     expect(publishedBeforeClose).toBe(chunks.length);
@@ -237,13 +250,7 @@ it("publishes large compressed windows in order during preparation and restores 
     const verified = verification.mock.calls.map(([, chunk]) => chunk.archive_name);
     expect(verified.slice(0, publishedBeforeClose)).toEqual(names);
     expect(verified.slice(publishedBeforeClose)).toEqual(names);
-    await expect(
-      restoreSessionColdTranscriptInWorker(
-        restorationPlan(descriptor),
-        async (run) => run(),
-        () => {},
-      ),
-    ).resolves.toMatchObject({ restored: true });
+    await expect(restore(restorationPlan(descriptor))).resolves.toMatchObject({ restored: true });
     expect(fixture.snapshot()).toEqual(expected);
   } finally {
     snapshot.mockRestore();
@@ -303,53 +310,34 @@ it.each(["restore", "maintenance"] as const)(
         ),
       ).toMatchObject({ hits: [], archivedTranscriptsExcluded: 1 });
     }
-    const sweep = () =>
+    const sweep = (options: { afterSeq?: number } = {}, onCommit = () => {}) =>
       mutateSessionColdTranscriptInWorker(
         {
           kind: "cold-sweep",
           databaseOptions: fixture.options,
           sessionId: historicalId,
+          ...options,
           maxRows: 3,
         },
         undefined,
-        () => {},
+        onCommit,
       );
     const rollback = new Error("interrupted sweep");
     expect(() =>
-      mutateSessionColdTranscriptInWorker(
-        {
-          kind: "cold-sweep",
-          databaseOptions: fixture.options,
-          sessionId: historicalId,
-          maxRows: 3,
-        },
-        undefined,
-        () => {
-          throw rollback;
-        },
-      ),
+      sweep({}, () => {
+        throw rollback;
+      }),
     ).toThrow(rollback);
     expect(remaining()).toBe(12);
     expect(sweep().sweep?.rows).toBe(3);
     expect(remaining()).toBe(9);
-    const navigation = mutateSessionColdTranscriptInWorker(
-      {
-        kind: "cold-sweep",
-        databaseOptions: fixture.options,
-        sessionId: historicalId,
-        afterSeq: -1,
-        maxRows: 3,
-      },
-      undefined,
-      () => {},
-    );
+    const navigation = sweep({ afterSeq: -1 });
     expect(navigation.sweep?.rows).toBe(3);
     if (recovery === "maintenance") {
       while (remaining() !== 0) {
         sweep();
       }
-      await closeOpenClawAgentDatabasesAsync();
-      await closeOpenClawStateDatabaseAsync();
+      await closeDatabases();
       await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
       expect(remaining()).toBe(0);
       expect(
@@ -362,11 +350,7 @@ it.each(["restore", "maintenance"] as const)(
       ).toBe(0);
     }
     const plan = restorationPlan(readSessionColdTranscript(fixture.database(), historicalId)!);
-    await restoreSessionColdTranscriptInWorker(
-      plan,
-      async (run) => run(),
-      () => {},
-    );
+    await restore(plan);
     expect(fixture.snapshot()).toEqual(original);
     expect(sweep().sweep?.rows).toBe(0);
     expect(remaining()).toBe(12);
@@ -394,15 +378,7 @@ it("archives a window larger than the per-file bound and restores all bytes and 
   );
   const decompress = vi.spyOn(zlib, "zstdDecompressSync");
   try {
-    expect(
-      (
-        await restoreSessionColdTranscriptInWorker(
-          plan,
-          async (run) => run(),
-          () => {},
-        )
-      ).restored,
-    ).toBe(true);
+    expect((await restore(plan)).restored).toBe(true);
     expect(decompress).toHaveBeenCalledTimes(chunks.length);
     expect(chunks.length).toBeLessThan(descriptor.event_count);
     for (const table of tables) {
@@ -418,8 +394,7 @@ it("archives a window larger than the per-file bound and restores all bytes and 
 
 it("keeps the archive cold when a checksummed chunk fails its final metadata check", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
-  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-  const chunks = readSessionColdChunks(fixture.database(), descriptor);
+  const { chunks } = readArchive();
   const last = chunks.at(-1)!;
   last.raw_bytes++;
   const hash = hashSessionColdChunks(chunks);
@@ -438,13 +413,9 @@ it("keeps the archive cold when a checksummed chunk fails its final metadata che
   const changedArchive = readSessionColdTranscript(fixture.database(), historicalId)!;
   const plan = restorationPlan(changedArchive);
   const before = fixture.snapshot();
-  await expect(
-    restoreSessionColdTranscriptInWorker(
-      plan,
-      async (run) => run(),
-      () => {},
-    ),
-  ).rejects.toThrow("Cold transcript archive metadata does not match its contents");
+  await expect(restore(plan)).rejects.toThrow(
+    "Cold transcript archive metadata does not match its contents",
+  );
   expect(fixture.snapshot().events).toEqual(before.events);
   expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(changedArchive);
 });
@@ -497,8 +468,7 @@ it.each(["retained", "legacy"])(
         () => {},
       ),
     ).rejects.toThrow("interrupted before hot publication");
-    await closeOpenClawAgentDatabasesAsync();
-    await closeOpenClawStateDatabaseAsync();
+    await closeDatabases();
     expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
     expect(
       [...iterateSessionColdRecords(fixture.database(), fixture.scope.storePath, descriptor)]
@@ -507,15 +477,7 @@ it.each(["retained", "legacy"])(
     ).toEqual(
       expected.events.filter((row) => row.session_id === historicalId).map((row) => row.event_json),
     );
-    expect(
-      (
-        await restoreSessionColdTranscriptInWorker(
-          restorationPlan(descriptor),
-          async (run) => run(),
-          () => {},
-        )
-      ).restored,
-    ).toBe(true);
+    expect((await restore(restorationPlan(descriptor))).restored).toBe(true);
     expect(fixture.snapshot()).toEqual(expected);
   },
 );
@@ -524,8 +486,7 @@ it.each(["missing", "corrupt"])(
   "rolls back restoration when a middle chunk becomes %s",
   async (failure) => {
     expect((await archive()).archivedTranscripts).toBe(1);
-    const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-    const chunks = readSessionColdChunks(fixture.database(), descriptor);
+    const { descriptor, chunks } = readArchive();
     const middle = chunks[Math.floor(chunks.length / 2)]!;
     const file = resolveSessionColdArchivePath(fixture.scope.storePath, middle.archive_name);
     const bytes = await fs.readFile(file);
@@ -541,13 +502,9 @@ it.each(["missing", "corrupt"])(
       await expect(prepareSessionColdRestoreInWorker(plan)).rejects.toThrow(
         failure === "missing" ? "missing or unreadable" : "failed verification",
       );
-      await expect(
-        restoreSessionColdTranscriptInWorker(
-          plan,
-          async (run) => run(),
-          () => {},
-        ),
-      ).rejects.toThrow(failure === "missing" ? "missing or unreadable" : "failed verification");
+      await expect(restore(plan)).rejects.toThrow(
+        failure === "missing" ? "missing or unreadable" : "failed verification",
+      );
       expect(fixture.snapshot()).toEqual(before);
       expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(descriptor);
     } finally {
@@ -562,8 +519,11 @@ it("rolls back pending chunk writes when the snapshot parent cannot be embedded"
   database.exec(
     "CREATE TRIGGER refuse_parent BEFORE UPDATE OF storage ON session_transcript_cold_archives BEGIN SELECT RAISE(ABORT, 'refused parent'); END",
   );
-  const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
-  await expect(embed(database)).rejects.toThrow("refused parent");
+  const embed = await prepareSessionArchiveSnapshot(
+    fixture.scope.storePath,
+    path.dirname(fixture.scope.storePath),
+  );
+  await expect(embed.embed(database)).rejects.toThrow("refused parent");
   expect(
     database
       .prepare(
@@ -575,14 +535,16 @@ it("rolls back pending chunk writes when the snapshot parent cannot be embedded"
 
 it("embeds every chunk for a self-contained backup and re-externalizes it", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
-  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-  const chunks = readSessionColdChunks(fixture.database(), descriptor);
+  const { descriptor, chunks } = readArchive();
   const database = fixture.database();
   clearNodeSqliteKyselyCacheForDatabase(database);
   const hostPrepare = vi.spyOn(database, "prepare");
   try {
-    const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
-    await embed(database);
+    const embed = await prepareSessionArchiveSnapshot(
+      fixture.scope.storePath,
+      path.dirname(fixture.scope.storePath),
+    );
+    await embed.embed(database);
     expect(
       hostPrepare.mock.calls.filter(([statement]) =>
         statement.includes("session_transcript_cold_archive"),
@@ -606,8 +568,7 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
   } finally {
     decompress.mockRestore();
   }
-  await closeOpenClawAgentDatabasesAsync();
-  await closeOpenClawStateDatabaseAsync();
+  await closeDatabases();
   await runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) });
   expect(
     fixture
@@ -617,25 +578,15 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
       )
       .get()?.count,
   ).toBe(0);
-  expect(
-    (
-      await restoreSessionColdTranscriptInWorker(
-        plan,
-        async (run) => run(),
-        () => {},
-      )
-    ).restored,
-  ).toBe(true);
+  expect((await restore(plan)).restored).toBe(true);
   expect(fixture.snapshot()).toEqual(original);
 });
 
 it("projects every file chunk and falls back to an independent copy across filesystems", async () => {
   await archive();
-  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-  const chunks = readSessionColdChunks(fixture.database(), descriptor);
+  const { descriptor, chunks } = readArchive();
   expect(chunks.length).toBeGreaterThan(1);
-  await closeOpenClawAgentDatabasesAsync();
-  await closeOpenClawStateDatabaseAsync();
+  await closeDatabases();
   const target = state.statePath("rehearsal", "agent", "openclaw-agent.sqlite");
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.copyFile(fixture.scope.storePath, target);
@@ -670,8 +621,7 @@ it("projects every file chunk and falls back to an independent copy across files
 
 it("removes every chunk file and cascading child row on full-history deletion", async () => {
   expect((await archive()).archivedTranscripts).toBe(1);
-  const descriptor = readSessionColdTranscript(fixture.database(), historicalId)!;
-  const chunks = readSessionColdChunks(fixture.database(), descriptor);
+  const { chunks } = readArchive();
   await resetSessionStore({ agentId: "main", storePath: fixture.scope.storePath });
   expect(
     fixture

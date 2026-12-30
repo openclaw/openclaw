@@ -15,6 +15,7 @@ import {
   type GitWorkerHostRequest,
   type GitWorkerReply,
 } from "./git-worker-contract.js";
+import { registerWorkerComputeSlotAcquirer } from "./worker-task-capacity.js";
 import type { WorkerTaskChannel } from "./worker-task-server.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
 
@@ -203,3 +204,36 @@ export async function requestGitWorkerEffect<K extends keyof GitWorkerEffects>(
   // SAFETY: The effect discriminant binds this private host response to its declared output.
   return (await requestHost(effect)) as GitWorkerEffects[K]["output"];
 }
+
+registerWorkerComputeSlotAcquirer(async (desiredWorkers) => {
+  if (!hasGitWorkerContext()) {
+    return undefined;
+  }
+  const requested = Math.max(0, desiredWorkers - 1);
+  if (requested === 0) {
+    return { parentPermitCount: 1, granted: 0, release: async () => {} };
+  }
+  const { grantId, granted } = await requestGitWorkerEffect<"compute.acquire">({
+    type: "compute.acquire",
+    input: { requested },
+  });
+  let released = grantId === 0;
+  return {
+    parentPermitCount: 1,
+    granted,
+    async release() {
+      if (released) {
+        return;
+      }
+      released = true;
+      try {
+        await requestGitWorkerEffect<"compute.release">({
+          type: "compute.release",
+          input: { grantId },
+        });
+      } catch {
+        // Host finally releases any remaining grants if the worker channel closed.
+      }
+    },
+  };
+});

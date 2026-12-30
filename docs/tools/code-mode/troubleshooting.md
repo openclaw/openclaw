@@ -9,105 +9,56 @@ read_when:
 
 ## Error codes
 
-```typescript
-type CodeModeErrorCode =
-  | "invalid_input"
-  | "runtime_unavailable"
-  | "aborted"
-  | "timeout"
-  | "output_limit_exceeded"
-  | "snapshot_limit_exceeded"
-  | "internal_error";
-```
+| Code                      | Meaning and fix                                                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_input`           | The input was not accepted: bad `exec` or `wait` arguments, a JavaScript syntax error, `import` or `require`, an unknown or expired `runId`, bad tool arguments, too many suspended runs, or a session-store key or size limit. The message says which. |
+| `runtime_unavailable`     | The executor could not load, stopped, or ran out of memory. Check `tools.codeMode.executor` and plugin policy; `quickjs` needs the bundled `code-mode-quickjs` plugin. If it ran out of memory, paginate or keep less data.                             |
+| `aborted`                 | The `exec` or `wait` was cancelled. You cannot continue the `runId`.                                                                                                                                                                                    |
+| `timeout`                 | The time limit was reached.                                                                                                                                                                                                                             |
+| `output_limit_exceeded`   | The result could not be shortened to fit. Return less data.                                                                                                                                                                                             |
+| `snapshot_limit_exceeded` | A suspended QuickJS cell was larger than `maxSnapshotBytes`.                                                                                                                                                                                            |
+| `internal_error`          | Any other uncaught tool failure.                                                                                                                                                                                                                        |
 
-| Code                      | Meaning                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_input`           | Bad `exec`/`wait` arguments (including retired `language` and `typecheck`), module access, JavaScript syntax errors, unknown/expired/wrong-scope `runId`, too many suspended runs, an uncaught nested call rejected as invalid input (the error names the bad arguments), or session-store key and capacity errors (`TypeError` or `RangeError`). |
-| `runtime_unavailable`     | The executor is unavailable, or its worker failed to start, exited, or ran out of heap. Check `tools.codeMode.executor` and plugin policy; `quickjs` needs the bundled `code-mode-quickjs` runtime, which an explicit deny or disabled entry blocks. OpenClaw never switches executors.                                                           |
-| `aborted`                 | The caller cancelled an active `exec` or `wait`. The `runId` cannot be resumed.                                                                                                                                                                                                                                                                   |
-| `timeout`                 | An execution deadline was exceeded.                                                                                                                                                                                                                                                                                                               |
-| `output_limit_exceeded`   | A result could not be serialized into the bounded projection. Ordinary oversized results are truncated and stay successful.                                                                                                                                                                                                                       |
-| `snapshot_limit_exceeded` | A QuickJS checkpoint exceeded `maxSnapshotBytes`.                                                                                                                                                                                                                                                                                                 |
-| `internal_error`          | Any other uncaught tool failure.                                                                                                                                                                                                                                                                                                                  |
+`failurePhase` shows where the error came from: `"input"` (rejected before it ran), `"bridge"` (an
+uncaught tool error), or `"guest"` (an error in the program itself).
 
-Codes the guest assigns to `error.code` never change the terminal code.
+<Warning>
+If `bridgeDispatchStarted` is `true`, tools may have run. Check the destination before you repeat a send or
+another change. A failed `exec` does not prove that a message was not delivered.
+</Warning>
 
-Syntax errors are rejected before any nested tool runs, with a one-based line
-and column. Correct the source and submit a new `exec`; OpenClaw does not
-repair or replay it. Exceptions thrown by valid code, including `SyntaxError`,
-are runtime failures. Errors reach the guest as plain data, not host `Error`
-objects.
+OpenClaw never repeats a failed program. Correct the source and submit a new `exec`.
 
-`failurePhase` shows where the terminal error came from:
-
-- `"input"`: input validation, such as rejected JavaScript.
-- `"bridge"`: an uncaught rejected tool call, including a rethrown original
-  tool error after `wait`.
-- `"guest"`: a new JavaScript error, including after a caught tool rejection.
-
-Guest code cannot forge bridge failures. When `bridgeDispatchStarted` is
-`true`, check the destination before repeating a send or other state change. A
-failed `exec` does not prove that a message was not delivered.
-
-If a new cell fails with `too many suspended code mode runs`, the earlier work
-has not necessarily failed. Resume an existing `runId` with `wait`, or submit a
-new `exec` with `awaitResults: true` that polls the original process
-`sessionId`; such cells need no suspended-run slot. Do not relaunch the
-workload.
+**`too many suspended code mode runs`:** continue an existing `runId` with `wait`, or submit an `exec` with
+`awaitResults: true` that polls the `sessionId` of the running process. Do not start the work again.
 
 ## Telemetry
 
-Each result's `telemetry` (not shown to the model) reports the hidden catalog
-size with a breakdown by source (`openclaw`/`mcp`/`client`), cumulative
-search/describe/call counts, and the control tool names (`exec` and `wait`).
-`counterScope` changes when a catalog is replaced or restored, not when tools
-are appended or narrowed. If catalog teardown closes a suspended run while
-`wait` observes it, that wait returns `failed` with `code: "aborted"` and the
-final telemetry.
+The `telemetry` of each result shows the catalog size by source, the number of search, describe, and call
+operations, and the control tool names. The model does not see it.
 
 Run metadata (`meta.agentMeta` in `openclaw agent --json`, also on the
 `agent exec --json` envelope) adds:
 
-| Field             | Meaning                                                                                                                                                                                                                                                                                                                    |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codeModeEngaged` | `true` only when Code Mode owned the model tool surface. Use it instead of inferring from config or tool names. Bridged harnesses (Copilot) report their resolved gate, so `false` with `tools.codeMode.enabled=true` exposes a no-op. Native harnesses (Codex) always report `false`; Codex's `codeModeOnly` is separate. |
-| `assistantTurns`  | Completed assistant/provider round trips in the run.                                                                                                                                                                                                                                                                       |
-| `bridgeCalls`     | Cumulative inner bridge counts (`{ search, describe, call }`). Not provider requests. They overlap `meta.toolSummary.calls`; do not add them together.                                                                                                                                                                     |
-| `costUsd`         | Estimated USD cost from accumulated usage and the model's cost config, including cache tiers; omitted when the model has no cost data.                                                                                                                                                                                     |
+| Field             | Meaning                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `codeModeEngaged` | `true` only when OpenClaw Code Mode was active in the run. Always `false` for Codex.                                           |
+| `assistantTurns`  | Number of model turns in the run.                                                                                              |
+| `bridgeCalls`     | Number of `{ search, describe, call }` operations. `meta.toolSummary.calls` already includes some of them; do not add the two. |
+| `costUsd`         | Estimated cost in USD. Omitted when the model has no price data.                                                               |
 
-Telemetry never includes secrets, raw environment values, or unredacted tool
-inputs beyond the normal trajectory policy.
+Telemetry does not include secrets.
 
 ## Debugging
 
-Guest exceptions, rejected input, and guest deadlines are logged at warning
-level under `agents/code-mode`. Worker start or crash failures, bridge
-infrastructure failures, and output-contract violations are errors. Records
-include a bounded error category and failure kind, plus session, agent-run, Code
-Mode run, tool-call, bridge-request, and worker identifiers when available, but
-no message or tool content. When a tool rejects input, the warning names its
-callable and, for schema errors, the reason and nearest declared field (or
-`<root>`). No debug flag is required. File logs keep the raw diagnostic; log
-exports apply their normal redaction.
+Code Mode failures are logged under `agents/code-mode`, without message or tool content. You do not need a
+debug flag. Program errors are warnings; worker and infrastructure failures are errors. Line numbers in
+`openclaw-code-mode:user.js` refer to the submitted JavaScript.
 
-Missing or ambiguous edit anchors are input errors; inspect the file and
-correct the edit. Code Mode never retries failed guest code or nested calls,
-and earlier actions in the cell may have completed. The
-[tool repeat guard](/tools/loop-detection#how-it-works) compares consecutive
-tool names and arguments, not results.
+If the same tool call keeps repeating, see
+[tool loop detection](/tools/loop-detection#how-it-works).
 
-Node heap exhaustion reports `runtime_unavailable` with the configured heap
-allowance and guidance to paginate or keep less data. Worker termination does
-not undo dispatched tools. Worker retirement reason `crash` covers native
-errors including heap exhaustion; `gc-thrash` means the GC watchdog retired the
-worker.
-
-Failure frames labeled `openclaw-code-mode:user.js` use line numbers from the
-submitted JavaScript, including after `wait`. Code Mode does not accept
-TypeScript or produce compiler diagnostics.
-
-Use targeted transport logging when Code Mode behaves differently from a normal
-tool run:
+To see what is sent to the model, start the Gateway with these variables:
 
 ```bash
 OPENCLAW_DEBUG_CODE_MODE=1 \
@@ -117,9 +68,15 @@ OPENCLAW_DEBUG_SSE=events \
 openclaw gateway
 ```
 
-`OPENCLAW_DEBUG_MODEL_PAYLOAD=full-redacted` logs request shape and the full
-tool-name list without prompt, message, or tool content.
-`OPENCLAW_DEBUG_SSE=events` or `peek` gives stream timing without SSE event
-bodies. Once Code Mode is active, OpenClaw rejects a final provider payload that
-does not contain exactly one `exec`, one `wait`, and only approved direct-only
-tools.
+| Variable                         | Values                                                                                                         |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `OPENCLAW_DEBUG_CODE_MODE`       | `1`: log Code Mode decisions                                                                                   |
+| `OPENCLAW_DEBUG_MODEL_TRANSPORT` | `1`: log model requests                                                                                        |
+| `OPENCLAW_DEBUG_MODEL_PAYLOAD`   | `tools`: tool names. `full-redacted`: also the request shape. Neither logs prompts, messages, or tool content. |
+| `OPENCLAW_DEBUG_SSE`             | `events` or `peek`: stream timing, without the content of events                                               |
+
+## Related
+
+- [Code Mode quickstart](/tools/code-mode/quickstart)
+- [Code Mode tool surface](/tools/code-mode/tool-surface)
+- [Code Mode executors](/tools/code-mode/executors)

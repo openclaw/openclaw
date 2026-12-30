@@ -91,6 +91,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
     },
     outbound: whatsappChannelOutbound,
     threading: {
+      directReplyToPreservesRecipient: true,
       scopedAccountReplyToMode: {
         resolveAccount: (cfg, accountId) => resolveWhatsAppAccount({ cfg, accountId }),
         resolveReplyToMode: (account) => account.replyToMode,
@@ -141,6 +142,7 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
         },
       },
       messaging: {
+        defaultMarkdownTableMode: "bullets",
         targetPrefixes: ["whatsapp"],
         normalizeTarget: normalizeWhatsAppMessagingTarget,
         resolveOutboundSessionRoute: (params) => {

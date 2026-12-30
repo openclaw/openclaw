@@ -129,8 +129,6 @@ describe("web inbound helpers", () => {
     });
     const body = extractText(input);
     expect(body).toBe("<contact>");
-    expect(body).not.toContain("Yohann >");
-    expect(body).not.toContain("<Eric");
     expect(extractContactContext(input)?.contacts[0]?.name).toContain("Yohann >");
   });
 

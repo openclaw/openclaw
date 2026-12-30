@@ -164,6 +164,7 @@ vi.mock("../../hooks/internal-hooks.js", () => ({
   createInternalHookEvent: internalHookMocks.createInternalHookEvent,
   triggerInternalHook: internalHookMocks.triggerInternalHook,
 }));
+// mock-isolation: these tests check delivery decisions without a real queue database.
 vi.mock("./delivery-queue-storage.js", () => ({
   enqueueDelivery: async (params: Record<string, unknown>) =>
     queueMocks.enqueueDelivery(withoutInitialProducerClaim(params)),
@@ -173,6 +174,7 @@ vi.mock("./delivery-queue-storage.js", () => ({
     queueMocks.enqueuePreparedDeliveryOnce(withoutInitialProducerClaim(params), id),
   ackDelivery: ackDeliveryMock,
   failDelivery: async (id: string, error: string) => queueMocks.failDelivery(id, error),
+  failDeliveryAfterPartialSend: vi.fn(async () => {}),
   failDeliveryAfterPlatformSend: async (id: string, error: string) =>
     queueMocks.failDeliveryAfterPlatformSend(id, error),
   failDeliveryBeforePlatformSend: async (id: string, error: string) =>
@@ -552,7 +554,6 @@ describe("deliverOutboundPayloads", () => {
       kinds: undefined,
       media: false,
       batch: false,
-      ok: false,
     },
     {
       name: "heterogeneous batch missing text",
@@ -560,11 +561,10 @@ describe("deliverOutboundPayloads", () => {
       kinds: { media: true, batch: true },
       media: true,
       batch: true,
-      ok: false,
     },
   ])(
     "validates required unknown-send recovery: $name",
-    async ({ reconciler, kinds, media, batch, ok }) => {
+    async ({ reconciler, kinds, media, batch }) => {
       installMatrixTextMessageAdapter({
         messageId: "message",
         durableFinal: {
@@ -599,11 +599,11 @@ describe("deliverOutboundPayloads", () => {
             reconcileUnknownSend: true,
           },
         }),
-      ).resolves.toEqual(
-        ok
-          ? { ok: true, automaticUnknownSendReconciliation: false }
-          : { ok: false, reason: "capability_mismatch", capability: "reconcileUnknownSend" },
-      );
+      ).resolves.toEqual({
+        ok: false,
+        reason: "capability_mismatch",
+        capability: "reconcileUnknownSend",
+      });
     },
   );
 

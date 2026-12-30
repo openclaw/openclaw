@@ -1,9 +1,11 @@
 import { createSubagentSessionListReadView } from "../agents/subagents/registry/subagent-registry-state.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as profiles from "../state/user-profile-list.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { createSessionRowEntryReadAccess } from "./session-row-membership-read.js";
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import * as records from "./session-row-projection-record.js";
@@ -124,6 +126,9 @@ export function createSessionRowTopology(owner: {
           } catch (error) {
             if (!isActive()) {
               break;
+            }
+            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
+              throw sessionProjectionNotReady();
             }
             if (!(error instanceof SessionRowFactsPending)) {
               throw error;

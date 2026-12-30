@@ -309,8 +309,12 @@ async function runTemplatesAddFromSource(
     request.mode === "preview" ? { observe: false } : undefined,
   );
   if (!listedMcpServers.ok) {
-    runtime.error(listedMcpServers.error);
-    runtime.exit(1);
+    emitTemplateFailure(opts.json, sanitizeTerminalText(listedMcpServers.error), {
+      schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
+      stability: TEMPLATE_OUTPUT_STABILITY,
+      ok: false,
+      error: { code: "config_unavailable", message: listedMcpServers.error },
+    });
     return;
   }
   const existingAgentIds = listAgentIds(config);
@@ -550,8 +554,15 @@ async function runTemplatesAddFromSource(
   if (opts.json) {
     writeRuntimeJson(runtime, addResult);
   } else {
-    runtime.log(`Added agent: ${addResult.agent.finalId}`);
-    runtime.log(`Workspace: ${addResult.agent.workspace}`);
+    const { finalId, workspace } = addResult.agent;
+    if (addResult.status === "complete" || addResult.agentRetained) {
+      runtime.log(`Added agent: ${finalId}`);
+      runtime.log(`Workspace: ${workspace}`);
+    } else if (addResult.configCommitted) {
+      runtime.error(sanitizeTerminalText(`Check agent ${finalId}: ${workspace}`));
+    } else if (addResult.workspaceCreated) {
+      runtime.error(sanitizeTerminalText(`Check workspace: ${workspace}`));
+    }
     if (addResult.error) {
       runtime.error(addResult.error.message);
     }

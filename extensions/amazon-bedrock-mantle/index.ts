@@ -1,5 +1,6 @@
 import {
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -26,6 +27,9 @@ function normalizeMantleResolvedModel(params: {
   model: ProviderRuntimeModel;
 }): ProviderRuntimeModel | undefined {
   const ref = { id: params.modelId, params: params.model.params };
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref)) {
+    return undefined;
+  }
   const cost =
     resolveClaudeOpus5ModelIdentity(ref) && !resolveClaudeOpus55ModelIdentity(ref)
       ? MANTLE_OPUS_5_COST

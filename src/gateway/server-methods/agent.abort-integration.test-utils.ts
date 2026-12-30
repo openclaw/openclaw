@@ -775,7 +775,8 @@ describe("gateway agent handler chat.abort integration", () => {
       name: "does not dispatch into a session reset during slow attachment setup",
       runId: "idem-reset-during-attachment-setup",
       reset: true,
-      expectedMessage: 'Session "agent:main:main" changed while starting work. Retry.',
+      expectedMessage:
+        'Session "agent:main:main" changed while starting work (session replaced). Retry.',
     },
   ])("$name", async ({ runId, reset, expectedMessage }) => {
     const sessionKey = "agent:main:main";

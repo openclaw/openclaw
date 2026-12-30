@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { UsageRefreshPolicy } from "./refresh-policy.ts";
 
 const USAGE_PAYLOAD_TTL_MS = 5 * 60_000;
@@ -34,10 +35,7 @@ beforeEach(() => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it.each([false, true])("defers hidden work until visible (interrupted: %s)", (interrupted) => {
   loading = interrupted;

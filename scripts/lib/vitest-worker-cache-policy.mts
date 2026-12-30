@@ -1,5 +1,5 @@
 import { hasNodeStartupHooks } from "../../node-runtime-env.mjs";
-import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
+import { isCiLikeEnv } from "./vitest-child-env.mts";
 
 export function useVitestWorkerCache(env: NodeJS.ProcessEnv, execArgv: string[] = []) {
   return (

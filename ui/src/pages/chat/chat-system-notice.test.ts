@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { operatorRefusalGuidance } from "../../../../src/gateway/operator-refusal.ts";
 import { t } from "../../i18n/index.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
+import {
+  buildPendingInputItems,
+  buildPendingInputQueueItems,
+} from "./chat-pending-input-presentation.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
 // @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
@@ -92,6 +97,27 @@ it.each([undefined, "future-cause", "toString"])(
 afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
+  it.each([
+    "Browser sign-in returned tab",
+    "Browser sign-in completed. The user handed back tab",
+    "Browser sign-in cancelled for",
+  ])("keeps %s as a silent handoff in pending and saved chats", (prefix) => {
+    const content = prefix + ' {"target":"host","profile":"work","targetId":"private-tab"}.';
+    const message = {
+      ...baseMessage,
+      content,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    };
+    const inputs = pending(message);
+    const boundary = [{ kind: "notice", text: "", handoffBoundary: true }];
+    expect(render([], inputs)).toMatchObject(boundary);
+    expect(render([message], inputs)).toMatchObject(boundary);
+    expect(render([{ ...baseMessage, content }], [])).toMatchObject([
+      { kind: "group", role: "user" },
+    ]);
+    expect(message.content).toBe(content);
+  });
+
   it.each(["restart-sentinel", undefined, " restart-sentinel "])(
     "preserves %s presentation, search and turn boundaries",
     (sourceTool) => {
@@ -286,6 +312,13 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
       ),
     },
   ]);
+  const stopped = operatorRefusalGuidance("automation-gateway-secret-changed");
+  expect(
+    render(
+      [{ ...alert, content: `Automation "Daily digest" failed\nCause: refused\n${stopped}` }],
+      [],
+    ),
+  ).toMatchObject([{ description: stopped }]);
   const incomplete = {
     ...alert,
     content: 'Automation "Daily digest" couldn’t complete these checks: replies_internal.',
@@ -295,6 +328,34 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
     { kind: "notice", failure: true, text: "“Daily digest” couldn’t finish all its checks" },
   ]);
   expect(JSON.stringify(items)).not.toContain("replies_internal");
+  for (const [outcome, detail, guidance] of [
+    ["failed", "Cause: automation script failed internally", "Open Automations to review the run."],
+    ["failed", "Check automation history for details.", "Check automation history for details."],
+    [
+      "finished, but OpenClaw couldn’t deliver the result.",
+      "Check automation history for details.",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+    [
+      "delivery failed",
+      "Last error: private diagnostic",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+  ]) {
+    for (const footer of ["", "The failure alert couldn't be sent."]) {
+      expect(
+        render(
+          [
+            {
+              ...alert,
+              content: `Automation "Inventory check" ${outcome}\n${detail}\n${footer}`,
+            },
+          ],
+          [],
+        ),
+      ).toMatchObject([{ description: [guidance, footer].filter(Boolean).join(" ") }]);
+    }
+  }
 });
 
 it("recognizes saved restart and automation notices in delivery mirrors", () => {
@@ -340,6 +401,31 @@ it("recognizes saved restart and automation notices in delivery mirrors", () => 
   ]);
 });
 
+it.each(["restart-unrecoverable", "revoked"] as const)(
+  "keeps automation output without resend controls (%s)",
+  (endCause) => {
+    const wake = (content: string) => ({
+      role: "user",
+      content,
+      timestamp: 1000,
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+    });
+    const trigger = pending(wake("script job Garden check completed"))[0]!;
+    expect(buildPendingInputQueueItems([{ ...trigger, queued: true }])).toEqual([]);
+    const notices = (text: string) => {
+      const inputs = pending(wake(text), "cancelled");
+      inputs[0]!.endCause = endCause;
+      return buildPendingInputItems(inputs, { canResend: true }).filter(
+        (item) => item.kind === "notice" && (item.text || item.retiredPendingInput),
+      );
+    };
+    expect(notices("script job Garden check completed")).toEqual([]);
+    expect(notices("The tomatoes need watering.")).toMatchObject([
+      { text: "The tomatoes need watering." },
+    ]);
+  },
+);
+
 it("keeps useful webhook text and hides technical triggers", () => {
   const hook = (content: string) => ({
     role: "user",
@@ -373,6 +459,22 @@ it("routes helper progress through activity while failures stay visible with too
       ],
     },
   ]);
+  const inputs = pending(progress, "cancelled");
+  inputs[0]!.endCause = "restart-unrecoverable";
+  const pendingItems = (showToolCalls: boolean) =>
+    buildCachedChatItems(
+      createProps({
+        paneId: "pending-progress",
+        pendingInputs: inputs,
+        showToolCalls,
+      }),
+    );
+  expect(pendingItems(true)).toMatchObject([{ kind: "group", role: "tool" }]);
+  expect(
+    pendingItems(false).some((item) =>
+      item.kind === "notice" ? item.text || item.retiredPendingInput : item.kind === "group",
+    ),
+  ).toBe(false);
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",
@@ -384,6 +486,33 @@ it("routes helper progress through activity while failures stay visible with too
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
   ]);
   expect(JSON.stringify(items)).not.toContain("raw error");
+  expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
+});
+
+it("collapses command output recovered after a restart and keeps it literal", () => {
+  const output = "Exec completed (amber-at, code 0, 4m):\n# step 1\n* __init__ ok\n```done```";
+  const items = render(
+    [
+      {
+        role: "custom",
+        customType: "legacy-owed-exec-result:input-1",
+        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${output}`,
+        display: true,
+        timestamp: 3000,
+      },
+    ],
+    [],
+  );
+  expect(items).toMatchObject([
+    {
+      kind: "notice",
+      label: "Command output recovered after restart",
+      collapsedBody: true,
+      text: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n\`\`\`\`text\n${output}\n\`\`\`\``,
+    },
+  ]);
 });
 
 describe("server notices without a dedicated renderer", () => {

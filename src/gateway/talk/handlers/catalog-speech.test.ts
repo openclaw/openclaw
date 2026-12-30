@@ -10,6 +10,7 @@ import type {
   RealtimeVoiceProviderPlugin,
   SpeechProviderPlugin,
 } from "../../../plugins/types.js";
+import { expectRpcFailure } from "../../rpc-frame.test-support.js";
 import { createApprovalClient } from "../../server-methods/approval-request.test-support.js";
 import { callGatewayHandler as callGatewayHandlerOnce } from "../../server-methods/skills.test-helpers.js";
 import * as fileTranscription from "../file-transcription.js";
@@ -93,18 +94,28 @@ const client = createApprovalClient({
   scopes: ["operator.read"],
 });
 
-function readCatalog(cfg: OpenClawConfig, params: Record<string, unknown> = {}) {
-  const context = { getRuntimeConfig: () => cfg };
+function readCatalog(
+  context: { getRuntimeConfig: () => OpenClawConfig },
+  params: Record<string, unknown> = {},
+) {
   return callGatewayHandlerOnce(talkHandlers, "talk.catalog", params, { context, client });
+}
+
+function createCatalogReader(getRuntimeConfig: () => OpenClawConfig) {
+  const context = { getRuntimeConfig };
+  return () => readCatalog(context);
+}
+
+function registerReadySpeech() {
+  const speech = vi.fn(async () => true);
+  registry.providers = [speechProvider(speech)];
+  return speech;
 }
 
 afterEach(() => vi.useRealTimers());
 
 function expectWarming(result: unknown) {
-  expect(result).toMatchObject({
-    ok: false,
-    error: { retryable: true, details: { reason: "talk-catalog-warming" } },
-  });
+  expectRpcFailure(result, { retryable: true, details: { reason: "talk-catalog-warming" } });
 }
 
 beforeEach(() => {
@@ -138,7 +149,7 @@ it.each([false, true])(
       },
     ];
 
-    const read = () => readCatalog(cfg);
+    const read = () => readCatalog({ getRuntimeConfig: () => cfg });
     expectCatalog(await read(), "speech", {
       ready: talkOverride,
       providers: [{ id: "sample", configured: true, transports: ["managed-room"] }],
@@ -165,7 +176,7 @@ it.each([undefined, "missing", "sample"])(
       ...(selected ? { talk: { provider: selected, providers: { [selected]: {} } } } : {}),
     };
 
-    expectCatalog(await readCatalog(cfg), "speech", {
+    expectCatalog(await readCatalog({ getRuntimeConfig: () => cfg }), "speech", {
       ready: false,
       providers: [
         { id: "other", configured: true, transports: ["managed-room"] },
@@ -209,7 +220,8 @@ it.each(["realtime", "transcription"] as const)("refreshes selected %s readiness
       },
     ];
   }
-  const read = (params: Record<string, unknown> = {}) => readCatalog(cfg, params);
+  const read = (params: Record<string, unknown> = {}) =>
+    readCatalog({ getRuntimeConfig: () => cfg }, params);
   expectCatalog(await read(), kind, {
     ready: true,
     activeProvider: "sample",
@@ -241,7 +253,7 @@ it("single-flights cold discovery and isolates owner/model snapshots", async () 
   const readiness = createDeferred<boolean>();
   const readAvailability = vi.fn(() => readiness.promise);
   registry.realtime = [realtimeProvider(readAvailability, "slow")];
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const read = () => readCatalog(context);
   const firstReads = Promise.all(Array.from({ length: 20 }, read));
   await vi.advanceTimersByTimeAsync(0);
   expect(readAvailability).toHaveBeenCalledTimes(1);
@@ -254,17 +266,8 @@ it("single-flights cold discovery and isolates owner/model snapshots", async () 
   expect(results.every((result) => result.response === results[0]?.response)).toBe(true);
   expect(readAvailability).toHaveBeenCalledTimes(1);
   const otherOwner = { getRuntimeConfig: () => cfg };
-  expect(
-    await callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context: otherOwner, client }),
-  ).toMatchObject({ ok: true });
-  expect(
-    await callGatewayHandlerOnce(
-      talkHandlers,
-      "talk.catalog",
-      { model: "other" },
-      { context, client },
-    ),
-  ).toMatchObject({ ok: true });
+  expect(await readCatalog(otherOwner)).toMatchObject({ ok: true });
+  expect(await readCatalog(context, { model: "other" })).toMatchObject({ ok: true });
   expect(readAvailability).toHaveBeenCalledTimes(3);
 });
 
@@ -274,11 +277,10 @@ it("answers warming when the first build passes its deadline", async () => {
     plugins: { enabled: false },
     talk: { realtime: { provider: "slow" } },
   };
-  const context = { getRuntimeConfig: () => cfg };
+  const read = createCatalogReader(() => cfg);
   const readiness = createDeferred<boolean>();
   const readAvailability = vi.fn(() => readiness.promise);
   registry.realtime = [realtimeProvider(readAvailability, "slow")];
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
   const firstRead = read();
   await vi.advanceTimersByTimeAsync(5_000);
   expectWarming(await firstRead);
@@ -293,11 +295,10 @@ it("answers warming when the first build passes its deadline", async () => {
 it("serves the last catalog during one slow refresh and publishes its late success", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const cfg: OpenClawConfig = { plugins: { enabled: false } };
-  const context = { getRuntimeConfig: () => cfg };
+  const read = createCatalogReader(() => cfg);
   const pending = createDeferred<boolean>();
   const readiness = vi.fn(async () => true);
   registry.providers = [speechProvider(readiness, "slow")];
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
   const first = await read();
   expectCatalog(first, "speech", { providers: [{ configured: true }] });
   readiness.mockReturnValue(pending.promise);
@@ -325,12 +326,9 @@ it.each(["endpoint", "oauth-flow", "access-margin"])(
       models: { providers: { openai: { baseUrl, models: [] } } },
     });
     let cfg = configFor(official);
-    const context = { getRuntimeConfig: () => cfg };
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const read = createCatalogReader(() => cfg);
     const pending = createDeferred<boolean>();
-    const speech = vi.fn(async () => true);
-    registry.providers = [speechProvider(speech)];
+    const speech = registerReadySpeech();
     let authFlow: string | undefined;
     const revision = vi
       .spyOn(authSnapshots, "getRuntimeAuthProfileStoreSnapshotsRevision")
@@ -410,8 +408,7 @@ it("does not publish readiness that expired while speech discovery was blocked",
     { ...providerFields(available, "xai"), createSession: unexpectedSession },
   ];
   const cfg: OpenClawConfig = { talk: { transcription: { provider: "xai" } } };
-  const context = { getRuntimeConfig: () => cfg };
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const read = createCatalogReader(() => cfg);
   try {
     const initial = read();
     await vi.advanceTimersByTimeAsync(0);
@@ -441,9 +438,7 @@ it.each(["speech", "realtime"] as const)(
       talk: { transcription: { provider: "local" }, realtime: { provider: "live" } },
       plugins: { enabled: false },
     };
-    const context = { getRuntimeConfig: () => cfg };
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const read = createCatalogReader(() => cfg);
     const pending = createDeferred<boolean>();
     const speech = vi.fn(async () => true);
     const live = vi.fn(async () => true);
@@ -507,12 +502,9 @@ it.each([
       talk: { transcription: { provider: "first" }, realtime: { provider: "live" } },
       plugins: { enabled: false },
     };
-    const context = { getRuntimeConfig: () => cfg };
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const read = createCatalogReader(() => cfg);
     const pending = createDeferred<boolean>();
-    const speech = vi.fn(async () => true);
-    registry.providers = [speechProvider(speech)];
+    const speech = registerReadySpeech();
     const live = vi.fn(async () => true);
     registry.realtime = [realtimeProvider(live, "live")];
     registry.transcription = ["first", "second"].map((id) =>
@@ -565,12 +557,9 @@ it.each(["endpoint", "key"])(
       env: { vars },
     });
     let cfg = configFor({ DEEPGRAM_API_KEY: "fixture" });
-    const context = { getRuntimeConfig: () => cfg };
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const read = createCatalogReader(() => cfg);
     const pending = createDeferred<boolean>();
-    const speech = vi.fn(async () => true);
-    registry.providers = [speechProvider(speech)];
+    const speech = registerReadySpeech();
     registry.transcription = [
       {
         id: "deepgram",
@@ -615,11 +604,9 @@ it("reflects local plugin settings on the first read even when speech is blocked
     plugins: { entries: { local: { enabled: true, config: { installed } } } },
   });
   let cfg = configFor(false);
-  const context = { getRuntimeConfig: () => cfg };
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const read = createCatalogReader(() => cfg);
   const pending = createDeferred<boolean>();
-  const speech = vi.fn(async () => true);
-  registry.providers = [speechProvider(speech)];
+  const speech = registerReadySpeech();
   registry.transcription = [
     {
       id: "local",
@@ -651,14 +638,11 @@ it.each(["settled", "pending", "rejected"])(
       talk: { transcription: { provider: "first" } },
       plugins: { enabled: false },
     };
-    const context = { getRuntimeConfig: () => cfg };
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+    const read = createCatalogReader(() => cfg);
     const pending = createDeferred<boolean>();
     const old = createDeferred<boolean>();
     const first = vi.fn(async () => true);
-    const speech = vi.fn(async () => true);
-    registry.providers = [speechProvider(speech)];
+    const speech = registerReadySpeech();
     registry.transcription = [
       { ...providerFields(first, "first"), createSession: unexpectedSession },
       { ...providerFields(async () => true, "second"), createSession: unexpectedSession },
@@ -708,8 +692,7 @@ it("reports warming rather than missing providers until changed dictation settle
     talk: { transcription: { provider: "first" } },
     plugins: { enabled: false },
   };
-  const context = { getRuntimeConfig: () => cfg };
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const read = createCatalogReader(() => cfg);
   const pending = createDeferred<boolean>();
   const second = vi.fn(async () => true);
   registry.transcription = [
@@ -730,8 +713,7 @@ it("reports warming rather than missing providers until changed dictation settle
 it("keeps a single discovery slot through route changes and publishes only the latest route", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let cfg: OpenClawConfig = { plugins: { enabled: false } };
-  const context = { getRuntimeConfig: () => cfg };
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
+  const read = createCatalogReader(() => cfg);
   const pending = createDeferred<boolean>();
   const readiness = vi.fn(async () => true).mockReturnValueOnce(pending.promise);
   registry.providers = [speechProvider(readiness)];
@@ -756,12 +738,11 @@ it("keeps a single discovery slot through route changes and publishes only the l
 it("retries failed cold discovery after its backoff", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const cfg: OpenClawConfig = { plugins: { enabled: false } };
-  const context = { getRuntimeConfig: () => cfg };
+  const read = createCatalogReader(() => cfg);
   registry.listSpeechProviders.mockImplementationOnce(() => {
     throw new Error("temporary discovery failure");
   });
   registry.providers = [speechProvider(async () => true)];
-  const read = () => callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
   expectWarming(await read());
   await vi.advanceTimersByTimeAsync(1_000);
   expectCatalog(await read(), "speech", { providers: [{ configured: true }] });
@@ -777,22 +758,23 @@ it.each(["speech", "realtime", "transcription"] as const)(
       },
       talk: { realtime: { provider: "healthy" } },
     };
-    const context = { getRuntimeConfig: () => cfg };
+    const read = createCatalogReader(() => cfg);
     const brokenReadiness = vi.fn(async (): Promise<boolean> => {
       throw new Error("synthetic provider unavailable");
     });
     for (const id of ["healthy", "broken"]) {
-      const provider = providerFields(id === "broken" ? brokenReadiness : async () => true, id);
+      const readiness = id === "broken" ? brokenReadiness : async () => true;
       if (kind === "speech") {
-        registry.providers.push({ ...provider, synthesize: unexpectedSession });
+        registry.providers.push(speechProvider(readiness, id));
       } else if (kind === "realtime") {
-        registry.realtime.push(realtimeProvider(provider.isConfiguredAsync, id));
+        registry.realtime.push(realtimeProvider(readiness, id));
       } else {
-        registry.transcription.push({ ...provider, createSession: unexpectedSession });
+        registry.transcription.push({
+          ...providerFields(readiness, id),
+          createSession: unexpectedSession,
+        });
       }
     }
-    const read = () =>
-      callGatewayHandlerOnce(talkHandlers, "talk.catalog", {}, { context, client });
     const expectedRows = (configured: boolean) => ({
       providers: [
         { id: "healthy", configured: true },

@@ -46,10 +46,20 @@ export function omitRetiredDreamingConfig(
   plugin: { id: string; origin: PluginOrigin },
   value: unknown,
 ): unknown {
+  if (plugin.origin !== "bundled" || !isRecord(value)) {
+    return value;
+  }
   if (
-    plugin.origin !== "bundled" ||
+    plugin.id === "memory-wiki" &&
+    isRecord(value.bridge) &&
+    Object.hasOwn(value.bridge, "indexDreamReports")
+  ) {
+    const bridge = { ...value.bridge };
+    delete bridge.indexDreamReports;
+    return { ...value, bridge };
+  }
+  if (
     (plugin.id !== "memory-core" && plugin.id !== "memory-lancedb") ||
-    !isRecord(value) ||
     !Object.hasOwn(value, "dreaming")
   ) {
     return value;

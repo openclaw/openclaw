@@ -41,6 +41,28 @@ describe("minimax web search provider", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps cached results scoped to the credential that fetched them", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(
+      searchResponse([{ title: "First", link: "https://example.test/first" }]),
+    );
+    fetchMock.mockResolvedValueOnce(
+      searchResponse([{ title: "Second", link: "https://example.test/second" }]),
+    );
+    const args = { query: "same query with distinct MiniMax credentials" };
+    const first = createTool({ apiKey: "fixture-first-key" }, {}, 15);
+    const second = createTool({ apiKey: "fixture-second-key" }, {}, 15);
+    const initial = await first.execute(args);
+    expect(await first.execute(args)).toEqual({ ...initial, cached: true });
+    const other = await second.execute(args);
+    expect(other.results).toEqual([
+      expect.objectContaining({ url: "https://example.test/second" }),
+    ]);
+    expect(await second.execute(args)).toEqual({ ...other, cached: true });
+    expect(await first.execute(args)).toEqual({ ...initial, cached: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it.each([0, 1])("applies current TTL of %i minutes to cached results", async (ttl) => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
     const fetchMock = vi.spyOn(globalThis, "fetch");
