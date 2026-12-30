@@ -601,13 +601,14 @@ fn saved_registration(
                 }
                 check_association = !lists("Added Associations");
             }
-            if (selected && others.is_empty())
-                || !entry.has_group(DEFAULTS)
-                || !entry.has_key(DEFAULTS, mime)?
-            {
+            if selected && others.is_empty() {
                 continue;
             }
-            let ids = entry.string_list(DEFAULTS, mime)?;
+            // GLib can load the key file but reject an escape in this
+            // value. GIO still considers defaults in later files.
+            let Ok(ids) = entry.string_list(DEFAULTS, mime) else {
+                continue;
+            };
             let Some((first, rest)) = ids.split_first() else {
                 continue;
             };

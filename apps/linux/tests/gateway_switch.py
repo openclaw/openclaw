@@ -389,20 +389,33 @@ class GatewaySwitchFixture(GatewayFixture):
 
         inactive = preferences.with_name("other-mimeapps.list")
         broken = b"[Default Applications]\nbroken\n"
-        for invalid, moved in ((preferences, False), (preferences, True), (inactive, False)):
+        invalid_escape = f"[Default Applications]\n{mime}=invalid\\q.desktop;\n".encode()
+        for invalid, moved, value in (
+            (preferences, False, broken),
+            (preferences, True, broken),
+            (preferences, True, invalid_escape),
+            (inactive, False, broken),
+        ):
             if moved:
                 previous = Path.home() / "missing" / binary.name
                 generated.write_text(generated.read_text().replace(str(binary), str(previous)))
             else:
                 generated.unlink()
                 cache.unlink(missing_ok=True)
-            invalid.write_bytes(broken)
+            if value == invalid_escape:
+                lower = applications / "mimeapps.list"
+                lower.write_bytes(single_default)
+            invalid.write_bytes(value)
             app = restart()
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
-            if not generated.is_file() or invalid.read_bytes() != broken or (invalid != preferences and preferences.exists()):
+            if not generated.is_file() or invalid.read_bytes() != value or (invalid != preferences and preferences.exists()):
                 raise RuntimeError("A malformed preference should block only a global default")
             expect_current_handler()
+            if value == invalid_escape:
+                if lower.read_bytes() != single_default:
+                    raise RuntimeError("Skipping an invalid escape changed the lower default")
+                lower.unlink()
             if invalid == preferences:
                 preferences.unlink()
         inactive.write_bytes(single_default)
