@@ -1226,13 +1226,14 @@ extension OpenClawChatViewModel {
             idempotencyKey: self.outboxUserIdempotencyKey(command.id))
     }
 
-    /// A send made now waits for another reply to end, unless it steers or interrupts that reply. The send's own
-    /// run may already count as live once it is delivered, so any other live run is the reply ahead.
+    /// A send made now waits for another reply to end, or to read it when it steers, unless it interrupts that
+    /// reply. The send's own run may already count as live once it is delivered, so any other live run is the
+    /// reply ahead.
     func sendWaitsForReply(runID: String, queueMode: OpenClawChatQueueMode?) -> Bool {
         let mode = queueMode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
         let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
         let otherReply = live.isEmpty ? self.hasActiveSessionRunWithoutChatSnapshot : !live.subtracting([runID]).isEmpty
-        return (otherReply || self.awaitsPromisedResult) && mode != "steer" && mode != "interrupt"
+        return mode != "interrupt" && (otherReply || mode != "steer" && self.awaitsPromisedResult)
     }
 
     private func mapOutboxCommand(_ command: OpenClawChatOutboxCommand, to messageID: UUID) {
@@ -2115,7 +2116,8 @@ extension OpenClawChatViewModel {
     /// go of it.
     private func keepReleasedPlace(of messageID: UUID) {
         let queue = self.messageQueue
-        guard queue.released.contains(messageID) || queue.holds(messageID) else { return }
+        guard queue.released.contains(messageID) || queue.holds(messageID),
+              self.messages.first(where: { $0.id == messageID })?.steerTargetRunID == nil else { return }
         // The ones still waiting follow it: counted as said, they would hold it ahead of the reply. One that
         // history already carries keeps the place history gave it.
         let waiting = queue.held.filter { message in

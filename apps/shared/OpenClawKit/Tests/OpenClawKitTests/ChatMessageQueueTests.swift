@@ -71,6 +71,7 @@ struct ChatMessageQueueTests {
     #if os(iOS)
     @Test func `one message shows as itself and more show their count`() {
         #expect(ChatQueuedMessagesStrip.caption(count: 1) == String(localized: "Queued"))
+        #expect(ChatQueuedMessagesStrip.caption(count: 1, steering: true) == String(localized: "Steering…"))
         #expect(ChatQueuedMessagesStrip.caption(count: 3) ==
             String(format: String(localized: "%lld queued"), Int64(3)))
     }
@@ -85,9 +86,10 @@ struct ChatMessageQueueViewModelTests {
         defer { model.detachTransport() }
         model.pendingRuns = ["b-reply", "a-send"]
         #expect(model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
-        #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .steer))
+        #expect(model.sendWaitsForReply(runID: "a-send", queueMode: .steer))
         model.pendingRuns = ["a-send"]
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
+        #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .steer))
     }
 
     @Test(arguments: [
@@ -137,15 +139,15 @@ struct ChatMessageQueueViewModelTests {
             (waits ? [answer.id, message.id] : [message.id, answer.id]))
         model.clearLiveRunStates()
 
+        model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
+        #expect(model.messageQueue.held.isEmpty)
+
         model.pendingRuns = ["q", "steered"]
         #expect(model.hasBlockingRunActivity)
         #expect(model.hasAbortableRun)
 
-        model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
-        #expect(model.messageQueue.held.isEmpty)
-
         model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
-        row.effectiveQueueMode = "steer"
+        row.effectiveQueueMode = "interrupt"
         if isListed { model.sessions = [row] } else { model.retainedActiveSession = row }
         #expect(model.messageQueue.held.isEmpty)
     }
@@ -168,7 +170,7 @@ struct ChatMessageQueueViewModelTests {
         }
     }
 
-    @Test func `a message delivered behind another one waits for that one's turn unless it steers`() {
+    @Test func `a message delivered behind another one waits for that one's turn`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
         let first = OpenClawChatMessage(
@@ -198,8 +200,9 @@ struct ChatMessageQueueViewModelTests {
 
         model.outboxStatesByMessageID = [first.id: .confirming, second.id: .sending]
         model.outboxSendContextByMessageID[second.id] = (mode: .steer, waitsForReply: false)
-        model.pendingRuns = ["a"]
         #expect(model.messageQueue.held.isEmpty)
+        model.pendingRuns = ["a"]
+        #expect(model.messageQueue.held.map(\.id) == [second.id])
     }
 
     @Test func `a send the Gateway holds for a later turn waits whatever mode it was sent with`() throws {
@@ -213,7 +216,6 @@ struct ChatMessageQueueViewModelTests {
         model.appendMessage(message)
         model.outboxStatesByMessageID = [message.id: .confirming]
         model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
-        model.pendingRuns = ["a"]
         #expect(model.messageQueue.held.isEmpty)
         let payload = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
         {"sessionKey":"agent:main:main","messages":[],
@@ -227,7 +229,12 @@ struct ChatMessageQueueViewModelTests {
          "inputReceipts":[{"runId":"s","state":"pending"}]}
         """#.utf8))
         #expect(staged.heldInputRunIDs == ["q"])
+        model.healthOK = true
+        model.pendingRuns = ["a"]
+        #expect(model.isSteering(message))
         model.gatewayHeldInputRunIDs = payload.heldInputRunIDs
+        #expect(!model.isSteering(message))
+        model.pendingRuns = []
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
@@ -344,7 +351,7 @@ struct ChatMessageQueueViewModelTests {
     }
 
     @Test(arguments: [nil, OpenClawChatQueueMode.steer])
-    func `a restored send waits until it is dispatched and then follows its queue mode`(
+    func `a restored send waits before and after it is dispatched`(
         mode: OpenClawChatQueueMode?)
     {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: OutboxTestTransport(healthy: true))
@@ -365,9 +372,6 @@ struct ChatMessageQueueViewModelTests {
 
         model.outboxStatesByMessageID[message.id] = .sending
         model.outboxDispatchedCommandIDs.insert("restored")
-        #expect(model.messageQueue.held.isEmpty == (mode == .steer))
-
-        model.gatewayHeldInputRunIDs = ["restored"]
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
@@ -781,7 +785,78 @@ struct ChatMessageQueueViewModelTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @Test func `a steer send never waits in the queue`() async throws {
+    @Test func `a steer waits until the reply reads it and then stands below the work so far`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let transport = OutboxTestTransport(healthy: true, sessions: [outboxSessionEntry(
+            key: "agent:main:main",
+            thinkingLevels: [])])
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages }
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+        }
+        model.input = "Check the logs afterwards."
+        try await #require(model.send(queueMode: .followup)).value
+        let earlier = try #require(model.messages.last)
+        model.input = "Use the shorter title instead."
+        try await #require(model.send(queueMode: .steer)).value
+        await gate.waitUntilStarted()
+        let steer = try #require(model.messages.last)
+        #expect(model.messageQueue.held.map(\.id) == [earlier.id, steer.id])
+        try await finishOutboxFlush(model, at: gate)
+        #expect(model.messageQueue.held.map(\.id) == [earlier.id, steer.id])
+        model.input = "Then send it."
+        try await #require(model.send(queueMode: .followup)).value
+        let next = try #require(model.messages.last)
+        await waitForObservedState { model.messageQueue.held.map(\.id) == [earlier.id, steer.id, next.id] }
+        #expect(model.isSteering(steer))
+        #expect(!model.isSteering(next))
+        let work = testChatText(role: "assistant", text: "Reading the draft.", at: 2, runID: "reply")
+        model.appendMessage(work)
+        model.handleTransportEvent(.sessionMessage(.init(
+            sessionKey: "main",
+            message: OpenClawChatMessage(
+                role: "user",
+                content: steer.content,
+                timestamp: steer.timestamp,
+                idempotencyKey: steer.idempotencyKey,
+                steerTargetRunID: "reply"),
+            messageId: "read",
+            messageSeq: 3)))
+        #expect(model.messages.suffix(4).map(\.id) == [work.id, steer.id, earlier.id, next.id])
+        #expect(model.messageQueue.held.map(\.id) == [earlier.id, next.id])
+        #expect(model.messageQueue.transcript(model.messages).suffix(2).map(\.id) == [work.id, steer.id])
+        await waitForObservedState { model.outboxStatesByMessageID[steer.id] == nil }
+        #expect(model.messages.suffix(4).map(\.id) == [work.id, steer.id, earlier.id, next.id])
+
+        let saved = OpenClawChatMessage(
+            role: "user", content: steer.content, timestamp: 4, idempotencyKey: "elsewhere:user")
+        let answer = testChatText(role: "assistant", text: "Shorter now.", at: 5, runID: "reply")
+        model.appendMessage(saved)
+        model.appendMessage(answer)
+        model.handleTransportEvent(.sessionMessage(.init(
+            sessionKey: "main",
+            message: OpenClawChatMessage(
+                role: "user", content: steer.content, timestamp: 4, idempotencyKey: "elsewhere:user",
+                steerTargetRunID: "reply"),
+            messageId: "marked-later",
+            messageSeq: 4)))
+        #expect(model.messages.contains { $0.idempotencyKey == "elsewhere:user" && $0.steerTargetRunID == "reply" })
+        #expect(model.messages.suffix(2).map(\.id) == [saved.id, answer.id])
+    }
+
+    @Test(arguments: [false, true])
+    func `a steer sent as the reply ends follows it unless the reply had read it`(read: Bool) async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -804,9 +879,24 @@ struct ChatMessageQueueViewModelTests {
         model.input = "Use the shorter title instead."
         try await #require(model.send(queueMode: .steer)).value
         await gate.waitUntilStarted()
-        #expect(model.messageQueue == .empty)
+        let steer = try #require(model.messages.last)
         try await finishOutboxFlush(model, at: gate)
-        #expect(model.messageQueue == .empty)
+        let answer = testChatText(role: "assistant", text: "Done.", at: 2, runID: "reply")
+        model.appendMessage(answer)
+        model.updateActiveSessionRunWithoutChatSnapshot(false)
+        #expect(model.messageQueue.transcript(model.messages).suffix(2).map(\.id) == [answer.id, steer.id])
+        guard read else { return }
+        model.handleTransportEvent(.sessionMessage(.init(
+            sessionKey: "main",
+            message: OpenClawChatMessage(
+                role: "user",
+                content: steer.content,
+                timestamp: steer.timestamp,
+                idempotencyKey: steer.idempotencyKey,
+                steerTargetRunID: "reply"),
+            messageId: "read",
+            messageSeq: 2)))
+        #expect(model.messageQueue.transcript(model.messages).suffix(2).map(\.id) == [steer.id, answer.id])
     }
 
     @Test func `an ordinary send with nothing running never waits in the queue`() async throws {
