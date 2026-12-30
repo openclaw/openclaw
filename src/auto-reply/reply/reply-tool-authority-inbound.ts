@@ -534,13 +534,17 @@ function isSameReplyToolAuthorityConversation(
   const incomingConversationId =
     normalizeOptionalString(caller.conversationId) ??
     (incomingChannel && internalSessionConversationId(incomingChannel, caller.sessionKey));
+  const threadId = stringifyRouteThreadId(execution.messageThreadId);
+  const sameConversation =
+    conversationId === incomingConversationId ||
+    (channel === "discord" && incomingConversationId === threadId);
   return Boolean(
     channel &&
     channel === incomingChannel &&
     conversationId &&
-    conversationId === incomingConversationId &&
+    incomingConversationId &&
+    sameConversation &&
     normalizeAccountId(execution.agentAccountId) === normalizeAccountId(caller.agentAccountId) &&
-    stringifyRouteThreadId(execution.messageThreadId) ===
-      stringifyRouteThreadId(caller.messageThreadId),
+    threadId === stringifyRouteThreadId(caller.messageThreadId),
   );
 }

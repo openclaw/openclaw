@@ -160,6 +160,9 @@ function wakeRouteMatchesOrigin(
     channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
   const routeThread = stringifyRouteThreadId(route.threadId);
   const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  if (channel === "discord" && peer === originThread && (routeThread ?? peer) === peer) {
+    return true;
+  }
   const originPeer = norm(origin.conversationId);
   const routeTopic = parseTelegramTopic(peer);
   const originTopic = parseTelegramTopic(originPeer);
