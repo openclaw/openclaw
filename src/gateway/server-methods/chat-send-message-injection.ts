@@ -105,7 +105,7 @@ export function createChatSendMessageInjectionStarter(params: {
   abortSignal: AbortSignal;
   request: Pick<
     NormalizedChatSendRequest,
-    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo"
+    "p" | "rawMessage" | "supportsTaskSuggestions" | "activeSteer" | "clientInfo" | "goalStart"
   >;
   session: Pick<
     PreparedChatSendSession,
@@ -145,6 +145,7 @@ export function createChatSendMessageInjectionStarter(params: {
     shouldWaitForAutomation(target?.runId, inputChannel, input.mailbox.owner.active);
   input.steer = {
     timing: chatInput ? "after-tool" : undefined,
+    allowPendingUserInputAnswer: params.request.goalStart ? false : undefined,
     waitsForAutomation: () => waitsForAutomation(undefined),
     requestedAtSequence:
       chatInput &&
@@ -423,7 +424,8 @@ export function createChatSendMessageInjectionStarter(params: {
             : {}),
           allowPendingUserInputAnswer: replaceQuestion
             ? false
-            : preparedJoin?.allowPendingUserInputAnswer,
+            : (input.steer?.allowPendingUserInputAnswer ??
+              preparedJoin?.allowPendingUserInputAnswer),
           ...(replaceQuestion
             ? {
                 onQueueAccepted: (accepted: boolean) => {
@@ -495,12 +497,15 @@ export function createChatSendMessageInjectionStarter(params: {
 export function createChatSendInjectionDisposition(
   run: Parameters<typeof refuseCollaborativeSteering>[0],
   queue: QueueConfig | undefined,
+  settleGoalRefusal?: () => Promise<string>,
 ) {
   let collaborationBlocked = false;
   let rejection:
     | Extract<Awaited<ReplyMessageInjectionAttempt["outcome"]>, { status: "rejected" }>
     | undefined;
-  const runState: ReplyOperationRunState = {};
+  const runState: ReplyOperationRunState = {
+    settleCollaborativeSteeringRefusal: settleGoalRefusal,
+  };
   const isRefused = () =>
     (collaborationBlocked && queue?.collaborativeSteeringFallback === "reject") ||
     (runState.admission?.status === "skipped" &&
@@ -522,6 +527,7 @@ export function createChatSendInjectionDisposition(
       if (outcome?.status === "rejected" && outcome.reason === "collaborative_steering_disabled") {
         collaborationBlocked = true;
         if (queue?.collaborativeSteeringFallback === "reject") {
+          runState.collaborativeSteeringRefusalNotice = await settleGoalRefusal?.();
           runState.admission = { status: "skipped", reason: "collaborative-steering-disabled" };
         }
         return undefined;

@@ -12,13 +12,18 @@ export type SpeechModelOverridePolicy = {
   [Key in keyof TtsModelOverrideConfig]-?: Exclude<TtsModelOverrideConfig[Key], undefined>;
 };
 
-export type SpeechProviderConfiguredContext = {
+type SpeechProviderSelection = {
+  selectedExplicitly?: boolean;
+  agentDir?: string;
+};
+
+export type SpeechProviderConfiguredContext = SpeechProviderSelection & {
   cfg?: OpenClawConfig;
   providerConfig: SpeechProviderConfig;
   timeoutMs: number;
 };
 
-export type SpeechSynthesisRequest = {
+export type SpeechSynthesisRequest = SpeechProviderSelection & {
   text: string;
   cfg: OpenClawConfig;
   providerConfig: SpeechProviderConfig;

@@ -2339,6 +2339,29 @@ async function expectSharedOfferAccess(
   return { id, expectedConfigRevision: configRevision, patch: { ownerProfileId: "gateway-owner" } };
 }
 
+it("edits an isolated prompt without adopting another agent's reporting chat", async () => {
+  await withSharedOwner(async ({ cron, context, tokenAdmin, rpc, readJobs }) => {
+    const cfg = { ...context.getRuntimeConfig(), agents: { entries: { main: {}, worker: {} } } };
+    context.getRuntimeConfig = () => cfg;
+    const sessionKey = "agent:main:discord:channel:999";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      { sessionId: "reporting-chat", updatedAt: Date.now() },
+    );
+    const { id } = await cron.add({ ...jobInput, agentId: "worker", sessionKey });
+    const payload = { kind: "agentTurn", message: "Updated review" };
+    await rpc(tokenAdmin, { id, patch: { payload } });
+    const [saved] = (await readJobs()).jobs;
+    expect(saved).toMatchObject({
+      id,
+      agentId: "worker",
+      sessionKey,
+      payload: { ...payload, toolsAllow: [] },
+    });
+    expect(saved?.sourceConversation).toBeUndefined();
+  });
+});
+
 it("offers an ownerless automation to the verified Shared recipient", async () => {
   await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, context }) => {
     const job = await cron.add({ ...jobInput, enabled: true });

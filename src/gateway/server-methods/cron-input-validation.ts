@@ -43,7 +43,11 @@ import {
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
-import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
+import {
+  isIncognitoSessionKey,
+  normalizeAgentId,
+  resolveAgentIdFromSessionKey,
+} from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
@@ -367,10 +371,26 @@ export async function captureCronCreatorSession(
     (job.payload.kind === "agentTurn" ||
       job.payload.kind === "script" ||
       job.payload.kind === "command");
+  const directGatewayRequester =
+    !client?.internal?.syntheticClient &&
+    !client?.internal?.agentRuntimeIdentity &&
+    !client?.internal?.agentToolCaller &&
+    Boolean(client?.connId) &&
+    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
+  const previous = caller.currentJob;
+  const reportingOnly =
+    directGatewayRequester &&
+    previous?.sessionTarget === "isolated" &&
+    job.sessionTarget === "isolated" &&
+    job.payload.kind === "agentTurn" &&
+    job.agentId &&
+    previous.agentId === job.agentId &&
+    previous.sessionKey === job.sessionKey &&
+    resolveAgentIdFromSessionKey(job.sessionKey, job.agentId) !== job.agentId;
   const sessionKey =
     caller.executionParent?.sessionKey ??
     creatorScope?.sessionKey ??
-    (hasConversationResult ? job.sessionKey : undefined);
+    (hasConversationResult && !reportingOnly ? job.sessionKey : undefined);
   const agentId = caller.executionParent?.agentId ?? creatorScope?.agentId ?? job.agentId;
   const loaded = sessionKey
     ? await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey, agentId })
@@ -398,14 +418,8 @@ export async function captureCronCreatorSession(
       )
     : legacyActor;
   const inherited = client?.internal?.operatorRunAuthority;
-  const direct =
-    !client?.internal?.syntheticClient &&
-    !client?.internal?.agentRuntimeIdentity &&
-    !client?.internal?.agentToolCaller &&
-    Boolean(client?.connId) &&
-    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const captured =
-    !inherited && direct && caller.hasCurrentClientAuthority
+    !inherited && directGatewayRequester && caller.hasCurrentClientAuthority
       ? await prepareGatewayOperatorRunAuthority({
           client,
           context: caller.context,
@@ -471,7 +485,7 @@ export async function captureCronCreatorSession(
       const signed =
         operatorAuthority?.recoverySnapshot &&
         operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
-        (direct ||
+        (directGatewayRequester ||
           operatorAuthority.participationCeiling ||
           saver.accessSource ||
           (job.payload.kind !== "agentTurn"

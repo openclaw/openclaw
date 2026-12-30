@@ -440,9 +440,14 @@ async function runPreparedCliAgentOwned(
         usedHistoryPrompt: context.openClawHistoryPrompt !== undefined,
         userTurnHandled,
       });
-      await params.persistStoppedFirstCliSession(
-        buildCliSessionBinding(context, sessionId, output, reseedReceipt),
-      );
+      const binding = buildCliSessionBinding(context, sessionId, output, reseedReceipt);
+      const replacesInvalidatedSessionId =
+        context.reusableCliSession.mode === "invalidate"
+          ? (params.cliSessionBinding?.sessionId ?? params.cliSessionId)?.trim() || undefined
+          : undefined;
+      await (replacesInvalidatedSessionId
+        ? params.persistStoppedFirstCliSession(binding, { replacesInvalidatedSessionId })
+        : params.persistStoppedFirstCliSession(binding));
     } catch (persistError) {
       log.warn(
         `CLI run ${params.runId} could not keep its stopped first session: ${formatErrorMessage(persistError)}`,
