@@ -22,7 +22,7 @@ import {
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
   isSlackRichTextUrl,
-  needsExplicitSlackListNumbers,
+  isListMisrenderedBySlackMarkdown,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
   renderSlackMarkdownTextBlock,
@@ -539,7 +539,7 @@ export function markdownToSlackStreamBlocks(
     hasTables ||
     ir.blocks?.length ||
     ir.listItems?.some((item) => item.task) ||
-    !needsExplicitSlackListNumbers(ir)
+    !isListMisrenderedBySlackMarkdown(ir)
   ) {
     return undefined;
   }

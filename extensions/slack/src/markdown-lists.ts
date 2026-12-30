@@ -319,8 +319,20 @@ function resolveSlackListItems(ir: Pick<MarkdownIR, "listItems">): SlackListItem
     .toSorted((a, b) => a.start - b.start);
 }
 
-export function needsExplicitSlackListNumbers(ir: Pick<MarkdownIR, "listItems">): boolean {
+function hasTextAfterNestedItems(ir: MarkdownIR, items: readonly SlackListItem[]): boolean {
+  let ownedEnd = 0;
+  return items.some((item, index) => {
+    const nextStart = items[index + 1]?.start ?? ir.text.length;
+    ownedEnd = Math.max(ownedEnd, item.end);
+    return Boolean(ir.text.slice(item.end, Math.min(ownedEnd, nextStart)).trim());
+  });
+}
+
+export function isListMisrenderedBySlackMarkdown(ir: MarkdownIR): boolean {
   const items = resolveSlackListItems(ir);
+  if (hasTextAfterNestedItems(ir, items)) {
+    return true;
+  }
   return items.some(
     (item, index) =>
       item.kind === "ordered" &&
@@ -331,19 +343,18 @@ export function needsExplicitSlackListNumbers(ir: Pick<MarkdownIR, "listItems">)
 }
 
 function hasProvenSlackListShape(ir: MarkdownIR, items: readonly SlackListItem[]): boolean {
-  let ownedEnd = 0;
+  if (hasTextAfterNestedItems(ir, items)) {
+    return false;
+  }
   return items.every((item, index) => {
     const depth = item.depth ?? 0;
-    const nextStart = items[index + 1]?.start ?? ir.text.length;
-    const end = Math.min(item.end, nextStart);
+    const end = Math.min(item.end, items[index + 1]?.start ?? ir.text.length);
     const content = ir.text.slice(item.listMarker.end, end).trim();
-    ownedEnd = Math.max(ownedEnd, item.end);
     return (
       depth <= MAX_PROVEN_LIST_DEPTH &&
       (item.kind === "bullet" || (depth === 0 && /^[1-9]/u.test(ir.text.slice(item.start)))) &&
       content !== "" &&
       !content.includes("\n") &&
-      !ir.text.slice(end, Math.min(ownedEnd, nextStart)).trim() &&
       !ir.styles.some(
         (span) => !NATIVE_LIST_STYLES.has(span.style) && span.start < end && span.end > item.start,
       )
