@@ -77,9 +77,13 @@ async function measureSnapshot(sourcePath, mode) {
                   "-c",
                   `
 import os, select, sys
+requests = 0
 with open(sys.argv[1], "rb") as db:
     while not select.select([sys.stdin], [], [], 0.2)[0]:
         os.posix_fadvise(db.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        requests += 1
+if not requests:
+    sys.exit("Pressure check ended before the first repeated eviction request.")
 `,
                   files[0],
                 ],
