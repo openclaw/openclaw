@@ -470,16 +470,17 @@ describe("origin warnings", () => {
   });
 
   it.each([
-    [{ groupPolicy: "allowlist" }, true],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["qqbot:m1"] }, true],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, false],
-    [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, false],
-    [{ groupPolicy: "disabled" }, false],
-    [{}, false],
-  ])("notes QQBot accounts that answer in no group: %j", async (groups, noted) => {
+    [{ groupPolicy: "allowlist" }, "The bot answers in no group"],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["qqbot:m1"] }, "as groups, not people"],
+    [{ groupAllowFrom: ["M1"] }, "as groups, not people"],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["M1", "GROUP1"] }, undefined],
+    [{ groupPolicy: "allowlist", groupAllowFrom: ["*"] }, undefined],
+    [{ groupPolicy: "disabled" }, undefined],
+    [{}, undefined],
+  ])("notes QQBot accounts that answer in no group: %j", async (groups, text) => {
     const qqbot = { appId: "app-1", allowFrom: ["M1"], ...groups };
     expect(await collectWarnings({ channels: { qqbot } })).toEqual(
-      noted ? [expect.stringContaining("The bot answers in no group")] : [],
+      text ? [expect.stringContaining(text)] : [],
     );
   });
 
@@ -500,7 +501,7 @@ describe("origin warnings", () => {
   it.each<[string | undefined, string, Record<string, unknown>, boolean]>([
     ["2026.7.35", "openclaw-qqbot", {}, true],
     ["2026.7.35", "openclaw-qqbot", { groupPolicy: "open" }, true],
-    ["2026.7.35", "openclaw-qqbot", { allowFrom: [], groupAllowFrom: ["M1"] }, true],
+    ["2026.7.35", "openclaw-qqbot", { groupAllowFrom: ["M1"] }, false],
     ["2026.7.35", "openclaw-qqbot", { allowFrom: ["accessGroup:oncall"] }, true],
     ["2026.8.1", "openclaw-qqbot", {}, false],
     [undefined, "openclaw-qqbot", {}, false],
@@ -528,20 +529,23 @@ describe("origin warnings", () => {
   );
 
   it.each([
-    ["2026.7.35", ["M1"], true],
-    ["2026.7.35", ["*"], false],
-    ["2026.12.23", ["M1"], false],
+    ["2026.7.35", { groupAllowFrom: ["M1"] }, true],
+    ["2026.7.35", { groupAllowFrom: ["M1"], groupPolicy: undefined }, true],
+    ["2026.7.35", { groupAllowFrom: ["M1", "M9"] }, true],
+    ["2026.7.35", { groupAllowFrom: ["*"] }, false],
+    ["2026.12.23", { groupAllowFrom: ["M1"] }, false],
   ])(
     "asks about people in groupAllowFrom in a config from %s with %j",
-    async (lastTouchedVersion, groupAllowFrom, asked) => {
+    async (lastTouchedVersion, groups, asked) => {
       installed.records = { "openclaw-qqbot": { version: "2.0.5" } };
-      const access = { groupPolicy: "allowlist", groupAllowFrom, allowFrom: ["M9"] };
+      const access = { groupPolicy: "allowlist", allowFrom: ["M9"], ...groups };
       const notes = await collectWarnings({
         meta: { lastTouchedVersion },
         channels: { qqbot: { appId: "app-1", ...access } },
       });
       const text = "move them to channels.qqbot.groupSenderAllowFrom";
       expect(notes.some((entry) => entry.includes(text))).toBe(asked);
+      expect(notes.join("\n")).not.toContain("group's OpenID");
     },
   );
 

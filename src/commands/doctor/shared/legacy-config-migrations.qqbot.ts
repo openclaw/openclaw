@@ -190,8 +190,40 @@ function migrateGroupAccess(
   );
 }
 
+function migrateDirectSenders(
+  { entry, inheritedEntry, path, changes }: QQBotConfigMigrationParams,
+  allowFromBefore: unknown,
+) {
+  const dmPolicy = entry.dmPolicy ?? "allowlist";
+  if (inheritedEntry || (dmPolicy !== "allowlist" && dmPolicy !== "pairing")) {
+    return;
+  }
+  const kept = normalizeLegacyAllowFrom(entry.allowFrom).filter(
+    (id) => !id.startsWith("ACCESSGROUP:"),
+  );
+  const lost = normalizeIds(allowFromBefore)
+    .flatMap((id) => (id.startsWith("accessGroup:") ? id : normalizeLegacyAllowFrom([id])))
+    .filter((id) => !["*", APPROVALS_DISABLED_SENTINEL, ...kept].includes(id));
+  if (lost.length === 0) {
+    return;
+  }
+  entry.allowFrom = kept.length > 0 ? kept : [APPROVALS_DISABLED_SENTINEL];
+  entry.dmPolicy = "pairing";
+  entry.directSenderAllowFrom = uniqueStrings([
+    ...normalizeIds(entry.directSenderAllowFrom),
+    ...lost,
+  ]);
+  changes.push(
+    `These people can still message the bot directly: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, which needs ${path}.dmPolicy "pairing". That list doesn't let them approve requests or run admin commands. Anyone else who writes to the bot now gets a pairing code instead of no answer, and can't use the bot until you approve it.`,
+  );
+}
+
 function hasConfiguredFilter(value: unknown): boolean {
   return Array.isArray(value) ? value.length > 0 : value !== undefined;
+}
+
+function keepsNamedApprovers(entry: Record<string, unknown>, commandsAllowFrom: string[]) {
+  return commandsAllowFrom.includes("*") && Object.hasOwn(entry, "directSenderAllowFrom");
 }
 
 function migrateExecApprovals(
@@ -238,7 +270,8 @@ function migrateExecApprovals(
   if (!hasLegacyConfig) {
     if (
       params.commandsAllowFrom !== undefined &&
-      (params.converting || allowFromWasOpen || !params.moved)
+      (params.converting || allowFromWasOpen || !params.moved) &&
+      (allowFromWasOpen || !keepsNamedApprovers(params.entry, params.commandsAllowFrom))
     ) {
       const commandApprovers = params.commandsAllowFrom.filter((id) => id !== "*");
       const restrictiveChatAllowFrom = new Set(existingAllowFrom.filter((id) => id !== "*"));
@@ -323,6 +356,13 @@ function migrateExecApprovals(
     `Moved ${params.path}.execApprovals → ${params.path}.allowFrom; ${reason}. Review chat access before re-enabling broader approval access.`,
   );
   if (params.commandsAllowFrom !== undefined) {
+    if (
+      params.commandsAllowFrom.includes("*") &&
+      explicitApprovers.length > 0 &&
+      !nextAllowFrom.includes(APPROVALS_DISABLED_SENTINEL)
+    ) {
+      params.entry.directSenderAllowFrom ??= [];
+    }
     migrateExecApprovals({ ...params, converting: true, inheritedEntry: undefined });
   }
 }
@@ -641,6 +681,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
           return hasQQBotEntryMatching(value, (entry, inheritedEntry) => {
             if (
               Object.hasOwn(entry, "execApprovals") ||
+              keepsNamedApprovers(entry, commandsAllowFrom) ||
               (!Object.hasOwn(entry, "allowFrom") && inheritedEntry?.execApprovals !== undefined)
             ) {
               return false;
@@ -709,8 +750,15 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateClientSecretFile({ raw, changes, ...item });
         migrateGroupAccess({ changes, ...item }, raw);
         listed = uniqueStrings([...listed, ...normalizeLegacyAllowFrom(item.entry.allowFrom)]);
+        const allowFromBefore = item.entry.allowFrom;
         migrateExecApprovals({ changes, commandsAllowFrom, converting, moved, ...item });
-        const kept = normalizeLegacyAllowFrom(item.entry.allowFrom);
+        if (!moved || converting) {
+          migrateDirectSenders({ changes, ...item }, allowFromBefore);
+        }
+        const kept = normalizeLegacyAllowFrom([
+          ...normalizeIds(item.entry.allowFrom),
+          ...normalizeIds(item.entry.directSenderAllowFrom),
+        ]);
         const ignored = new Set(["*", APPROVALS_DISABLED_SENTINEL, ...kept]);
         const removed = listed.filter((id) => !ignored.has(id));
         listed = [];
