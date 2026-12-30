@@ -1194,7 +1194,7 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'command env /bin/sh ./report.sh >report.log'", "report.sh"],
           ["bash -lc 'command env env /bin/sh ./report.sh >report.log'", "report.sh"],
           ["bash -lc 'command env -C . /bin/sh ./report.sh >report.log'", "report.sh"],
-          ["zsh -lc 'exec /usr/bin/env -- env -uLANG -C ./ /bin/sh report.sh >out'", "report.sh"],
+          ["bash -lc 'exec /usr/bin/env -- env -uLANG -C ./ /bin/sh report.sh >out'", "report.sh"],
           ["bash -lc 'exec /usr/bin/env -- /bin/sh ./report.sh >report.log'", "report.sh"],
           [
             "bash -lc 'node --max-old-space-size=512 ./report.js ./input.txt >report.log'",

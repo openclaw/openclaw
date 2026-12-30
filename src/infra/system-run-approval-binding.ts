@@ -486,7 +486,7 @@ function redirectedLoginCommand(
     return [];
   }
   const argv = words.slice(first);
-  if (SHELL_BUILTIN_DISPATCHERS.has(argv[0]) || argv[0] === "exec") {
+  if (SHELL_BUILTIN_DISPATCHERS.has(argv[0] ?? "") || argv[0] === "exec") {
     for (;;) {
       const plan = resolveExecWrapperTrustPlan(argv);
       if (plan.blockedWrapper !== "env") {
