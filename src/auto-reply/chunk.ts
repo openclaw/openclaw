@@ -8,7 +8,9 @@ import {
 import { normalizeChunkLimit } from "../../packages/markdown-core/src/chunk-text.js";
 import { findFenceSpanAt } from "../../packages/markdown-core/src/fences.js";
 import {
+  closesMarkdownFence,
   continueMarkdownFence,
+  findCodeLinePrefix,
   findListContinuationEdits,
   findMarkdownSplitSpans,
   findNestedMarkdownSplitSpans,
@@ -432,10 +434,7 @@ function splitMarkdownRange(
             pickedNewline ? breakIdx : maxIdxIfNeedNewline,
           );
           if (!pickedNewline) {
-            breakIdx = findEnd(
-              start,
-              findCodeLineCut(text, start, breakIdx, nextFence, normalizedLimit),
-            );
+            breakIdx = findEnd(start, findCodeLineCut(source, start, breakIdx, nextFence));
           }
           const fenceAtBreak = findFenceSpanAt(spans, breakIdx);
           fenceToSplit =
@@ -533,25 +532,27 @@ function resolveCodePrefix({ containers, indent }: MarkdownSplitFence): string {
 }
 
 function findCodeLineCut(
-  text: string,
+  source: ReturnType<typeof prepareMarkdownSplit>,
   start: number,
   end: number,
   fence: MarkdownSplitFence,
-  limit: number,
 ): number {
+  const { text, normalizedLimit: limit } = source;
   if (/[\r\n]/.test(text.charAt(end))) {
     return end;
   }
   const lineStart = start + text.slice(start, end).lastIndexOf("\n") + 1;
-  const startsInMessage = lineStart > start;
-  const containerPrefix = startsInMessage ? /^[ \t>]*/.exec(text.slice(lineStart, end))?.[0] : "";
-  const codeStart = lineStart + (containerPrefix?.length ?? 0);
-  const ownIndent = resolveCodePrefix(fence).replace(/.*> /, "");
-  const closingLine = new RegExp(`^[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
+  const nextPrefix = resolveCodePrefix(fence);
+  const reopened = {
+    end: lineStart,
+    text: nextPrefix,
+    codeColumn: nextPrefix.length - (fence.ownIndent?.length ?? 0),
+  };
+  const prefix = findCodeLinePrefix(text, source, lineStart, start) ?? reopened;
+  const codeStart = prefix.end;
   const closesFence = (cut: number) =>
-    [text.slice(codeStart, cut), text.slice(cut, cut + limit)].some((part) =>
-      closingLine.test(ownIndent + part),
-    );
+    closesMarkdownFence(fence.marker, prefix, text.slice(codeStart, cut)) ||
+    closesMarkdownFence(fence.marker, reopened, text.slice(cut, cut + limit));
   if (!closesFence(end)) {
     return end;
   }
@@ -571,8 +572,11 @@ function findCodeLineCut(
   if (insideRun < end && !closesFence(insideRun)) {
     return insideRun;
   }
-  const lineLength = text.slice(lineStart, lineStart + limit).search(/[\r\n]|$/);
-  return startsInMessage && lineLength < limit ? lineStart : end;
+  const codeLength = text.slice(codeStart, codeStart + limit).search(/[\r\n]|$/);
+  const fenceLength =
+    resolveFenceReopenLine(fence, limit).length + resolveFenceCloseLine(fence, lineStart).length;
+  const fitsOwnMessage = fenceLength + nextPrefix.length + codeLength + 2 <= limit;
+  return lineStart > start && fitsOwnMessage ? lineStart : end;
 }
 
 function resolveFenceReopenLine(fence: MarkdownSplitFence, limit: number): string {

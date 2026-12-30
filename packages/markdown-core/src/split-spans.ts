@@ -31,6 +31,7 @@ export type MarkdownSplitSpans = {
   containerLines: ContainerLine[];
 };
 type NestedMarkdownSplitSpans = MarkdownSplitSpans & { codeBlocks: SourceSpan[] };
+type CodeLinePrefix = { end: number; text: string; codeColumn: number };
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
@@ -306,23 +307,49 @@ export function findListContinuationEdits(
 
 export function findUnclosedCodeEnd(
   markdown: string,
-  { fences, containerLines }: MarkdownSplitSpans,
+  spans: MarkdownSplitSpans,
   end: number,
 ): number | undefined {
-  const fence = findFenceSpanAt(fences, end);
+  const fence = findFenceSpanAt(spans.fences, end);
   if (!fence?.endsWithContainer) {
     return undefined;
   }
   const lineStart = markdown.lastIndexOf("\n", end - 1) + 1;
-  const line = containerLines[findFirstEndAfter(containerLines, lineStart)];
-  if (line?.start !== lineStart || lineStart === fence.start) {
+  const prefix = findCodeLinePrefix(markdown, spans, lineStart, 0);
+  if (!prefix || lineStart === fence.start) {
     return fence.end;
   }
-  const markerIndent = new RegExp(`^[ \\t]*(?=${fence.marker}+$)`);
-  const [indent] = markerIndent.exec(markdown.slice(line.end, end)) ?? [];
-  const closesCode =
-    indent !== undefined && measureIndent(markdown, line, line.end + indent.length) < 4;
-  return closesCode ? undefined : fence.end;
+  return closesMarkdownFence(fence.marker, prefix, markdown.slice(prefix.end, end))
+    ? undefined
+    : fence.end;
+}
+
+export function findCodeLinePrefix(
+  markdown: string,
+  { containerLines }: MarkdownSplitSpans,
+  lineStart: number,
+  start: number,
+): CodeLinePrefix | undefined {
+  const line = containerLines[findFirstEndAfter(containerLines, lineStart)];
+  if (line?.start !== lineStart) {
+    return undefined;
+  }
+  const { end, containers, columns, ownIndent, padding } = line;
+  const open = containers.filter(({ itemStart = start }) => itemStart >= start);
+  if (open.length === containers.length) {
+    return { end, text: markdown.slice(lineStart, end), codeColumn: columns - ownIndent };
+  }
+  const prefix = open.map(({ text }) => text).join("");
+  return { end, text: prefix + padding, codeColumn: prefix.length };
+}
+
+export function closesMarkdownFence(
+  marker: string,
+  { text, codeColumn }: CodeLinePrefix,
+  code: string,
+): boolean {
+  const [, indent] = new RegExp(`^([ \\t]*)${marker}+[ \\t]*(?:\\r?\\n|$)`).exec(code) ?? [];
+  return indent !== undefined && markdownSourceColumn(text + indent) - codeColumn < 4;
 }
 
 function measureIndent(markdown: string, line: ContainerLine, end: number): number {

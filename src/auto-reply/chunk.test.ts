@@ -410,6 +410,26 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
+  it.each([
+    ["a quote marker", "", ">", 3_989],
+    ["a quote marker in a quote", "> ", ">", 3_983],
+    ["a tab", "", "\t", 3_989],
+    ["four spaces", "", "    ", 3_986],
+  ])("sends literal backticks behind %s with their opening fence", (_name, quote, code, sent) => {
+    const text = `${quote}\`\`\`md\n${quote}${code}${"`".repeat(sent + 2)}\n${quote}next\n${quote}\`\`\``;
+
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      `${quote}\`\`\`md\n${quote}${code}${"`".repeat(sent)}\n${quote}\`\`\``,
+      `${quote}\`\`\`md\n${quote}\`\`\n${quote}next\n${quote}\`\`\``,
+    ]);
+  });
+
+  it("moves no line that is too long for a message of its own", () => {
+    const [first] = chunkMarkdownText(`\`\`\`md\n    ${"`".repeat(3_991)}\nnext\n\`\`\``, 4_000);
+
+    expect(first).toBe(`\`\`\`md\n    ${"`".repeat(3_986)}\n\`\`\``);
+  });
+
   it("starts with code when literal backticks are longer than a message", () => {
     const [first] = chunkMarkdownText(`\`\`\`md\n${"`".repeat(9_000)}x\n\`\`\``, 4_000);
 
