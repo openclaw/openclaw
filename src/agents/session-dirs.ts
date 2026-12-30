@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
+import {
+  openNodeSqliteDatabase,
+  resolveImmutableSqliteFileUri,
+  resolveReadOnlyShmSqliteFileUri,
+} from "../infra/node-sqlite.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -56,23 +60,25 @@ export function isLeftoverFolder(folder: string, configured: readonly string[]):
       return false;
     }
     const file = fsSync.realpathSync.native(pathname);
-    let { owner, used } = readFolderDatabase(pathname, () =>
-      openNodeSqliteDatabase(resolveImmutableSqliteFileUri(file), { readOnly: true }),
-    );
+    const readInPlace = (uri: string) =>
+      readFolderDatabase(pathname, () => openNodeSqliteDatabase(uri, { readOnly: true }));
+    let { owner, used } = readInPlace(resolveImmutableSqliteFileUri(file));
     if (owner === normalizeAgentId(path.basename(folder))) {
       seen.add(pathname);
       return false;
     }
     const hasContent = (suffix: string) =>
       Boolean(fsSync.statSync(file + suffix, { throwIfNoEntry: false })?.size);
-    if (used || hasContent("-journal")) {
+    if (hasContent("-journal")) {
       return false;
     }
     if (hasContent("-wal")) {
-      ({ owner, used } = withArtifactPreservingStateReads(
-        () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
-        { agentDatabases: true },
-      ));
+      ({ owner, used } = hasContent("-shm")
+        ? readInPlace(resolveReadOnlyShmSqliteFileUri(file))
+        : withArtifactPreservingStateReads(
+            () => readFolderDatabase(pathname, () => openSqliteReadOnlyDatabase(pathname)),
+            { agentDatabases: true },
+          ));
     }
     if (
       !owner ||
