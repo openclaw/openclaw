@@ -1,9 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import {
   migrateBoundedStateSchema,
@@ -142,10 +143,15 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
 
 it("takes a database at the withdrawn v43 back to v42 on a normal open, also after a refused commit", async () => {
   const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-v43-") } };
-  const { path: pathname } = openOpenClawStateDatabase(options);
+  const pathname = resolveOpenClawStateSqlitePath(options.env);
+  mkdirSync(path.dirname(pathname), { recursive: true });
+  const source = openOpenClawStateDatabase({
+    env: { OPENCLAW_STATE_DIR: directories.make("state-withdrawn-source-") },
+  });
   await closeOpenClawStateDatabaseAsync();
+  copyFileSync(source.path, pathname);
   const startedAt = "2026-01-01T00:00:00Z";
-  const markers = (db: DatabaseSync) => ({
+  const markers = (db: EngineConnection) => ({
     user: db.prepare("PRAGMA user_version").get()?.user_version,
     meta: db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version,
     content: readStateSchemaContentVersion(db),
@@ -153,7 +159,7 @@ it("takes a database at the withdrawn v43 back to v42 on a normal open, also aft
       .prepare("SELECT sql FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
       .get()?.sql,
   });
-  const rows = (db: DatabaseSync) => ({
+  const rows = (db: EngineConnection) => ({
     meetings: db.prepare("SELECT * FROM meeting_transcript_sessions").all(),
     leases: db.prepare("SELECT * FROM state_leases WHERE scope = 'fixture'").all(),
   });
