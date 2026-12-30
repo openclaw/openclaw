@@ -1465,8 +1465,18 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")
-        if f"{router.name};{alternate_router.name};" not in cache.read_text():
-            raise RuntimeError("Registration reordered two surviving routers")
+        surviving = f"{router.name};{alternate_router.name};"
+        if f"{mime}={generated.name};{surviving}" not in cache.read_text().splitlines():
+            raise RuntimeError("Recovery kept a deleted leader or reordered the surviving routers")
+        preferences.write_bytes(removed)
+        app = restart_for_registration()
+        expect_handler(router.name)
+        if preferences.read_bytes() != removed or f"{mime}={surviving}" not in cache.read_text().splitlines():
+            raise RuntimeError("Opting out after recovery lost the working route")
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The surviving router did not receive the full URL after recovery")
+        preferences.unlink()
         # A directory rebuild would discard the recovered system-only
         # backup on the other scheme. Keep both its slot and saved list.
         generated.write_text(old_entry)

@@ -467,32 +467,53 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum CacheAdjustment<'a> {
+    Preserve(&'a str),
+    DiscardMissing(&'a str),
+}
+
+#[cfg(target_os = "linux")]
 fn update_cached_handler(
     path: &Path,
     mime: &str,
     handler: &str,
     position: Option<usize>,
-    unindexed: Option<&str>,
+    adjustment: Option<CacheAdjustment<'_>>,
+    deadline: Instant,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{
         self,
         prelude::{FileExt, FileExtManual},
     };
 
-    // Repair only this association. A saved default would outrank a
-    // reinstalled package and survive a later opt-out.
+    // The two profiles can both see a missing index with no ETag. Lock
+    // the directory because replacing the cache changes its inode.
+    let directory = std::fs::File::open(path.parent().ok_or("Missing applications directory")?)?;
+    loop {
+        match directory.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
     const GROUP: &str = "MIME Cache";
     if path.is_symlink() || (path.try_exists()? && !path.is_file()) {
         return Err("Unexpected desktop cache path".into());
     }
     let cache = KeyFile::new();
     let file = gio::File::for_path(path);
-    let etag = match file.load_contents(gio::Cancellable::NONE) {
+    let (mut data, etag) = match file.load_contents(gio::Cancellable::NONE) {
         Ok((bytes, etag)) => {
-            cache.load_from_data(std::str::from_utf8(&bytes)?, KeyFileFlags::KEEP_COMMENTS)?;
-            etag
+            let text = std::str::from_utf8(&bytes)?;
+            cache.load_from_data(text, KeyFileFlags::NONE)?;
+            (text.to_owned(), etag)
         }
-        Err(err) if err.matches(gio::IOErrorEnum::NotFound) && position.is_some() => None,
+        Err(err) if err.matches(gio::IOErrorEnum::NotFound) && position.is_some() => {
+            (String::new(), None)
+        }
         Err(err) => return Err(err.into()),
     };
     // Generic xdg-mime takes the first cached ID without checking whether
@@ -501,27 +522,64 @@ fn update_cached_handler(
     let previous;
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
         previous = cache.value(GROUP, mime)?;
-        ids.extend(
-            previous
-                .split_terminator(';')
-                .filter(|id| *id != handler && !id.is_empty()),
-        );
+        let mut entries = previous.split_terminator(';');
+        if let Some(CacheAdjustment::DiscardMissing(id)) = adjustment {
+            if entries.clone().next() == Some(id) {
+                entries.next();
+            }
+        }
+        ids.extend(entries.filter(|id| *id != handler && !id.is_empty()));
     }
     if let Some(index) = position {
         // A first user index masks both a directory scan and a system
         // index. Retain XDG's choice unless another writer filled the row.
         if ids.is_empty() {
-            ids.extend(unindexed);
+            if let Some(CacheAdjustment::Preserve(id)) = adjustment {
+                ids.push(id);
+            }
         }
         ids.insert(index.min(ids.len()), handler);
     }
-    if ids.is_empty() {
-        cache.remove_key(GROUP, mime)?;
-    } else {
-        cache.set_value(GROUP, mime, &format!("{};", ids.join(";")));
+    // GLib normalizes spaces before '=' even on unrelated keys. That
+    // can activate a previously invisible row in generic xdg-mime.
+    let mut group = false;
+    let mut offset = 0;
+    let mut end = None;
+    let mut row = None;
+    for line in data.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        if line.trim_start().starts_with('[') {
+            group = line.trim() == "[MIME Cache]";
+        }
+        if group {
+            end = Some(offset);
+            if line
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == mime)
+                && row.replace(start..offset).is_some()
+            {
+                return Err("Ambiguous desktop cache row".into());
+            }
+        }
     }
+    if row.is_some() != (cache.has_group(GROUP) && cache.has_key(GROUP, mime)?) {
+        return Err("Unexpected desktop cache format".into());
+    }
+    let mut replacement = String::new();
+    let insert = end.unwrap_or(data.len());
+    if !ids.is_empty() {
+        if row.is_none() && insert > 0 && !data[..insert].ends_with('\n') {
+            replacement.push('\n');
+        }
+        if end.is_none() {
+            replacement.push_str("[MIME Cache]\n");
+        }
+        replacement.push_str(&format!("{mime}={};\n", ids.join(";")));
+    }
+    data.replace_range(row.unwrap_or(insert..insert), &replacement);
     file.replace_contents(
-        cache.to_data().as_bytes(),
+        data.as_bytes(),
         etag.as_deref(),
         false,
         gio::FileCreateFlags::REPLACE_DESTINATION,
@@ -1772,11 +1830,25 @@ fn register_handler(
             &launcher,
             position,
             None,
+            deadline,
         );
     }
     let mut cached = prior_order.contains(&generated);
-    let unindexed = match action {
-        Registration::BehindBackup => default.as_deref().ok(),
+    let adjustment = match action {
+        Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
+        // Moving a deleted leader behind us breaks XDG again on opt-out.
+        // An offline command still has a launcher and keeps its priority.
+        Registration::RecoverXdg => default
+            .as_deref()
+            .ok()
+            .filter(|id| {
+                prior_order.first().is_some_and(|first| first == *id)
+                    && id.ends_with(".desktop")
+                    && !id.contains(['/', ';', '\\', '\n', '\r'])
+                    && application_directories()
+                        .all(|dir| matches!(has_other_entry(&dir, id, None), Ok(false)))
+            })
+            .map(CacheAdjustment::DiscardMissing),
         _ => None,
     };
     let set_position = |position| {
@@ -1786,7 +1858,8 @@ fn register_handler(
             &mime,
             &generated,
             position,
-            unindexed,
+            adjustment,
+            deadline,
         )
     };
     let keep = matches!(
@@ -2615,7 +2688,8 @@ mod tests {
             mime,
             isolated,
             Some(usize::MAX),
-            choice,
+            choice.map(CacheAdjustment::Preserve),
+            Instant::now(),
         )
         .unwrap();
         assert_eq!(cached_handlers(&user, mime).unwrap(), [backup, isolated]);
@@ -2632,7 +2706,14 @@ mod tests {
         let mime = "x-scheme-handler/openclaw";
         let id = "current.desktop";
         let update = |advertised: bool| {
-            update_cached_handler(&file, mime, id, advertised.then_some(0), None)
+            update_cached_handler(
+                &file,
+                mime,
+                id,
+                advertised.then_some(0),
+                None,
+                Instant::now(),
+            )
         };
         update(true).unwrap();
         assert_eq!(cache_position(&dir, mime, id), Some(0));
@@ -2660,13 +2741,14 @@ mod tests {
         std::fs::write(&path, format!("{desktop}Hidden=true\n")).unwrap();
         assert!(!named(mime, backup));
         std::fs::remove_file(path).unwrap();
-        update_cached_handler(&file, mime, id, Some(usize::MAX), Some(backup)).unwrap();
+        let keep = Some(CacheAdjustment::Preserve(backup));
+        update_cached_handler(&file, mime, id, Some(usize::MAX), keep, Instant::now()).unwrap();
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [backup, id]);
 
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
-        update_cached_handler(&file, mime, id, Some(1), Some(backup)).unwrap();
+        update_cached_handler(&file, mime, id, Some(1), keep, Instant::now()).unwrap();
         let cache = cached_handlers(&dir, mime).unwrap();
         assert_eq!(cached_before(&cache, id, "two.desktop"), Some(1));
         assert_eq!(cached_before(&cache, id, "one.desktop"), None);
@@ -2679,7 +2761,15 @@ mod tests {
         update(false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
         let test = "x-scheme-handler/openclaw-aot";
-        update_cached_handler(&file, test, "test.desktop", Some(usize::MAX), Some(backup)).unwrap();
+        update_cached_handler(
+            &file,
+            test,
+            "test.desktop",
+            Some(usize::MAX),
+            keep,
+            Instant::now(),
+        )
+        .unwrap();
         update(true).unwrap();
         assert_eq!(
             cached_handlers(&dir, test).unwrap(),
@@ -2689,6 +2779,32 @@ mod tests {
             cached_handlers(&dir, mime).unwrap(),
             [id, "one.desktop", "two.desktop"]
         );
+        let sibling = format!("# keep\r\n{test} =missing.desktop;\r\n[Other]\n{mime}=keep;\n");
+        let contents = format!("[MIME Cache]\n{mime}=old.desktop;\n{sibling}");
+        std::fs::write(&file, &contents).unwrap();
+        update(true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            contents.replace("=old.desktop;", "=current.desktop;old.desktop;")
+        );
+        update(false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
+        std::fs::write(&file, format!("[MIME Cache]\n{mime}=one;\n{mime}=two;\n")).unwrap();
+        assert!(update(true).is_err());
+        std::fs::remove_file(&file).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|group| {
+            for (key, name) in [(mime, id), (test, "test.desktop")] {
+                let (file, start) = (&file, &start);
+                group.spawn(move || {
+                    start.wait();
+                    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+                    update_cached_handler(file, key, name, Some(0), None, deadline).unwrap();
+                });
+            }
+        });
+        assert_eq!(cached_handlers(&dir, mime).unwrap(), [id]);
+        assert_eq!(cached_handlers(&dir, test).unwrap(), ["test.desktop"]);
         std::fs::write(&file, "invalid").unwrap();
         assert!(update(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");
