@@ -250,8 +250,8 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
       continue;
     }
 
-    const tokens = raw.match(/(?:\\.|[^\s\\])+/g) ?? [];
-    if (tokens[0]?.includes("=")) {
+    const tokens = raw.match(/(?:\\.|[^ \r\n\\])+/g) ?? [];
+    if (tokens.some((token) => token.includes("="))) {
       txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
     }
   }

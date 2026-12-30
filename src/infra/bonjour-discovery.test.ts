@@ -155,24 +155,27 @@ describe("bonjour-discovery", () => {
     expect(beacons.map((beacon) => beacon.instanceName)).toEqual(expected);
   });
 
-  it.each(["txtvers=1 ", ""])("decodes native TXT records with prefix %j once", async (prefix) => {
-    const instance = "TXT Gateway";
-    const txt =
-      prefix +
-      String.raw`displayName=Literal\ \\\\032\ and\ \\\\x0A cliPath=/opt/Synthetic\ Tools/bin\\\\openclaw role=gateway probeControl=left\\x0Aright`;
-    mockCommands("darwin", {
-      "dns-sd -B _openclaw-gw._tcp local.": `Add 2 3 local. _openclaw-gw._tcp. ${instance}\n`,
-      [`dns-sd -L ${instance} _openclaw-gw._tcp local.`]: `${instance} can be reached at gateway.local:18789\n ${txt}\n`,
-    });
+  it.each(["txtvers=1 ", "", "flag "])(
+    "decodes native TXT records with prefix %j once",
+    async (prefix) => {
+      const instance = "TXT Gateway";
+      const txt =
+        prefix +
+        String.raw`displayName=Literal${"\u00a0"}Name\ \\\\032\ and\ \\\\x0A cliPath=/opt/Synthetic\ Tools/bin\\\\openclaw role=gateway probeControl=left\\x0Aright`;
+      mockCommands("darwin", {
+        "dns-sd -B _openclaw-gw._tcp local.": `Add 2 3 local. _openclaw-gw._tcp. ${instance}\n`,
+        [`dns-sd -L ${instance} _openclaw-gw._tcp local.`]: `${instance} can be reached at gateway.local:18789\n ${txt}\n`,
+      });
 
-    const beacon = getOnlyBeacon(await discoverGatewayBeacons({ timeoutMs: 800 }));
-    expect(beacon).toMatchObject({
-      displayName: String.raw`Literal \032 and \x0A`,
-      cliPath: String.raw`/opt/Synthetic Tools/bin\openclaw`,
-      role: "gateway",
-      txt: { probeControl: "left\nright" },
-    });
-  });
+      const beacon = getOnlyBeacon(await discoverGatewayBeacons({ timeoutMs: 800 }));
+      expect(beacon).toMatchObject({
+        displayName: String.raw`Literal${"\u00a0"}Name \032 and \x0A`,
+        cliPath: String.raw`/opt/Synthetic Tools/bin\openclaw`,
+        role: "gateway",
+        txt: { probeControl: "left\nright" },
+      });
+    },
+  );
 
   it("shares the caller deadline across DNS-SD resolutions and fallback discovery", async () => {
     let now = 0;
