@@ -189,8 +189,8 @@ exit 1
       expect(git(repo, "worktree", "list")).not.toContain(name);
     };
     git(template, "checkout", "-q", "--detach", "main");
-    const expectNativeOutput = async (name: string, prefix = "") => {
-      const args = ["-c", `${prefix}${add}`, shim, `../${name}`, "HEAD"];
+    const expectNativeOutput = async (name: string, prefix = "", commit = "HEAD") => {
+      const args = ["-c", `${prefix}${add}`, shim, `../${name}`, commit];
       const added = run("sh", args, repo);
       expect(added.status, added.output).toBe(0);
       const target = path.join(root, name);
@@ -214,8 +214,19 @@ exit 1
     expect(agentGit("worktree", "add", "--detach", "../configured", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "configured"))).ino).not.toBe(256);
     git(repo, "config", "--remove-section", "hook.setup");
+    git(repo, "config", "core.hooksPath", "project-hooks");
+    const projectHook = path.join(repo, "project-hooks", "post-checkout");
+    await fs.mkdir(path.dirname(projectHook));
+    await fs.writeFile(projectHook, `#!/bin/sh\n${writeOutput}\n`, { mode: 0o755 });
+    git(repo, "checkout", "-qb", "with-hook");
+    git(repo, "add", "project-hooks");
+    git(repo, "commit", "-qm", "hook");
+    git(repo, "checkout", "-q", "main");
+    await expectNativeOutput("target-hook", "", "with-hook");
+    git(repo, "config", "extensions.worktreeConfig", "true");
     expect(agentGit("worktree", "add", "--detach", "../reused", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "reused"))).ino).toBe(256);
+    git(repo, "config", "--unset", "core.hooksPath");
     git(template, "checkout", "-q", "--detach", second);
     git(repo, "config", "filter.stop.smudge", stop);
     await expectStopped("during-files");
