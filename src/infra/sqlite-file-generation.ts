@@ -45,7 +45,7 @@ export type SqliteFileGeneration = {
   wal?: SqliteFileFingerprint;
 };
 
-function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
+export function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
   // Nanosecond fields can still describe a coarse filesystem clock. A digest
   // must start beyond the entire two-second timestamp quantum, including FAT.
   const cutoff = observedAtNs - 2_000_000_000n;
