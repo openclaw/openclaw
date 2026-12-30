@@ -419,6 +419,13 @@ suite.define(() => {
       await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
       await panel.getByText("Desktop sources", { exact: true }).waitFor();
       expect(await pointer.count()).toBe(0);
+
+      await panel.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect.poll(() => rfb.events()).toContain("authenticated:2");
+      await rfb.send([createRfbCursor()]);
+      await expect.poll(() => pointer.evaluate((element) => element.clientWidth)).toBe(32);
+      expect(await raised()).toBe(true);
+      await expectPointerAtMouse();
     });
   });
 
