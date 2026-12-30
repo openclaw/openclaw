@@ -7,6 +7,8 @@ extension OpenClawChatDisplayOptions {
         if message.createdAutomations != nil { return true }
         if message.isInterruptedReply, message.presentationOwnsFooter { return true }
         #endif
+        // The answer this device is writing has its row before it has text.
+        if message.presentationOnDeviceTurnID != nil { return true }
         if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
         #if os(iOS)
         if message.role == "assistant", message.content.contains(where: { $0.displayName != nil }) { return true }

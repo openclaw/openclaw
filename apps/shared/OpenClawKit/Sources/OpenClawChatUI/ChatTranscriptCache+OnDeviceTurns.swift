@@ -23,7 +23,7 @@ public struct OpenClawOnDeviceTurn: Equatable, Sendable, Identifiable {
     /// False when part of the chat did not fit in the model or was not loaded on this device.
     public let readWholeChat: Bool
     var questionMessageID = UUID()
-    let answerMessageID = UUID()
+    var answerMessageID = UUID()
 
     var outboxKey: String {
         OpenClawChatViewModel.outboxUserIdempotencyKey(self.id)

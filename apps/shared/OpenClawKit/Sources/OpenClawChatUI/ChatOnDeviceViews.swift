@@ -102,7 +102,6 @@ struct ChatOnDeviceLiveAnswer: View {
             .padding(.top, self.answers.liveText.isEmpty ? 5 : 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, OpenClawChatView.Layout.messageSpacing / 2)
         .environment(\.openClawAssistantIdentity, .onDevice(self.answers.deviceName))
     }
 }

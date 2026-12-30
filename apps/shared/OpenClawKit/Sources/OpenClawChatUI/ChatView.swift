@@ -1034,9 +1034,6 @@ extension OpenClawChatView {
                                 run: ChatReadingRowKey(cell).answerRun,
                                 isLatest: cell.id == latestReply,
                                 previous: cell.id == .live ? previousReply : nil))
-                    if cell.id == onDeviceCell, let answers = self.viewModel.onDeviceAnswers {
-                        ChatOnDeviceLiveAnswer(answers: answers, markdownVariant: self.markdownVariant)
-                    }
                     if let answers = questions[cell.position] {
                         OpenClawQuestionCards(viewModel: self.viewModel, cards: answers)
                             .padding(.vertical, Layout.messageSpacing / 2)
@@ -1139,6 +1136,10 @@ extension OpenClawChatView {
         #if os(iOS)
         case let .message(message) where message.createdAutomations != nil:
             if let jobs = message.createdAutomations { ChatCreatedAutomationsContent(jobs: jobs) }
+        case let .message(message) where message.presentationOnDeviceTurnID != nil && message.content.isEmpty:
+            if let answers = self.viewModel.onDeviceAnswers {
+                ChatOnDeviceLiveAnswer(answers: answers, markdownVariant: self.markdownVariant)
+            }
         case let .message(message) where message.presentationOnDeviceTurnID != nil && message.role == "assistant":
             if let answers = self.viewModel.onDeviceAnswers {
                 ChatOnDeviceAnswerRow(

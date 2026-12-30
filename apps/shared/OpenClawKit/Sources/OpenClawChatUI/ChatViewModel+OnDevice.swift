@@ -163,7 +163,8 @@ extension OpenClawChatViewModel {
     /// history, the transcript cache, exports and the Gateway never include it.
     func addingOnDeviceTurns(to messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         let turns = self.onDeviceTurns
-        guard !turns.isEmpty else { return messages }
+        let answering = self.onDeviceAnswers?.answering
+        guard !turns.isEmpty || answering != nil else { return messages }
         let replaced = Set(turns.map(\.outboxKey))
         var rows = messages.filter { message in !(message.idempotencyKey.map(replaced.contains) ?? false) }
         for turn in turns {
@@ -172,6 +173,15 @@ extension OpenClawChatViewModel {
             let askedAt = turn.askedAt * 1000
             let byTime = rows.lastIndex { ($0.timestamp ?? .infinity) <= askedAt } ?? 0
             rows.insert(contentsOf: turn.messages, at: max(byTime, anchor) + 1)
+        }
+        // The answer being written has the row it keeps once finished, so the question above it never resizes.
+        if let answering, !turns.contains(where: { $0.id == answering.commandID }),
+           let asked = self.onDeviceAnsweringMessageID, let question = rows.lastIndex(where: { $0.id == asked })
+        {
+            var answer = OpenClawChatMessage(
+                id: answering.answerMessageID, role: "assistant", content: [], timestamp: rows[question].timestamp)
+            answer.presentationOnDeviceTurnID = answering.commandID
+            rows.insert(answer, at: question + 1)
         }
         return rows
     }

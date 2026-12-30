@@ -12,6 +12,7 @@ public final class OpenClawOnDeviceAnswers {
     public struct Answering {
         public let commandID: String
         let chat: Chat
+        let answerMessageID = UUID()
     }
 
     struct Chat {
@@ -160,7 +161,8 @@ public final class OpenClawOnDeviceAnswers {
         guard self.canStart else { return }
         self.liveText = ""
         let chat = Chat(gatewayID: store.gatewayID, sessionKey: sessionKey, agentID: agentID)
-        self.answering = Answering(commandID: commandID, chat: chat)
+        let answering = Answering(commandID: commandID, chat: chat)
+        self.answering = answering
         self.isOutOfTime = false
         let task = Task {
             var failure: (any Error)?
@@ -179,7 +181,8 @@ public final class OpenClawOnDeviceAnswers {
                         askedAt: question.askedAt,
                         afterMessageID: afterMessageID,
                         readWholeChat: prompt.readWholeChat,
-                        questionMessageID: messageID)
+                        questionMessageID: messageID,
+                        answerMessageID: answering.answerMessageID)
                 } catch {
                     failure = self.isOutOfTime ? OpenClawOnDeviceModelError.timedOut : error
                 }

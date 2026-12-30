@@ -104,6 +104,16 @@ private struct Chat {
         try await waitForOutboxState { answers.answering == nil }
     }
 
+    var rowIDs: [UUID] {
+        ChatTranscriptPresentation.Inputs(
+            self.model.addingOnDeviceTurns(to: self.model.messages),
+            model: self.model,
+            displayOptions: [],
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil).project().rows.map(\.id)
+    }
+
     var shown: [String] {
         self.model.addingOnDeviceTurns(to: self.model.messages).compactMap { $0.content.first?.text }
     }
@@ -208,6 +218,8 @@ struct ChatOnDeviceAnswersTests {
         let question = try await chat.queue("Answer here")
         chat.model.answerOnDevice(question)
         await gate.waitUntilStarted()
+        let rows = chat.rowIDs
+        #expect(rows.count == 2)
         let later = try await chat.queue("For the agent")
 
         try await chat.reconnect()
@@ -220,6 +232,8 @@ struct ChatOnDeviceAnswersTests {
         try await chat.settled()
         await chat.transport.state.waitForState { $0.sentMessages.count == 1 }
         #expect(await chat.sent == ["For the agent"])
+        // The finished answer takes no new row, so nothing moves under the reader.
+        #expect(chat.rowIDs.starts(with: rows))
     }
 
     @Test func `deleting the message while it is answered drops the answer`() async throws {

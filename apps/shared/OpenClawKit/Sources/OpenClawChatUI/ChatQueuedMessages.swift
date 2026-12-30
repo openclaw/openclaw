@@ -211,6 +211,7 @@ struct ChatQueuedMessagesStrip: View {
             if single { self.showsList = false }
         }
         .onChange(of: self.viewModel.sessionKey) { _, _ in self.showsList = false }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-queued-messages")
     }
 
