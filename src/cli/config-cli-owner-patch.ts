@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { ReadConfigFileSnapshotWithPluginMetadataResult } from "../config/io.types.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { applyMergePatch, createMergePatch } from "../config/merge-patch.js";
-import { collectBaseArrayPaths, formatConfigPatchPath } from "../config/patch-replace-paths.js";
+import {
+  collectBaseArrayPaths,
+  formatConfigPatchPath,
+  normalizeConfigPatchReplacePaths,
+} from "../config/patch-replace-paths.js";
 import { resolveConfigPath } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -129,13 +133,22 @@ export async function prepareConfigOwnerChange(
   };
 }
 
-function* replacedObjectPaths(value: unknown, path: string[]): Generator<string[]> {
-  if (!isPlainObject(value)) {
+function* listsReplacedByObjects(
+  base: unknown,
+  patch: unknown,
+  path: string[] = [],
+): Generator<string[]> {
+  if (!isPlainObject(patch)) {
     return;
   }
-  yield path;
-  for (const [key, child] of Object.entries(value)) {
-    yield* replacedObjectPaths(child, [...path, key]);
+  if (Array.isArray(base)) {
+    yield path;
+  } else if (isPlainObject(base)) {
+    for (const [key, value] of Object.entries(patch)) {
+      if (Object.hasOwn(base, key)) {
+        yield* listsReplacedByObjects(base[key], value, [...path, key]);
+      }
+    }
   }
 }
 
@@ -177,15 +190,38 @@ function buildConfigOwnerPatch(
     owner.config,
   );
   const seenReplacePaths = new Set(replacePaths);
-  for (const root of replaceObjectPaths) {
-    for (const path of replacedObjectPaths(getAtPath(patch, root).value, root)) {
-      for (const base of [change.previous, owner.config]) {
-        const replacePath = formatArrayReplacePath(base, path);
-        if (replacePath && !seenReplacePaths.has(replacePath)) {
-          seenReplacePaths.add(replacePath);
-          replacePaths.push(replacePath);
-        }
+  for (const path of replaceObjectPaths) {
+    if (!isPlainObject(getAtPath(change.next, path).value)) {
+      continue;
+    }
+    for (const base of [change.previous, owner.config]) {
+      const replacePath = formatArrayReplacePath(base, path);
+      if (replacePath && !seenReplacePaths.has(replacePath)) {
+        seenReplacePaths.add(replacePath);
+        replacePaths.push(replacePath);
       }
+    }
+  }
+  // Different lists can share one dotted path, so infer consent only when all of them were named.
+  const inferred = new Map<string, boolean>();
+  for (const base of [change.previous, owner.config]) {
+    for (const path of listsReplacedByObjects(base, patch)) {
+      const replacePath = path.reduce(formatConfigPatchPath, "");
+      const named = replaceObjectPaths.some((root) => root.every((key, i) => key === path[i]));
+      inferred.set(replacePath, named && inferred.get(replacePath) !== false);
+    }
+  }
+  const confirmed = normalizeConfigPatchReplacePaths(replacePaths);
+  for (const [replacePath, named] of inferred) {
+    // Skip text the Gateway would rewrite, and "[]", its notation for entries of ID-keyed lists.
+    if (
+      named &&
+      replacePaths.length < MAX_REPLACE_PATHS &&
+      !replacePath.includes("[]") &&
+      !confirmed.has(replacePath) &&
+      normalizeConfigPatchReplacePaths([replacePath]).has(replacePath)
+    ) {
+      replacePaths.push(replacePath);
     }
   }
   if (

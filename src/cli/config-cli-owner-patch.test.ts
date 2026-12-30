@@ -176,4 +176,81 @@ describe("bindConfigOwner", () => {
     );
     expect(request.replacePaths).toEqual(["agents.entries.main.params.group.filters.rules"]);
   });
+
+  it.each([
+    { name: "a literal key beside the named object", roots: [["group"]], confirmed: false },
+    { name: "a literal key deeper down", roots: [["group", "a"]], confirmed: false },
+    { name: "two of three spellings named", roots: [["group"], ["group.a"]], confirmed: false },
+    { name: "every spelling inside the named object", roots: [[]], confirmed: true },
+  ])("confirms a shared dotted path only when every list was named: $name", async (testCase) => {
+    const base = ["agents", "entries", "main", "params"];
+    const cfg = (rules: unknown): OpenClawConfig => ({
+      agents: {
+        entries: {
+          main: {
+            params: { group: { a: { rules } }, "group.a": { rules }, "group.a.rules": rules },
+          },
+        },
+      },
+    });
+    const request = await commitThroughOwner(
+      { previous: cfg(["x"]), next: cfg({ mode: "all" }) },
+      {},
+      {},
+      testCase.roots.map((root) => [...base, ...root]),
+    );
+    expect(request.replacePaths).toEqual(
+      testCase.confirmed ? ["agents.entries.main.params.group.a.rules"] : undefined,
+    );
+  });
+
+  it("does not confirm an unnamed list through the Gateway's path normalization", async () => {
+    const base = ["agents", "entries", "main", "params"];
+    const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
+      agents: { entries: { main: { params } } },
+    });
+    const list = ["x"];
+    const object = { mode: "all" };
+    const request = await commitThroughOwner(
+      {
+        previous: cfg({
+          group: { "rules ": list },
+          "group.rules": list,
+          "stages[]": { rules: list },
+          stages: [{ id: "one", rules: list }],
+        }),
+        next: cfg({
+          group: { "rules ": object, "rules []": list },
+          "group.rules": object,
+          "stages[]": { rules: object },
+          stages: [{ id: "one", rules: object }],
+        }),
+      },
+      {},
+      {},
+      [
+        [...base, "group"],
+        [...base, "stages[]"],
+      ],
+    );
+    expect([...normalizeConfigPatchReplacePaths(request.replacePaths)]).toEqual([
+      "agents.entries.main.params.group.rules ",
+      "agents.entries.main.params.stages",
+    ]);
+  });
+
+  it("does not let an inferred confirmation push a request over the path limit", async () => {
+    const cfg = (rules: unknown, lists: Record<string, unknown> = {}): OpenClawConfig => ({
+      agents: { entries: { main: { params: { group: { rules, ...lists } } } } },
+    });
+    const lists = Object.fromEntries(Array.from({ length: 256 }, (_, i) => [`list${i}`, ["x"]]));
+    const request = await commitThroughOwner(
+      { previous: cfg(["x"]), next: cfg({ mode: "all" }, lists) },
+      { config: cfg({ mode: "old" }) },
+      {},
+      [["agents", "entries", "main", "params", "group"]],
+    );
+    expect(request.replacePaths).toHaveLength(256);
+    expect(request.replacePaths).not.toContain("agents.entries.main.params.group.rules");
+  });
 });
