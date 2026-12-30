@@ -623,7 +623,7 @@ fn saved_registration(
     launcher: PackageLauncher,
     (xdg, gio): (&str, &str),
     installed: bool,
-    user_cache: &[String],
+    (user_cache, advertises): (&[String], bool),
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
     let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
@@ -663,26 +663,32 @@ fn saved_registration(
         )
     };
     let indexed = user_cache.iter().any(|id| id == generated);
+    // A withdrawal can finish writing the launcher before clearing its
+    // index slot. Reviving that declaration would change discovery order.
+    let existing_slot = indexed && advertises;
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
     // A new user entry precedes system backups. Without an index,
     // generic xdg-mime also scans the applications' own declarations.
     let has_backup = || {
         use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
-        // GIO skips launchers on a disconnected drive. Preserve a system
-        // slot with a desktop file even while its command is unavailable.
+        // GIO skips disconnected programs. A rebuild can sort our entry
+        // ahead of a returning backup even in the user's own index.
         let candidate = |id: &str| backup(id) && Some(id) != bare;
         let other = |app: &AppInfo| app.id().as_deref().is_none_or(candidate);
-        application_directories().skip(1).any(|dir| {
-            cached_handlers(&dir, mime).is_some_and(|ids| {
-                ids.iter().any(|id| {
-                    candidate(id)
-                        && id.ends_with(".desktop")
-                        && !id.contains('/')
-                        && has_other_entry(&dir, id, None).unwrap_or(true)
-                })
+        let has_slot = |dir: &Path, ids: &[String]| {
+            ids.iter().any(|id| {
+                candidate(id)
+                    && id.ends_with(".desktop")
+                    && !id.contains('/')
+                    && has_other_entry(dir, id, None).unwrap_or(true)
             })
-        }) || AppInfo::all_for_type(mime).iter().any(other)
+        };
+        has_slot(&glib::user_data_dir().join("applications"), user_cache)
+            || application_directories()
+                .skip(1)
+                .any(|dir| cached_handlers(&dir, mime).is_some_and(|ids| has_slot(&dir, &ids)))
+            || AppInfo::all_for_type(mime).iter().any(other)
             || AppInfo::all()
                 .iter()
                 .any(|app| other(app) && app.supported_types().iter().any(|ty| ty.as_str() == mime))
@@ -768,7 +774,7 @@ fn saved_registration(
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
-                if (!indexed
+                if (!existing_slot
                     && matches!(selected, Some(Registration::Offer { .. }))
                     && ids.iter().any(|id| backup(id.as_str())))
                     || ids
@@ -800,16 +806,16 @@ fn saved_registration(
                         continue;
                     }
                     desktop_router = false;
+                    // Older xdg-utils try only the first saved ID. A new
+                    // user slot can hide a backup, but repairing a command
+                    // in an existing slot preserves the previous order.
                     let offer = agreed
-                        // Older xdg-utils try only the first saved ID.
-                        // A new user entry can hide a system backup.
-                        && !rest.iter().any(|id| backup(id.as_str()))
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
-                        // Repairing an existing slot does not reorder backups.
-                        && (indexed
-                            || rest.iter().any(|id| id.as_str() == generated)
-                            || !has_backup());
+                        && (existing_slot
+                            || (!rest.iter().any(|id| backup(id.as_str()))
+                                && (rest.iter().any(|id| id.as_str() == generated)
+                                    || !has_backup())));
                     selected = Some(if offer {
                         Registration::Offer { user_defaults }
                     } else {
@@ -893,7 +899,7 @@ fn saved_registration(
     let other = |id: &str| !id.is_empty() && id != generated;
     if let Some(mut action) = selected {
         match &mut action {
-            Registration::Offer { .. } if !indexed && menu_conflict(mime, backup)? => {
+            Registration::Offer { .. } if !existing_slot && menu_conflict(mime, backup)? => {
                 return Ok(Registration::Keep);
             }
             Registration::Selected {
@@ -1074,6 +1080,16 @@ pub(crate) fn register_linux(
         return Ok(());
     }
     let installed = file.try_exists()?;
+    let entry = KeyFile::new();
+    if installed {
+        entry.load_from_file(
+            &file,
+            KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
+        )?;
+    }
+    let declared = entry.value("Desktop Entry", "MimeType").ok();
+    let types = declared.as_deref().unwrap_or_default();
+    let advertises = types.split(';').any(|value| value == mime);
     let drops_url = matches!(package, PackageLauncher::DropsUrl);
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let action = saved_registration(
@@ -1086,7 +1102,7 @@ pub(crate) fn register_linux(
             current_id.as_deref().unwrap_or_default(),
         ),
         installed,
-        &prior_order,
+        (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
     let set_position = |position| {
@@ -1139,7 +1155,6 @@ pub(crate) fn register_linux(
         }
         return Ok(());
     }
-    let entry = KeyFile::new();
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
@@ -1155,10 +1170,6 @@ pub(crate) fn register_linux(
     ) && default.is_ok();
     let mut defer = desktop_only && !installed;
     let (exec, write_launcher) = if installed {
-        entry.load_from_file(
-            &file,
-            KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
-        )?;
         // D-Bus activation can omit Exec. A removal still names the
         // desktop ID and must take effect in both discovery paths.
         let command = entry
@@ -1182,9 +1193,6 @@ pub(crate) fn register_linux(
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
         // we recorded can be undone when the user clears the removal.
-        let declared = entry.value("Desktop Entry", "MimeType").ok();
-        let types = declared.as_deref().unwrap_or_default();
-        let advertises = types.split(';').any(|value| value == mime);
         let withdraw = removed && advertises;
         // A later database rebuild can put this declaration ahead of an
         // implicit router. Keep the marker until both resolvers can safely

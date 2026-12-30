@@ -976,12 +976,28 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("A fresh image displaced a backup found only in the system index")
             offline.rename(system_router)
             expect_handler(system_router.name)
-            backup.write_text(backup_entry)
             program.unlink()
             cache.unlink(missing_ok=True)
+            system_cache.unlink()
+            # A database rebuild sorts the new launcher before a later
+            # user backup, even if startup initially appended it.
+            user_backup = backup.rename(applications / "zz-backup.desktop")
+            cache.write_text(f"[MIME Cache]\n{mime}={user_backup.name};\n")
+            app = restart_for_registration(inner)
+            program.symlink_to("/usr/bin/echo")
+            if shutil.which("update-desktop-database"):
+                self.chrome.command("update-desktop-database", str(applications))
+            offline = system_router.rename(system_router.with_suffix(".offline"))
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "backup openclaw://dashboard":
+                    raise RuntimeError("A new AppImage displaced an indexed user backup")
+            offline.rename(system_router)
+            user_backup.rename(backup)
+            backup.write_text(backup_entry)
+            cache.unlink()
+            program.unlink()
             # Without an index only generic xdg-utils scan the bare
             # desktop files. Keep their working backup reachable too.
-            system_cache.unlink()
             app = restart_for_registration(inner)
             offline = system_router.rename(system_router.with_suffix(".offline"))
             if self.chrome.command("xdg-open", "openclaw://dashboard") != "backup openclaw://dashboard":
@@ -991,6 +1007,15 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("AppImage startup changed the unindexed system route")
             system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
             saved_prefix = os.environ.get("XDG_MENU_PREFIX")
+            # An interrupted withdrawal leaves the old index slot. It
+            # must not count as a live association ahead of the backup.
+            generated.write_bytes(withdrawn)
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+            app = restart_for_registration(inner)
+            if generated.read_bytes() != withdrawn or generated.name in cache.read_text():
+                raise RuntimeError("A stale cache slot revived a withdrawn association")
+            generated.unlink()
+            cache.unlink()
             for prefix in ("", "xfce-", "kde-"):
                 # Only the menu preference identifies this unavailable
                 # backup at startup. GIO needs its slot once it returns.
@@ -1112,6 +1137,21 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("Moving the existing candidate stranded its cache slot")
             offline.rename(router)
             menu.unlink()
+            # A further named backup must not block repair of the
+            # user's earlier, already indexed choice.
+            ordered = f"[Default Applications]\n{mime}={router.name};{generated.name};{backup.name};\n".encode()
+            preferences.write_bytes(ordered)
+            outer = outer.rename(outer.with_name("Updated.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_handler(router.name)
+            if cache.read_bytes() != listed or preferences.read_bytes() != ordered:
+                raise RuntimeError("Repairing a named fallback changed the saved order")
+            offline = router.rename(router.with_suffix(".offline"))
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("A later backup prevented delivery to the moved image")
+            offline.rename(router)
             backup.unlink()
             system_cache.unlink()
             self.chrome.command("xdg-mime", "default", generated.name, mime)
