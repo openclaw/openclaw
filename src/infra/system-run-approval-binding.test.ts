@@ -1185,11 +1185,15 @@ describe("mutable file operand binding", () => {
     async () => {
       await withTempDir("exec-literal-script-", async (root) => {
         const cwd = fs.realpathSync(root);
+        fs.writeFileSync(path.join(cwd, "input.txt"), "data");
         for (const [text, file] of [
           ["sh $ -c true", "$"],
           ["bash -lc 'sh $ -c true'", "$"],
           ["bash -lc 'sh \"$\" -c true'", "$"],
           ["bash -lc 'sh report.sh > report.log'", "report.sh"],
+          ["bash -lc 'python3 -B report.py input.txt >report.log'", "report.py"],
+          ["bash -lc 'python3 -BW ignore -- report.py input.txt -c >report.log'", "report.py"],
+          ["bash -lc 'python3 -W ignore report.py input.txt \"$LANG\" >report.log'", "report.py"],
           ['bash -lc \'sh >"report log" "job>name.sh" 2>&1\'', "job>name.sh"],
           ["bash -lc '<input sh $ >>report.log'", "$"],
           ["bash -lc 'sh \"2\">report.log'", "2"],
@@ -1213,6 +1217,8 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'env -iuLANG -u PATH /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env --ignore-environment LANG=C /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . -i -- /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -iC . /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -iC./ /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C ./ /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env --chdir=./. /bin/sh report.sh >report.log'", "report.sh"],
@@ -1342,7 +1348,13 @@ describe("mutable file operand binding", () => {
   it.runIf(process.platform !== "win32")(
     "keeps redirected lookups and builtins free of script operands",
     async () => {
-      for (const command of ["command -v sh", "exec", "/usr/bin/env -C . /bin/pwd"]) {
+      for (const command of [
+        "command -v sh",
+        "exec",
+        "/usr/bin/env -C . /bin/pwd",
+        'python3 -B -c "print(1)"',
+        'node -e "console.log(1)"',
+      ]) {
         const text = `bash -lc '${command} >report.log'`;
         expect(scriptPaths(await bind({ kind: "shell", text })), text).toEqual([]);
       }
@@ -1585,6 +1597,8 @@ describe("mutable file operand binding", () => {
           "bash -lc 'env PATH=/bin /usr/bin/env sh ./job.sh >report.log'",
           "bash -lc 'env PATH=/bin /usr/bin/env /usr/bin/env sh ./job.sh >report.log'",
           "bash -lc 'env -i sh ./job.sh >report.log'",
+          "bash -lc 'env -iC . sh ./job.sh >report.log'",
+          "bash -lc 'env -iC sub /bin/sh ./job.sh >report.log'",
           "bash -lc 'env -i -u LANG sh ./job.sh >report.log'",
           "bash -lc 'env -u PATH sh ./job.sh >report.log'",
           "bash -lc 'env -iuLANG sh ./job.sh >report.log'",

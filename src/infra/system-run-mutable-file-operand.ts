@@ -224,6 +224,25 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
+function pythonScriptOperand(argv: string[]): number | null {
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--") {
+      return i + 1 < argv.length && argv[i + 1] !== "-" ? i + 1 : null;
+    }
+    if (!token.startsWith("-")) {
+      return i;
+    }
+    if (token === "-" || /^-[^-cmWX]*[cm]/u.test(token)) {
+      return null;
+    }
+    if (PYTHON_VALUE_OPTIONS.has(token) || /^-[^-cmWX]+[WX]$/u.test(token)) {
+      i++;
+    }
+  }
+  return null;
+}
+
 async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
@@ -784,6 +803,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const literal = params.literalPath;
+  if (literal && !unwrapped.opaqueMultiplexerSeen && PYTHON_EXECUTABLE.test(executable)) {
+    const script = pythonScriptOperand(unwrapped.argv);
+    return { ok: true, argvIndex: script === null ? null : unwrapped.baseIndex + script };
+  }
   const argvIndex = await resolveMutableFileOperandIndex(
     params.argv,
     params.cwd,

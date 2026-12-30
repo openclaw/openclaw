@@ -397,39 +397,22 @@ function redirectedLoginCommand(
   let child = argv;
   let needsAbsolutePath = false;
   if (env) {
-    const options = argv.slice(1, env.commandIndex);
     let index = env.commandIndex;
     while (argv[index]?.includes("=")) {
       index++;
     }
     const entries = argv.slice(env.commandIndex, index).filter(isEnvAssignmentToken);
+    assignments.push(...argv.slice(1, env.commandIndex).filter(isEnvAssignmentToken), ...entries);
     child = argv.slice(index);
-    let skip = 0;
-    for (; skip < options.length; skip++) {
-      const flag = options[skip] ?? "";
-      const unset = /^(?:-i*u(.*)|--unset(?:=(.*))?)$/u.exec(flag);
-      if (unset) {
-        const key = unset[2] ?? (unset[1] || options[++skip]);
-        needsAbsolutePath ||= flag.startsWith("-i") || !key || /^PATH(?:EXT)?$/iu.test(key);
-      } else if (flag === "-" || flag === "--ignore-environment" || /^-i+$/u.test(flag)) {
+    for (const { name, value } of env.options) {
+      if (name === "-u" || name === "--unset") {
+        needsAbsolutePath ||= !value || /^PATH(?:EXT)?$/iu.test(value);
+      } else if (name === "-" || name === "--ignore-environment" || name === "-i") {
         needsAbsolutePath = true;
-      } else if (flag === "--") {
-        skip++;
+      } else if ((name !== "-C" && name !== "--chdir") || !isCapturedDirectory(value, cwd)) {
+        child = [...argv.slice(0, env.commandIndex), ...entries, ...child];
         break;
-      } else {
-        const separate = flag === "-C" || flag === "--chdir";
-        const dir = separate ? options[skip + 1] : /^(?:-C|--chdir=)(.+)$/u.exec(flag)?.[1];
-        if (!isCapturedDirectory(dir, cwd)) {
-          break;
-        }
-        if (separate) {
-          skip++;
-        }
       }
-    }
-    assignments.push(...options.slice(skip), ...entries);
-    if (!assignments.every(isEnvAssignmentToken)) {
-      child = [...argv.slice(0, env.commandIndex), ...entries, ...child];
     }
   }
   if (needsAbsolutePath || assignments.some((word) => word.startsWith("PATH="))) {
@@ -742,7 +725,12 @@ async function prepareMutableFileBindingsForArgv(params: {
               : expansions,
           })
         : null;
-      if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
+      if (
+        payload &&
+        !payload.ok &&
+        (payload.reason !== "unsupported-command-shape" ||
+          (redirectedLogin && !isSystemRunCommandTextBoundInterpreterInvocation(bindingArgv)))
+      ) {
         return payload;
       }
       if (payload?.ok && payload.snapshot) {
