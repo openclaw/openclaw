@@ -327,6 +327,33 @@ class SidebarShellLogicTest {
   }
 
   @Test
+  fun chatsWaitingForTheirOwnCommandAreNeitherWorkingNorFinished() {
+    val waiting =
+      session("agent:main:main", 10).copy(
+        status = "done",
+        hasActiveRun = false,
+        unread = true,
+        yieldWaitReasons = listOf("background-command"),
+      )
+
+    fun subtitle(session: ChatSessionEntry) = sessionListSubtitle(session, fallback = "Main", activeRunLabel = "Working", nowMs = 1_000)
+    assertEquals(SidebarSessionActivity.WaitingForCommand, waiting.sidebarActivity())
+    assertEquals("Waiting for a background command", subtitle(waiting))
+    val resumed = waiting.copy(status = "running", hasActiveRun = true)
+    assertEquals(SidebarSessionActivity.Running, resumed.sidebarActivity())
+    assertEquals("Working", subtitle(resumed))
+    listOf(
+      waiting.copy(yieldWaitReasons = null),
+      waiting.copy(yieldWaitReasons = listOf("message")),
+      waiting.copy(yieldWaitReasons = listOf("children", "background-command")),
+      waiting.copy(hasActiveSubagentRun = true),
+    ).forEach { other ->
+      assertEquals(SidebarSessionActivity.Unread, other.sidebarActivity())
+      assertEquals("Main", subtitle(other))
+    }
+  }
+
+  @Test
   fun sessionSubtitleShowsWorkingForActiveRunsAndKeepsTheIdleSourceFallback() {
     val session = ChatSessionEntry(key = "telegram:123", updatedAtMs = 1_000, hasActiveRun = true)
 
@@ -506,6 +533,8 @@ class SidebarShellLogicTest {
     assertEquals(SidebarSessionActivity.Unread, activityFor(idle.copy(unread = true)))
     val queued = session("agent:main:subagent:queued", 30).copy(status = "queued", hasActiveRun = true)
     assertEquals(SidebarSessionActivity.Queued, activityFor(idle.copy(unread = true), queued))
+    val waiting = idle.copy(yieldWaitReasons = listOf("background-command"))
+    assertEquals(SidebarSessionActivity.WaitingForCommand, activityFor(session("agent:main:subagent:unread", 20).copy(unread = true), waiting))
     assertEquals(
       SidebarSessionActivity.Running,
       activityFor(queued, session("agent:main:subagent:busy", 20).copy(status = "running")),

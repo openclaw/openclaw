@@ -235,6 +235,14 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun readerStateSavedByAnEarlierAppVersionStillMatches() {
+    val timeline = timeline(user("user-1"), assistant("assistant-1"))
+
+    assertTrue(":subagents=false:" in timeline.latestContentVersion)
+    assertEquals("subagent-wait", chatTimelineItemKey(ChatTimelineItem.ResultWait))
+  }
+
+  @Test
   fun savedReaderStateDoesNotRestoreIntoAnotherSession() {
     val state =
       ChatReaderState(

@@ -91,7 +91,7 @@ internal sealed class ChatTimelineItem {
 
   object Thinking : ChatTimelineItem()
 
-  object SubagentWait : ChatTimelineItem()
+  object ResultWait : ChatTimelineItem()
 }
 
 internal enum class SystemDividerKind {
@@ -181,11 +181,11 @@ internal fun PreparedChatHistory.buildTimeline(
   questions: List<ChatQuestionPrompt> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
-  subagentRunning: Boolean = false,
+  waitingForResult: Boolean = false,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
-  val waitingForSubagents = subagentRunning && !latestTurnLive
+  val showWait = waitingForResult && !latestTurnLive
   val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
@@ -195,7 +195,7 @@ internal fun PreparedChatHistory.buildTimeline(
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
-      if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
+      if (showWait) add(ChatTimelineItem.ResultWait)
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -242,7 +242,7 @@ internal fun PreparedChatHistory.buildTimeline(
           stream,
           outboxItems + recoveryOutboxItems,
           questions,
-          waitingForSubagents,
+          showWait,
         )
       },
   )
@@ -450,14 +450,14 @@ private fun latestContentVersion(
   stream: String?,
   outboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
-  waitingForSubagents: Boolean = false,
+  waitingForResult: Boolean = false,
 ): String =
   buildString {
     append(rawHistoryVersionPrefix)
     append(":runs=")
     append(pendingRunCount)
     append(":subagents=")
-    append(waitingForSubagents)
+    append(waitingForResult)
     append(":tools=")
     pendingToolCalls.forEach { call ->
       append(call.toolCallId)
@@ -513,7 +513,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
     ChatTimelineItem.Thinking -> "thinking"
-    ChatTimelineItem.SubagentWait -> "subagent-wait"
+    ChatTimelineItem.ResultWait -> "subagent-wait"
   }
 
 private fun classifyTranscriptMessage(

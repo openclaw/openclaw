@@ -3,10 +3,12 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorStripe
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -52,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -296,6 +300,7 @@ internal fun SidebarNavigationRow(
 internal enum class SidebarSessionActivity {
   Queued,
   Running,
+  WaitingForCommand,
   Unread,
   Failed,
 }
@@ -308,6 +313,7 @@ internal fun sidebarSessionActivity(
   hasActiveRun: Boolean?,
   unread: Boolean,
   continuing: Boolean = false,
+  waitingForCommand: Boolean = false,
 ): SidebarSessionActivity? {
   val normalizedStatus = status?.trim()?.lowercase()
   val active = isSessionRunActive(hasActiveRun, normalizedStatus)
@@ -315,16 +321,20 @@ internal fun sidebarSessionActivity(
     !lastRunError.isNullOrBlank() || normalizedStatus in sidebarFailureStatuses -> SidebarSessionActivity.Failed
     normalizedStatus == "queued" && active -> SidebarSessionActivity.Queued
     continuing || active -> SidebarSessionActivity.Running
+    waitingForCommand -> SidebarSessionActivity.WaitingForCommand
     unread -> SidebarSessionActivity.Unread
     else -> null
   }
 }
+
+internal fun ChatSessionEntry.sidebarActivity(): SidebarSessionActivity? = sidebarSessionActivity(status, lastRunError, hasActiveRun, unread == true, waitingForCommand = isWaitingForBackgroundCommand())
 
 internal fun sidebarSessionActivityLabel(activity: SidebarSessionActivity): String =
   when (activity) {
     SidebarSessionActivity.Failed -> nativeString("Run failed")
     SidebarSessionActivity.Queued -> nativeString("Queued")
     SidebarSessionActivity.Running -> nativeString("Working")
+    SidebarSessionActivity.WaitingForCommand -> nativeString("Waiting for a background command")
     SidebarSessionActivity.Unread -> nativeString("Needs attention")
   }
 
@@ -352,6 +362,13 @@ internal fun SidebarSessionActivityIndicator(
         color = ClawTheme.colors.primary,
         strokeWidth = 2.dp,
       )
+    }
+
+    SidebarSessionActivity.WaitingForCommand -> {
+      Canvas(Modifier.size(15.dp).clearAndSetSemantics { stateDescription = sidebarSessionActivityLabel(activity) }) {
+        val dashes = PathEffect.dashPathEffect(floatArrayOf(2.805.dp.toPx(), 2.3.dp.toPx()))
+        drawCircle(palette.muted, radius = 6.5.dp.toPx(), style = Stroke(2.dp.toPx(), pathEffect = dashes))
+      }
     }
 
     SidebarSessionActivity.Unread -> {
@@ -390,13 +407,7 @@ internal fun SidebarSessionRow(
   depth: Int = 0,
   children: SidebarSessionChildren? = null,
 ) {
-  val activity =
-    sidebarSessionActivity(
-      status = session.status,
-      lastRunError = session.lastRunError,
-      hasActiveRun = session.hasActiveRun,
-      unread = session.unread == true,
-    )
+  val activity = session.sidebarActivity()
   val sessionStateDescription =
     attention?.status ?: activity?.let { sidebarSessionActivityLabel(it) } ?: nativeString("Selected").takeIf { selected }
   SidebarRowSurface(

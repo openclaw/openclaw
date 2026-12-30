@@ -14,6 +14,7 @@ import ai.openclaw.app.chat.SIDEBAR_SESSION_PAGE_SIZE
 import ai.openclaw.app.chat.SIDEBAR_SESSION_SEE_LESS_THRESHOLD
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
+import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.chat.normalizeSidebarSectionOrder
 import ai.openclaw.app.defaultSidebarPageOrder
 import ai.openclaw.app.defaultSidebarVisiblePages
@@ -260,11 +261,8 @@ internal fun SidebarSessionPresentation.collapsedSectionChildActivity(roots: Lis
 
 private fun hiddenChildActivity(descendants: List<ChatSessionEntry>): SidebarSessionActivity? {
   // Classify each child as its own row would; a failed child keeps its failure on that row.
-  val activities =
-    descendants.mapNotNullTo(mutableSetOf()) {
-      sidebarSessionActivity(status = it.status, lastRunError = it.lastRunError, hasActiveRun = it.hasActiveRun, unread = it.unread == true)
-    }
-  return listOf(SidebarSessionActivity.Running, SidebarSessionActivity.Queued, SidebarSessionActivity.Unread).firstOrNull { it in activities }
+  val activities = descendants.mapNotNullTo(mutableSetOf()) { it.sidebarActivity() }
+  return listOf(SidebarSessionActivity.Running, SidebarSessionActivity.Queued, SidebarSessionActivity.WaitingForCommand, SidebarSessionActivity.Unread).firstOrNull { it in activities }
 }
 
 /**
@@ -1550,6 +1548,7 @@ private fun SidebarCatalogSessionRow(
       hasActiveRun = liveSession?.hasActiveRun,
       unread = liveSession?.unread == true,
       continuing = continuing,
+      waitingForCommand = liveSession?.isWaitingForBackgroundCommand() == true,
     )
   SidebarRowSurface(
     selected = selected,
