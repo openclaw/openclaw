@@ -362,6 +362,13 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  // Speech bubbles fold the working indicator away, so the count needs its own row there.
+  const standaloneSubagentCount =
+    subagents.running > 0 &&
+    !subagents.wait &&
+    !searchFiltering &&
+    (props.chatBubbleMode === true ||
+      (!workingIndicator && (parentIdle || Boolean(props.runFinalizing))));
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -376,7 +383,7 @@ export function projectChatTranscript(
           startedAt: workingIndicator?.request?.askedAt ?? subagents.wait.startedAt,
         }
       : undefined,
-    runningSubagents: subagents.running,
+    runningSubagents: standaloneSubagentCount ? 0 : subagents.running,
     onOpenSubagents: subagents.listed ? actions.onOpenSubagents : undefined,
     runOutputTokens,
     questionPrompts,
@@ -576,13 +583,7 @@ export function projectChatTranscript(
       options: streamGroupOptions,
     });
   }
-  if (
-    subagents.running > 0 &&
-    (parentIdle || props.runFinalizing) &&
-    !subagents.wait &&
-    !workingIndicator &&
-    !searchFiltering
-  ) {
+  if (standaloneSubagentCount) {
     appendContent("running-subagents", {
       kind: "status",
       reason: "subagents",

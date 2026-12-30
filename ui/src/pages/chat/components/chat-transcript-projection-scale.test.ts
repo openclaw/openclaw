@@ -217,6 +217,12 @@ describe("transcript projection", () => {
     ];
     await refresh(true);
     expect(thread.container.textContent?.match(/subagent running/g)).toHaveLength(1);
+    props.chatBubbleMode = true;
+    await refresh(true);
+    expect(thread.query("details.chat-bubble-activity--working")).not.toBeNull();
+    expect(thread.container.textContent?.match(/subagent running/g)).toHaveLength(1);
+    expect(thread.query("details .chat-working-indicator__subagents")).toBeNull();
+    props.chatBubbleMode = false;
     props.queue = [];
     await refresh(false);
     expect(thread.container.textContent).not.toContain("subagent running");

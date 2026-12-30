@@ -8,6 +8,7 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import type { ControlUiSessionFixture } from "../test-helpers/control-ui-session-fixtures.ts";
@@ -756,14 +757,25 @@ suite.define(() => {
     );
   });
 
-  it("keeps the subagent count clickable after the reply ends, without keeping Stop", async () => {
+  it.each([
+    { layout: "standard", bubbles: false },
+    { layout: "speech-bubbles", bubbles: true },
+  ])("keeps one visible subagent count until the child settles ($layout)", async (view) => {
     const artifactParent = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
     const artifactDir = artifactParent
-      ? createControlUiE2eArtifactDir("chat-subagent-outlives-reply", artifactParent)
+      ? createControlUiE2eArtifactDir(`chat-subagent-outlives-reply-${view.layout}`, artifactParent)
       : undefined;
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1000, height: 700 } },
       async ({ page }) => {
+        const capture = async (name: string) => {
+          if (artifactDir) {
+            await page.screenshot({
+              path: path.join(artifactDir, `${name}.png`),
+              animations: "disabled",
+            });
+          }
+        };
         const now = Date.now();
         await page.clock.setFixedTime(now);
         const runId = "upload-speed-run";
@@ -814,21 +826,36 @@ suite.define(() => {
           historyMessages: [request],
           inFlightRun: { runId, startedAt: parent.startedAt },
         });
+        if (view.bubbles) {
+          await page.addInitScript(
+            ({ key, session }) =>
+              localStorage.setItem(key, JSON.stringify({ chatBubbleSessionKeys: [session] })),
+            { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), session: parent.key },
+          );
+          await page.route("**/control-ui-config.json", (route) =>
+            route.fulfill({
+              json: { ...createControlUiMockBootstrapConfig(), chatBubblesEnabled: true },
+            }),
+          );
+        }
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
         const pane = page.locator(".chat-pane-cache__pane--active");
-        const counts = pane.getByText(/\d+ subagents? running/);
-        const claw = pane.locator(".chat-reading-indicator");
+        const counts = pane.getByText(/\d+ subagents? running/).filter({ visible: true });
+        const working = pane.locator(
+          view.bubbles ? ".chat-bubble-dots--working" : ".chat-reading-indicator",
+        );
         const stop = pane.getByRole("button", { name: "Stop", exact: true });
-        await claw.waitFor();
+        await working.waitFor();
         await stop.waitFor();
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
 
         const replyText = "Your upload speed is 40 Mbps. The price comparison is still running.";
         await gateway.emitGatewayEvent("chat", chatDelta(runId, replyText, parent.key));
         await pane.locator(".chat-text").getByText(replyText, { exact: true }).waitFor();
-        await claw.waitFor({ state: "detached" });
+        await working.waitFor({ state: "detached" });
         await stop.waitFor();
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        await capture("1-answer-started");
         const reply = {
           role: "assistant",
           content: replyText,
@@ -858,29 +885,44 @@ suite.define(() => {
           ancestorSessions: [],
         });
         await pane.locator(".chat-text").getByText(replyText, { exact: true }).waitFor();
-        await claw.waitFor({ state: "detached" });
+        await working.waitFor({ state: "detached" });
         await stop.waitFor({ state: "detached" });
-        if (artifactDir) {
-          await page.screenshot({
-            path: path.join(artifactDir, "reply-ended.png"),
-            animations: "disabled",
-          });
-        }
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        await capture("2-reply-ended");
         await pane.getByRole("button", { name: "1 subagent running", exact: true }).click();
         const panel = pane.locator("openclaw-chat-subagents-panel");
         await panel.locator(`[data-session-key="${childKey}"]`).waitFor();
+        await capture("3-panel-open");
         await pane.getByRole("button", { name: "Close Subagents", exact: true }).click();
         await panel.waitFor({ state: "hidden" });
 
         await gateway.deferNext("chat.send");
         const send = await sendChat(page, gateway, "Any news on the prices?");
-        await claw.waitFor();
-        expect(await counts.allTextContents()).toEqual(["1 subagent running"]);
+        await working.waitFor();
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
         const followUpRunId = requireString(send.idempotencyKey, "follow-up run");
         await gateway.resolveDeferred("chat.send", { runId: followUpRunId, status: "started" });
         await stop.waitFor();
-        expect(await counts.allTextContents()).toEqual(["1 subagent running"]);
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        await capture("4-follow-up");
+        await gateway.emitGatewayEvent("session.tool", {
+          sessionKey: parent.key,
+          agentId: "main",
+          runId: followUpRunId,
+          seq: 1,
+          ts: now + 2_500,
+          stream: "tool",
+          data: {
+            phase: "start",
+            toolCallId: "read-prices",
+            name: "read",
+            args: { path: "prices.md" },
+          },
+        });
+        await pane.locator(".chat-activity-group").waitFor({ state: "attached" });
+        await pane.locator(".chat-bubble-activity--working").waitFor({ state: "detached" });
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        await capture("5-follow-up-tool");
         const followUpReply = {
           role: "assistant",
           content: "Not yet.",
@@ -908,10 +950,11 @@ suite.define(() => {
           "chat",
           chatEvent(followUpRunId, parent.key, "final", { message: followUpReply }),
         );
-        await claw.waitFor({ state: "detached" });
+        await working.waitFor({ state: "detached" });
         await stop.waitFor({ state: "detached" });
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
 
+        await capture("6-follow-up-ended");
         const finishedParent = parentAt(4_000, undefined, false);
         const finishedChild = childAt(4_000, false);
         await gateway.setSessionsListResponse(
@@ -926,6 +969,7 @@ suite.define(() => {
         });
         await counts.waitFor({ state: "detached" });
         await pane.locator(".chat-text").getByText("Not yet.", { exact: true }).waitFor();
+        await capture("7-child-settled");
       },
     );
   });
