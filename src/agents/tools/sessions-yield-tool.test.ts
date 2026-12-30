@@ -131,7 +131,7 @@ describe("sessions_yield tool", () => {
     },
   );
 
-  it("reports children an earlier turn already waits for instead of the generic error", async () => {
+  it("reports which earlier children have a wake without promising another turn", async () => {
     const pendingChildren = [
       {
         runId: "run-child",
@@ -141,6 +141,12 @@ describe("sessions_yield tool", () => {
         state: "running" as const,
         wakeArmed: true,
       },
+      {
+        runId: "run-sibling",
+        childSessionKey: "agent:main:subagent:sibling",
+        state: "completing" as const,
+        wakeArmed: false,
+      },
     ];
     const { onYield, execute } = setup({ claimYield: () => ({ pendingChildren }) });
     const result = await execute();
@@ -148,10 +154,11 @@ describe("sessions_yield tool", () => {
     expect(isToolResultError(result)).toBe(false);
     expect(result.details).toMatchObject({
       status: "already_pending",
-      message:
-        "An earlier turn of this session already yielded for 1 child session whose completion is still pending: Work session (agent:main:dashboard:child), running, started 2026-09-21T02:50:52.000Z. Their completion will arrive in this session as a later turn; do not re-spawn, re-send, or poll to wake them. This turn owns no new claim, so no yield is needed: end this turn normally.",
+      message: expect.stringContaining(
+        "Work session (agent:main:dashboard:child), running, started 2026-09-21T02:50:52.000Z (wake registered); agent:main:subagent:sibling, completing (no wake registered)",
+      ),
+      pendingChildren,
     });
-    expect(result.details).toHaveProperty("pendingChildren", pendingChildren);
     expect(onYield).not.toHaveBeenCalled();
   });
 

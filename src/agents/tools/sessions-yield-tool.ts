@@ -88,11 +88,12 @@ function formatPendingChildrenMessage(children: readonly UnsettledRequesterChild
   const active = children.filter((child) => child.state !== "paused");
   const parts: string[] = [];
   if (active.length > 0) {
-    const owner = active.some((child) => child.wakeArmed)
-      ? "An earlier turn of this session already yielded for"
-      : "An earlier turn of this session already spawned";
+    const childrenWithWake = active.map(
+      (child) =>
+        `${describePendingChild(child)} (${child.wakeArmed ? "wake registered" : "no wake registered"})`,
+    );
     parts.push(
-      `${owner} ${describeChildCount(active.length)} whose completion is still pending: ${active.map(describePendingChild).join("; ")}. Their completion will arrive in this session as a later turn; do not re-spawn, re-send, or poll to wake them.`,
+      `This session already spawned ${describeChildCount(active.length)} with results still pending: ${childrenWithWake.join("; ")}. Do not re-spawn, re-send, or poll. A registered wake does not confirm a parent turn or user notification.`,
     );
   }
   if (paused.length > 0) {

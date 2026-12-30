@@ -307,14 +307,10 @@ and `acknowledgment` text. Resume the child with one of:
 
 ### Pending children from earlier turns
 
-When children from an earlier turn are still running, yield returns
-`status: "already_pending"` with those children and their state (`running`,
-`completing`, or `paused`). End the turn
-normally; their completions arrive later. Do not re-spawn, re-send, or poll. A `paused`
-child waits for a continuation; send one with `sessions_send` if this session owns it.
-
-A non-subagent requester with nothing for the user yet may end the turn with exactly
-`NO_REPLY`; each remaining result wakes it again.
+For earlier children, `status: "already_pending"` lists each child's state and whether
+a wake is registered. End the turn normally without re-spawning or polling. A wake
+does not confirm a parent turn; a result may be [saved to history](/tools/subagents/announce)
+instead. A paused child waits for a continuation from its owner.
 
 ## Tool: `subagents`
 
