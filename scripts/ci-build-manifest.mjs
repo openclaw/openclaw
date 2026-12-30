@@ -1106,7 +1106,17 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  compatibilityTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
@@ -2182,6 +2192,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",

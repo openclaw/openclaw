@@ -54,6 +54,27 @@ const {
   runCheckShardFixture,
 } = createCiWorkflowPlanningFixtures(afterEach, afterAll);
 
+function expectDistributedTypeChecks(calls: ReturnType<typeof runCheckShardFixture>["typeCalls"]) {
+  expect(calls.filter((call) => call.command.startsWith("node "))).toEqual(
+    [1, 2, 3, 4, 5].flatMap((stripe) => [
+      {
+        row: `core-${stripe}`,
+        command: `node --stripe ${stripe}/5 --concurrency 2`,
+        localCheck: null,
+      },
+      ...(stripe === 1
+        ? []
+        : [
+            {
+              row: `core-${stripe}`,
+              command: `node --root-stripe ${stripe - 1}/4`,
+              localCheck: "0",
+            },
+          ]),
+    ]),
+  );
+}
+
 describe("ci workflow guards", () => {
   it.each(
     ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
@@ -1375,6 +1396,58 @@ describe("ci workflow guards", () => {
         expect(stripes).toEqual([]);
         expect(result.calls).toEqual(["check:test-types", "tsgo:scripts"]);
       }
+    },
+  );
+
+  it("keeps frozen targets without distributed root support on paired core rows", () => {
+    const { outputs } = runBundledManifest({
+      eventName: "workflow_dispatch",
+      runnerProfile: "github",
+      targetContextCompatibility: true,
+      historicalCompatibility: false,
+      changedPaths: [],
+    });
+    expect(outputs.pair_core_type_stripes).toBe("true");
+    expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual([
+      { stripe: 1 },
+      { stripe: 2 },
+    ]);
+  });
+
+  it.each(["github", "hybrid"] as const)(
+    "distributes each compiler partition once on a capable frozen %s target",
+    (profile) => {
+      const { outputs } = runBundledManifest({
+        eventName: "workflow_dispatch",
+        historicalCompatibility: false,
+        targetContextCompatibility: true,
+        releaseGate: false,
+        runnerProfile: profile,
+        changedCoreTestSupport: true,
+        changedPaths: [],
+      });
+      expect(outputs.pair_core_type_stripes).toBe("false");
+      expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual(
+        [1, 2, 3, 4, 5].map((stripe) => ({ stripe })),
+      );
+      const result = runCheckShardFixture({
+        task: "test-types",
+        scripts: ["tsgo:scripts", "tsgo:test:root"],
+        frozenTarget: true,
+        types: {
+          compose: true,
+          profile,
+          rootStripeSupport: true,
+          preflightOutputs: outputs,
+          failStripe: profile === "hybrid" ? "2/5" : undefined,
+        },
+      });
+      expect(result.status, result.output).toBe(profile === "hybrid" ? 17 : 0);
+      expect(result.rows.filter((row) => row.status !== 0).map((row) => row.name)).toEqual(
+        profile === "hybrid" ? ["core-2"] : [],
+      );
+      expectDistributedTypeChecks(result.typeCalls);
+      expect(result.calls).toEqual(["tsgo:extensions:test", "tsgo:scripts"]);
     },
   );
 
@@ -2763,24 +2836,7 @@ describe("extension lint PR admission", () => {
               "central",
             ]);
             if (hostedCore) {
-              for (let stripe = 1; stripe <= 5; stripe++) {
-                expect(result.typeCalls.filter((call) => call.row === `core-${stripe}`)).toEqual([
-                  {
-                    row: `core-${stripe}`,
-                    command: `node --stripe ${stripe}/5 --concurrency 2`,
-                    localCheck: null,
-                  },
-                  ...(stripe >= 2
-                    ? [
-                        {
-                          row: `core-${stripe}`,
-                          command: `node --root-stripe ${stripe - 1}/4`,
-                          localCheck: "0",
-                        },
-                      ]
-                    : []),
-                ]);
-              }
+              expectDistributedTypeChecks(result.typeCalls);
             }
           }
           const failed = runCheckShardFixture({
