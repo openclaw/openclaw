@@ -371,7 +371,6 @@ enum Registration {
     Keep,
     Repair,
     Reindex { restore_order: bool },
-    SetDefault,
 }
 
 #[cfg(target_os = "linux")]
@@ -395,50 +394,26 @@ fn mime_directories() -> impl Iterator<Item = (PathBuf, Option<&'static str>)> {
 }
 
 #[cfg(target_os = "linux")]
-fn has_conflicting_default(
-    mime: &str,
-    generated: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    for (dir, _) in mime_directories() {
-        if !dir.is_dir() {
-            continue;
-        }
-        for item in std::fs::read_dir(dir)? {
-            let item = item?;
-            let filename = item.file_name();
-            if !filename.to_string_lossy().ends_with("-mimeapps.list") || !item.path().is_file() {
-                continue;
-            }
-            // An unreadable inactive desktop may have a preference.
-            let entry = KeyFile::new();
-            if entry
-                .load_from_file(item.path(), KeyFileFlags::NONE)
-                .is_err()
-            {
-                return Ok(true);
-            }
-            if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
-                let ids = entry.string_list(DEFAULTS, mime)?;
-                if !ids.is_empty() && (ids.len() != 1 || ids[0].as_str() != generated) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-#[cfg(target_os = "linux")]
-fn cache_position(dir: &Path, mime: &str, handler: &str) -> Option<usize> {
+fn cached_handlers(dir: &Path, mime: &str) -> Option<Vec<String>> {
     let index = KeyFile::new();
     index
         .load_from_file(dir.join("mimeinfo.cache"), KeyFileFlags::NONE)
         .ok()?;
-    index
-        .string_list("MIME Cache", mime)
-        .ok()?
+    Some(
+        index
+            .string_list("MIME Cache", mime)
+            .ok()?
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn cache_position(dir: &Path, mime: &str, handler: &str) -> Option<usize> {
+    cached_handlers(dir, mime)?
         .iter()
-        .position(|id| id.as_str() == handler)
+        .position(|id| id == handler)
 }
 
 #[cfg(target_os = "linux")]
@@ -458,7 +433,7 @@ fn refresh_association(
     match Command::new("update-desktop-database").arg(dir).status() {
         Ok(status) if status.success() => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, Some(0))
+            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, Some(0), &[])
         }
         result => Err(format!("update-desktop-database failed: {}", result?).into()),
     }
@@ -470,6 +445,7 @@ fn update_cached_handler(
     mime: &str,
     handler: &str,
     position: Option<usize>,
+    prior_order: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{
         self,
@@ -505,6 +481,16 @@ fn update_cached_handler(
         );
     }
     if let Some(index) = position {
+        // A rebuild can sort fallbacks by filename. Preserve the order of
+        // survivors and leave any newly discovered handlers after them.
+        if !prior_order.is_empty() {
+            ids.sort_by_cached_key(|id| {
+                prior_order
+                    .iter()
+                    .position(|old| old == *id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         ids.insert(index.min(ids.len()), handler);
     }
     if ids.is_empty() {
@@ -547,12 +533,11 @@ fn saved_registration(
     generated: &str,
     package: &str,
     launcher: PackageLauncher,
-    query: Result<String, String>,
+    xdg: &str,
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
-    let xdg = query.as_deref().unwrap_or_default();
     let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
     let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
     let mut others: Vec<_> = [xdg, gio]
@@ -583,9 +568,6 @@ fn saved_registration(
     let mut selected = false;
     let mut check_association = true;
     let mut offline_choice = false;
-    let mut assign = query.is_ok() && others.is_empty() && (bare.is_some() || !stale_index);
-    let mut replace_bare = false;
-    let user_config = glib::user_config_dir();
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -594,7 +576,6 @@ fn saved_registration(
         .collect();
     names.push("mimeapps.list".to_owned());
     for (dir, legacy) in mime_directories() {
-        let user_dir = dir == user_config || dir == user_apps;
         for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -602,10 +583,8 @@ fn saved_registration(
             }
             let entry = KeyFile::new();
             if let Err(error) = entry.load_from_file(&file, KeyFileFlags::NONE) {
-                // GIO skips malformed files. Keep checking lower priorities
-                // and allow launcher repairs without writing a default.
+                // GIO skips malformed files and checks lower priorities.
                 if error.matches(glib::KeyFileError::Parse) {
-                    assign = false;
                     continue;
                 }
                 return Err(error.into());
@@ -648,23 +627,8 @@ fn saved_registration(
             }
             let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
             if first.as_str() != generated && !fallback {
-                // The old package launcher drops URLs. Repair a lone generic
-                // user selection only, never a list or a desktop-specific ID.
-                let single_bare = rest.is_empty() && Some(first.as_str()) == bare;
-                let generic = name == "mimeapps.list" || legacy == Some(name);
-                if single_bare
-                    && !offline_choice
-                    && others.is_empty()
-                    && ((user_dir && generic) || replace_bare)
-                {
-                    // A lower-priority router may be temporarily offline.
-                    // Check its saved ID before shadowing it with our own.
-                    replace_bare = true;
-                    continue;
-                }
-                // An unavailable desktop-specific choice can have its
-                // fallback in a lower-priority file. Repair that launcher
-                // only if explicitly selected, without changing the order.
+                // Even an older package that loses the URL is an explicit
+                // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
                     return Ok(Registration::Keep);
                 }
@@ -676,7 +640,6 @@ fn saved_registration(
                     && first.as_str() == package
                     && !matches!(launcher, PackageLauncher::Other)
                 {
-                    assign = false;
                     others.retain(|id| *id != package);
                     continue;
                 }
@@ -707,21 +670,24 @@ fn saved_registration(
     // association indexed even if XDG already found the stock package.
     let unindexed_package =
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
-    if !selected && (offline_choice || (!others.is_empty() && !stale_target && !unindexed_package))
-    {
-        // An unavailable backend cannot authorize a default change.
-        // Keep inspecting the local cache for a removed association.
-        return Ok(Registration::Keep);
+    if !selected {
+        // With all saved choices offline, repair an existing indexed
+        // fallback only. A returning default still has priority.
+        if offline_choice {
+            if installed
+                && gio.is_empty()
+                && (no_xdg || xdg == generated || xdg == package)
+                && cache_position(&user_apps, mime, generated).is_some()
+            {
+                return Ok(repair);
+            }
+            return Ok(Registration::Keep);
+        }
+        if !others.is_empty() && !stale_target && !unindexed_package {
+            return Ok(Registration::Keep);
+        }
     }
-    // On a clean profile GIO can discover an indexed launcher even if XDG
-    // cannot query this desktop. A failed query never authorizes assignment.
-    Ok(
-        if !assign || ((installed || gio == generated) && !replace_bare) {
-            repair
-        } else {
-            Registration::SetDefault
-        },
-    )
+    Ok(repair)
 }
 
 #[cfg(target_os = "linux")]
@@ -751,7 +717,10 @@ pub(crate) fn register_linux(
         }
         Ok(id.to_owned())
     };
-    let default = lookup();
+    let default = lookup().unwrap_or_else(|error| {
+        eprintln!("Deep-link lookup unavailable: {error}");
+        String::new()
+    });
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
@@ -830,11 +799,12 @@ pub(crate) fn register_linux(
         &generated,
         &launcher,
         package,
-        default,
+        &default,
         current_id.as_deref().unwrap_or_default(),
         installed,
     )?;
-    let cached = cache_position(&applications, &mime, &generated).is_some();
+    let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
+    let cached = prior_order.contains(&generated);
     let keep = matches!(action, Registration::Keep);
     if keep && (!installed || !cached) {
         return Ok(());
@@ -877,6 +847,7 @@ pub(crate) fn register_linux(
                     &mime,
                     &generated,
                     None,
+                    &[],
                 )?;
             }
             return Ok(());
@@ -934,17 +905,22 @@ pub(crate) fn register_linux(
     if !cached || matches!(action, Registration::Reindex { .. }) {
         refresh_association(&applications, &mime, &generated)?;
     }
-    let promote_to = if let Registration::Reindex { restore_order } = action {
-        // Rebuilding sorts the whole list. Even a different fallback
-        // can move ahead of the earlier working or repaired launcher.
-        let winner = lookup()?;
-        (winner != generated
-            && !winner.is_empty()
-            && cache_position(&applications, &mime, &winner).is_some()
-            && (restore_order || !installed_handler(&winner)))
-        .then_some(0)
-    } else {
-        None
+    let promote_to = match action {
+        Registration::Reindex {
+            restore_order: true,
+        } => Some(0),
+        Registration::Reindex {
+            restore_order: false,
+        } => {
+            // Generic XDG can hit another offline entry after a refresh.
+            let winner = lookup()?;
+            (winner != generated
+                && !winner.is_empty()
+                && cache_position(&applications, &mime, &winner).is_some()
+                && !installed_handler(&winner))
+            .then_some(0)
+        }
+        _ => None,
     };
     // GIO can skip an offline router and land on a package that drops
     // the URL. Keep that router ahead of us for when it returns.
@@ -961,22 +937,8 @@ pub(crate) fn register_linux(
             &mime,
             &generated,
             position,
+            &prior_order,
         )?;
-    }
-    // Even replacing a missing package in the user's generic default can
-    // shadow a working system preference on another desktop.
-    if matches!(action, Registration::SetDefault) && !has_conflicting_default(&mime, &generated)? {
-        // A saved package default can still outrank the repaired cache.
-        let effective = lookup()?;
-        if !effective.is_empty() && (effective != launcher || !drops_url) {
-            return Ok(());
-        }
-        let status = Command::new("xdg-mime")
-            .args(["default", &generated, &mime])
-            .status()?;
-        if !status.success() {
-            return Err(format!("xdg-mime default failed: {status}").into());
-        }
     }
     Ok(())
 }
@@ -1114,7 +1076,7 @@ mod tests {
         let mime = "x-scheme-handler/openclaw";
         let id = "current.desktop";
         let update =
-            |advertised: bool| update_cached_handler(&file, mime, id, advertised.then_some(0));
+            |advertised: bool| update_cached_handler(&file, mime, id, advertised.then_some(0), &[]);
         update(true).unwrap();
         assert_eq!(cache_position(&dir, mime, id), Some(0));
         update(false).unwrap();
@@ -1123,7 +1085,7 @@ mod tests {
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
-        update_cached_handler(&file, mime, id, Some(1)).unwrap();
+        update_cached_handler(&file, mime, id, Some(1), &[]).unwrap();
         assert_eq!(cached_before(&dir, mime, id, "two.desktop"), Some(1));
         assert_eq!(cached_before(&dir, mime, id, "one.desktop"), None);
         update(true).unwrap();
@@ -1132,6 +1094,17 @@ mod tests {
             .ends_with("current.desktop;one.desktop;two.desktop;\n"));
         update(false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        update_cached_handler(
+            &file,
+            mime,
+            id,
+            Some(0),
+            &["gone.desktop".into(), "two.desktop".into()],
+        )
+        .unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("current.desktop;two.desktop;one.desktop;\n"));
         std::fs::write(&file, "invalid").unwrap();
         assert!(update(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");

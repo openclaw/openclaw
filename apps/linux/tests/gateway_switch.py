@@ -490,10 +490,13 @@ class GatewaySwitchFixture(GatewayFixture):
             app = restart()
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
-            expect_current_handler()
-            if legacy.read_bytes() != old_default:
-                raise RuntimeError("Migrating the legacy default edited the old file")
-            preferences.unlink()
+            expect_handler(launcher.name)
+            old_package = local_package.read_bytes()
+            local_package.write_bytes(old_package.replace(f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode()))
+            expect_handler(launcher.name)
+            if legacy.read_bytes() != old_default or preferences.exists() or local_package.read_bytes() == old_package:
+                raise RuntimeError("A generated default masked the selected package on upgrade")
+            local_package.write_bytes(old_package)
             legacy.unlink()
         local_package.rename(launcher)
         record("restart repairs a package ahead of an already indexed handler")
@@ -652,6 +655,8 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")
+        if f"{router.name};{alternate_router.name};" not in cache.read_text():
+            raise RuntimeError("Reindexing reordered two surviving routers")
         router.unlink()
         alternate_router.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
@@ -842,6 +847,25 @@ class GatewaySwitchFixture(GatewayFixture):
         if not cache.exists():
             cache.write_bytes(saved_cache)
         record("restart recovers from a stale package cache with and without saved defaults")
+
+        # The saved apps are both offline. Only the existing cached
+        # fallback can handle a URL until one of them returns.
+        (installed / binary.name).unlink()
+        two_offline = f"[Default Applications]\n{mime}={launcher.name};backup.desktop;\n".encode()
+        preferences.write_bytes(two_offline)
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        (installed / binary.name).symlink_to(binary)
+        write_launcher(f"{binary.name} %u")
+        expect_handler(launcher.name)
+        if preferences.read_bytes() != two_offline:
+            raise RuntimeError("Repairing a cached fallback replaced a saved list")
+        write_launcher(binary.name)
+        record("restart repairs a moved fallback behind an unavailable list")
 
         # The package and portable image share a desktop ID. Starting
         # the native binary must not take over a working portable image.
