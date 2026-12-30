@@ -32,7 +32,7 @@ import {
   prepareSubagentRunsSnapshotForRunIds,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord, SwarmStructuredOutputState } from "./subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSameSubagentRunOwner, isSameSubagentTask } from "./subagent-run-generation.js";
 import { isSubagentRunQueued } from "./subagent-run-liveness.js";
 
 export function createSubagentRegistryPublicApi(config: {
@@ -71,7 +71,10 @@ export function createSubagentRegistryPublicApi(config: {
           const byId = new Map<string, SubagentRunRecord>();
           for (const entry of selected.values()) {
             byId.set(entry.runId, entry);
-            if (entry.swarmRunId) {
+            if (
+              entry.swarmRunId &&
+              (!entry.taskRunId || isSameSubagentTask(entry, { runId: entry.swarmRunId }))
+            ) {
               byId.set(entry.swarmRunId, entry);
             }
           }
