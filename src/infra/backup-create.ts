@@ -20,7 +20,6 @@ import {
   resolveBackupArchivePath,
 } from "../commands/backup-shared.js";
 import { encodeBackupManifest, type BackupManifest } from "../commands/backup-verify-manifest.js";
-import { resolveGatewayLockDir } from "../config/paths.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { runOfflineDatabaseBackup } from "../snapshot/database-backup.js";
@@ -44,10 +43,7 @@ import {
   publishPreparedBackupArchive,
   type BackupArchivePublication,
 } from "./backup-archive-publication.js";
-import {
-  hasLegacyAuditBackupSources,
-  isLegacyAuditMigrationBackupPath,
-} from "./backup-audit-paths.js";
+import { hasLegacyAuditBackupSources } from "./backup-audit-paths.js";
 import { stageBackupConfigCapture } from "./backup-config-capture.js";
 import {
   appendBackupManifest,
@@ -58,13 +54,18 @@ import {
   createLegacyAuditStateSnapshotPlan,
   type BackupStateSnapshotPlan,
 } from "./backup-legacy-audit-snapshot.js";
-import { assertNoPortableSourcePathCollision } from "./backup-portable-path-preflight.js";
+import {
+  assertNoDeferredPortablePathCollision,
+  assertNoPortableSourcePathCollision,
+  BackupPortablePathIndex,
+} from "./backup-portable-path-preflight.js";
 import type { ReportBackupProgress } from "./backup-progress.js";
 import {
   createBackupScratchDirectory,
   finishBackupScratch,
   maintainBackupScratch,
 } from "./backup-scratch.js";
+import { createBackupSourceAdmission } from "./backup-source-admission.js";
 import {
   BackupSqliteSourceAppearedError,
   withBackupSqliteDiscoveryRetry,
@@ -84,7 +85,6 @@ import { safeStat } from "./path-existence.js";
 import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
 import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
 import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
-import { isUpdateCapturePath } from "./update-capture-paths.js";
 
 const loadTarRuntime = createLazyRuntimeModule(() => import("tar/raw"));
 
@@ -447,10 +447,6 @@ async function createBackupArchiveAttempt(
     return result;
   }
 
-  if (!onlyConfig) {
-    await assertNoPortableSourcePathCollision(plan, archiveRoot, result.assets, opts.signal);
-  }
-
   await prepareBackupOutputParent(outputPath);
   const tempRoot = await chooseBackupTempRoot({ assets: result.assets, outputPath });
   await fs.mkdir(tempRoot, { recursive: true });
@@ -467,10 +463,29 @@ async function createBackupArchiveAttempt(
   }
   const scratch = await createBackupScratchDirectory(tempRoot);
   const tempDir = scratch.directory;
+  const portablePaths = onlyConfig
+    ? undefined
+    : new BackupPortablePathIndex(path.join(tempDir, "portable-path-index"));
+  if (portablePaths) {
+    try {
+      await assertNoPortableSourcePathCollision({
+        plan,
+        archiveRoot,
+        assets: result.assets,
+        index: portablePaths,
+        signal: opts.signal,
+      });
+    } catch (error) {
+      portablePaths[Symbol.dispose]();
+      await finishBackupScratch(scratch, opts.log);
+      throw error;
+    }
+  }
   let publication: BackupArchivePublication;
   try {
     publication = await createBackupArchivePublication(outputPath);
   } catch (error) {
+    portablePaths?.[Symbol.dispose]();
     await finishBackupScratch(scratch, opts.log);
     throw formatBackupOutputFailure(error, outputPath, "publication");
   }
@@ -528,7 +543,6 @@ async function createBackupArchiveAttempt(
     const externalSymbolicLinks: BackupSymbolicLink[] = [];
 
     const tar = await loadTarRuntime();
-    const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
     const skippedEntries = new Map<string, "volatile" | "vanished">();
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
     const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
@@ -544,19 +558,20 @@ async function createBackupArchiveAttempt(
       }
     }
     const verifiedContentPaths = new Set<string>();
-    const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
+    const admission = createBackupSourceAdmission({
+      stateDir: plan.stateDir,
+      policy: inventory,
+      stateSourcePath: stateAsset?.sourcePath,
+      onlyConfig,
+    });
     const tarFilter = (entryPath: string, entryStat: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
-      if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
-        return false;
-      }
-      const isDirectory = entryStat.isDirectory();
       if (
-        !onlyConfig &&
-        !(isDirectory || entryStat.isSymbolicLink()
-          ? inventory.isTraversable(inventoryPath)
-          : inventory.isIncluded(inventoryPath))
+        !admission.admits(
+          inventoryPath,
+          entryStat.isDirectory() ? "directory" : entryStat.isSymbolicLink() ? "symlink" : "file",
+        )
       ) {
         return false;
       }
@@ -568,13 +583,7 @@ async function createBackupArchiveAttempt(
           `Local-companion checkpoints cannot contain PostgreSQL export directories: ${entryPath}. Move the export outside the backup sources and retry.`,
         );
       }
-      if (isPathInside(gatewayLockDir, resolvedEntryPath)) {
-        return false;
-      }
-      if (
-        stateAsset &&
-        isLegacyAuditMigrationBackupPath(resolvedEntryPath, stateAsset.sourcePath)
-      ) {
+      if (admission.excludes(resolvedEntryPath)) {
         return false;
       }
       const sqliteSourceKind = onlyConfig
@@ -605,6 +614,23 @@ async function createBackupArchiveAttempt(
       }
       return true;
     };
+    const isVolatileSource = (sourcePath: string) =>
+      !requiredSourcePaths.has(sourcePath) && inventory.isVolatile(sourcePath);
+    const isCapturedSource = (sourcePath: string) =>
+      skippedStateSourcePaths.has(sourcePath) ||
+      stateSqliteBackup.discoveredSourcePaths.has(sourcePath);
+    if (portablePaths) {
+      await assertNoDeferredPortablePathCollision({
+        index: portablePaths,
+        archiveRoot,
+        workspaceDirs: plan.workspaceDirs,
+        sourcePathRemaps,
+        skip: (sourcePath) => isVolatileSource(sourcePath) || isCapturedSource(sourcePath),
+        filter: tarFilter,
+        signal: opts.signal,
+      });
+      opaqueSqliteSourcePaths.clear();
+    }
     const completedArchive = await writeTarArchiveWithRetry({
       tempArchivePath,
       log: opts.log,
@@ -634,14 +660,11 @@ async function createBackupArchiveAttempt(
                     }
                     visitedClientDirectories.add(sourcePath);
                   }
-                  if (!requiredSourcePaths.has(sourcePath) && inventory.isVolatile(sourcePath)) {
+                  if (isVolatileSource(sourcePath)) {
                     skippedEntries.set(sourcePath, "volatile");
                     return true;
                   }
-                  return (
-                    skippedStateSourcePaths.has(sourcePath) ||
-                    stateSqliteBackup.discoveredSourcePaths.has(sourcePath)
-                  );
+                  return isCapturedSource(sourcePath);
                 },
                 filter: tarFilter,
                 contentChecks: archivedContentChecks,
@@ -803,6 +826,7 @@ async function createBackupArchiveAttempt(
     try {
       await cleanupBackupArchivePublication(publication, opts.log);
     } finally {
+      portablePaths?.[Symbol.dispose]();
       const warning = await finishBackupScratch(scratch, opts.log);
       if (warning) {
         result.warnings = [...(result.warnings ?? []), warning];
