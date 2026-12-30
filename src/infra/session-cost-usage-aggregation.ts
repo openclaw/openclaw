@@ -122,8 +122,6 @@ export async function refreshCostUsageCacheForAgent(params: {
           );
         }
       }
-      // Carry one retry across worker budgets. Repeated displacement must settle
-      // as incomplete, even when retention alternates the winning paths.
       const remaining = (result.remainingFiles ?? []).filter((file) => {
         if (!file.reselected) {
           return true;

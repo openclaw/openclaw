@@ -1417,8 +1417,6 @@ describe("usage archive identity", () => {
       } else {
         const other = transcript(11);
         if (early) {
-          // The worker scans smaller files first. Restore during the next open, after
-          // the old winner failed and before the worker reselects its surviving alias.
           dirty = path.join(
             state.sessionsDir(),
             `${other.getSessionId()}.jsonl.reset.${archiveStamp}`,
@@ -1587,7 +1585,6 @@ describe("usage archive identity", () => {
         selector = result.remainingFiles[0]!.sessionFile;
         const { manager, sourcePath } = expectDefined(pairs.get(selector), "deferred archive");
         expect(result.remainingFiles[0]).toMatchObject({ sourcePath });
-        // The larger, uncompressed primary wins selection but sorts behind its sibling.
         primary = path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl");
         await fs.writeFile(primary, serialize(manager));
         if (loss === "disappeared") {
@@ -1707,8 +1704,6 @@ describe("usage archive identity", () => {
       if (operation.kind !== "refresh") {
         throw new Error("Expected a targeted refresh");
       }
-      // The aggregate starts after this batch was selected. Only its new dirty
-      // file is in the aggregate's wait set when the detail scan yields.
       requestDirty();
       reports.push(loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }));
       const reply = await run(prepared, { ...operation, maxFiles: 1 }, wait);
@@ -1717,8 +1712,6 @@ describe("usage archive identity", () => {
     });
     spy.mockImplementationOnce(async (prepared, operation, wait) => {
       const reply = await run(prepared, operation, wait);
-      // A second update keeps the aggregate subscribed through an independent
-      // retry for the expired winner. Only the exact reader should lose it.
       requestDirty();
       requestCostUsageCacheRefresh({ ...target, sessionFiles: [expired] });
       exact.push(

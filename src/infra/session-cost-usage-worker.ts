@@ -1446,8 +1446,6 @@ export async function executeUsageCostWorker(
           displaced.add(sessionFile);
         }
       } else if (missingArchivePaths.size) {
-        // A report waiting on a different file may have joined before deferral.
-        // Pair each missing path with the source that actually finished its scan.
         const previous = operation.deferredArchives?.get(sessionFile);
         if (previous) {
           for (const candidate of [sessionFile, previous]) {
@@ -1463,7 +1461,6 @@ export async function executeUsageCostWorker(
       const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
       for (const [index, sessionFile] of selectors.entries()) {
         const survivor = survivors[index];
-        // The scan loss predates this lookup. Retention can already have restored the same path.
         if (survivor) {
           defer(sessionFile, survivor, true);
         } else {

@@ -274,8 +274,6 @@ function collectMissingTranscripts() {
     paths: readonly string[] | undefined,
     discover = false,
   ) {
-    // An archive can expire and return under a different winner across yields.
-    // A fresh exact lookup supersedes absence, never a failed scan.
     if (result.kind === "sessions" && paths && archives.size) {
       if (missing.size) {
         for (const [index, summary] of result.summaries.entries()) {
@@ -386,8 +384,6 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  // Keep exact paths missing even when a sibling covers the report. Historical
-  // selections alone never prove that a replacement finished scanning.
   const missingArchivePaths = new Map<string, string | undefined>();
   const clearLoss = (file: string, publication: "pending" | "published") => {
     if (publication === "published") {
