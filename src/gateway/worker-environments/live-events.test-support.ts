@@ -131,19 +131,17 @@ export function useWorkerLiveReceiver(label: string) {
 export function holdWorkerTrajectoryWriter(storePath: string, sessionId = SID) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
-  const done = trajectoryLogQueue.enqueue(
-    trajectoryLogPath(
-      resolveOpenClawAgentSqlitePath(
-        toDatabaseOptions(resolveSqliteReadScope({ agentId: "main", storePath })),
-      ),
-      sessionId,
+  const key = trajectoryLogPath(
+    resolveOpenClawAgentSqlitePath(
+      toDatabaseOptions(resolveSqliteReadScope({ agentId: "main", storePath })),
     ),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    sessionId,
   );
-  return { entered: entered.promise, release: release.resolve, done };
+  const done = trajectoryLogQueue.enqueue(key, async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  return { key, entered: entered.promise, release: release.resolve, done };
 }
 
 export async function seedWorkerLiveSession(storePath: string, n: number, updatedAt = 20) {
