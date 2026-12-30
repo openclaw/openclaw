@@ -147,7 +147,17 @@ function ReadBoundary(props: {
   );
 }
 
-function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSummary }) {
+function formatMeetingStart(value: string, formatter: Intl.DateTimeFormat) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? date.toString() : formatter.format(date);
+}
+
+function MeetingRow(
+  props: TranscriptsViewProps & {
+    entry: TranscriptSessionSummary;
+    timeFormatter: Intl.DateTimeFormat;
+  },
+) {
   let row!: HTMLAnchorElement;
   onSettled(() => props.onLibraryRow?.(props.entry.selector, row));
   const selection = () => ({ selector: props.entry.selector, find: null, tab: null });
@@ -187,10 +197,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
           <span class="meetings-row__when">
             {props.entry.providerName || props.entry.providerId} ·{" "}
             <time datetime={props.entry.startedAt}>
-              {new Date(props.entry.startedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              {formatMeetingStart(props.entry.startedAt, props.timeFormatter)}
             </time>
             {!props.entry.active && duration() ? ` · ${duration()}` : null}
           </span>{" "}
@@ -224,15 +231,30 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
-  const days = createMemo(() =>
-    Map.groupBy(sessions, (entry) =>
-      new Date(entry.startedAt).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      }),
-    ),
+  const formats = createMemo(
+    () => {
+      void props.list;
+      return {
+        day: new Intl.DateTimeFormat(undefined, { year: "numeric", month: "long", day: "numeric" }),
+        time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }),
+      };
+    },
+    {
+      lazy: true,
+      equals: (previous, next) => {
+        const before = previous.day.resolvedOptions();
+        const after = next.day.resolvedOptions();
+        return before.locale === after.locale && before.timeZone === after.timeZone;
+      },
+    },
   );
+  const days = createMemo(() => {
+    if (!sessions.length) {
+      return new Map<string, TranscriptSessionSummary[]>();
+    }
+    const { day } = formats();
+    return Map.groupBy(sessions, (entry) => formatMeetingStart(entry.startedAt, day));
+  });
   return (
     <>
       {props.listError ? (
@@ -257,7 +279,13 @@ function Library(props: TranscriptsViewProps) {
                         <h2>{day}</h2>
                         <ol class="transcripts-list">
                           <For each={days().get(day)} keyed={(entry) => entry.selector}>
-                            {(entry) => <MeetingRow {...props} entry={entry()} />}
+                            {(entry) => (
+                              <MeetingRow
+                                {...props}
+                                entry={entry()}
+                                timeFormatter={formats().time}
+                              />
+                            )}
                           </For>
                         </ol>
                       </section>

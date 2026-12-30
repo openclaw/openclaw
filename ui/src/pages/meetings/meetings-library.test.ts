@@ -1,5 +1,5 @@
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
@@ -133,17 +133,42 @@ it("recovers an oversized saved query without loading all meetings while the rou
 });
 
 it("does not reformat unchanged rows on refresh and still presents changed meeting fields", async () => {
-  const date = vi.spyOn(Date.prototype, "toLocaleDateString");
-  const time = vi.spyOn(Date.prototype, "toLocaleTimeString");
+  const NativeDateTimeFormat = Intl.DateTimeFormat;
+  const date = vi.fn();
+  const time = vi.fn();
+  const formatters = vi
+    .spyOn(Intl, "DateTimeFormat")
+    .mockImplementation(function (locale, options) {
+      const formatter = new NativeDateTimeFormat(locale, options);
+      const format = formatter.format;
+      const record = options?.minute ? time : date;
+      return Object.defineProperty(formatter, "format", {
+        value(value: Date) {
+          record(value);
+          return format(value);
+        },
+      });
+    });
   const sessions = Array.from({ length: 3 }, (_, index) => ({
     ...meetingEntry,
     selector: `meeting-${index}`,
     title: `Meeting ${index}`,
   }));
   const request = vi.fn(async () => ({ sessions: structuredClone(sessions), nextCursor: null }));
-  const { page } = mount(request);
+  const { page, unmount } = mount(request);
+  onTestFinished(unmount);
   await waitForSolid(() => expect(page.querySelectorAll(".meetings-row")).toHaveLength(3));
   const row = page.querySelector(".meetings-row");
+  expect(formatters.mock.calls.filter(([, options]) => options?.month === "long")).toHaveLength(1);
+  expect(formatters.mock.calls.filter(([, options]) => options?.minute === "2-digit")).toHaveLength(
+    1,
+  );
+  expect(row?.querySelector("time")?.textContent).toBe(
+    new Date(meetingEntry.startedAt).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    }),
+  );
   expect(date).toHaveBeenCalled();
   expect(time).toHaveBeenCalledTimes(3);
   date.mockClear();
@@ -167,6 +192,13 @@ it("does not reformat unchanged rows on refresh and still presents changed meeti
   await waitForSolid(() => expect(page.textContent).toContain("Updated meeting"));
   expect(date).toHaveBeenCalled();
   expect(time).toHaveBeenCalledTimes(1);
+  expect(page.querySelector(".meetings-day h2")?.textContent).toBe(
+    new Date(sessions[0]!.startedAt).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    }),
+  );
   expect(page.querySelector(".meetings-row time")?.getAttribute("datetime")).toBe(
     "2026-08-28T10:00:00.000Z",
   );
