@@ -105,6 +105,7 @@ export type ChatProps = Omit<
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
+    onScrollToLatestBandElementRef?: (element: HTMLElement) => void | (() => void);
     onSideChatSelection?: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>;
     ownsComposer?: boolean;
     transcript: ChatTranscript;

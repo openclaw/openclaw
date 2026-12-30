@@ -91,8 +91,10 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
       linkedImage || env?.interactiveImages !== true
         ? image
         : `<button class="markdown-inline-image-button${diagram ? " markdown-inline-image-button--diagram" : ""}" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
+    const scrollTarget =
+      interactiveImage === image ? ` tabindex="0" role="group" aria-label="${escapeHtml(alt)}"` : "";
     const presented = diagram
-      ? `<span class="markdown-diagram-viewport">${interactiveImage}</span>`
+      ? `<span class="markdown-diagram-viewport"${scrollTarget}>${interactiveImage}</span>`
       : interactiveImage;
     return roleMeta
       ? `${renderAssistantTranscriptRoleMarker(`${t("sessionsView.assistant")}:`)} ${presented}`

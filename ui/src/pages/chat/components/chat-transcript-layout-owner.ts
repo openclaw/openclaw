@@ -196,6 +196,7 @@ export class TranscriptLayoutOwner {
   private composerFloat: HTMLElement | null = null;
   private getComposerFloat: (() => HTMLElement | null) | undefined;
   private getComposerActivityLayout: (() => ComposerActivityLayout | null) | undefined;
+  private getScrollToLatestBand: (() => HTMLElement | null) | undefined;
   private activityLayout: ComposerActivityLayout | null = null;
   private activityFootprint: { left: number; right: number; top: number; bottom: number } | null =
     null;
@@ -227,6 +228,7 @@ export class TranscriptLayoutOwner {
       geometryEventTarget?: HTMLElement;
       getComposerFloat?: () => HTMLElement | null;
       getComposerActivityLayout?: () => ComposerActivityLayout | null;
+      getScrollToLatestBand?: () => HTMLElement | null;
     } = {},
   ): void {
     const sameViewport = viewport === this.viewport;
@@ -236,6 +238,7 @@ export class TranscriptLayoutOwner {
     this.geometryTarget = targets.geometryEventTarget;
     this.getComposerFloat = targets.getComposerFloat;
     this.getComposerActivityLayout = targets.getComposerActivityLayout;
+    this.getScrollToLatestBand = targets.getScrollToLatestBand;
     if (sameViewport) {
       return;
     }
@@ -294,7 +297,11 @@ export class TranscriptLayoutOwner {
       Number.parseFloat(style.getPropertyValue("--chat-scroll-to-bottom-size")) / 2;
     const gap = Number.parseFloat(style.getPropertyValue("--chat-scroll-to-bottom-gap"));
     const center = geometry ? geometry.viewport.left + geometry.viewport.width / 2 : 0;
-    const baselineBottom = geometry ? geometry.viewport.bottom - gap : 0;
+    const band = this.getScrollToLatestBand?.();
+    const buttonBoundary = band?.getClientRects().length
+      ? band.getBoundingClientRect().bottom
+      : (geometry?.viewport.bottom ?? 0);
+    const baselineBottom = buttonBoundary - gap;
     const overlapsCenter =
       geometry &&
       footprint &&
@@ -304,7 +311,7 @@ export class TranscriptLayoutOwner {
       geometry.bounds.top + footprint.bottom > baselineBottom - buttonHalf * 2;
     const clearance = `${
       overlapsCenter
-        ? Math.max(0, geometry.viewport.bottom - geometry.bounds.top - footprint.top)
+        ? Math.max(0, buttonBoundary - geometry.bounds.top - footprint.top)
         : 0
     }px`;
     if (
@@ -430,6 +437,7 @@ export class TranscriptLayoutOwner {
     this.geometryTarget?.style.removeProperty("--chat-scroll-to-bottom-clearance");
     this.geometryTarget = undefined;
     this.getComposerActivityLayout = undefined;
+    this.getScrollToLatestBand = undefined;
     this.activityLayout = null;
     this.activityFootprint = null;
     this.composerFloat = null;

@@ -142,6 +142,8 @@ export abstract class ChatPaneStateOwner {
   transcriptAnnouncement: HTMLElement | null = null;
   composerShell: HTMLElement | null = null;
   composerFloat: HTMLElement | null = null;
+  composerFooter: HTMLElement | null = null;
+  scrollToLatestBand: HTMLElement | null = null;
   private composerActivityLayout: ComposerActivityLayout | null = null;
   protected readonly onActivityPillsLayout = (layout: ComposerActivityLayout, detached = false) => {
     if (detached && this.composerActivityLayout?.strip !== layout.strip) {
@@ -151,17 +153,24 @@ export abstract class ChatPaneStateOwner {
     this.transcript.syncViewportGeometry();
   };
   private registerPaneElement(
-    key: "headerElement" | "transcriptAnnouncement" | "composerShell" | "composerFloat",
+    key:
+      | "headerElement"
+      | "transcriptAnnouncement"
+      | "composerShell"
+      | "composerFloat"
+      | "composerFooter"
+      | "scrollToLatestBand",
   ) {
+    const affectsGeometry = key === "composerFloat" || key === "scrollToLatestBand";
     return (element: HTMLElement) => {
       this[key] = element;
-      if (key === "composerFloat") {
+      if (affectsGeometry) {
         this.transcript.syncViewportGeometry();
       }
       return () => {
         if (this[key] === element) {
           this[key] = null;
-          if (key === "composerFloat") {
+          if (affectsGeometry) {
             this.transcript.syncViewportGeometry();
           }
         }
@@ -173,6 +182,8 @@ export abstract class ChatPaneStateOwner {
     this.registerPaneElement("transcriptAnnouncement");
   protected readonly registerComposerShell = this.registerPaneElement("composerShell");
   protected readonly registerComposerFloat = this.registerPaneElement("composerFloat");
+  protected readonly registerComposerFooter = this.registerPaneElement("composerFooter");
+  protected readonly registerScrollToLatestBand = this.registerPaneElement("scrollToLatestBand");
 
   protected abstract get usesMobileHost(): boolean;
   abstract synchronizeInputs(changes: ChatPaneInputChanges): void;
@@ -513,6 +524,8 @@ export abstract class ChatPaneStateOwner {
     geometryEventTarget: this.element,
     getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
     getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
+    getComposerFooter: () => this.composerFooter,
+    getScrollToLatestBand: () => (this.usesMobileHost ? this.scrollToLatestBand : null),
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),

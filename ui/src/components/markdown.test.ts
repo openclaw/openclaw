@@ -177,6 +177,19 @@ describe("toSanitizedMarkdownHtml", () => {
     expect(fragment.querySelectorAll(".markdown-diagram-viewport > button")).toHaveLength(1);
   });
 
+  it("gives a linked SVG diagram its own keyboard scroll target", () => {
+    const fragment = render(
+      "[![Chart](data:image/svg+xml;base64,PHN2Zy8+)](https://example.com/chart) ![Zoom](data:image/svg+xml;base64,PHN2Zy8+)",
+      { interactiveImages: true },
+    );
+    const [linked, standalone] = fragment.querySelectorAll(".markdown-diagram-viewport");
+
+    expect(linked?.getAttribute("tabindex")).toBe("0");
+    expect(linked?.getAttribute("role")).toBe("group");
+    expect(linked?.getAttribute("aria-label")).toBe("Chart");
+    expect(standalone?.hasAttribute("tabindex")).toBe(false);
+  });
+
   it("labels unlabeled inline data image buttons", () => {
     const fragment = render("![](data:image/png;base64,iVBORw0KGgo=)", {
       interactiveImages: true,

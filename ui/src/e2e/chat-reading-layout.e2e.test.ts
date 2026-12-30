@@ -127,6 +127,63 @@ suite.define(() => {
     );
   });
 
+  it.each(["direct", "group"] as const)(
+    "aligns the %s composer with a saved message width",
+    async (kind) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+        async ({ page }) => {
+          await page.addInitScript(
+            (key) => localStorage.setItem(key, JSON.stringify({ chatMessageMaxWidth: "40rem" })),
+            controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          );
+          await openScrolledUp(page, kind);
+          const column = (await page
+            .locator(".chat-group.assistant .chat-group-messages")
+            .last()
+            .boundingBox())!;
+          const composer = (await page.locator(".agent-chat__input").boundingBox())!;
+          expect(Math.abs(composer.x - column.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(composer.width - column.width)).toBeLessThanOrEqual(2);
+        },
+      );
+    },
+  );
+
+  it.each(["direct", "group"] as const)(
+    "keeps the %s composer on the column with a min-content message width",
+    async (kind) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+        async ({ page }) => {
+          await page.addInitScript(
+            (key) =>
+              localStorage.setItem(key, JSON.stringify({ chatMessageMaxWidth: "min-content" })),
+            controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          );
+          await installMockGateway(page, {
+            sessionKey,
+            sessions: [{ key: sessionKey, label: "Main", kind, updatedAt: 1 }],
+            historyMessages: history,
+          });
+          await page.goto(`${suite.server.baseUrl}chat`);
+          await page
+            .locator(".chat-group.assistant .chat-text")
+            .first()
+            .waitFor({ state: "attached" });
+          await waitForLayoutSettled(page, ".chat-thread-inner, .agent-chat__composer-shell");
+          const column = (await page.locator(".chat-thread-inner").boundingBox())?.width ?? 0;
+          const composer = await page.locator(".agent-chat__composer-shell").evaluate((shell) => ({
+            width: shell.getBoundingClientRect().width,
+            maxWidth: getComputedStyle(shell).maxWidth,
+          }));
+          expect(composer.maxWidth).toBe("min-content");
+          expect(composer.width).toBeLessThanOrEqual(column + 2);
+        },
+      );
+    },
+  );
+
   it.each([320, 390])("pans an SVG diagram at a legible size at %i px", async (width) => {
     await suite.withPage(
       {

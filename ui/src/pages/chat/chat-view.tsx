@@ -694,7 +694,11 @@ function ChatContent(input: {
                     </Show>
                     {}
                     <Show when={input.props.onScrollToBottom}>
-                      <div class="chat-scroll-to-bottom-wrap" onWheel={forwardWheel}>
+                      <div
+                        class="chat-scroll-to-bottom-wrap"
+                        ref={elementRef(input.props.onScrollToLatestBandElementRef)}
+                        onWheel={forwardWheel}
+                      >
                         <button
                           class="chat-scroll-to-bottom"
                           ref={elementRef(bindScrollToLatestButton)}

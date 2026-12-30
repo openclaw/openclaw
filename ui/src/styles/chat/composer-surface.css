@@ -1111,14 +1111,13 @@
 
 @media (min-width: 769px) and (min-height: 501px) {
   .chat-footer > .agent-chat__composer-shell {
-    max-width: min(var(--chat-thread-max-width, 48rem), var(--chat-footer-column-width, 100%));
+    max-width: var(--chat-footer-column-width, var(--chat-thread-max-width, 48rem)) !important;
   }
 
   .chat-footer[data-avatar-gutter] > .agent-chat__composer-shell {
-    max-width: min(
-      var(--chat-thread-max-width, 48rem),
+    max-width: calc(
       var(--chat-footer-column-width, 100%) - 2 * var(--chat-composer-avatar-gutter, 50px)
-    );
+    ) !important;
   }
 }
 

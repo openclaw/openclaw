@@ -1470,6 +1470,7 @@
   outline: none;
 }
 
+.chat-text :where(.markdown-diagram-viewport):focus-visible,
 .chat-text :where(.markdown-diagram-viewport):has(:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

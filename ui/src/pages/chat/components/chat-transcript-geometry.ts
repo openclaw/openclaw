@@ -254,6 +254,7 @@ export function maxTranscriptScrollOffset(element: HTMLElement | null): number |
 export function createPositionRailGutter(
   scrollElement: () => HTMLDivElement | null,
   innerElement: () => HTMLDivElement | null,
+  footerElement: () => HTMLElement | null = () => null,
 ) {
   let resizeObserver: ResizeObserver | null = null;
   let observedViewport: HTMLDivElement | null = null;
@@ -324,16 +325,17 @@ export function createPositionRailGutter(
       return;
     }
     const { viewport, gutter, columnWidth, regionHeight } = geometry;
+    const footer = footerElement();
     if (columnWidth > 0) {
       viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
-      const footer = viewport
-        .closest(".chat-main__conversation")
-        ?.querySelector<HTMLElement>(":scope > .chat-footer");
       footer?.style.setProperty("--chat-footer-column-width", `${columnWidth}px`);
       footer?.toggleAttribute(
         "data-avatar-gutter",
         !viewport.classList.contains("chat-thread--direct"),
       );
+    } else if (viewport.clientWidth > 0) {
+      footer?.style.removeProperty("--chat-footer-column-width");
+      footer?.removeAttribute("data-avatar-gutter");
     }
     viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
     viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);
