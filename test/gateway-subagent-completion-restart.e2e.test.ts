@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
-import type { GatewayClient } from "../src/gateway/client.js";
+import { type GatewayClient, isGatewayProtocolResponseError } from "../src/gateway/client.js";
 import {
   findSubagentRecords,
   findSubagentSpawnReceipt,
@@ -38,6 +39,32 @@ const MISSING_REQUESTER_NOTICE =
   "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
+
+async function readCohortHistory(
+  client: Pick<GatewayClient, "request">,
+  sessionKey: string,
+  signal: AbortSignal,
+) {
+  const read = () =>
+    client.request<{ messages: unknown[] }>("chat.history", { sessionKey }, { signal });
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      !isGatewayProtocolResponseError(error) ||
+      error.code !== "UNAVAILABLE" ||
+      !error.retryable ||
+      error.retryAfterMs === undefined ||
+      asRecord(error.details).method !== "chat.history" ||
+      error.message !== "session run changed while reading history; reload the conversation" ||
+      error.responsePayload !== undefined
+    ) {
+      throw error;
+    }
+    await delay(error.retryAfterMs, undefined, { signal });
+    return read();
+  }
+}
 
 it
   .skipIf(process.platform === "win32")
@@ -670,9 +697,7 @@ it
           { timeout: 15_000 },
         );
         if (!privateContinuation && !retryingRequester) {
-          const before = await client.request<{ messages: unknown[] }>("chat.history", {
-            sessionKey: rootKey,
-          });
+          const before = await readCohortHistory(client, rootKey, signal);
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {
