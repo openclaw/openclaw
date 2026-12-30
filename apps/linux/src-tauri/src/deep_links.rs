@@ -428,6 +428,14 @@ fn cache_position(dir: &Path, mime: &str, handler: &str) -> Option<usize> {
 }
 
 #[cfg(target_os = "linux")]
+fn cached_before(dir: &Path, mime: &str, handler: &str, other: &str) -> Option<usize> {
+    let index = cache_position(dir, mime, handler)?;
+    cache_position(dir, mime, other)
+        .is_none_or(|next| index < next)
+        .then_some(index)
+}
+
+#[cfg(target_os = "linux")]
 fn refresh_association(
     dir: &Path,
     mime: &str,
@@ -436,9 +444,12 @@ fn refresh_association(
 ) -> Result<(), Box<dyn std::error::Error>> {
     match Command::new("update-desktop-database").arg(dir).status() {
         Ok(status) if status.success() => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, advertised)
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => update_cached_handler(
+            &dir.join("mimeinfo.cache"),
+            mime,
+            handler,
+            advertised.then_some(0),
+        ),
         result => Err(format!("update-desktop-database failed: {}", result?).into()),
     }
 }
@@ -448,7 +459,7 @@ fn update_cached_handler(
     path: &Path,
     mime: &str,
     handler: &str,
-    advertised: bool,
+    position: Option<usize>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{
         self,
@@ -468,28 +479,28 @@ fn update_cached_handler(
             cache.load_from_data(std::str::from_utf8(&bytes)?, KeyFileFlags::KEEP_COMMENTS)?;
             etag
         }
-        Err(err) if err.matches(gio::IOErrorEnum::NotFound) && advertised => None,
+        Err(err) if err.matches(gio::IOErrorEnum::NotFound) && position.is_some() => None,
         Err(err) => return Err(err.into()),
     };
     // Generic xdg-mime takes the first cached ID without checking whether
     // it still exists. Keep the other IDs in their original relative order.
-    let mut ids = if advertised {
-        format!("{handler};")
-    } else {
-        String::new()
-    };
+    let mut ids = Vec::new();
+    let previous;
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
-        for id in cache.value(GROUP, mime)?.split_terminator(';') {
-            if id != handler && !id.is_empty() {
-                ids.push_str(id);
-                ids.push(';');
-            }
-        }
+        previous = cache.value(GROUP, mime)?;
+        ids.extend(
+            previous
+                .split_terminator(';')
+                .filter(|id| *id != handler && !id.is_empty()),
+        );
+    }
+    if let Some(index) = position {
+        ids.insert(index.min(ids.len()), handler);
     }
     if ids.is_empty() {
         cache.remove_key(GROUP, mime)?;
     } else {
-        cache.set_value(GROUP, mime, &ids);
+        cache.set_value(GROUP, mime, &format!("{};", ids.join(";")));
     }
     file.replace_contents(
         cache.to_data().as_bytes(),
@@ -558,7 +569,8 @@ fn saved_registration(
         && others.is_empty()
         && (bare.is_some() || !matches!(repair, Registration::Reindex));
     let mut replace_bare = false;
-    let user_default = glib::user_config_dir().join("mimeapps.list");
+    let user_config = glib::user_config_dir();
+    let user_apps = glib::user_data_dir().join("applications");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -567,6 +579,7 @@ fn saved_registration(
         .collect();
     names.push("mimeapps.list".to_owned());
     for (dir, legacy) in mime_directories() {
+        let user_dir = dir == user_config || dir == user_apps;
         for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -623,10 +636,11 @@ fn saved_registration(
                 // The old package launcher drops URLs. Repair a lone generic
                 // user selection only, never a list or a desktop-specific ID.
                 let single_bare = rest.is_empty() && Some(first.as_str()) == bare;
+                let generic = name == "mimeapps.list" || legacy == Some(name);
                 if single_bare
                     && !offline_choice
                     && others.is_empty()
-                    && (file == user_default || replace_bare)
+                    && ((user_dir && generic) || replace_bare)
                 {
                     // A lower-priority router may be temporarily offline.
                     // Check its saved ID before shadowing it with our own.
@@ -672,7 +686,15 @@ fn saved_registration(
             return Ok(repair);
         }
     }
-    let stale_target = installed && xdg == generated && gio != generated && !*installed_xdg;
+    // Without an XDG backend GIO skips missing commands. The local
+    // index can still establish which OpenClaw installation came first.
+    let package_fallback = xdg.is_empty()
+        && gio == package
+        && matches!(launcher, PackageLauncher::ForwardsUrl)
+        && cached_before(&user_apps, mime, generated, package).is_some();
+    let stale_target = installed
+        && gio != generated
+        && (package_fallback || (xdg == generated && !*installed_xdg));
     // Generic XDG scans desktop files without an index. GIO needs the
     // association indexed even if XDG already found the stock package.
     let unindexed_package =
@@ -896,26 +918,33 @@ pub(crate) fn register_linux(
     if !cached || matches!(action, Registration::Reindex) {
         refresh_association(&applications, &mime, &generated, true)?;
     }
-    // A rebuild can put the old package before an already indexed
-    // handler. Fix that order without creating a persistent preference.
-    let legacy_first = drops_url && cache_position(&applications, &mime, &launcher) == Some(0);
-    let stale_first = if matches!(action, Registration::Reindex) {
+    let promote_to = if matches!(action, Registration::Reindex) {
         // A rebuild drops deleted entries but can promote a second
         // router whose executable is offline. Check the new winner.
         let winner = lookup()?;
-        winner != generated
+        (winner != generated
             && !winner.is_empty()
             && cache_position(&applications, &mime, &winner).is_some()
-            && !installed_handler(&winner)
+            && !installed_handler(&winner))
+        .then_some(0)
     } else {
-        false
+        None
     };
-    if legacy_first || stale_first {
+    // GIO can skip an offline router and land on a package that drops
+    // the URL. Keep that router ahead of us for when it returns.
+    let position = promote_to.or_else(|| {
+        if !drops_url {
+            return None;
+        }
+        cached_before(&applications, &mime, &launcher, &generated)
+            .filter(|index| *index == 0 || current_id.as_deref() == Some(launcher.as_str()))
+    });
+    if position.is_some() {
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
             &mime,
             &generated,
-            true,
+            position,
         )?;
     }
     // Even replacing a missing package in the user's generic default can
@@ -1068,7 +1097,8 @@ mod tests {
         let file = dir.join("mimeinfo.cache");
         let mime = "x-scheme-handler/openclaw";
         let id = "current.desktop";
-        let update = |advertised| update_cached_handler(&file, mime, id, advertised);
+        let update =
+            |advertised: bool| update_cached_handler(&file, mime, id, advertised.then_some(0));
         update(true).unwrap();
         assert_eq!(cache_position(&dir, mime, id), Some(0));
         update(false).unwrap();
@@ -1077,6 +1107,9 @@ mod tests {
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
+        update_cached_handler(&file, mime, id, Some(1)).unwrap();
+        assert_eq!(cached_before(&dir, mime, id, "two.desktop"), Some(1));
+        assert_eq!(cached_before(&dir, mime, id, "one.desktop"), None);
         update(true).unwrap();
         assert!(std::fs::read_to_string(&file)
             .unwrap()

@@ -482,6 +482,19 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("The legacy package still wins or repair persisted a default")
         if "text/plain=editor.desktop;" not in cache.read_text().splitlines():
             raise RuntimeError("Repair lost another association")
+        for filename in ("mimeapps.list", "defaults.list"):
+            legacy = applications / filename
+            old_default = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
+            legacy.write_bytes(old_default)
+            expect_handler(launcher.name)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if legacy.read_bytes() != old_default:
+                raise RuntimeError("Migrating the legacy default edited the old file")
+            preferences.unlink()
+            legacy.unlink()
         local_package.rename(launcher)
         record("restart repairs a package ahead of an already indexed handler")
 
@@ -523,9 +536,34 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.read_bytes() != single_default or attempted.exists():
             raise RuntimeError("Repair attempted a default write without a working query")
 
-        # The generic default should work on other desktops and during a move.
+        # Without a query backend GIO can skip an offline router and
+        # land on the obsolete package, even with our handler indexed.
+        preferences.unlink()
+        local_package = launcher.rename(applications / launcher.name)
+        cache.write_text(f"[MIME Cache]\n{mime}=offline.desktop;{launcher.name};{generated.name};\n")
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if f"{mime}=offline.desktop;{generated.name};{launcher.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("The offline router lost its priority")
+        local_package.rename(launcher)
+
         generic = f"[Default Applications]\n{mime}={launcher.name};\n".encode()
         write_launcher(f"{binary.name} %u")
+        generated.write_text(old_entry)
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{launcher.name};\n")
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.exists() or attempted.exists():
+            raise RuntimeError("Repairing the missing first command attempted a default write")
+        record("restart restores cached link delivery without a query backend")
+
+        preferences.write_bytes(single_default)
         os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
         desktop = preferences.with_name("lxqt-mimeapps.list")
         offline_choice = f"[Default Applications]\n{mime}=disconnected.desktop;\n".encode()
