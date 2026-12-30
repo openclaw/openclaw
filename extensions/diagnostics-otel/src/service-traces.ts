@@ -34,7 +34,7 @@ type ChannelTurn = {
 type TurnOutcome = Pick<
   Extract<DiagnosticEventPayload, { type: "message.processed" }>,
   "outcome" | "reason"
->;
+> & { errorType?: string };
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -383,11 +383,16 @@ export function createDiagnosticsTraceRuntime(
       } else {
         delete attrs["openclaw.reason"];
       }
+      const errorType = note?.errorType && normalizeDiagnosticValue(note.errorType);
+      if (errorType) {
+        attrs["error.type"] = errorType;
+      }
       setSpanAttrs(span, attrs);
       if (outcome === "error") {
+        const message = errorType ?? turn.error;
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          ...(turn.error ? { message: turn.error } : {}),
+          ...(message ? { message } : {}),
         });
       }
       completeTrackedLifecycleSpan(scope, span, Date.now());

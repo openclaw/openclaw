@@ -158,6 +158,7 @@ export async function sendOtelChannelReply(
     | "settlement-after-skip"
     | "adapter-abort"
     | "partial-delivery"
+    | "partial-after-error"
     | "reported-error"
     | "recovered"
     | "refused",
@@ -216,6 +217,17 @@ export async function sendOtelChannelReply(
         );
       }
       lifecycle.markProcessing();
+      if (phase === "partial-after-error") {
+        const reason = "dispatch_failed";
+        noteDispatchProcessedOutcome({ outcome: "error", reason });
+        lifecycle.markProcessed("error", { reason, error: "earlier dispatch failure" });
+        lifecycle.markIdle();
+        throw createChannelPartialDeliveryError(new Error("finalization failed"), {
+          visibleReplySent: true,
+          content: "private preview",
+          messageIds: ["partial"],
+        });
+      }
       if (
         phase === "reset" ||
         phase === "restart" ||

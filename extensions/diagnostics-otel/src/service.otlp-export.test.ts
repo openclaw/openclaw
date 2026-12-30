@@ -878,6 +878,25 @@ test.each([
   ]);
 });
 
+test("reports a terminal partial delivery instead of a superseded dispatch error", async () => {
+  await startOtelService({ traces: true });
+  await expect(sendOtelChannelReply("telegram", "partial-after-error")).rejects.toMatchObject({
+    code: "CHANNEL_PARTIAL_DELIVERY",
+    message: "finalization failed",
+  });
+  const spans = sdk.exporter.getFinishedSpans();
+  expect(spans).toHaveLength(1);
+  expect.soft(spans[0]?.attributes["openclaw.reason"]).toBeUndefined();
+  expect.soft(spans[0]?.attributes).toMatchObject({
+    "openclaw.outcome": "error",
+    "error.type": "CHANNEL_PARTIAL_DELIVERY",
+  });
+  expect(spans[0]?.status).toEqual({
+    code: SpanStatusCode.ERROR,
+    message: "CHANNEL_PARTIAL_DELIVERY",
+  });
+});
+
 test("delivers without exporting a turn when process diagnostics are off", async () => {
   await startOtelService({ traces: true });
   expect(await sendReplyWithDiagnosticsOff()).toMatchObject({
