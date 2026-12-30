@@ -457,6 +457,35 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it("omits a removed discovery-only flat instruction without losing its sibling", async () => {
+  const directory = path.join(workspace, "agents");
+  await fs.mkdir(directory);
+  for (const name of ["healthy", "stale"]) {
+    await fs.writeFile(path.join(directory, `${name}.md`), markdown);
+  }
+  const snapshot = await buildSkillSnapshot(workspace, {
+    entries: loadSkillRootRecords({
+      dir: directory,
+      source: "openclaw-extra",
+      markdownFiles: true,
+    }),
+    config: { skills: { load: { watch: false }, limits: { maxSkillsInPrompt: 0 } } },
+    watch: false,
+  });
+  releases.push(() => closeSkillsWatchers(true));
+  expect(snapshot.resolvedSkills).toEqual([]);
+  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual([
+    "healthy",
+    "stale",
+  ]);
+  const missing = path.join(directory, "stale.md");
+  await fs.unlink(missing);
+  await expect(prepare(snapshot)).resolves.toMatchObject({ skills: [{ name: "healthy" }] });
+  await expect(prepare(snapshot, [{ name: "stale", path: missing }])).rejects.toMatchObject(
+    invalidBundle(/skill="stale".*file not found/s),
+  );
+});
+
 it("names an unavailable explicit skill and root", async () => {
   await writeSkill("visible");
   const missingPath = path.join(workspace, "skills", "missing", "SKILL.md");

@@ -83,7 +83,7 @@ function isMissingDiscoveredSkillRoot(error: unknown): error is SkillTreeDirecto
   );
 }
 
-function isDirectorySkillInstruction(filePath: string): boolean {
+export function isDirectorySkillInstruction(filePath: string): boolean {
   const fileName = path.win32.basename(filePath);
   return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker === fileName);
 }
@@ -148,15 +148,22 @@ export async function readSkillResourceFiles(
         return [];
       }
       validateSkillLibraryPath(relativePath);
-      const { buffer, stat, realPath } = await safeRoot
+      const file = await safeRoot
         .read(relativePath, {
           symlinks: "follow-within-root",
           hardlinks: allowsShippedSkillHardlinks(skill, safeRoot.rootReal) ? "allow" : "reject",
           maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
         })
         .catch((error: unknown) => {
+          if (options.allowMissingRoot && isMissingPathError(error)) {
+            return null;
+          }
           throw contextualizeSkillResourceError(skill, error);
         });
+      if (!file) {
+        return null;
+      }
+      const { buffer, stat, realPath } = file;
       if (path.relative(safeRoot.rootReal, realPath) !== relativePath) {
         throw new SkillLibraryError(
           "INVALID_BUNDLE",
