@@ -17,8 +17,8 @@ When a span references a local parent the exporter cannot find, it starts a new 
 ### Gateway spans
 
 - HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. They omit raw paths, query strings, headers and bodies.
-  - For ordinary HTTP requests, the Gateway sets `http.route` when it matches a template for a hook, OpenAI-compatible endpoint, `/tools/invoke`, session history or termination, or a plugin route. The span name combines the method and template, for example `POST /hooks/wake` or `GET /v1/models/{id}`.
-  - WebSocket handshakes, including plugin upgrades, and requests without a matched template keep the method-only name and omit `http.route`. Unknown methods use `HTTP` and `http.request.method=_OTHER`.
+  - For matched hooks, OpenAI-compatible endpoints and plain plugin paths, the Gateway sets `http.route` and combines the method and template in the span name, for example `POST /hooks/wake` or `GET /v1/models/{id}`.
+  - Channel webhooks can share a normalized routing key or a legacy port. The plugin decides which callback matches, so even a successful callback can have a method-only span with no `http.route`. WebSocket handshakes and other requests without a stable template also omit it. Unknown methods use `HTTP` and `http.request.method=_OTHER`.
   - To include all POST requests in a dashboard or alert, filter on `http.request.method=POST` instead of the exact span name `POST`. Filter on `http.route` to narrow the results by template. Plugin templates group exact matches under `/{pluginRoute}` and prefix matches under `/{pluginRoute}/{path}`. They cannot identify individual plugins or endpoints because registered paths can contain secrets.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`

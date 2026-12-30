@@ -275,7 +275,6 @@ export function registerNextcloudTalkWebhook(
   try {
     const unregister = registerPluginHttpRoute({
       path,
-      legacyTraceTarget: { path: target.path },
       auth: "plugin",
       pluginId: "nextcloud-talk",
       source: "webhook",

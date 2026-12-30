@@ -613,7 +613,6 @@ export async function monitorWebhook(params: MonitorTransportParams): Promise<vo
   try {
     unregisterRoute = registerPluginHttpRoute({
       path,
-      legacyTraceTarget: { path: rawPath, ignoreQuery: !rawPath.includes("?") },
       auth: "plugin",
       pluginId: "feishu",
       source: "webhook",

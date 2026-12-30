@@ -52,6 +52,7 @@ import type { PluginHttpRequestHandler, PluginHttpUpgradeHandler } from "./serve
 import type { PluginRoutePathContext } from "./server/plugins-http/path-context.js";
 import {
   isPluginAuthenticatedRoutePath,
+  plainPluginRouteMatch,
   shouldEnforceGatewayAuthForPluginPath,
 } from "./server/plugins-http/route-auth.js";
 import { findMatchingPluginNodeCapabilityRoute } from "./server/plugins-http/route-capability.js";
@@ -293,7 +294,9 @@ export async function createGatewayHttpTransport(params: {
       return coreCanvasCapability;
     }
     const route = findMatchingPluginNodeCapabilityRoute(resolvePluginRouteRegistry(), pathContext);
-    return route ? { ...route.nodeCapability, pluginMatch: route.match } : undefined;
+    return route
+      ? { ...route.nodeCapability, pluginMatch: plainPluginRouteMatch(route) }
+      : undefined;
   };
 
   const managedTailscaleMode =

@@ -23,11 +23,7 @@ export type GatewayHttpRoute =
   | "/v1/responses"
   | "/v1/embeddings"
   | "/v1/models"
-  | "/v1/models/{id}"
-  | "/tools/invoke"
-  | "/sessions/{key}/history"
-  | "/sessions/{key}/kill"
-  | "/sessions/{key}/force-kill";
+  | "/v1/models/{id}";
 
 const matchedRoutes = new WeakMap<ServerResponse, { template?: string }>();
 
@@ -42,8 +38,10 @@ export function setGatewayHttpRoute(res: ServerResponse, route: GatewayHttpRoute
   }
 }
 
-export function setGatewayPluginRoute(res: ServerResponse, match: "exact" | "prefix") {
-  setGatewayHttpRoute(res, match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}");
+export function setGatewayPluginRoute(res: ServerResponse, match: "exact" | "prefix" | undefined) {
+  if (match) {
+    setGatewayHttpRoute(res, match === "prefix" ? "/{pluginRoute}/{path}" : "/{pluginRoute}");
+  }
 }
 
 export function setGatewayHookRoute(

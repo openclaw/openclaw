@@ -519,37 +519,27 @@ export function createGatewayHttpRequestHandler(
           (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
         );
       }
-      addApiRoute("/tools/invoke", async () =>
+      addAdmittedStage(scopedRequestPath === "/tools/invoke", async () =>
         (await getToolsInvokeHttpModule()).handleToolsInvokeHttpRequest(req, res, {
           ...operatorAuth(),
           isStartupPluginRuntimeReady: opts.isStartupPluginRuntimeReady,
         }),
       );
-      addApiRoute(
-        "/sessions/{key}/kill",
-        async () =>
-          (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
-        /^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath),
+      addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
+        (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
       );
-      addApiRoute(
-        "/sessions/{key}/force-kill",
-        async () =>
-          (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
-            ...routeAuth,
-            getGatewayRequestContext: opts.getGatewayRequestContext,
-          }),
-        /^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath),
+      addAdmittedStage(/^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath), async () =>
+        (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
+          ...routeAuth,
+          getGatewayRequestContext: opts.getGatewayRequestContext,
+        }),
       );
-      addApiRoute(
-        "/sessions/{key}/history",
-        async () =>
-          (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
-            ...routeAuth,
-            getCommittedRuntimeConfig: () =>
-              opts.getGatewayRequestContext?.()?.getCommittedRuntimeConfig?.() ??
-              loadGatewayConfig(),
-          }),
-        /^\/sessions\/[^/]+\/history$/.test(scopedRequestPath),
+      addAdmittedStage(/^\/sessions\/[^/]+\/history$/.test(scopedRequestPath), async () =>
+        (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
+          ...routeAuth,
+          getCommittedRuntimeConfig: () =>
+            opts.getGatewayRequestContext?.()?.getCommittedRuntimeConfig?.() ?? loadGatewayConfig(),
+        }),
       );
       addAdmittedStage(
         scopedRequestPath.startsWith("/__openclaw__/board/"),

@@ -9,6 +9,19 @@ import {
 } from "./path-context.js";
 import { findMatchingPluginHttpRoutes } from "./route-match.js";
 
+export function plainPluginRouteMatch(route: PluginHttpRouteRegistration) {
+  if (
+    route.legacyListeners?.length ||
+    route.source === "webhook" ||
+    route.source?.endsWith("-webhook") ||
+    !route.path.startsWith("/") ||
+    /[?#]|:\/\//.test(route.path)
+  ) {
+    return undefined;
+  }
+  return route.match;
+}
+
 export function matchedPluginRoutesRequireGatewayAuth(
   routes: readonly Pick<PluginHttpRouteRegistration, "auth">[],
 ): boolean {
@@ -35,8 +48,9 @@ function findRoutesOutsideProtectedPaths(
   if (onGatewayMatch) {
     const match =
       routes.find((route) => route.auth === "gateway") ?? (protectedPath ? routes[0] : undefined);
-    if (match) {
-      onGatewayMatch(match.match);
+    const plainMatch = match && plainPluginRouteMatch(match);
+    if (plainMatch) {
+      onGatewayMatch(plainMatch);
     }
   }
   return protectedPath ? undefined : routes;
