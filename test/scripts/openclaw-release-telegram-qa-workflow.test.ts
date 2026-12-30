@@ -721,6 +721,7 @@ describe("release Telegram QA workflow", () => {
       import { channel } from "node:diagnostics_channel";
       import assert from "node:assert/strict";
       const events=channel("openclaw.qa.telegram.v1");
+      const terminate = process.kill.bind(process);
       let stops=0;
       process.kill=(pid,signal)=>{
         assert.equal(pid,process.pid);
@@ -755,6 +756,13 @@ describe("release Telegram QA workflow", () => {
         }
         expect(frame.includes("private")).toBe(false);
       }
+      const killed = run(
+        `events.publish(2); events.publish(3); events.publish(4); terminate(process.pid, "SIGKILL");`,
+      );
+      expect(killed.signal).toBe("SIGKILL");
+      const last = readFileSync(join(root, `.qa-telegram-${killed.pid}`));
+      expect(last.readUInt32LE()).toBe(3);
+      expect(last.readUInt32LE(16)).toBe(1);
       const failed = run("events.publish(4)", join(root, "absent"));
       expect([failed.status, failed.stdout, failed.stderr]).toEqual([0, "", ""]);
     },
@@ -824,6 +832,8 @@ describe("release Telegram QA workflow", () => {
           expect(existsSync(suite)).toBe(false);
         }
       }
+      const extra = makeRoot(20);
+      writeFileSync(join(extra, "state", ".qa-telegram-77777"), Buffer.alloc(64), { mode: 0o600 });
       const selected = run();
       expect(selected.status, selected.stderr).toBe(0);
       expect(readdirSync(tmp)).toEqual([`openclaw-${uid}`]);
@@ -894,6 +904,23 @@ describe("release Telegram QA workflow", () => {
         encoding: "utf8",
       });
       expect(failedLane.status, failedLane.stderr).toBe(0);
+      rmSync(output, { recursive: true });
+      mkdirSync(output);
+      rmSync(stage, { recursive: true });
+      mkdirSync(stage);
+      const killed = makeRoot(14);
+      const snapshot = Buffer.alloc(64);
+      snapshot.writeUInt32LE(3);
+      for (const offset of [8, 12, 16]) snapshot.writeUInt32LE(1, offset);
+      writeFileSync(join(killed, "state", ".qa-telegram-1000"), snapshot, { mode: 0o600 });
+      writeFileSync(join(killed, "state", ".qa-telegram-invalid"), snapshot, { mode: 0o600 });
+      writeFileSync(join(killed, "state", ".qa-telegram-21"), snapshot, { mode: 0o600 });
+      const interruptedRun = run();
+      expect(interruptedRun.status, interruptedRun.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(join(output, "tail-0"), "utf8"))).toMatchObject({
+        pollEmpty: 1,
+        interrupted: true,
+      });
       rmSync(output, { recursive: true });
       mkdirSync(output);
       rmSync(stage, { recursive: true });

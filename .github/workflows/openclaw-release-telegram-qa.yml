@@ -990,31 +990,28 @@ jobs:
             const counts = new Uint32Array(15);
             let total = 0;
             let lost = false;
-            channel("openclaw.qa.telegram.v1").subscribe((code) => {
-              if (lost || !Number.isInteger(code) || code < 1 || code > counts.length || total >= 131072) {
-                lost = true;
-                return;
-              }
-              counts[code - 1]++;
-              total++;
-            });
-            process.once("exit", () => {
+            let fd;
+            const frame = Buffer.alloc(64);
+            function checkpoint() {
               try {
-                const leaf = path.join(process.env.OPENCLAW_STATE_DIR, `.qa-telegram-${process.pid}`);
-                const fd = fs.openSync(leaf, fs.constants.O_CREAT | fs.constants.O_EXCL |
-                  fs.constants.O_NOFOLLOW | fs.constants.O_WRONLY, 0o600);
-                try {
-                  const frame = Buffer.alloc(64);
-                  frame.writeUInt32LE(lost ? 0xffffffff : total);
-                  counts.forEach((count, index) => frame.writeUInt32LE(count, 4 + index * 4));
-                  fs.writeSync(fd, frame);
-                } finally {
-                  fs.closeSync(fd);
-                }
-              } catch {
-                // A missing or short frame fails reconciliation against the trusted launch list.
+                fd ??= fs.openSync(path.join(process.env.OPENCLAW_STATE_DIR, `.qa-telegram-${process.pid}`),
+                  fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW | fs.constants.O_WRONLY, 0o600);
+                frame.writeUInt32LE(lost ? 0xffffffff : total);
+                counts.forEach((count, index) => frame.writeUInt32LE(count, 4 + index * 4));
+                fs.writeSync(fd, frame, 0, frame.length, 0);
+              } catch {}
+            }
+            channel("openclaw.qa.telegram.v1").subscribe((code) => {
+              if (lost) return;
+              if (!Number.isInteger(code) || code < 1 || code > counts.length || total >= 131072) {
+                lost = true;
+              } else {
+                counts[code - 1]++;
+                total++;
               }
+              checkpoint();
             });
+            process.once("exit", checkpoint);
           }
           PRELOAD
           sudo chown root:root "$preload"
@@ -1483,7 +1480,7 @@ jobs:
                           continue
                       match = re.fullmatch(r'\.qa-telegram-([1-9][0-9]{0,9})', entry.name)
                       if not match or len(frames) >= 128:
-                          sys.exit(1)
+                          continue
                       try:
                           fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
                       except OSError:
@@ -2660,7 +2657,13 @@ jobs:
               for key, counts in read_private(stage).items():
                   require(re.fullmatch('[1-9][0-9]{0,9}', key))
                   pid = int(key)
-                  require(pid in launches and pid not in seen and type(counts) is list and len(counts) == len(keys))
+                  if pid not in launches:
+                      continue
+                  if pid in seen:
+                      records.pop(pid, None)
+                      unavailable[pid] = 'duplicate frame'
+                      continue
+                  require(type(counts) is list and len(counts) == len(keys))
                   require(all(type(n) is int and n >= 0 for n in counts) and sum(counts) <= 131072)
                   seen.add(pid)
                   if not any(counts):
@@ -2669,12 +2672,14 @@ jobs:
                   record = dict(zip(keys, counts))
                   terminal = any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
                           'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted'))
-                  if not (terminal and record['ingressStarted'] == record['cycleClosed']
+                  if not (terminal and 0 <= record['ingressStarted'] - record['cycleClosed'] <= 1
                           and record['pollEmpty'] + record['pollNonempty'] + record['pollError'] <= record['pollStarted']
                           and (record['ingressStarted'] or not any(counts[2:14]))
-                          and record['batchReceived'] == record['invalidUpdate'] + record['admitted'] + record['admissionFailed']):
+                          and record['batchReceived'] >= record['invalidUpdate'] + record['admitted'] + record['admissionFailed']):
                       unavailable[pid] = 'incomplete counters'
                       continue
+                  if record['ingressStarted'] != record['cycleClosed']:
+                      record['interrupted'] = True
                   records[pid] = record
           for ordinal, pid in enumerate(sorted(launches, key=lambda p: (launches[p], p)), 1):
               if pid not in records:
