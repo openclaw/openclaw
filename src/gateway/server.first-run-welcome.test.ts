@@ -210,16 +210,17 @@ test("an identical rename warns when a different name will load after restart", 
   });
   const live = config("Slate");
   const content = "- Name: Slate";
-  const retry = (saved: string) =>
+  const edit = (saved: string, after = content) =>
     saveAgentIdentityEdit(
       live,
       { getRuntimeConfig: () => live, getAcceptedConfigSource: () => config(saved) },
       "main",
-      { filePath: path.join(workspace, "IDENTITY.md"), before: content, content },
+      { filePath: path.join(workspace, "IDENTITY.md"), before: content, content: after },
       vi.fn(),
     );
-  expect(await retry("Iris")).toContain("Update the name there to keep it after a restart");
-  expect(await retry("Slate")).toBeUndefined();
+  expect(await edit("Iris")).toContain("Update the name there to keep it after a restart");
+  expect(await edit("Slate")).toBeUndefined();
+  expect(await edit("Iris", `${content}\n- Vibe: Friendly`)).toBeUndefined();
 });
 
 test("a name chosen during setup is kept and the welcome speaks as that agent", async () => {

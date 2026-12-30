@@ -194,6 +194,9 @@ export async function saveAgentIdentityEdit(
     sanitizeAgentIdentityLine(parseIdentityMarkdown(content)?.name ?? "");
   const name = readName(edit.content);
   const before = edit.before === undefined ? undefined : readName(edit.before);
+  if (before === name && edit.before !== edit.content) {
+    return undefined;
+  }
   const live = name === sanitizeAgentIdentityLine(previous ?? "");
   if (!name || (live && !assertCurrent)) {
     return undefined;
