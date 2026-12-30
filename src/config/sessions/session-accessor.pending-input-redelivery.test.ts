@@ -875,3 +875,16 @@ it.each(["digest", "exact"] as const)(
     }
   },
 );
+it("keeps ordinary photo receipts readable after rollback", async () => {
+  const original = await download("jpeg", true, true);
+  const receipt = await failFirstAppend([original.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const meta = message["__openclaw"];
+  assert(meta && Array.isArray(meta.media) && isRecord(meta.media[0]));
+  const { path: _path, url: _url, ...metadata } = meta.media[0];
+  expect(Reflect.get(meta, "mediaSourceRecorded")).toBe(true);
+  Reflect.deleteProperty(meta, "mediaSourceRecorded");
+  expect(receipt?.request_hash).toBe(
+    sourceTurnMediaRequestHash(message, [{ metadata, sha256: sha256Hex("jpeg") }]),
+  );
+});
