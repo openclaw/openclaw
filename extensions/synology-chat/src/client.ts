@@ -13,7 +13,7 @@ import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { z } from "zod";
 import type { SynologyHostedMediaUrl } from "./outbound-media.js";
 
-const log = createSubsystemLogger("channels/synology-chat");
+const sendLog = createSubsystemLogger("channels/synology-chat");
 
 const MIN_SEND_INTERVAL_MS = 500;
 export const SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT = 2_000;
@@ -390,7 +390,7 @@ async function doPost(
   }
   const result = safeParseJsonWithSchema(ChatPostResponseSchema, response.data.toString("utf8"));
   if (response.statusCode !== 200 || result?.success === false) {
-    log.warn(
+    sendLog.warn(
       `Synology Chat send response: HTTP ${response.statusCode ?? "unknown"}, API error code ${result?.error?.code ?? "unknown"}.`,
     );
   }
