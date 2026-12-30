@@ -85,6 +85,8 @@ export type YieldedSourceReply = {
   hasAnswer: () => boolean;
   /** Set by the command wait: true while a command besides the one that woke is awaited. */
   awaitsOtherCommands?: () => boolean;
+  /** Set by the command wait: true when the request that owns an awaited command was stopped. */
+  wasStopped?: () => boolean;
   /** Settles the waiting task with `finals`; false when it still waits or got no text. */
   send: () => Promise<boolean>;
 };

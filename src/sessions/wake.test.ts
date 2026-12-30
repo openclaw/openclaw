@@ -5,6 +5,7 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventTarget,
+  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
@@ -124,7 +125,7 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
-    replies?: ReadonlySet<never>;
+    replies?: ReadonlySet<YieldedSourceReply>;
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -155,7 +156,13 @@ function owed(
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
 
 test("results share a turn only when the same waiting requests await them", async () => {
-  const [first, second] = [{} as never, {} as never];
+  const waitingReply = (): YieldedSourceReply => ({
+    deliver: () => {},
+    finals: [],
+    hasAnswer: () => false,
+    send: async () => false,
+  });
+  const [first, second] = [waitingReply(), waitingReply()];
   owed("a", { replies: new Set([first]) });
   owed("b", { replies: new Set([first]) });
   await vi.advanceTimersByTimeAsync(1_000);

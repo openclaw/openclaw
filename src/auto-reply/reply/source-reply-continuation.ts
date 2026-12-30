@@ -165,7 +165,9 @@ export function prepareSourceReplyContinuation(
       await deliverAnswer(
         resumed
           ? { kind: "completed" }
-          : { kind: "failed", error: "The command did not resume the chat." },
+          : reply.wasStopped?.()
+            ? { kind: "aborted" }
+            : { kind: "failed", error: "The command did not resume the chat." },
       );
     };
   };

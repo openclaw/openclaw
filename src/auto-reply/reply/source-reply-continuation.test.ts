@@ -8,6 +8,12 @@ import {
   type ProcessSession,
 } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import {
+  cancelExecRequestOwners,
+  createExecRequestOwner,
+  withExecRequestOwners,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
@@ -27,8 +33,11 @@ const yielded = {
 
 const request = () => Object.assign(vi.fn(), { ownsCompletion: () => true, onYielded: vi.fn() });
 
-function startCommand(id: string, runId: string) {
-  const command = createProcessSessionFixture({ id, backgrounded: true });
+function startCommand(id: string, runId: string, owners?: ExecRequestOwner[]) {
+  const command = withExecRequestOwners(
+    createProcessSessionFixture({ id, backgrounded: true }),
+    owners,
+  );
   command.notifySessionTarget = { sessionId: "origin", generation: "origin", sessionKey };
   command.startedByRunId = runId;
   addSession(command);
@@ -111,6 +120,23 @@ it("answers the source request when the command's wake answers", async () => {
   expect(delivery.delivered).toBe(true);
   expect(onDelivered).toHaveBeenCalledOnce();
 });
+
+it.each(["request", "command"])(
+  "reports a stop of the %s that ends the wait as aborted",
+  async (stopped) => {
+    const source = request();
+    const owner = createExecRequestOwner({ runId: `stop-${stopped}`, sessionKey });
+    const command = startCommand(stopped, `stop-${stopped}`, [owner]);
+    await yieldFor(`stop-${stopped}`, source, [command]);
+    if (stopped === "request") {
+      cancelExecRequestOwners([owner]);
+    } else {
+      command.requestCancelled = true;
+    }
+    await finish(command, undefined, false);
+    expect(source.mock.calls).toMatchObject([[{ payloads: [], completion: { kind: "aborted" } }]]);
+  },
+);
 
 it("fails the source request when the command ends without a wake", async () => {
   const source = request();

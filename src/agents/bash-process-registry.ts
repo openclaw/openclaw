@@ -426,6 +426,12 @@ export function waitForExecYieldWake(
   let pending = waiting.length;
   if (sourceReply) {
     sourceReply.awaitsOtherCommands = () => pending > 1;
+    const owners = waiting.flatMap(
+      (session) => session.wakeOwners ?? readExecRequestOwners(session) ?? [],
+    );
+    sourceReply.wasStopped = () =>
+      waiting.some((session) => session.requestCancelled) ||
+      owners.some((owner) => owner.signal.aborted);
   }
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();

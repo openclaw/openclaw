@@ -375,6 +375,55 @@ describe("A2A channel inbound dispatch", () => {
     ]);
   });
 
+  it.each([
+    ["the store refuses the first task", "first", "refuse", undefined],
+    ["the store refuses the joined task", "joined", "refuse", undefined],
+    ["saving the first task throws", "first", "throw", undefined],
+    ["saving the joined task throws", "joined", "throw", undefined],
+    ["the store refuses both tasks", "both", "refuse", "did not store the answer"],
+    ["saving both tasks throws", "both", "throw", "database is gone"],
+  ] as const)(
+    "reports the answer by the tasks that hold it when %s",
+    async (_l, bad, how, error) => {
+      const joined = fixture.store.create(fixture.task.contextId, "hermes", "joined");
+      fixture.store.start(joined.id);
+      fixture.dispatch
+        .mockImplementationOnce(async (turn) => dispatched(turn, "followup"))
+        .mockImplementationOnce(async (turn) => dispatched(turn, "steer"));
+      await fixture.run();
+      const options = fixture.dispatch.mock.calls[0]![0].replyOptions!;
+      options.onPreparedAgentRunStart?.({ runId: "queued-run", transcriptStart: null });
+      await fixture.run({ taskId: joined.id, messageId: "joined" });
+      const complete = fixture.store.complete.bind(fixture.store);
+      vi.spyOn(fixture.store, "complete").mockImplementation(async (id, text) => {
+        if (bad !== "both" && (id === joined.id) !== (bad === "joined")) {
+          return complete(id, text);
+        }
+        if (how === "throw") {
+          throw new Error("database is gone");
+        }
+        return fixture.store.fail(id, "limit reached");
+      });
+      const deliver = options.onQueuedFollowupReplyBatch!;
+      deliver.onYielded!("queued-run");
+      const settled = deliver({
+        kind: "queued-followup",
+        runId: "successor",
+        originatingChannel: "a2a",
+        payloads: [{ text: "answer" }],
+        completion: { kind: "completed" },
+      });
+      await (error
+        ? expect(settled).rejects.toThrow(error)
+        : expect(settled).resolves.toBeUndefined());
+      const failed = how === "throw" ? "TASK_STATE_WORKING" : "TASK_STATE_FAILED";
+      const state = (name: string) =>
+        bad === "both" || bad === name ? failed : "TASK_STATE_COMPLETED";
+      expect(fixture.task.status.state).toBe(state("first"));
+      expect(joined.status.state).toBe(state("joined"));
+    },
+  );
+
   it("propagates dispatch failure to the HTTP owner", async () => {
     const failure = new Error("provider unavailable");
     fixture.dispatch.mockRejectedValue(failure);
