@@ -428,11 +428,18 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
 }
 
 function releaseStart(part: TextAppend) {
-  return part.trimmedRelease !== undefined &&
-    part.previous?.trimmedRelease === part.trimmedRelease &&
-    part.previous.buffered
-    ? part.previous
-    : part;
+  if (part.trimmedRelease !== undefined) {
+    for (
+      let prior = part.previous;
+      prior?.trimmedRelease === part.trimmedRelease;
+      prior = prior.previous
+    ) {
+      if (prior.buffered) {
+        return prior;
+      }
+    }
+  }
+  return part;
 }
 
 function firstVisibleAppend(event: object, times: AssistantEventTiming | undefined) {
@@ -857,6 +864,8 @@ export function updateAssistantTextPrefix(
       const projected = {
         ...times,
         ...textArrival(length === 0 && first ? first : times),
+        trackTextAppends:
+          times.trackTextAppends || (visibleOffset === -1 ? ("deferred" as const) : undefined),
         tail: undefined,
         firstTextLength: length,
         textAppends: live,

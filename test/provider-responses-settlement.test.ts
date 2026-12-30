@@ -5256,6 +5256,8 @@ it.each([
   "visible snapshot",
   "removed suffix",
   "retained suffix",
+  "split suffix",
+  "snapshot rewrite",
   "compact rewrite",
   "passive rewrite",
   "empty prefix",
@@ -5266,23 +5268,28 @@ it.each([
   const queue = createAssistantMessageEventStream();
   const replay = mode.endsWith("snapshot");
   const trimmed = mode.endsWith("suffix");
-  const retained = mode === "retained suffix";
+  const split = mode === "split suffix";
+  const projected = mode === "snapshot rewrite";
+  const retained = mode === "retained suffix" || split;
+  const disabled = trimmed && !split;
   const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
   const inner = replay
     ? source
     : await wrapStreamFnTextTransforms({
         streamFn: () => source,
-        output: trimmed
-          ? [{ from: retained ? "unused" : "MARK", to: "" }]
-          : [{ from: "header", to: "  " }],
+        output: split
+          ? [{ from: /OK/u, to: "Okay" }]
+          : trimmed
+            ? [{ from: retained ? "unused" : "MARK", to: "" }]
+            : [{ from: "header", to: "  " }],
       })(
         model,
         { messages: [] },
         mode === "passive rewrite"
           ? undefined
-          : providerRequestObservation.attach({}, { observeOutputTiming: !trimmed }),
+          : providerRequestObservation.attach({}, { observeOutputTiming: !disabled }),
       );
-  if (trimmed) {
+  if (disabled) {
     setStreamTimingInterest(source, false);
   }
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
@@ -5299,9 +5306,17 @@ it.each([
       snapshotAt: start + 10,
     });
   } else if (trimmed) {
+    const release = split ? "   OK" : "  MARK";
     source.push(
-      { ...delta("  MARK"), buffered: true },
-      { trackTextAppends: { held: 2, length: 6, trimmedSuffix: true, deliveryOnly: true } },
+      { ...delta(release), buffered: true },
+      {
+        trackTextAppends: {
+          held: 2,
+          length: release.length,
+          trimmedSuffix: true,
+          deliveryOnly: disabled,
+        },
+      },
     );
     clock.mockReturnValue(start + 60);
     source.push(delta("answer"));
@@ -5309,8 +5324,8 @@ it.each([
     if (mode === "empty prefix") {
       source.push(delta(""));
     }
-    source.push(delta("header"));
-    source.push(delta(""));
+    source.push(delta("header"), projected ? { snapshotAt: start + 10 } : undefined);
+    source.push(delta(projected ? "\n" : ""));
   }
   const next = await inner[Symbol.asyncIterator]().next();
   if (next.done || next.value.type !== "text_delta") {
@@ -5328,17 +5343,21 @@ it.each([
   }
   const text =
     "  " +
-    (retained ? "MARK" : "") +
+    (split ? " Okay" : retained ? "MARK" : projected ? "\n" : "") +
     "answer" +
     (replay ? (mode === "visible snapshot" ? "!" : " ") : "");
   clock.mockReturnValue(start + 100);
   finishTextAt100(queue, model, text);
   expect.soft(await collectTextDelivery(stream)).toEqual([[text, replay || retained]]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
-  if (!trimmed) {
+  if (!disabled) {
     expect(await exportedTiming()).toEqual(
-      replay
-        ? { first: undefined, bound: mode === "visible snapshot" ? 10 : 60, generation: undefined }
+      replay || split
+        ? {
+            first: undefined,
+            bound: split ? 20 : mode === "visible snapshot" ? 10 : 60,
+            generation: undefined,
+          }
         : { first: 60, bound: undefined, generation: 40 },
     );
   }
