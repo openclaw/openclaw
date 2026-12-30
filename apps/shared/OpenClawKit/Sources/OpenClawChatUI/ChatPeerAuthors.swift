@@ -44,7 +44,7 @@ enum ChatPeerAuthorship {
             }
             let sender = message.chatSender
             guard let sender, let viewerKey else {
-                if !isLocalSend(message.id) {
+                if message.presentationOnDeviceTurnID == nil, !isLocalSend(message.id) {
                     let author = sender.map(ChatPeerAuthor.awaitingViewer) ?? .unattributed
                     placements[message.presentationID] = ChatPeerPlacement(author: author, showsAuthor: false)
                 }

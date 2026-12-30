@@ -9,6 +9,8 @@ struct ChatUserSendPresentation {
         /// Saved but held behind a running reply or a closed connection. It waits above the composer, not in
         /// the transcript (`ChatQueuedMessagesStrip`).
         case queued
+        /// This device's model is writing the answer; the message is not on its way anywhere.
+        case answeringOnDevice
         /// Uploading its attachments right now.
         case uploading
         case notSent
@@ -34,6 +36,11 @@ struct ChatUserSendPresentation {
             return
         }
         guard let state = viewModel.outboxState(for: message.id) else { return nil }
+        if viewModel.onDeviceAnsweringMessageID == message.id {
+            self.phase = .answeringOnDevice
+            self.actions = nil
+            return
+        }
         let pending: Phase = viewModel.messageQueue.holds(message.id) ? .queued : .sending
         switch state {
         case .queued:
@@ -88,13 +95,14 @@ struct ChatUserMessageStatus: View {
 
     init?(send: ChatUserSendPresentation?, queueContinues: Bool = false) {
         if queueContinues, send?.phase == .queued { return nil }
-        guard let send, send.phase != .sending, send.phase != .uploading else { return nil }
+        guard let send, send.phase != .sending, send.phase != .uploading, send.phase != .answeringOnDevice
+        else { return nil }
         self.send = send
     }
 
     var body: some View {
         switch self.send.phase {
-        case .sending, .uploading:
+        case .sending, .uploading, .answeringOnDevice:
             EmptyView()
         case .queued:
             Self.queuedLabel
@@ -150,7 +158,7 @@ struct ChatAttachmentSendOverlay: View {
                 }
                 .accessibilityElement()
                 .accessibilityLabel(Text("Uploading"))
-        case .sending, .queued, .notSent, .deliveryUnknown:
+        case .sending, .queued, .answeringOnDevice, .notSent, .deliveryUnknown:
             EmptyView()
         }
     }

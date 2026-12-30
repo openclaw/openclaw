@@ -508,7 +508,8 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// cannot leave both a queued message and the draft that produced it.
     func enqueueCommand(
         _ command: OpenClawChatOutboxCommand,
-        consumingComposerDraft consumption: OpenClawChatComposerDraftConsumption?) async -> Bool
+        consumingComposerDraft consumption: OpenClawChatComposerDraftConsumption?,
+        replacingOnDeviceTurn turnID: String? = nil) async -> Bool
     {
         let scope = OpenClawChatSendOwnership.Scope(
             sessionKey: command.deliverySessionKey, agentID: command.agentID, routingContract: command.routingContract)
@@ -541,6 +542,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                           commandBytes: attachmentByteCount,
                           queuedBytes: queuedBytes)
                 else { return false }
+                if let turnID {
+                    try Self.deleteOnDeviceTurn(turnID, in: db, gatewayID: gatewayID)
+                    guard db.changesCount > 0 else { return false }
+                }
                 let scope = OpenClawChatOutboxScope(
                     sessionKey: command.sessionKey,
                     agentID: command.agentID)
@@ -673,6 +678,7 @@ extension OpenClawChatSQLiteTranscriptCache {
     {
         guard !self.isRetired else { return nil }
         let gatewayID = self.gatewayID
+        let hold = self.databases.onDeviceHold
         do {
             let result = try await databases.stateQueue.write { db -> (
                 OpenClawChatOutboxCommand?,
@@ -695,7 +701,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                     LEFT JOIN outbox_branch_scopes s
                       ON s.gateway_id = c.gateway_id AND s.session_key = c.session_key
                         AND s.agent_id = c.agent_id
-                    WHERE c.gateway_id = ? AND c.status = 'queued'
+                    WHERE c.gateway_id = ? AND c.status = 'queued' AND c.client_uuid <> ?
                       AND s.switch_pending_since IS NULL
                       AND COALESCE(s.needs_reconciliation, 1) = 0
                       AND NOT EXISTS (
@@ -713,7 +719,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                                 OR (earlier.status = 'queued' AND c.new_chat_settings_json IS NULL)))))
                     ORDER BY c.created_at, c.enqueue_sequence
                     """,
-                    arguments: [gatewayID])
+                    arguments: [gatewayID, hold.commandID(gatewayID: gatewayID) ?? ""])
                 guard let row = try heads.first(where: { row in
                     scopes?.contains(OpenClawChatOutboxScope(
                         sessionKey: row["session_key"], agentID: row["agent_id"])) ?? true

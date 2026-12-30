@@ -19,6 +19,12 @@ struct ChatAssistantListCell: Identifiable {
         self.partIndex < self.group.parts.count ? self.group.parts[self.partIndex] : nil
     }
 
+    /// A question this device answered, or its answer.
+    var isOnDeviceTurn: Bool {
+        guard case let .row(.message(message))? = self.part else { return false }
+        return message.presentationOnDeviceTurnID != nil
+    }
+
     private(set) var joinsAbove = false
     private(set) var joinsBelow = false
 

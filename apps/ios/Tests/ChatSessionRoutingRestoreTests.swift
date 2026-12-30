@@ -198,6 +198,44 @@ struct ChatSessionRoutingRestoreTests {
         #expect(model.chatSessionRoutingContract == identity.contract)
     }
 
+    @Test(arguments: LocalAnswerErasure.allCases)
+    @MainActor func `erasing a Gateway's chats clears its local answers from the open app`(
+        erasure: LocalAnswerErasure) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.close() }
+        let model = fixture.model
+        _ = try await fixture.seed("before-forget")
+        let databases = try #require(await model.prepareClientDatabases())
+        let answers = model.chatPresentation.onDeviceAnswers
+        let turn = OpenClawOnDeviceTurn(
+            gatewayID: fixture.gatewayID,
+            id: "local",
+            sessionKey: "agent:main:main",
+            agentID: "main",
+            question: "Is it local?",
+            replyToID: nil,
+            answer: "Yes",
+            askedAt: 1,
+            afterMessageID: "m0",
+            readWholeChat: true)
+        answers.restore(.init(gatewayID: fixture.gatewayID, sessionKey: turn.sessionKey, turns: [turn]))
+        #expect(answers.hasTurns)
+        switch erasure {
+        case .forget:
+            try #require(await model.stageChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+            try #require(model.commitChatOfflineDataRemoval(gatewayID: fixture.gatewayID))
+        case .interruptedForget:
+            try databases.stageGatewayRemoval(gatewayID: fixture.gatewayID)
+            model.setScenePhase(.active)
+        case .resetOnboarding:
+            model.testRemoveAllChatDatabaseFilesHandler = {}
+            defer { model.testRemoveAllChatDatabaseFilesHandler = nil }
+            try #require(await model.purgeChatTranscriptCache())
+        }
+        #expect(!answers.hasTurns)
+    }
+
     @Test(arguments: [false, true])
     @MainActor func `retiring storage invalidates pending snapshot`(cancelRemoval: Bool) async throws {
         let fixture = try RoutingRestoreFixture()
@@ -395,6 +433,10 @@ struct ChatSessionRoutingRestoreTests {
         #expect(reads == 2)
         #expect(fixture.model.chatSessionRoutingContract == liveContract)
     }
+}
+
+enum LocalAnswerErasure: CaseIterable {
+    case forget, interruptedForget, resetOnboarding
 }
 
 @MainActor

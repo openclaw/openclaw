@@ -10,6 +10,7 @@ struct NativeChatSettingsScreen: View {
     @AppStorage(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
     @AppStorage(ChatPreferences.wrapCodeLinesKey) private var wrapsCodeLines = false
     @AppStorage(ChatPreferences.followUpModeKey) private var followUpMode = ""
+    @AppStorage(ChatPreferences.answersOnDeviceKey) private var answersOnDevice = false
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
     @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
@@ -116,6 +117,8 @@ struct NativeChatSettingsScreen: View {
                 SettingsSectionTitle("Messages")
             }
 
+            self.onDeviceSection
+
             Section {
                 if self.snapshot != nil {
                     Picker(selection: self.$verbosity) {
@@ -166,6 +169,40 @@ struct NativeChatSettingsScreen: View {
         .navigationTitle("Chat")
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.loadVerbosity()
+        }
+    }
+
+    @ViewBuilder private var onDeviceSection: some View {
+        let status = AppleOnDeviceModel.status
+        let device = UIDevice.current.model
+        if status != .unsupportedDevice || self.answersOnDevice {
+            Section {
+                Toggle(isOn: self.$answersOnDevice) {
+                    Text(verbatim: String(format: String(localized: "Answer on this %@"), device))
+                        .font(SettingsType.label)
+                }
+                .tint(OpenClawBrand.switchOn)
+                .accessibilityIdentifier("chat-answers-on-device")
+            } header: {
+                SettingsSectionTitle("Offline")
+            } footer: {
+                switch status {
+                case .ready:
+                    SettingsFootnote(verbatim: String(
+                        format: String(localized: """
+                        Apple Intelligence can answer a queued message while you’re offline. \
+                        The question and answer stay on this %@.
+                        """),
+                        device))
+                case .turnedOff:
+                    SettingsFootnote("Turn on Apple Intelligence in the Settings app to use this.")
+                case .downloading:
+                    SettingsFootnote("Apple Intelligence is still downloading.")
+                case .unsupportedDevice:
+                    SettingsFootnote(verbatim: String(
+                        format: String(localized: "This %@ doesn’t support Apple Intelligence."), device))
+                }
+            }
         }
     }
 

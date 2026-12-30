@@ -84,7 +84,9 @@ extension OpenClawChatViewModel {
                     self.sendWaitsForReply(runID: $0, queueMode: .steer)
                 } != true
         }.map(\.id))
-        for message in inFlight {
+        // The one this device is answering is in the transcript, above its answer; the later ones wait for it.
+        let answeredHere = self.onDeviceAnsweringMessageID
+        for message in inFlight where message.id != answeredHere {
             let state = self.outboxStatesByMessageID[message.id]
             let context = self.outboxSendContextByMessageID[message.id]
             let dispatched = self.outboxCommandIDsByMessageID[message.id]
@@ -107,7 +109,7 @@ extension OpenClawChatViewModel {
         }
         let gatewayHoldsOldest = inFlight.first?.workRunID.map(self.gatewayHeldInputRunIDs.contains) == true
         let earlierOnItsWay = gatewayHoldsOldest || inFlight.count > 1 && !waiting.contains(inFlight[0].id)
-        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !startsAtOnce.contains($0) })
+        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !startsAtOnce.contains($0) && $0 != answeredHere })
         guard !waiting.isEmpty else { return .empty }
         let started = waiting.intersection(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
         waiting.subtract(started)
@@ -174,6 +176,7 @@ enum ChatQueuedMessagesMetrics {
 /// show as one stacked bubble that opens all of them.
 struct ChatQueuedMessagesStrip: View {
     let viewModel: OpenClawChatViewModel
+    let agentName: String?
     let onEdit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsList = false
@@ -184,12 +187,21 @@ struct ChatQueuedMessagesStrip: View {
             if let newest = held.last {
                 self.front(newest, count: held.count)
                     .transition(Self.entrance(reduceMotion: self.reduceMotion))
-                Text(Self.caption(count: held.count, steering: self.viewModel.isSteering(newest)))
-                    .font(OpenClawChatTypography.caption2)
-                    .foregroundStyle(.secondary)
-                    .contentTransition(self.reduceMotion ? .opacity : .numericText(countsDown: false))
-                    .transition(.opacity)
-                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    Text(Self.caption(count: held.count, steering: self.viewModel.isSteering(newest)))
+                        .foregroundStyle(.secondary)
+                        .contentTransition(self.reduceMotion ? .opacity : .numericText(countsDown: false))
+                        .accessibilityHidden(true)
+                    if held.count == 1 {
+                        ChatOnDeviceQueuedLine(
+                            viewModel: self.viewModel,
+                            messageID: newest.id,
+                            agentName: self.agentName,
+                            followsCaption: true)
+                    }
+                }
+                .font(OpenClawChatTypography.caption2)
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -199,6 +211,7 @@ struct ChatQueuedMessagesStrip: View {
             if single { self.showsList = false }
         }
         .onChange(of: self.viewModel.sessionKey) { _, _ in self.showsList = false }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-queued-messages")
     }
 
@@ -206,7 +219,11 @@ struct ChatQueuedMessagesStrip: View {
     private func front(_ newest: OpenClawChatMessage, count: Int) -> some View {
         if count == 1 {
             ChatQueuedBubble(message: newest, lineLimit: 3)
-                .modifier(ChatQueuedMessageMenu(viewModel: self.viewModel, messageID: newest.id, onEdit: self.onEdit))
+                .modifier(ChatQueuedMessageMenu(
+                    viewModel: self.viewModel,
+                    messageID: newest.id,
+                    onAnswer: {},
+                    onEdit: self.onEdit))
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(Text(Self.caption(count: 1, steering: self.viewModel.isSteering(newest))) +
                     Text(verbatim: ", ") + Text(Self.spokenText(newest)))
@@ -220,11 +237,15 @@ struct ChatQueuedMessagesStrip: View {
             .accessibilityLabel(Text(Self.caption(count: count)))
             .accessibilityHint(Text("Shows the queued messages."))
             .popover(isPresented: self.$showsList, arrowEdge: .bottom) {
-                ChatQueuedMessagesList(viewModel: self.viewModel) {
-                    self.showsList = false
-                    self.onEdit()
-                }
-                .presentationCompactAdaptation(.popover)
+                ChatQueuedMessagesList(
+                    viewModel: self.viewModel,
+                    agentName: self.agentName,
+                    onAnswer: { self.showsList = false },
+                    onEdit: {
+                        self.showsList = false
+                        self.onEdit()
+                    })
+                    .presentationCompactAdaptation(.popover)
             }
         }
     }
@@ -381,6 +402,9 @@ struct ChatQueuedMessagesList: View {
     private static let bubbleWidth = ChatQueuedMessagesMetrics.listWidth - 2 * padding
 
     let viewModel: OpenClawChatViewModel
+    let agentName: String?
+    /// The answer is written in the transcript, behind this list.
+    let onAnswer: () -> Void
     let onEdit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -400,14 +424,23 @@ struct ChatQueuedMessagesList: View {
             ScrollView {
                 VStack(alignment: .trailing, spacing: 8) {
                     ForEach(held) { message in
-                        ChatQueuedBubble(message: message, lineLimit: 6, maxWidth: Self.bubbleWidth)
-                            .modifier(ChatQueuedMessageMenu(
+                        VStack(alignment: .trailing, spacing: ChatUIConstants.userFooterSpacing) {
+                            ChatQueuedBubble(message: message, lineLimit: 6, maxWidth: Self.bubbleWidth)
+                                .modifier(ChatQueuedMessageMenu(
+                                    viewModel: self.viewModel,
+                                    messageID: message.id,
+                                    onAnswer: self.onAnswer,
+                                    onEdit: self.onEdit))
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel(Text(ChatQueuedMessagesStrip.spokenText(message)))
+                            ChatOnDeviceQueuedLine(
                                 viewModel: self.viewModel,
                                 messageID: message.id,
-                                onEdit: self.onEdit))
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(Text(ChatQueuedMessagesStrip.spokenText(message)))
-                            .transition(.opacity)
+                                agentName: self.agentName,
+                                onAnswer: self.onAnswer)
+                                .font(OpenClawChatTypography.caption2)
+                        }
+                        .transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -427,6 +460,7 @@ struct ChatQueuedMessagesList: View {
 private struct ChatQueuedMessageMenu: ViewModifier {
     let viewModel: OpenClawChatViewModel
     let messageID: UUID
+    let onAnswer: () -> Void
     let onEdit: () -> Void
 
     func body(content: Content) -> some View {
@@ -440,6 +474,14 @@ private struct ChatQueuedMessageMenu: ViewModifier {
             }
         } else if let state = self.viewModel.outboxState(for: self.messageID) {
             content.chatActionContextMenu {
+                if let answer = self.viewModel.answerOnDeviceAction(self.messageID) {
+                    Button {
+                        answer.start()
+                        self.onAnswer()
+                    } label: {
+                        chatActionLabel(Text(verbatim: answer.title), systemImage: ChatOnDeviceSymbol.name)
+                    }
+                }
                 ChatOutboxMessageActions(
                     viewModel: self.viewModel,
                     messageID: self.messageID,

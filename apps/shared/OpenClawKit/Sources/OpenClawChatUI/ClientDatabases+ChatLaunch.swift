@@ -16,6 +16,7 @@ public struct OpenClawChatLaunchSnapshot: Sendable {
     public let agents: [OpenClawChatCachedAgentIdentity]
     public let target: Target
     public let transcript: [OpenClawChatMessage]
+    public let onDeviceTurns: OpenClawOnDeviceTurns?
 }
 
 extension OpenClawClientDatabases {
@@ -34,6 +35,16 @@ extension OpenClawClientDatabases {
                 sessionKey: target.sessionKey,
                 agentID: target.agentID))
         guard !Task.isCancelled else { return nil }
+        let onDeviceKey = target.agentID.flatMap {
+            OpenClawChatViewModel.outboxDeliverySessionKey(target.sessionKey, agentID: $0)
+        }
+        let onDeviceTurns: OpenClawOnDeviceTurns? = if let onDeviceKey {
+            await store.loadOnDeviceTurns(sessionKey: onDeviceKey)
+                .map { .init(gatewayID: gatewayID, sessionKey: onDeviceKey, turns: $0) }
+        } else {
+            nil
+        }
+        guard !Task.isCancelled else { return nil }
         let agents = await store.loadCancellableAgentIdentities()
         guard !Task.isCancelled else { return nil }
         return OpenClawChatLaunchSnapshot(
@@ -41,6 +52,7 @@ extension OpenClawClientDatabases {
             routing: routing,
             agents: agents,
             target: target,
-            transcript: transcript)
+            transcript: transcript,
+            onDeviceTurns: onDeviceTurns)
     }
 }
