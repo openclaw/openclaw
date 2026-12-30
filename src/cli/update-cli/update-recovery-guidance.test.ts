@@ -180,6 +180,33 @@ it("reserves stopped guidance for a named data risk", () => {
   expect(action).toContain("service-definition-rollback-unverified");
 });
 
+it.each([
+  { env: { OPENCLAW_PROFILE: "work" }, patient: "openclaw --profile work doctor" },
+  { env: { OPENCLAW_PROFILE: "default" }, patient: "openclaw --profile default doctor" },
+  { env: { OPENCLAW_PROFILE: "bad profile" }, patient: "openclaw doctor" },
+  { env: { OPENCLAW_PROFILE: "" }, patient: "openclaw doctor" },
+] as const)(
+  "scopes the stopped managed-service doctor guidance ($env.OPENCLAW_PROFILE)",
+  async ({ env: profileEnv, patient }) => {
+    const stop = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+    const result = await serviceRecovery.maybeRestartServiceAfterFailedMutableUpdate({
+      jsonMode: true,
+      preManagedServiceStop: {
+        inspected: true,
+        runtimeInspected: true,
+        running: true,
+        stopped: true,
+        serviceEnv: profileEnv,
+      },
+      recovery: { serviceRestartSafe: false, reason: "runtime-verification-failed" },
+    });
+    expect(result).toBe("failed");
+    expect(stop).toHaveBeenCalledWith(
+      `Managed gateway remains stopped: update safety is unverified. Run \`${patient}\` and inspect the update failure before restarting.`,
+    );
+  },
+);
+
 it.each(["unsettled", "foreign"] as const)(
   "keeps %s Doctor settlement guidance when the target Gateway responds",
   (settlement) => {
