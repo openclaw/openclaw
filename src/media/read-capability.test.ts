@@ -243,6 +243,27 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
       } as OpenClawConfig,
       identity: { messageProvider: "requestchat" },
     },
+    {
+      name: "original sender in another channel's chat",
+      cfg: {
+        tools: {
+          allow: ["read"],
+          toolsBySender: { "channel:requestchat:attacker": { deny: ["read"] } },
+        },
+      } as OpenClawConfig,
+      identity: {
+        sessionKey: "agent:main:main",
+        requesterOrigin: {
+          sessionKey: "agent:main:main",
+          messageProvider: "otherchat",
+          asker: {
+            sessionKey: "agent:main:main",
+            messageProvider: "requestchat",
+            senderId: "attacker",
+          },
+        },
+      },
+    },
   ])("does not enable host reads for $name policy", ({ cfg, identity }) => {
     const result = resolveAgentScopedOutboundMediaAccess({
       cfg,

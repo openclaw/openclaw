@@ -142,7 +142,8 @@ function resolveAgentScopedMediaAccess(
     senderUsername: params.requesterSenderUsername,
     senderE164: params.requesterSenderE164,
   };
-  const requester = params.requesterOrigin ?? requesterPolicyParams;
+  const origin = params.requesterOrigin?.asker ?? params.requesterOrigin;
+  const requester = origin ?? requesterPolicyParams;
   const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
   const senderPolicy = resolveSenderToolPolicy({
     config: params.cfg,
@@ -150,7 +151,7 @@ function resolveAgentScopedMediaAccess(
     sessionKey: requester.sessionKey,
     messageProvider: requester.messageProvider ?? undefined,
     senderId: requester.senderId,
-    senderAliases: params.requesterOrigin?.senderAliases,
+    senderAliases: origin?.senderAliases,
     senderName: requester.senderName,
     senderUsername: requester.senderUsername,
     senderE164: requester.senderE164,
