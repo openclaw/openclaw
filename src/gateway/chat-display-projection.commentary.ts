@@ -20,8 +20,9 @@ import {
 export function sanitizeAssistantPhasedContentBlocks(
   content: unknown[],
   openclawSplitAnswer: unknown,
+  phase?: unknown,
 ): unknown[] {
-  const inferFinal = inferSplitAnswerPhase({ content, openclawSplitAnswer });
+  const inferFinal = inferSplitAnswerPhase({ content, openclawSplitAnswer, phase });
   const hasPhasedText = content.some((block) => {
     const entry = readObjectRecord(block);
     return (
@@ -41,7 +42,7 @@ export function sanitizeAssistantPhasedContentBlocks(
   });
   if (openclawSplitAnswer === true && filtered.length > 1) {
     const blocks = readAssistantTextBlocksForPhase(
-      { content: filtered, openclawSplitAnswer },
+      { content: filtered, openclawSplitAnswer, phase },
       "final_answer",
     );
     const parts = blocks.map((block) => block.text);

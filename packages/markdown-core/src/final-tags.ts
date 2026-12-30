@@ -1,4 +1,5 @@
 import { skipWhitespace } from "../../tool-call-repair/src/grammar.js";
+import { INTERNAL_TRACE_LINE_RE } from "./assistant-text-transforms.js";
 import {
   findMarkdownCodeRegions as findCodeRegions,
   findMarkdownCodeSpans,
@@ -84,6 +85,8 @@ export function selectFinalText(
   let result = "";
   let lastFinalIndex = 0;
   let everInFinal = inFinal;
+  let lineEnd = -1;
+  let trace = false;
 
   for (const match of findFinalTagMatches(processed)) {
     const idx = match.index;
@@ -97,6 +100,15 @@ export function selectFinalText(
       result += processed.slice(lastFinalIndex, idx);
       inFinal = false;
     } else if (!inFinal && (isSelfClosing || !isClose)) {
+      if (idx >= lineEnd) {
+        const start = processed.lastIndexOf("\n", idx) + 1;
+        const end = processed.indexOf("\n", idx);
+        lineEnd = end < 0 ? processed.length : end;
+        trace = INTERNAL_TRACE_LINE_RE.test(processed.slice(start, lineEnd).trim());
+      }
+      if (trace) {
+        continue;
+      }
       inFinal = true;
       everInFinal = true;
     } else {

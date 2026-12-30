@@ -656,6 +656,7 @@ export function sanitizeChatHistoryMessage(
         const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(
           entry.content,
           entry.openclawSplitAnswer,
+          entry.phase,
         );
         if (sanitizedPhases !== entry.content) {
           entry.content = sanitizedPhases;

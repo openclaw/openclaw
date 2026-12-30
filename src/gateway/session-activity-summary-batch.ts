@@ -45,7 +45,11 @@ function activityMessage({ event, seq }: Row): Record<string, unknown> | undefin
     extractAssistantTextForPhase(message, { phase: "final_answer" })
     ? {
         ...message,
-        content: sanitizeAssistantPhasedContentBlocks(message.content, message.openclawSplitAnswer),
+        content: sanitizeAssistantPhasedContentBlocks(
+          message.content,
+          message.openclawSplitAnswer,
+          message.phase,
+        ),
       }
     : message;
 }

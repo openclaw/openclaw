@@ -87,33 +87,37 @@ export function parseAssistantTextSignature(
 export function inferSplitAnswerPhase(message: {
   openclawSplitAnswer?: unknown;
   content?: unknown;
-}): boolean {
-  return (
-    message.openclawSplitAnswer === true &&
-    Array.isArray(message.content) &&
-    !message.content.some((value) => {
-      const block = asOptionalRecord(value);
-      return (
-        block &&
-        isAssistantTextContentBlockType(block.type) &&
-        parseAssistantTextSignature(block)?.phase === "final_answer"
-      );
-    })
-  );
+  phase?: unknown;
+}): AssistantPhase | undefined {
+  if (message.openclawSplitAnswer !== true || !Array.isArray(message.content)) {
+    return undefined;
+  }
+  if (message.phase === "commentary") {
+    return "commentary";
+  }
+  const hasFinal = message.content.some((value) => {
+    const block = asOptionalRecord(value);
+    return (
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      parseAssistantTextSignature(block)?.phase === "final_answer"
+    );
+  });
+  return hasFinal ? undefined : "final_answer";
 }
 
 export function assistantBlockPhase(
-  inferFinal: boolean,
+  fallback: AssistantPhase | undefined,
   block: { text?: unknown; textSignature?: unknown },
 ): AssistantPhase | undefined {
   const signature = parseAssistantTextSignature(block);
-  if (!inferFinal || signature?.phase) {
+  if (!fallback || signature?.phase) {
     return signature?.phase;
   }
   if (signature?.narration) {
     return "commentary";
   }
-  return typeof block.text === "string" && block.text.trim() ? "final_answer" : undefined;
+  return typeof block.text === "string" && block.text.trim() ? fallback : undefined;
 }
 
 export function resolveProjectedAssistantMessagePhase(
@@ -346,7 +350,7 @@ type AssistantSilenceBlockFact = {
 };
 
 function collectAssistantSilenceBlockFact(
-  inferFinal: boolean,
+  inferFinal: AssistantPhase | undefined,
   value: unknown,
 ): AssistantSilenceBlockFact {
   const block = asOptionalRecord(value);
@@ -435,7 +439,7 @@ export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
   if (override !== undefined) {
     return override;
   }
-  const inferFinal = record ? inferSplitAnswerPhase(record) : false;
+  const inferFinal = record ? inferSplitAnswerPhase(record) : undefined;
   return isSilentAssistantFromFacts(
     record?.openclawSplitAnswer === true,
     Array.isArray(record?.content)

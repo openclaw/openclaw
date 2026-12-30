@@ -61,6 +61,18 @@ it.each([
   ).toBe(false);
 });
 
+it("keeps unsigned split text in the message's explicit commentary phase", () => {
+  const message = {
+    ...assistant([{ type: "text", text: "Checking the counter." }]),
+    openclawSplitAnswer: true,
+    phase: "commentary",
+    stopReason: "stop",
+  };
+  expect(messagePhase(message)).toBe("commentary");
+  expect(extract(message, { phase: "commentary" })).toBe("Checking the counter.");
+  expect(phaseText(message)).toBeUndefined();
+});
+
 it("retains a pending tool lead as progress without reviving the unselected answer draft", () => {
   const explicit = phasedText("Selected.", "final_answer", "answer");
   const message = {
