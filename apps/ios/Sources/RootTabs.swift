@@ -314,7 +314,7 @@ struct RootTabs: View {
                         RootSideRail(
                             presentation: self.sidebarPresentation,
                             selectedDestination: self.selectedSidebarDestination,
-                            showsPages: self.isPageRootUncovered,
+                            isPageRootUncovered: self.isPageRootUncovered,
                             animation: self.sidebarAnimation,
                             selectDestination: self.selectSidebarDestination,
                             openSearch: { self.setSearchPresented(true) })
@@ -593,10 +593,6 @@ struct RootTabs: View {
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
             sideRail: self.hasVerticalToolbar ? self.sidebarPresentation : nil,
-            newChat: {
-                self.appModel.requestNewChat()
-                self.selectSidebarDestination(.chat)
-            },
             hasApprovalAttention: self.hasApprovalInAnotherSession,
             action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }

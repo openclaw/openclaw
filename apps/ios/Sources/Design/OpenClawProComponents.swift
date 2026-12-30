@@ -168,8 +168,6 @@ struct OpenClawSidebarHeaderAction {
     /// Set while the system shows its vertical bar. The bar stays on screen beside the open drawer, so its
     /// controls stay too, and the menu button's position tells the side rail how much room is left.
     var sideRail: RootSidebarPresentation?
-    /// The side rail offers New Chat under the menu button on every page.
-    var newChat: (() -> Void)?
     var hasApprovalAttention = false
     let action: () -> Void
 
@@ -285,22 +283,6 @@ struct OpenClawSidebarControlButton: View {
     }
 }
 
-private struct OpenClawSideRailNewChatButton: View {
-    @Environment(NodeAppModel.self) private var appModel
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: self.action) {
-            RootSidebarIcon(systemName: "plus.bubble").rootSidebarGlassCircle()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .disabled(!self.appModel.canStartNewChat)
-        .accessibilityLabel(String(localized: "New Chat"))
-        .accessibilityIdentifier("RootTabs.Rail.newChat")
-    }
-}
-
 struct OpenClawSidebarToolbarItem: ToolbarContent {
     let action: OpenClawSidebarHeaderAction
     let placement: ToolbarItemPlacement
@@ -309,14 +291,6 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
     var body: some ToolbarContent {
         if #available(iOS 27.1, *) {
             self.item.axisBehavior(.verticalPreferred).visibilityPriority(.high)
-            if self.action.sideRail != nil, let newChat = self.action.newChat {
-                ToolbarItem(placement: self.placement) {
-                    OpenClawSideRailNewChatButton(action: newChat)
-                }
-                .axisBehavior(.verticalPreferred)
-                .visibilityPriority(.high)
-                .sharedBackgroundVisibility(.hidden)
-            }
         } else {
             self.item
         }

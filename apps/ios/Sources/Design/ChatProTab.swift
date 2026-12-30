@@ -835,6 +835,22 @@ struct ChatProTab: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
+            } else if self.usesVerticalToolbar, let viewModel, self.appModel.displayAgents.count > 1 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        self.draftAgentPicker(viewModel: viewModel)
+                    } label: {
+                        RootSidebarIcon(systemName: "person.2", pointSize: 16).rootSidebarGlassCircle()
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel("Agent")
+                    .accessibilityIdentifier("chat-draft-agent-picker")
+                    .modifier(self.coveredBarItem)
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
             }
         }
     }
@@ -998,6 +1014,24 @@ struct ChatProTab: View {
                 self.appModel.mainSessionKey)
     }
 
+    private func draftAgentPicker(viewModel: OpenClawChatViewModel) -> some View {
+        Picker(selection: Binding(
+            get: { self.currentAgentID },
+            set: { agentID in
+                guard agentID != self.currentAgentID else { return }
+                viewModel.startNewChatDraft(agentID: agentID)
+            })) {
+                ForEach(self.appModel.displayAgents, id: \.id) { agent in
+                    AgentMenuLabel(agent: agent)
+                        .font(OpenClawType.body)
+                        .tag(agent.id)
+                }
+            } label: {
+                Text("Agent").font(OpenClawType.body)
+            }
+            .pickerStyle(.inline)
+    }
+
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
         let agents = self.appModel.displayAgents
@@ -1005,23 +1039,9 @@ struct ChatProTab: View {
         VStack(spacing: 10) {
             self.headerIdentityBadge(size: 80)
                 .allowsHitTesting(false)
-            if agents.count > 1 {
+            if agents.count > 1, !self.usesVerticalToolbar {
                 Menu {
-                    Picker(selection: Binding(
-                        get: { self.currentAgentID },
-                        set: { agentID in
-                            guard agentID != self.currentAgentID else { return }
-                            viewModel.startNewChatDraft(agentID: agentID)
-                        })) {
-                            ForEach(agents, id: \.id) { agent in
-                                AgentMenuLabel(agent: agent)
-                                    .font(OpenClawType.body)
-                                    .tag(agent.id)
-                            }
-                        } label: {
-                            Text("Agent").font(OpenClawType.body)
-                        }
-                        .pickerStyle(.inline)
+                    self.draftAgentPicker(viewModel: viewModel)
                 } label: {
                     HStack(spacing: 6) {
                         Text(verbatim: selectedAgent.map(AgentIdentityPresentation.displayName(for:))
