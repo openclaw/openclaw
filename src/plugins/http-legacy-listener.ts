@@ -35,26 +35,11 @@ export function getPluginHttpRequestClientIp(req: IncomingMessage): string | und
   return validatedClientIps.get(req);
 }
 
-function findEndpoint(
-  endpoints: PluginHttpRouteRegistration["legacyListeners"],
-  endpoint: LegacyEndpoint,
-) {
-  return endpoints?.find(
-    (candidate) => candidate.port === endpoint.port && candidate.host === endpoint.host,
-  );
-}
-
-export function matchesLegacyTraceTarget(
-  endpoint: LegacyEndpoint,
-  target: string,
-  route: PluginHttpRouteRegistration,
-): boolean {
-  const listener = findEndpoint(route.legacyListeners, endpoint);
-  return (listener?.rawTargets ?? [route.path]).some(
-    (registered) =>
-      target === registered ||
-      (route.match === "prefix" &&
-        target.startsWith(registered.endsWith("/") ? registered : registered + "/")),
+function hasEndpoint(endpoints: readonly LegacyEndpoint[] | undefined, endpoint: LegacyEndpoint) {
+  return (
+    endpoints?.some(
+      (candidate) => candidate.port === endpoint.port && candidate.host === endpoint.host,
+    ) === true
   );
 }
 
@@ -63,9 +48,7 @@ export function isLegacyPluginRouteHandoff(
   route: PluginHttpRouteRegistration,
 ): boolean {
   const endpoint = getWebhookLegacyListener(req);
-  return (
-    endpoint !== undefined && findEndpoint(route.legacyListenerHandoffs, endpoint) !== undefined
-  );
+  return endpoint !== undefined && hasEndpoint(route.legacyListenerHandoffs, endpoint);
 }
 
 export function permitsLegacyPluginRoute(
@@ -73,8 +56,5 @@ export function permitsLegacyPluginRoute(
   route: PluginHttpRouteRegistration,
 ): boolean {
   const endpoint = getWebhookLegacyListener(req);
-  return (
-    !endpoint ||
-    (route.auth === "plugin" && findEndpoint(route.legacyListeners, endpoint) !== undefined)
-  );
+  return !endpoint || (route.auth === "plugin" && hasEndpoint(route.legacyListeners, endpoint));
 }

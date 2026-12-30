@@ -27,6 +27,7 @@ import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
 import { createGatewayHttpServer } from "../server-http.js";
 import { startPluginLegacyListeners } from "./plugin-legacy-listeners.js";
@@ -356,6 +357,40 @@ describe("legacy channel webhook ports", () => {
       ]) {
         await check(path, restarting ? 503 : 404);
       }
+    }
+  });
+
+  it("traces the configured Nextcloud Talk target rather than its shared dispatch key", async () => {
+    const ends = observeRouteLabels();
+    const { registerNextcloudTalkWebhook } = await loadBundledPluginFacade<{
+      registerNextcloudTalkWebhook: (target: {
+        path: string;
+        secret: string;
+        legacyListener: ReturnType<typeof endpoint>;
+        onWebhook: () => Promise<"ignored">;
+      }) => () => Promise<void>;
+    }>({ pluginId: "nextcloud-talk", artifactBasename: "test-api.ts" });
+    const unregister = withPluginHttpRouteRegistry(registry, () =>
+      registerNextcloudTalkWebhook({
+        path: "/nextcloud-queries?tenant=a",
+        secret: "synthetic-secret",
+        legacyListener: endpoint(1),
+        onWebhook: async () => "ignored",
+      }),
+    );
+    try {
+      await listening();
+      for (const [path, status, template] of [
+        ["/nextcloud-queries?tenant=a", 400, "/{pluginRoute}"],
+        ["/nextcloud-queries", 404, undefined],
+        ["/nextcloud-queries?tenant=b", 404, undefined],
+      ] as const) {
+        ends.mockClear();
+        await expectReply(send(1, path, { method: "POST" }), { status });
+        expect.soft(ends.mock.calls, path).toEqual([[status, template]]);
+      }
+    } finally {
+      await unregister();
     }
   });
 

@@ -11,9 +11,9 @@ import {
   getWebhookLegacyListener,
   isLegacyPluginRouteHandoff,
   markPluginHttpRequestClientIp,
-  matchesLegacyTraceTarget,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
+import { matchesLegacyTraceTarget } from "../../plugins/http-registry.js";
 import {
   respondPluginHttpRouteHandoff,
   runPluginHttpRoute,

@@ -24,15 +24,16 @@ import { requireActivePluginRegistry } from "./runtime.js";
 
 type PluginHttpRouteRegistrationLease = Pick<PluginRuntimeCapabilityLease, "isActive" | "retain">;
 type LegacyListener = NonNullable<PluginHttpRouteRegistration["legacyListeners"]>[number];
-type LegacyListenerOptions = Omit<LegacyListener, "rawTargets">;
+type LegacyTraceTarget = { path: string; ignoreQuery?: boolean };
+type LegacyRegistration = { listener: LegacyListener; target: LegacyTraceTarget };
 type RouteOwner = {
   entry: PluginHttpRouteRegistration;
   registry: PluginRegistry;
   removeRoute: () => void;
-  holders: Map<() => void, LegacyListener | undefined>;
-  handoffs: Map<Set<RouteOwner>, readonly LegacyListener[]>;
+  holders: Map<() => void, LegacyRegistration | undefined>;
+  handoffs: Map<Set<RouteOwner>, readonly LegacyRegistration[]>;
 };
-type RouteRetention = { owner: RouteOwner; legacyListener?: LegacyListener };
+type RouteRetention = { owner: RouteOwner; legacyListener?: LegacyRegistration };
 export type PluginHttpRouteHandoff = {
   park: (lease: PluginHttpRouteRegistrationLease) => void;
   release: () => void;
@@ -120,16 +121,41 @@ export function createPluginHttpRouteHandoff(): PluginHttpRouteHandoff {
   };
 }
 
-function indexLegacyListeners(endpoints: Iterable<LegacyListener | undefined>) {
-  const listeners = new Map<string, LegacyListenerOptions & { rawTargets: string[] }>();
-  for (const endpoint of endpoints) {
-    if (!endpoint) {
+export function matchesLegacyTraceTarget(
+  endpoint: Pick<LegacyListener, "host" | "port">,
+  target: string,
+  route: PluginHttpRouteRegistration,
+) {
+  const matches = ({ path, ignoreQuery }: LegacyTraceTarget) =>
+    target === path ||
+    (ignoreQuery && !target.includes("#") && target.startsWith(path + "?")) ||
+    (route.match === "prefix" && target.startsWith(path.endsWith("/") ? path : path + "/"));
+  const owner = routeOwners.get(route);
+  if (!owner) {
+    return matches(route);
+  }
+  const sameEndpoint = (listener: LegacyListener) =>
+    listener.port === endpoint.port && listener.host === endpoint.host;
+  const registrations = route.legacyListenerHandoffs?.some(sameEndpoint)
+    ? [...owner.handoffs.values()].flat()
+    : owner.holders.values();
+  for (const entry of registrations) {
+    if (entry && sameEndpoint(entry.listener) && matches(entry.target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function indexLegacyListeners(registrations: Iterable<LegacyRegistration | undefined>) {
+  const listeners = new Map<string, LegacyListener>();
+  for (const registration of registrations) {
+    if (!registration) {
       continue;
     }
+    const endpoint = registration.listener;
     const key = `${endpoint.host ?? "<unspecified>"}:${endpoint.port}`;
-    const rawTargets = listeners.get(key)?.rawTargets ?? [];
-    rawTargets.push(...(endpoint.rawTargets ?? []));
-    listeners.set(key, { ...endpoint, rawTargets });
+    listeners.set(key, endpoint);
   }
   return listeners;
 }
@@ -200,7 +226,7 @@ export function adoptPluginHttpRouteHandoffs(previous: PluginRegistry, next: Plu
 function retainPluginHttpRoute(params: {
   entry: PluginHttpRouteRegistration;
   leases: readonly PluginHttpRouteRegistrationLease[];
-  legacyListener?: LegacyListener;
+  legacyListener?: LegacyRegistration;
 }): () => void {
   const owner = routeOwners.get(params.entry);
   if (!owner) {
@@ -255,7 +281,8 @@ export function registerPluginHttpRoute(params: {
   replaceExisting?: boolean;
   reuseExistingSameOwner?: boolean;
   throwOnFailure?: boolean;
-  legacyListener?: LegacyListenerOptions;
+  legacyListener?: LegacyListener;
+  legacyTraceTarget?: LegacyTraceTarget;
   pluginId?: string;
   source?: string;
   accountId?: string;
@@ -322,13 +349,15 @@ export function registerPluginHttpRoute(params: {
         `owned by ${authOverlap.pluginId ?? "unknown-plugin"} (${authOverlap.source ?? "unknown-source"})`,
     );
   }
-  const listener = params.legacyListener && {
-    ...params.legacyListener,
-    rawTargets: [
-      normalizeOptionalString(params.path) ??
+  const listener = params.legacyListener;
+  const legacyRegistration = listener && {
+    listener,
+    target: params.legacyTraceTarget ?? {
+      path:
+        normalizeOptionalString(params.path) ??
         normalizeOptionalString(params.fallbackPath) ??
         normalizedPath,
-    ],
+    },
   };
   if (listener) {
     for (const route of routes) {
@@ -380,7 +409,7 @@ export function registerPluginHttpRoute(params: {
         return retainPluginHttpRoute({
           entry: existing,
           leases: scope?.leases ?? [],
-          legacyListener: listener,
+          legacyListener: legacyRegistration,
         });
       }
       const conflictingOwner = mismatchedOwner ?? existing;
@@ -426,6 +455,6 @@ export function registerPluginHttpRoute(params: {
   return retainPluginHttpRoute({
     entry,
     leases: scope?.leases ?? [],
-    legacyListener: listener,
+    legacyListener: legacyRegistration,
   });
 }
