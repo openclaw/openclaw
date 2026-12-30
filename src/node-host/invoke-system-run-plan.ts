@@ -6,6 +6,7 @@ import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
+  matchesCwdBoundArgPattern,
   isInstalledGitShell,
   isPosixScriptShell,
   isShellApplet,
@@ -15,6 +16,7 @@ import {
   resolveExternalLauncher,
 } from "../infra/exec-command-resolution.js";
 import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
 } from "../infra/exec-wrapper-resolution.js";
@@ -26,6 +28,7 @@ import {
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
@@ -36,7 +39,6 @@ import {
   APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   type SystemRunBindingFailure,
@@ -70,7 +72,27 @@ export function buildEnvOverrideRejectionMessage(params: {
   return `SYSTEM_RUN_DENIED: environment override rejected (${details.join("; ")})`;
 }
 
-export function buildSystemRunPrepareCoverageEnv(params: {
+export function getEnvAssignmentError(argv: string[]): string | undefined {
+  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(argv);
+  const envAssignmentOverrides =
+    envAssignmentKeys.length > 0
+      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
+      : undefined;
+  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
+    overrides: envAssignmentOverrides,
+    blockPathOverrides: true,
+  });
+  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
+    const keys = envAssignmentDiagnostics.rejectedOverrideBlockedKeys;
+    const guidance = keys.some((key) => key.toUpperCase() === "PYTHONPLATLIBDIR")
+      ? " Remove the assignment and retry with a Python interpreter packaged for your library layout."
+      : " Remove the listed assignments and retry.";
+    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${keys.join(", ")})${guidance}`;
+  }
+  return undefined;
+}
+
+function buildSystemRunPrepareCoverageEnv(params: {
   argv: string[];
   env?: Record<string, string> | null;
 }): SystemRunPrepareEnv {
@@ -93,7 +115,10 @@ export function buildSystemRunPrepareCoverageEnv(params: {
   });
   return {
     ok: true,
-    env: sanitizeHostExecEnv({ overrides: envOverrides, blockPathOverrides: true }),
+    env: sanitizeHostExecEnv({
+      overrides: envOverrides,
+      blockPathOverrides: true,
+    }),
   };
 }
 
@@ -181,13 +206,16 @@ export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
+    env?: Record<string, string> | null;
     cwd?: unknown;
     agentId?: unknown;
     sessionKey?: unknown;
   },
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
-): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
+): Promise<
+  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
     rawCommand: params.rawCommand,
@@ -197,6 +225,10 @@ export async function buildSystemRunApprovalPlan(
   }
   if (command.argv.length === 0) {
     return { ok: false, message: "command required" };
+  }
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return { ok: false, message: assignmentError };
   }
   if (bindApproval && command.shellPayload === null && isBlockedShellWrapperCommand(command.argv)) {
     return {
@@ -225,12 +257,17 @@ export async function buildSystemRunApprovalPlan(
   if (!hardening.ok) {
     return hardening;
   }
+  const preparedEnv = buildSystemRunPrepareCoverageEnv({ argv: hardening.argv, env: params.env });
+  if (!preparedEnv.ok) {
+    return preparedEnv;
+  }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
     command.previewText && command.previewText !== commandText ? command.previewText : null;
   const mutableFileOperand = bindApproval
     ? await resolveMutableFileOperandSnapshot({
         argv: hardening.argv,
+        env: preparedEnv.env,
         cwd: hardening.cwd,
         shellCommand: command.shellPayload,
       })
@@ -256,10 +293,17 @@ export async function buildSystemRunApprovalPlan(
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
           if (
-            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+            allowlist.some(
+              (entry) => entry.pattern === resolvedPath && matchesCwdBoundArgPattern(entry, hash),
+            )
           ) {
             continue;
           }
+          return {
+            ok: false,
+            message:
+              "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher. No approval request was created. Use a trusted installation of the intended shell where the node account cannot change the launcher, its directory or any symlinks. Then review the command interactively with that absolute path and the same working directory.",
+          };
         }
         return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
@@ -267,6 +311,7 @@ export async function buildSystemRunApprovalPlan(
   }
   return {
     ok: true,
+    env: preparedEnv.env,
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
@@ -283,6 +328,7 @@ export async function revalidateApprovedExecutionPaths(params: {
   argv: string[];
   cwd?: string;
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
+  env?: NodeJS.ProcessEnv;
   mutableFileOperand?: SystemRunApprovalPlan["mutableFileOperand"];
   executableBinding?: SystemRunMutableFileBinding;
 }): Promise<{ kind: "cwd" | "script" | "executable"; message: string } | undefined> {
@@ -296,6 +342,7 @@ export async function revalidateApprovedExecutionPaths(params: {
     params.mutableFileOperand &&
     !(await revalidateApprovedMutableFileOperand({
       snapshot: params.mutableFileOperand,
+      env: params.env,
       argv: params.argv,
       cwd: params.cwd,
     }))

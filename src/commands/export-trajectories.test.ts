@@ -1,4 +1,5 @@
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { exportTrajectoriesCommand } from "./export-trajectories.js";
 
 const io = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ const exportOptions = { agent: "main", raw: true, outputDir: "/archive", json: t
 
 beforeEach(() => {
   vi.resetAllMocks();
+  io.isLocal.mockResolvedValue(true);
   const runs = [
     { cursor: 1, firstSeq: 0, logicalBytes: 100, firstEventAtMs: 10, lastEventAtMs: 10 },
     { cursor: 2, firstSeq: 1, logicalBytes: 110, firstEventAtMs: 11, lastEventAtMs: 11 },
@@ -112,6 +114,25 @@ it("does not report a progress cursor when a selected artifact cannot be committ
   );
   expect(io.write).toHaveBeenCalledTimes(2);
   expect(io.log).not.toHaveBeenCalled();
+});
+
+const badBackfill = { backfillComplete: "false", more: true };
+const badMore = { backfillComplete: true, more: 0 };
+it.each([null, undefined, {}, badBackfill, badMore])("rejects archive status %j", async (reply) => {
+  io.ack.mockResolvedValue(reply);
+  const message =
+    "Gateway sessions.trajectoryArchive.status reply did not include boolean values for both backfillComplete and more. Try again, or contact the Gateway admin if the problem persists.";
+  const result = exportTrajectoriesCommand({ agent: "main", status: true, json: true }, runtime);
+  await expect(result).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(result).rejects.toMatchObject({ message, machineOutput: message });
+  expect(io.log).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("prints archive status with more=%s", async (more) => {
+  const status = { agentId: "main", backfillComplete: !more, more };
+  io.ack.mockResolvedValue(status);
+  await exportTrajectoriesCommand({ agent: "main", status: true }, runtime);
+  expect(io.log).toHaveBeenCalledWith(JSON.stringify(status, null, 2));
 });
 
 it("only acknowledges through the configured local Gateway, never a local write fallback", async () => {

@@ -3,9 +3,11 @@ import { createFooterControlRef } from "../../app/shell-layout-traits-solid.tsx"
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import { focusComposerInput } from "../../lib/composer-input.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { resolveChatAttachmentLimits } from "../chat/components/chat-attachment-admission.ts";
+import { createChatAttachmentDropHandlers } from "../chat/components/chat-attachments.ts";
 import { createComposerQuestions } from "../chat/components/chat-composer-questions.ts";
 import { getChatComposerState } from "../chat/components/chat-composer-state.ts";
 import type { ChatComposerProps } from "../chat/components/chat-composer-types.ts";
@@ -37,6 +39,13 @@ export function CreationComposer(props: {
           const signal = reads.readSignal;
           const paneId = "creation-" + composer.id;
           composer.releasePresentation = () => resetChatComposerState(paneId);
+          composer.focusInput = () => {
+            const textarea = getChatComposerState(paneId).composerTextarea;
+            if (textarea?.isConnected) {
+              focusComposerInput(textarea, { preventScroll: true });
+            }
+          };
+          const mentionDirectory = composer.mentionDirectory?.();
           composer.flushInput = () => {
             const textarea = getChatComposerState(paneId).composerTextarea;
             if (textarea?.isConnected && textarea.value !== composer.message) {
@@ -47,7 +56,9 @@ export function CreationComposer(props: {
             paneId,
             sessionKey: paneId,
             currentAgentId: composer.agentId,
-            connected: false,
+            connected:
+              (composer.acceptsCommands || mentionDirectory !== undefined) &&
+              context.gateway.snapshot.phase === "connected",
             sessionAdmitted: false,
             canCompose: true,
             canSend: true,
@@ -62,6 +73,13 @@ export function CreationComposer(props: {
             mentions: composer.mentions,
             getMentions: () => composer.mentions,
             mentionsUnsupported: composer.incognito,
+            ...(mentionDirectory ? { mentionDirectory } : {}),
+            ...(composer.prepareDictationSession
+              ? {
+                  gatewayClient: context.gateway.snapshot.client ?? null,
+                  prepareDictationSession: composer.prepareDictationSession,
+                }
+              : {}),
             incognito: composer.incognito,
             modelCatalog: [],
             modelSwitching: false,
@@ -92,6 +110,9 @@ export function CreationComposer(props: {
           };
         });
         const questions = createComposerQuestions("creation-" + composer.id, prepared);
+        const drop = createMemo(() =>
+          createChatAttachmentDropHandlers({ ...prepared(), canCompose: true }),
+        );
         const setupStatus = () => owner()?.read().setupStatus;
         const error = () => {
           owner()?.read();
@@ -106,6 +127,10 @@ export function CreationComposer(props: {
             ref={footerControl}
             class="creation-composer"
             aria-label={t("newSession.followUps")}
+            onDrop={(event) => drop().onDrop(event)}
+            onDragEnter={(event) => drop().onDragenter(event)}
+            onDragLeave={(event) => drop().onDragleave(event)}
+            onDragOver={(event) => drop().onDragover(event)}
           >
             <Show when={setupStatus()}>
               {(status) => (

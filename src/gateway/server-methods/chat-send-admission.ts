@@ -34,6 +34,7 @@ import {
   hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { hasEarlierTurnInput } from "../../sessions/session-controller.mailbox-source.js";
 import {
   hasRpcSourceForController,
   isRpcSourceRegistered,
@@ -43,6 +44,7 @@ import { captureSessionControllerInterruptBefore } from "../../sessions/session-
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -88,6 +90,7 @@ import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-sen
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
+  isChatSendSessionAwaitingResult,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
   consumeChatSendAdmissionRetry,
@@ -255,7 +258,14 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
+  if (admittedRunAbort.registered) {
+    admittedRunAbort.entry.adapter.stopQueuedInput =
+      readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
+  }
   const reservedInput = admittedRunAbort.entry?.input;
+  if (reservedInput && progressRefresh) {
+    reservedInput.progressCardRefresh = true;
+  }
   if (
     reservedInput &&
     p.queueMode === "steer" &&
@@ -364,7 +374,7 @@ export async function admitChatSend(
         if (entry && !latestEntry) {
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
-        if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
+        if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
@@ -458,11 +468,13 @@ export async function admitChatSend(
         const idleForInput =
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
+          !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
-          }) === undefined;
+          }) === undefined &&
+          !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
         }
@@ -592,6 +604,9 @@ export async function admitChatSend(
       admittedRunAbort.registered
     ) {
       interruptedActiveRun = preparedInterrupt.interrupt();
+    }
+    if (p.queueMode === "interrupt" || !replyTargets?.target) {
+      handler?.takeSessionInterventionDecision?.()?.();
     }
   } catch (err) {
     const pendingReservationAtFailure = reservation.clear();
@@ -803,6 +818,9 @@ export async function admitChatSend(
         }),
       localInputAdmission,
       commitInitialInput,
+      ...(handler?.resolvedWorktreeBase
+        ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }
+        : {}),
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },
   };

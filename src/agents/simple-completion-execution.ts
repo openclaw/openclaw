@@ -31,6 +31,7 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -68,6 +69,7 @@ type PreparedCompletionParams = {
   context: Parameters<typeof completeSimple>[1];
   cfg?: OpenClawConfig;
   agentId?: string;
+  purpose?: IsolatedCompletionPurpose;
   options?: SimpleCompletionModelOptions;
 };
 
@@ -156,7 +158,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
 
   const callId = randomUUID();
   const lifecycle = createModelLifecycle({
-    modelReasoning: completionModel.reasoning,
+    model: completionModel,
     ctx: {
       config: params.cfg,
       runId: callId,
@@ -164,6 +166,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       model: params.model.id,
       api: params.model.api,
       transport: "auto",
+      purpose: params.purpose,
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
       nextCallId: () => callId,
       suppressPluginHooks: true,
@@ -181,6 +184,9 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   try {
     if (strictReasoningTags) {
       reasoningTagTextPolicy.markStrict(lifecycle.propagatedOptions);
+    }
+    if (lifecycle.observer.request.observeOutputTiming) {
+      lifecycle.observer.request.onCompletionChunk = (chunk) => lifecycle.observeChunk(chunk);
     }
     const result = await lifecycle.runInTransportContext(() =>
       complete(completionModel, params.context, lifecycle.propagatedOptions),

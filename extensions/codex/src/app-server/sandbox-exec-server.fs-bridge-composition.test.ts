@@ -21,26 +21,6 @@ import { useAutoCleanupTempDirTracker } from "./test-support.js";
 const SANDBOX_MOUNT = "/workspace";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function rewritePortableStatScript(script: string): string {
-  if (process.platform !== "darwin") {
-    return script;
-  }
-  return script
-    .replace(
-      'LC_ALL=C stat -c "%F|%s|%y" -- "$1"',
-      String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
-size=$(LC_ALL=C stat -f "%z" -- "$1")
-mtime=$(LC_ALL=C stat -f "%m" -- "$1")
-printf "%s|%s|%s\n" "$kind" "$size" "$mtime"`,
-    )
-    .replace(
-      'stats=$(LC_ALL=C stat -c "%F|%h" -- "$1")',
-      String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
-links=$(LC_ALL=C stat -f "%l" -- "$1")
-stats="$kind|$links"`,
-    );
-}
-
 function rewriteMountArgs(args: string[] | undefined, mountDir: string): string[] {
   return (args ?? []).map((arg) =>
     arg === SANDBOX_MOUNT || arg.startsWith(`${SANDBOX_MOUNT}/`)
@@ -49,18 +29,21 @@ function rewriteMountArgs(args: string[] | undefined, mountDir: string): string[
   );
 }
 
+function translateFixtureRootOutput(output: Buffer, mountDir: string): Buffer {
+  const text = output.toString("utf8");
+  if (!text.includes(mountDir)) {
+    return output;
+  }
+  return Buffer.from(text.split(mountDir).join(SANDBOX_MOUNT), "utf8");
+}
+
 async function runLocalShellScript(
   command: SandboxBackendCommandParams,
   mountDir: string,
 ): Promise<SandboxBackendCommandResult> {
   const child = spawn(
     "sh",
-    [
-      "-c",
-      rewritePortableStatScript(command.script),
-      "composition-shell",
-      ...rewriteMountArgs(command.args, mountDir),
-    ],
+    ["-c", command.script, "composition-shell", ...rewriteMountArgs(command.args, mountDir)],
     { stdio: "pipe" },
   );
   const stdout: Buffer[] = [];
@@ -71,8 +54,8 @@ async function runLocalShellScript(
   child.stdin?.end(command.stdin);
   const [code] = await closed;
   return {
-    stdout: Buffer.concat(stdout),
-    stderr: Buffer.concat(stderr),
+    stdout: translateFixtureRootOutput(Buffer.concat(stdout), mountDir),
+    stderr: translateFixtureRootOutput(Buffer.concat(stderr), mountDir),
     code: typeof code === "number" ? code : 0,
   };
 }
@@ -200,5 +183,124 @@ it.runIf(process.platform !== "win32")(
     expect(await fs.readdir(local("names-copy", directoryName))).toEqual([nestedName]);
     await expectFile(`names-copy/${directoryName}/${nestedName}`, "nested bytes");
     socket.close();
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "denies restricted remote copies of an alias whose canonical source is read-denied",
+  async () => {
+    const stateDir = tempDirs.make("openclaw-codex-remote-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("public"), { recursive: true });
+    await fs.mkdir(local("private"), { recursive: true });
+    await fs.writeFile(local("private/secret.txt"), "denied");
+    await fs.writeFile(local("public/ok.txt"), "allowed");
+    await fs.symlink(local("private"), local("public/aliasdir"));
+
+    const runtime = {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+        await runLocalShellScript(command, mountDir),
+    };
+    const runShell = (command: SandboxBackendCommandParams) =>
+      runLocalShellScript(command, mountDir);
+    const sandboxContext = createSandboxContext({
+      workspaceDir: mountDir,
+      agentWorkspaceDir: mountDir,
+      workspaceAccess: "rw",
+      runShellCommand: runShell,
+    });
+    const fsBridge = createRemoteShellSandboxFsBridge({
+      sandbox: sandboxContext,
+      runtime,
+    });
+    const socket = await openSandboxSocket({
+      ...sandboxContext,
+      fsBridge,
+    });
+    const policy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("root"), access: "read" },
+        { path: specialPath("project_roots"), access: "write" },
+        { path: { type: "path", path: "file:///workspace/private" }, access: "deny" },
+      ],
+    });
+    const copy = (source: string, destination: string) =>
+      rpc(socket, "fs/copy", {
+        sourcePath: `file:///workspace/${source}`,
+        destinationPath: `file:///workspace/${destination}`,
+        sandbox: policy,
+      });
+
+    await expect(copy("public/ok.txt", "public/copied.txt")).resolves.toEqual({});
+    await expect(fs.readFile(local("public/copied.txt"), "utf8")).resolves.toBe("allowed");
+
+    let error: Error | undefined;
+    try {
+      await copy("public/aliasdir/secret.txt", "public/exfil.txt");
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).toBeDefined();
+    expect(error!.message).toContain("Codex fs sandbox denied read access");
+    expect(error!.message).toContain("/workspace/public/aliasdir/secret.txt");
+    expect(error!.message).not.toContain("/workspace/private");
+    await expect(fs.stat(local("public/exfil.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    socket.close();
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "preserves restricted recursive copies through a search-only ancestor",
+  async () => {
+    const stateDir = tempDirs.make("openclaw-codex-searchable-copy-");
+    const mountDir = path.join(await fs.realpath(stateDir), "workspace");
+    const local = (...parts: string[]) => path.join(mountDir, ...parts);
+    await fs.mkdir(local("team/inbox"), { recursive: true });
+    await fs.chmod(local("team"), 0o111);
+    try {
+      const runtime = {
+        remoteWorkspaceDir: SANDBOX_MOUNT,
+        remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+        runRemoteShellScript: async (command: SandboxBackendCommandParams) =>
+          await runLocalShellScript(command, mountDir),
+      };
+      const runShell = (command: SandboxBackendCommandParams) =>
+        runLocalShellScript(command, mountDir);
+      const sandboxContext = createSandboxContext({
+        workspaceDir: mountDir,
+        agentWorkspaceDir: mountDir,
+        workspaceAccess: "rw",
+        runShellCommand: runShell,
+      });
+      const fsBridge = createRemoteShellSandboxFsBridge({
+        sandbox: sandboxContext,
+        runtime,
+      });
+      const socket = await openSandboxSocket({
+        ...sandboxContext,
+        fsBridge,
+      });
+      const policy = codexFsSandboxContext({
+        entries: [
+          { path: specialPath("root"), access: "read" },
+          { path: specialPath("project_roots"), access: "write" },
+        ],
+      });
+      await expect(
+        rpc(socket, "fs/copy", {
+          sourcePath: "file:///workspace/team/inbox",
+          destinationPath: "file:///workspace/inbox-copy",
+          recursive: true,
+          sandbox: policy,
+        }),
+      ).resolves.toEqual({});
+      await expect(fs.readdir(local("inbox-copy"))).resolves.toEqual([]);
+      socket.close();
+    } finally {
+      await fs.chmod(local("team"), 0o755);
+    }
   },
 );

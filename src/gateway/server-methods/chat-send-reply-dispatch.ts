@@ -33,7 +33,9 @@ import {
   extractAssistantPhaseText,
   extractAssistantTextForPhase,
 } from "../../shared/chat-message-content.js";
+import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { isToolHistoryBlockType } from "../chat-display-projection.canvas.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
@@ -152,7 +154,8 @@ export function createChatSendReplyDispatch(params: {
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
   });
   const resolveReplyDeliveryFacts: ReplyDeliveryFactsObserver = async (
-    minimumAssistantMessageIndex = 0,
+    minimumAssistantMessageIndex,
+    refusedAssistantMessageIndex,
   ) => {
     const source = session.sessionTarget?.readSource;
     const retainedSource =
@@ -255,7 +258,7 @@ export function createChatSendReplyDispatch(params: {
               latestInput = row.anchor;
             }
           }
-          if (minimumAssistantMessageIndex > 0 && latestInput.entryId === input.entryId) {
+          if ((minimumAssistantMessageIndex ?? 0) > 0 && latestInput.entryId === input.entryId) {
             decision = "missing";
             return;
           }
@@ -263,6 +266,23 @@ export function createChatSendReplyDispatch(params: {
           for (const row of facts.tail?.entries ?? []) {
             const message = asOptionalRecord(row.message);
             if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== runId) {
+              continue;
+            }
+            const mirror = asOptionalRecord(message.openclawDeliveryMirror);
+            if (
+              mirror?.kind === MODEL_FALLBACK_NOTICE_KIND &&
+              isOpenClawDeliveryMirrorAssistantMessage(message)
+            ) {
+              continue;
+            }
+            if (
+              refusedAssistantMessageIndex !== undefined &&
+              message.stopReason === "error" &&
+              Array.isArray(message.diagnostics) &&
+              message.diagnostics.some(
+                (diagnostic) => asOptionalRecord(diagnostic)?.type === "provider_refusal",
+              )
+            ) {
               continue;
             }
             const hasTools =
@@ -307,7 +327,6 @@ export function createChatSendReplyDispatch(params: {
             });
             if (selected !== undefined) {
               decision = selected;
-              const mirror = asOptionalRecord(message.openclawDeliveryMirror);
               if (mirror?.kind === "message-tool-source-reply" && mirror.final === true) {
                 sourceDecision = selected;
                 return;
@@ -697,8 +716,8 @@ export function createChatSendReplyDispatch(params: {
     hasAppendedWebchatAgentMedia: () => finalizedAgentMediaTranscriptKeys.size > 0,
     onModelSelected,
     prepareAssistantTranscriptMessage: commentaryMedia.prepareAssistantTranscriptMessage,
-    resolveReplyDelivery: async (minimumAssistantMessageIndex?: number) =>
-      (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
+    resolveReplyDelivery: async (minimum?: number, refused?: number) =>
+      (await resolveReplyDeliveryFacts(minimum, refused)).terminal,
     resolveReplyDeliveryFacts,
     runAgentMediaTranscript,
     settleBoundCommittedMedia,

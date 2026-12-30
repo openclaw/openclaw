@@ -105,6 +105,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     | undefined;
   type StagedInput = {
+    postgresTrace?: SqliteWorkerRequest["postgresTrace"];
     requestId: number;
     actor: number;
     receiver: ReturnType<typeof createSqliteWorkerTransferReceiver>;
@@ -204,6 +205,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
+    const postgresTrace =
+      request.postgresTrace ??
+      (request.type === "execute-frame" ? pendingInput?.postgresTrace : undefined);
+    if (transactions && postgresTrace) {
+      transactions.postgres = { trace: postgresTrace, batch: { statements: [], dropped: 0 } };
+    }
     let loadedModules = false;
     let reply: SqliteWorkerReply;
     let walCheckpoint: SqliteWorkerWalCheckpoint | undefined;
@@ -437,6 +444,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           throw new Error("SQLite worker received unexpected command staging");
         }
         const input: StagedInput = {
+          postgresTrace,
           requestId: request.id,
           actor: request.actor,
           timing,
@@ -686,6 +694,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;
+    if (transactions?.postgres?.used) {
+      reply.postgresStatements = transactions.postgres.batch;
+    }
     if (reply.ok) {
       if (complete && !reply.cleanupFailure && !nativeRuntimeAdmissionSent) {
         const admission = captureSqliteNativeRuntimeAdmission();

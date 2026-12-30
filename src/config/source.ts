@@ -1,26 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
-import { serializeConfigResolutionFacts } from "./resolution-facts.js";
 import type { RuntimeConfigWriteNotification } from "./runtime-snapshot.js";
 import { createConfigFileAdapter } from "./source-file.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
-
-export function configSourceSnapshotsMatch(
-  left: ConfigFileSnapshot,
-  right: ConfigFileSnapshot,
-): boolean {
-  return (
-    left.exists === right.exists &&
-    left.valid === right.valid &&
-    left.hash === right.hash &&
-    isDeepStrictEqual(left.sourceConfig, right.sourceConfig) &&
-    isDeepStrictEqual(left.includedPaths, right.includedPaths) &&
-    isDeepStrictEqual(left.includeProvenance, right.includeProvenance) &&
-    isDeepStrictEqual(
-      serializeConfigResolutionFacts(left.sourceConfig),
-      serializeConfigResolutionFacts(right.sourceConfig),
-    )
-  );
-}
 
 export type ConfigSourceObservation = {
   revision: number;

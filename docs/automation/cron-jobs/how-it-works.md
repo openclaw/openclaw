@@ -21,13 +21,14 @@ Automations run inside the Gateway, so the Gateway must be running for schedules
 - A job targeting `session:<key>` waits until that conversation is idle.
 - Up to eight jobs run at once, or up to 16 if at least 1 GiB of memory is free. More due jobs wait. A provider rate limit or overload can lower the limit for that provider's jobs until it recovers.
 - A job that cannot start yet retries after 30 seconds, then at growing intervals up to five minutes. The Automations page shows the reason and next retry, and warns after five attempts.
-- An automation uses the current Gateway access of the person who requested it. If its owner no longer exists, it does not run.
+- An automation runs as its owner, whoever edits it or starts it. Each run uses the access the owner had when they last changed its task, limited by their current role. If the owner no longer exists, it does not run. See [Who a job runs as](#who-a-job-runs-as).
 
 **While running**
 
 - Edits and config reloads apply to the next run.
-- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. A running automation can remove itself and still finish its reply.
-- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. It is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- Pressing Stop, or removing or disabling the job from another turn, cancels the active run. So does [lowering the role](/concepts/multi-user#lowering-someones-role) of the person it runs as. A running automation can remove itself and still finish its reply.
+- Set the time limit with `--timeout-seconds`. The defaults are 60 minutes for isolated agent turns, 10 minutes for commands, and 5 minutes for scripts. The limit covers setup, execution, and delivery. If a job that reports to a webhook runs out of time, it can stay active for up to 10 more seconds to send that failure. The limit is separate from `agents.defaults.timeoutSeconds` (default 48 hours), which applies to each model attempt.
+- An agent task that runs in its own session (`sessionTarget: "isolated"`) can set a token budget under **Advanced → Task → Token budget** in Automations, or with `tokenBudget` on its `agentTurn` payload. Tasks that run in the main session or an existing conversation can't. It's a threshold on the tokens the runtime reports (input, output and cached), counted across fallbacks and continuations. Once they reach it, OpenClaw stops the run at the next point the runtime allows, so the total can end above it. With OpenClaw's own runtime that's before the next model call or tool call, and a reply that finishes on the response that crossed the budget is kept. With the Codex harness it's when the next tool starts, so a run can still finish with one more response. CLI harnesses and the Agents API report tokens when their turn ends, so for them it's the next continuation or fallback. If a runtime or provider reports no usage, the budget can't take effect. A stopped run is recorded as an error that names the budget and the tokens counted so far, raises a failure alert, and is not retried; the automation stays on for its next run or event. Leave it blank for no limit.
 
 **Afterwards**
 
@@ -41,7 +42,7 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 <AccordionGroup>
   <Accordion title="Isolated run hardening">
     - Browser tabs, processes, and MCP servers opened by an isolated run are closed when it ends.
-    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
+    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. If the run times out, the Gateway also tries to stop its commands. The timeout is recorded without waiting long for that stop, and a stop that can't be confirmed can leave a command running. Before retrying work that writes, check the automation chat's [Processes](/gateway/background-process) panel and the destination itself. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
     - An isolated run can read the scheduler status, its own job, and its own history, and can remove only its own job.
     - If the first result is only an interim status such as `on it`, OpenClaw asks once more for the real result. Usage totals include both prompts.
     - A denied command (`SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) or an agent failure with no reply is reported as a failed run.
@@ -67,6 +68,29 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 
   </Accordion>
 </AccordionGroup>
+
+## Who a job runs as
+
+A job belongs to the person who created it, and runs as them. It does not store their sign-in, so signing out, removing a device, or changing the Gateway token or password does not stop it.
+
+Each run checks the owner's current sign-in, role, and access-policy plugin:
+
+- If the owner's role allows less than before, the next run has less access too.
+- Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
+- If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If the owner can sign in but their role no longer includes `operator.write`, jobs that run commands or scripts on the host are switched off. Turn them on again after restoring access.
+- To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
+- If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.
+
+People [invited to a session](/gateway/operator-scopes#invited-participation) can schedule messages to the agent and change their own jobs if their role allows it. Those jobs stay within the limits of the invitation and do not run after it ends.
+
+After an upgrade, existing jobs keep running. Only jobs with no known owner, or guest jobs whose saved limits cannot be read, are switched off and show the reason. An administrator can review the job, select an **Owner**, and turn it on.
+
+## Suggested reminders
+
+When you mention a trip, a deadline, or a price worth watching, the agent answers you and may then offer reminders or checks that would help. Tick the ones you want and choose **Submit**. Only those are saved, and nothing is saved before you choose. **Skip** saves nothing.
+
+If you don't want these offers in a chat, tell the agent there. Offers appear only after messages you type in the Control UI, WebChat, the TUI connected to a Gateway, or the iOS, macOS, Android, and Linux apps. They do not appear in Talk, in incognito chats, in messaging apps such as Telegram, or after requests sent from elsewhere, such as Voice Wake, the API, or `openclaw agent`. You also won't get them from agents that run through Codex, Copilot, Muse, or a CLI such as Claude Code. Everywhere else, you can still ask for a reminder.
 
 ## Promoting a repeated job into an automation
 

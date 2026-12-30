@@ -1,5 +1,5 @@
 import { isStringObject } from "node:util/types";
-import { promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -7,7 +7,13 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import {
+  fingerprintAuthProfileCredential,
+  fingerprintResolvedProviderAuth,
+} from "../execution-auth-binding.js";
 import { supportsModelTools } from "../model-tool-support.js";
+import type { ServedAccount } from "../prompt-cache-keep-warm-candidates.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -185,6 +191,7 @@ type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 export type SessionForkPin = {
   target?: ForkModelTarget;
   modelToolsEnabled?: boolean;
+  sharedAudience?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
@@ -200,29 +207,58 @@ export type SessionForkRequest = {
   liveTarget?: ForkModelTarget;
   livePromptCacheKey?: string;
   pin?: SessionForkPin;
+  sharedAudience?: true;
   ownOutputLimit: boolean;
   onContextLimit?: (recentContextWindow?: number) => void;
   recentHistory?: true;
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyAccount?: ServedAccount;
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;
   /** Allowed tools the fork may run but the parent request need not list for replay. */
   optionalTools?: readonly string[];
 };
 
+export function readAttemptAccount(attempt: {
+  runtimePlan?: { auth: { forwardedAuthProfileId?: string } };
+  resolvedApiKey?: string;
+  authProfileStore?: Pick<AuthProfileStore, "profiles">;
+}): ServedAccount {
+  const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
+  if (authProfileId) {
+    const credential = attempt.authProfileStore?.profiles[authProfileId];
+    const keyHash =
+      credential &&
+      fingerprintAuthProfileCredential({
+        profileId: authProfileId,
+        credential:
+          credential.type === "oauth"
+            ? credential
+            : { ...credential, email: undefined, displayName: undefined },
+      });
+    return { authProfileId, ...(keyHash ? { keyHash } : {}) };
+  }
+  const keyHash = fingerprintResolvedProviderAuth({
+    apiKey: attempt.resolvedApiKey,
+    mode: "api-key",
+    source: "attempt",
+  });
+  return keyHash ? { keyHash } : {};
+}
+
 /** Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectCompatibleSessionFork(
   fork: SessionForkRequest,
-  model: Partial<ForkModelTarget> & { compat?: unknown },
+  model: Partial<ForkModelTarget> & { wireModelId?: string; compat?: unknown },
 ): SessionForkRequest {
   const enabled = supportsModelTools(model);
   // Both a settled checkpoint and a live request may predate retargeting
   // of the same alias. Neither can supply instructions for a different model.
   const changed = (target?: ForkModelTarget) =>
     target !== undefined &&
-    (target.id !== model.id ||
+    (target.id !== (model.wireModelId ?? model.id) ||
       (target.api !== undefined && target.api !== model.api) ||
       (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
   const modelChanged = changed(fork.pin?.target) || changed(fork.liveTarget);
@@ -263,10 +299,11 @@ export function listSessionForkTools(
   builtTools: AnyAgentTool[],
   {
     cachePrewarm,
+    cachedReply,
     toolRefusalNote,
-  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
+  }: Pick<SessionForkRequest, "cachePrewarm" | "cachedReply" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
-  const tools = cachePrewarm ? [] : builtTools;
+  const tools = cachePrewarm || cachedReply ? [] : builtTools;
   const built = indexSessionTools(tools);
   const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
   const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
@@ -327,15 +364,49 @@ export function listSessionForkTools(
 export function applySessionForkRequest(
   payload: Record<string, unknown>,
   fork: SessionForkRequest,
-  run: { api: Model["api"]; allowedTools: readonly string[] },
+  run: {
+    api: Model["api"];
+    allowedTools: readonly string[];
+    nativeWebSearchAllowedByToolPolicy?: boolean;
+  },
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
+  const changedTarget =
+    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
+  if (changedTarget && fork.cachePrewarm) {
+    throw promptCachePrewarmRefusal("a changed model route");
+  }
+  if (changedTarget && fork.cachedReply) {
+    throw new Error(
+      "Session model changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
   const required = allowedTools.filter((name) => !optional.has(name));
-  if (prepared && (toolFree || required.every((name) => listed?.has(name)))) {
+  const freshTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const freshSearch = freshTools.filter(isMessagesWebSearchTool);
+  const admittedSearch = run.nativeWebSearchAllowedByToolPolicy === true ? freshSearch : [];
+  if (freshSearch.length && !admittedSearch.length) {
+    const allowed = freshTools.filter((tool) => !isMessagesWebSearchTool(tool));
+    if (allowed.length) {
+      payload.tools = allowed;
+    } else {
+      delete payload.tools;
+      delete payload.tool_choice;
+    }
+    if (isRecord(payload.tool_choice) && payload.tool_choice.name === "web_search") {
+      delete payload.tool_choice;
+    }
+  }
+  if (
+    prepared &&
+    !changedTarget &&
+    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    (toolFree || required.every((name) => listed?.has(name)))
+  ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {
@@ -424,11 +495,15 @@ export function readLiveSessionForkRequest(params: {
   const prepared = live.preparedRequest;
   return {
     // The key can already exist before the first request body. Admit both against the wire ID.
-    liveTarget: { id: live.model.id, api: live.model.api, baseUrl: live.model.baseUrl ?? null },
+    liveTarget: {
+      id: live.model.wireModelId ?? live.model.id,
+      api: live.model.api,
+      baseUrl: live.model.baseUrl ?? null,
+    },
     livePromptCacheKey: live.promptCacheKey,
     ...(prepared &&
     prepared.model.provider === live.model.provider &&
-    prepared.model.id === live.model.id
+    (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
       ? {
           preparedRequest: prepared.body,
           preparedModelToolsEnabled: supportsModelTools(prepared.model),

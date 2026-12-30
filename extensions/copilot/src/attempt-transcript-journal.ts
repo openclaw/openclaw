@@ -76,7 +76,11 @@ export function createAttemptTranscriptJournal(params: {
   const hiddenTurn = params.attempt.trigger === "memory";
   const projectDisplay = (message: AgentMessage) =>
     projectAgentHarnessTranscriptMessageForDisplay({
-      hidden: hiddenTurn || (message as { display?: boolean }).display === false,
+      hidden:
+        hiddenTurn ||
+        params.attempt.privateCompletion === true ||
+        (message as { display?: boolean }).display === false,
+      privateCompletion: params.attempt.privateCompletion,
       inputProvenance: params.attempt.inputProvenance,
       message,
     });
