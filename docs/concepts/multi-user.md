@@ -16,7 +16,7 @@ Several people who trust each other can use the same OpenClaw agent. Each sessio
 Everyone who can operate an agent can make it do anything that agent can do. Session ownership, sidebar visibility, and presence are usability features, not security boundaries. If people must not access each other's sessions, tools, credentials, or files, give them separate agents or separate gateway/host trust boundaries.
 </Warning>
 
-A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's.
+A Control UI administrator (`operator.admin`) can [manage any automation](/automation/cron-jobs#conversational-management) on the Gateway, including other people's. An automation still [runs as its owner](/automation/cron-jobs/how-it-works#who-a-job-runs-as) after someone else edits it.
 
 ## World-readable session links
 

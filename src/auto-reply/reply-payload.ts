@@ -240,6 +240,12 @@ export type ReplyInputLane = {
   adoptionFailure?: { error: unknown };
 };
 
+export type AcpSourceRange = {
+  content: string;
+  start: number;
+  separator?: string;
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeSentence?: string;
   providerNoticeRendered?: true;
@@ -264,6 +270,7 @@ export type ReplyPayloadMetadata = {
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
+  acpSourceRange?: AcpSourceRange;
   blockReplySources?: readonly BlockReplySource[];
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
@@ -271,6 +278,7 @@ export type ReplyPayloadMetadata = {
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  toolCreatedMediaUrls?: readonly string[];
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];

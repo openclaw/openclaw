@@ -16,6 +16,7 @@ import {
   recordRuntimeAuthProfileStorePersistedMutation,
   resolveRuntimeStoreKey,
 } from "./mutation-lineage.js";
+import type { OAuthRenewal } from "./oauth-shared.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { captureAuthProfileOwnerScope } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
@@ -102,6 +103,7 @@ type RuntimeAuthProfileStoreMutationListener = (event: {
   affectsInheritedStores: boolean;
   profileSetChanged: boolean;
   availabilityOnly: boolean;
+  oauthRenewal?: OAuthRenewal;
 }) => void;
 const runtimeAuthStoreMutationListeners = new Set<RuntimeAuthProfileStoreMutationListener>();
 let pendingSnapshotNotifications: Array<() => void> | undefined;
@@ -200,8 +202,9 @@ function recordMetadataRevision(
   key: string,
   previous: OwnedRuntimeSnapshot | undefined,
   next: OwnedRuntimeSnapshot | undefined,
+  confirmedRenewal?: OAuthRenewal,
 ) {
-  const change = classifyRuntimeAuthProfileSnapshotChange(previous, next);
+  const change = classifyRuntimeAuthProfileSnapshotChange(previous, next, confirmedRenewal);
   if (change !== "unchanged") {
     advanceRuntimeAuthStoreMetadataRevision(key, change === "availability");
   }
@@ -252,12 +255,14 @@ function notifyRuntimeAuthStoreMutation(
   agentDir?: string,
   profileSetChanged = false,
   availabilityOnly = false,
+  oauthRenewal?: OAuthRenewal,
 ): void {
   const event = {
     ...(agentDir ? { agentDir } : {}),
     affectsInheritedStores: agentDir === undefined,
     profileSetChanged,
     availabilityOnly,
+    ...(oauthRenewal ? { oauthRenewal } : {}),
   };
   const notify = () => {
     for (const listener of runtimeAuthStoreMutationListeners) {
@@ -475,14 +480,22 @@ export function clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   return true;
 }
 
+export type RuntimeSnapshotRenewal = {
+  detached?: OwnedRuntimeSnapshot;
+  announcedByOwner?: boolean;
+  oauthRenewal?: OAuthRenewal;
+};
+
 function setRuntimeAuthProfileStoreSnapshotAtKey(
   store: RuntimeAuthProfileStore,
   key: string,
   agentDir: string | undefined,
   owner: RuntimeAuthSharedOwner,
   legacyCandidates?: RuntimeAuthProfileLegacyCandidates,
+  { detached, oauthRenewal, announcedByOwner }: RuntimeSnapshotRenewal = {},
 ): void {
-  const previous = runtimeAuthStoreSnapshots.get(key);
+  const current = runtimeAuthStoreSnapshots.get(key);
+  const previous = current ?? detached;
   const credentialsChanged = authProfilesChanged(previous?.store, store);
   const sharedOwnerRebound = previous && runtimeAuthSharedOwnerRebound(previous.owner, owner);
   if (credentialsChanged || sharedOwnerRebound) {
@@ -493,9 +506,14 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
   if (sharedOwnerRebound || credentialsChanged) {
     clearRuntimeAuthMaterializationsAtDatabasePath(key);
   }
-  const changedMetadata = recordMetadataRevision(key, previous, { store, owner, legacyCandidates });
+  const changedMetadata = recordMetadataRevision(
+    key,
+    previous,
+    { store, owner, legacyCandidates },
+    oauthRenewal,
+  );
   const snapshotChanged =
-    changedMetadata !== "unchanged" || !isDeepStrictEqual(previousStore, store);
+    !current || changedMetadata !== "unchanged" || !isDeepStrictEqual(previousStore, store);
   if (snapshotChanged) {
     runtimeAuthStoreSnapshotsRevision += 1;
     runtimeAuthStoreSnapshotRevisions.set(key, runtimeAuthStoreSnapshotsRevision);
@@ -506,9 +524,20 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
     owner,
     legacyCandidates,
   });
-  if (changedMetadata !== "unchanged") {
-    notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, changedMetadata === "availability");
+  const renewal =
+    changedMetadata === "pending" || changedMetadata === "settled" ? changedMetadata : undefined;
+  if (changedMetadata !== "unchanged" && !(renewal && announcedByOwner)) {
+    notifyRuntimeAuthStoreMutation(
+      agentDir,
+      profileSetChanged,
+      changedMetadata === "availability",
+      renewal,
+    );
   }
+}
+
+export function announceSharedOAuthRenewal(renewal: OAuthRenewal): void {
+  notifyRuntimeAuthStoreMutation(undefined, false, false, renewal);
 }
 
 export function setRuntimeAuthProfileStoreSnapshot(
@@ -559,6 +588,7 @@ export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
   agentDir: string | undefined,
   owner: AuthProfileStoreOwner | PreparedAuthProfileStoreOwner,
   legacyCandidates?: RuntimeAuthProfileLegacyCandidates,
+  renewal?: RuntimeSnapshotRenewal,
 ): void {
   const existing = runtimeAuthStoreSnapshots.get(databasePath);
   const candidates =
@@ -581,6 +611,7 @@ export function setRuntimeAuthProfileStoreSnapshotAtDatabasePath(
       location: owner.location,
     },
     cloneRuntimeAuthProfileLegacyCandidates(candidates),
+    renewal,
   );
 }
 
@@ -635,8 +666,15 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
       }
     }
   }
-  if (mutation.credentialsChanged || mutation.profileSetChanged) {
-    notifyRuntimeAuthStoreMutation(agentDir, mutation.profileSetChanged === true);
+  const announcementFollows =
+    mutation.oauthRenewal && (!agentDir || runtimeAuthStoreSnapshots.has(ownerKey));
+  if ((mutation.credentialsChanged || mutation.profileSetChanged) && !announcementFollows) {
+    notifyRuntimeAuthStoreMutation(
+      agentDir,
+      mutation.profileSetChanged === true,
+      false,
+      mutation.oauthRenewal,
+    );
   }
   return revision;
 }
@@ -681,6 +719,7 @@ export function publishRuntimeAuthProfileSharedCredentialMutation(
         key === owner.databasePath ? undefined : path.dirname(key),
         entry.owner,
         entry.legacyCandidates,
+        { oauthRenewal: mutation.oauthRenewal, announcedByOwner: true },
       );
     }
     if (deferred.some((entry) => entry.databasePath === owner.databasePath)) {

@@ -20,7 +20,11 @@ type ProviderSetupFlowContribution = {
   option: WizardSelectOption &
     Pick<
       providerAuthChoices.ProviderAuthChoiceMetadata,
-      "assistantPriority" | "assistantVisibility" | "modelTarget" | "onboardingFeatured"
+      | "assistantPriority"
+      | "assistantVisibility"
+      | "modelTarget"
+      | "onboardingFeatured"
+      | "onboardingFree"
     > & {
       group?: { id: string; label: string; hint?: string };
     };
@@ -54,6 +58,7 @@ function buildProviderSetupFlowContribution(
         : {}),
       ...(choice.assistantVisibility ? { assistantVisibility: choice.assistantVisibility } : {}),
       ...(source === "manifest" && choice.onboardingFeatured ? { onboardingFeatured: true } : {}),
+      ...(choice.onboardingFree ? { onboardingFree: true } : {}),
       group: {
         id: groupId,
         label: groupLabel,

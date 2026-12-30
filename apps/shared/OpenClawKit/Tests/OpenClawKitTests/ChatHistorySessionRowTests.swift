@@ -52,4 +52,28 @@ struct ChatHistorySessionRowTests {
             decodedMessages: []))
         #expect(viewModel.retainedActiveSession?.label == "Renamed plan")
     }
+
+    @Test func `an archived chat has no composer until history says otherwise`() throws {
+        let viewModel = try self.model()
+        defer { viewModel.detachTransport() }
+        viewModel.openedRow = try self.decode("{\"key\":\"\(self.key)\",\"updatedAt\":5}")
+        #expect(viewModel.activeSessionEntry() == nil)
+        viewModel.openedRow = try self.decode(#"{"key":"agent:main:opened","archived":true,"updatedAt":5}"#)
+        #expect(viewModel.activeSessionEntry() == nil)
+        viewModel.syncSession(to: "agent:main:opened")
+        #expect(ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
+
+        let archived: OpenClawChatSessionEntry = try self.decode(
+            "{\"key\":\"\(self.key)\",\"archived\":true,\"updatedAt\":5}")
+        viewModel.openedRow = archived
+        viewModel.syncSession(to: self.key)
+        #expect(ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
+        #expect(try viewModel.applyHistoryPayload(
+            self.history(),
+            for: viewModel.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: []))
+        viewModel.openedRow = archived
+        #expect(!ChatComposerReplacement.replacesComposer(viewModel.activeSessionEntry()))
+    }
 }

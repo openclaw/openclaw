@@ -112,13 +112,20 @@ it("protects the owner chain and confirms descendant tools before submitting the
   }
   await open("Office Mac");
   expect(button(container, "Remove this device")).toBeDefined();
-  expect(container.textContent).toContain("Your claw can’t run anything new on Office Mac.");
+  expect(container.textContent).toContain(
+    "Your claw can’t run anything new on Office Mac. Work that’s using it now may fail.",
+  );
   await open("Old browser");
   expect(container.textContent).toContain("This also removes devices it approved: Office Mac.");
-  expect(container.textContent).toContain("Your claw can’t run anything new on Office Mac.");
+  expect(container.textContent).toContain(
+    "Your claw can’t run anything new on Office Mac. Work that’s using it now may fail.",
+  );
   button(container, "Remove this device")!.click();
   flush();
   expect(container.textContent).toContain("Remove Old browser?");
+  expect(container.textContent).toContain(
+    "It’s signed out right away. What it already started isn’t stopped. Conversations stay.",
+  );
   expect(mutate).not.toHaveBeenCalled();
   Object.assign(inventory, {
     revision: 6,
@@ -134,8 +141,28 @@ it("protects the owner chain and confirms descendant tools before submitting the
     peerKey: "old",
   });
   expect(params()).toEqual({});
-  expect(container.textContent).toContain("Old browser was removed.");
+  const done = container.querySelector('.access-page__messages [role="status"]')!;
+  expect(done.textContent).toBe(
+    "Old browser was removed. What it started isn’t stopped and runs under your account. How to check and stop it",
+  );
+  expect(done.querySelector("a")!.href).toBe(
+    "https://docs.openclaw.ai/cli/id#after-you-remove-a-device",
+  );
 });
+
+it.each(["I lost a device", "I don’t recognize a device"])(
+  "says after the removal step that work goes on and where to stop it: %s",
+  async (problem) => {
+    const { container, open } = setup();
+    await open("Something wrong?");
+    await open(problem);
+    const steps = [...container.querySelectorAll(".access-step")];
+    const last = steps.at(-1)!;
+    expect(last.querySelector("h3")!.textContent).toBe("Stop what it started");
+    expect(last.textContent).toContain("Removing a device doesn’t stop what it already started.");
+    expect(last.querySelector("a")!.textContent).toBe("How to check and stop it");
+  },
+);
 
 it("does not display owner devices in member self-service", async () => {
   const { container } = setup(true);
@@ -175,7 +202,11 @@ it.each([false, true])(
     const steps = [...container.querySelectorAll(".access-step h3")].map(
       (step) => step.textContent,
     );
-    expect(steps).toEqual(["Stop the old kit", "Remove devices you don’t recognize"]);
+    expect(steps).toEqual([
+      "Stop the old kit",
+      "Remove devices you don’t recognize",
+      "Stop what it started",
+    ]);
     expect(button(container, "Get a new recovery kit")).toBeDefined();
     Object.assign(inventory.members[0]!, { hasKit: false });
     emit();

@@ -65,3 +65,7 @@ export function reorderChatQueueItems(
     chatQueueOrderKey(item) === keys[index] ? [] : [{ ...item, orderKey: keys[index]! }],
   );
 }
+
+export function isFollowUpQueueMode(mode: ChatQueueItem["queueMode"]): boolean {
+  return mode === "followup" || mode === "collect";
+}

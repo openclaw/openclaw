@@ -13,6 +13,7 @@ import {
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { withoutFileLogging } from "../../logging/state.js";
 import {
   adoptProcessPluginCache,
@@ -24,6 +25,7 @@ import {
   isExistingOpenClawStateSchema,
 } from "../../state/openclaw-state-db-schema-policy.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 
 const ALLOWED_INVALID_COMMANDS = new Set(["audit", "doctor", "logs", "health", "help", "status"]);
 const ALLOWED_INVALID_GATEWAY_SUBCOMMANDS = new Set([
@@ -388,11 +390,13 @@ export async function ensureConfigReady(params: {
     if (recovery) {
       return;
     }
-    params.runtime.exit(isGatewayStartup ? 78 : 1);
-    return;
   }
   if (mustBlockInvalid) {
-    params.runtime.exit(isGatewayStartup && !readFailure ? 78 : 1);
+    const exitCode = isGatewayStartup && !readFailure ? 78 : 1;
+    if (exitCode === 78 && prepareGatewayState && !isGatewayServiceEnv(process.env)) {
+      reportLauncherUsageError(exitCode);
+    }
+    params.runtime.exit(exitCode);
   }
 }
 

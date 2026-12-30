@@ -12,6 +12,7 @@ import {
   apiErrorInfo,
   captureApiRejection,
   rejectionStatus,
+  recordProviderMessageVerdict,
   replayedProviderFailure,
   rememberProviderFailure,
 } from "./provider-failure.js";
@@ -42,6 +43,120 @@ export function configureProviderErrorRedactor(redactor: ProviderErrorRedactor |
   const previous = providerErrorRedactor;
   providerErrorRedactor = redactor;
   return previous;
+}
+
+export type ProviderMessageClassifier = (signal: {
+  message: string;
+  codes: readonly string[];
+}) => object | undefined;
+let providerMessageClassifier: ProviderMessageClassifier | undefined;
+export function configureProviderMessageClassifier(
+  classifier: ProviderMessageClassifier | undefined,
+) {
+  const previous = providerMessageClassifier;
+  providerMessageClassifier = classifier;
+  return previous;
+}
+
+const ERROR_CONTAINER_KEYS = new Set([
+  "body",
+  "cause",
+  "data",
+  "error",
+  "errorBody",
+  "payload",
+  "response",
+]);
+const REQUEST_ID_KEYS = new Set([
+  "requestID",
+  "requestId",
+  "request_id",
+  "responseId",
+  "response_id",
+]);
+
+// Runtimes put their own fields, such as the source position, on every Error.
+const RUNTIME_ERROR_KEYS = new Set(Reflect.ownKeys(new Error()));
+
+// Accept an error only if its message is all it says about the failure. Any
+// field not known to be neutral could name another cause, so it rejects.
+function readMessageOnlyErrorCodes(error: unknown, message: string): string[] | undefined {
+  const codes: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): boolean => {
+    if (typeof value === "string") {
+      return value.trim() === message;
+    }
+    const record = asOptionalRecord(value);
+    if (!record || seen.has(record) || seen.size >= 8) {
+      return false;
+    }
+    seen.add(record);
+    const prototype: unknown = Object.getPrototypeOf(record);
+    if (prototype !== null && prototype !== Object.prototype && prototype !== Error.prototype) {
+      return false;
+    }
+    return Reflect.ownKeys(record).every((key) => {
+      if (record instanceof Error && RUNTIME_ERROR_KEYS.has(key)) {
+        return true;
+      }
+      if (typeof key === "symbol") {
+        return false;
+      }
+      const field = record[key];
+      if (field === undefined || field === null) {
+        return true;
+      }
+      if (ERROR_CONTAINER_KEYS.has(key)) {
+        return visit(field);
+      }
+      if (key === "message") {
+        return typeof field === "string" && field.trim() === message;
+      }
+      if (key === "type" || key === "errorType") {
+        return field === "api_error" || field === "error";
+      }
+      if (key === "code" || key === "errorCode") {
+        const code = readProviderErrorField(record, key);
+        return code !== undefined && codes.push(code) > 0;
+      }
+      return REQUEST_ID_KEYS.has(key) && typeof field === "string";
+    });
+  };
+  return visit(error) ? codes : undefined;
+}
+
+// Redaction can replace a whole message that only resembles JSON, along with
+// the words that name the cause. The host then reads it with just credentials
+// and media removed, and keeps a verdict instead of the text.
+function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjection) {
+  if (
+    !providerMessageClassifier ||
+    projection.stopReason !== "error" ||
+    !isRedactedDiagnosticJson(projection.errorMessage)
+  ) {
+    return undefined;
+  }
+  try {
+    const record = asOptionalRecord(error);
+    const original = (
+      typeof error === "string"
+        ? error
+        : (readProviderErrorField(record, "message") ??
+          readProviderErrorField(asOptionalRecord(record?.error), "message"))
+    )?.trim();
+    if (!original || original.length > 4096 || original.includes("{")) {
+      return undefined;
+    }
+    const codes = readMessageOnlyErrorCodes(error, original);
+    const scrubbed = projectDiagnosticValue(original, { unbounded: true });
+    const message = providerErrorRedactor?.(scrubbed) ?? scrubbed;
+    return codes && typeof message === "string"
+      ? providerMessageClassifier({ message, codes })
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readProviderErrorField(
@@ -244,6 +359,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
+  retryAfterMsOverride?: number,
 ): ProviderErrorProjection {
   try {
     const replay = replayedProviderFailure(error);
@@ -251,7 +367,8 @@ export function projectProviderError(
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
-    let localSnapshot = projectDiagnosticValue(error);
+    const projectedError = projectDiagnosticValue(error);
+    let localSnapshot = projectedError;
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",
@@ -280,6 +397,8 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
+    const verdict =
+      localSnapshot === projectedError ? classifyRedactedMessage(error, projection) : undefined;
     if (ownedErrorCode) {
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
@@ -295,6 +414,12 @@ export function projectProviderError(
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
+    if (projection.stopReason === "error" && retryAfterMsOverride !== undefined) {
+      projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
+        ? retryAfterMsOverride
+        : null;
+    }
+    recordProviderMessageVerdict(projection, verdict);
     return rememberProviderFailure(projection, failure);
   } catch {
     return {

@@ -1,0 +1,43 @@
+name: Merge queue staging
+
+on:
+  pull_request:
+    branches: [merge-queue-staging]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+    branches: [merge-queue-staging]
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: openclaw/merge-queue-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Pin the staging comparison
+        id: comparison
+        run: node scripts/ci-merge-queue-staging.mjs "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure base commit
+        uses: ./.github/actions/ensure-base-commit
+        with:
+          base-sha: ${{ steps.comparison.outputs.base_sha }}
+          fetch-ref: refs/heads/merge-queue-staging
+
+      - name: Check the staging candidate
+        env:
+          BASE_SHA: ${{ steps.comparison.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.comparison.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          git diff --check "$BASE_SHA" "$HEAD_SHA"
+          node --test test/scripts/ci-merge-queue-staging.node-test.mjs

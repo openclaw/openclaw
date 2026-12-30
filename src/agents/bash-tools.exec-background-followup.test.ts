@@ -17,6 +17,7 @@ import {
   type MockInstance,
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as replyRoutes from "../auto-reply/reply/route-reply.js";
@@ -171,7 +172,9 @@ beforeAll(async () => {
 });
 
 let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
+let backoffSleep: ReturnType<typeof spyOnScaledBackoffSleep> | undefined;
 beforeEach(() => {
+  backoffSleep = spyOnScaledBackoffSleep();
   owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
@@ -542,11 +545,6 @@ test("admits every completion that arrives while its cron run is live", async ({
     { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
     { trackOwner: true },
   );
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
-    const receipt = enqueue(text, options);
-    receipts.push(receipt);
-    return receipt;
-  });
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   try {
     await exec("cron-two-a", 'process.stdout.write("A")');
@@ -566,6 +564,9 @@ test("admits every completion that arrives while its cron run is live", async ({
 test.for(["room", "read", "stop", "ended"] as const)(
   "finishes a cron command while its result waits behind a full queue: %s",
   async (scenario, { signal }) => {
+    if (scenario !== "room") {
+      backoffSleep?.restore();
+    }
     const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
     const sessionId = sessionKey.replaceAll(":", "-");
     const runId = `cron-run-full-${scenario}`;
@@ -634,6 +635,9 @@ test.for(["room", "read", "stop", "ended"] as const)(
 test.for(["channel chat", "cron run", "cron run that ends"] as const)(
   "keeps one copy of a result while its turn is refused for now: %s",
   async (scenario, { signal }) => {
+    if (scenario === "cron run that ends") {
+      backoffSleep?.restore();
+    }
     const cron = scenario !== "channel chat";
     const name = scenario.replaceAll(" ", "-");
     const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
@@ -1171,6 +1175,7 @@ function fillWakeQueue(sessionKey: string) {
 test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
   signal,
 }) => {
+  backoffSleep?.restore();
   const sessionKey = "agent:main:dashboard:full-queue-exit";
   await seedOrigin(sessionKey);
   const chat = chatRef({

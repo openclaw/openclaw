@@ -10,6 +10,8 @@ import {
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginMetadataSnapshotCache, retirePluginCache } from "../plugins/plugin-cache.js";
+import * as captureResources from "../plugins/plugin-capture-native-resource.client.js";
+import { createPluginSourceValidationError } from "../plugins/plugin-instance-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as agentAuthDiscovery from "./agent-auth-discovery.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
@@ -252,6 +254,34 @@ describe("Gateway catalog worker pool", () => {
       await expect(renew(fixture.snapshots[0]!)).rejects.toThrow();
     },
   );
+
+  it("retries a refused source capture on demand without republishing the Gateway catalog", async () => {
+    const observed = observeWorkers();
+    const fixture = await createFleetFixture(observed.subscribe, false, {
+      agentCount: 1,
+      publication: "individual",
+    });
+    const snapshot = fixture.snapshots[0]!;
+    const { workerFailures } = getPreparedModelCatalogWorkerPoolSnapshot();
+    const refusal = createPluginSourceValidationError("Insufficient space for the catalog source");
+    const createOwner = captureResources.createPluginCaptureOwner;
+    using capture = vi
+      .spyOn(captureResources, "createPluginCaptureOwner")
+      .mockImplementationOnce(async (...args) => {
+        const owner = await createOwner(...args);
+        vi.spyOn(owner, "createSource").mockRejectedValueOnce(refusal);
+        return owner;
+      });
+
+    await expect(renew(snapshot)).rejects.toBe(refusal);
+    expectPool({ workers: 0, activeTasks: 0, pendingTasks: 0, workerFailures });
+    expect(snapshot.isCurrent()).toBe(true);
+    expect(observed.spawned).toHaveLength(0);
+
+    expectGeneration(await loadCompletedFullCatalog(snapshot, { refresh: true }));
+    expect(observed.spawned).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
 
   it("republishes failed catalog borrowers before replacing their source worker", async () => {
     const observed = observeWorkers();

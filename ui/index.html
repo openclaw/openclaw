@@ -1757,6 +1757,9 @@
         var recoveryAttempt = 0;
         var recoveryNavigation = 0;
         var bootSettled = false;
+        // Set once the app import fails, with the file's address if the page doesn't name it.
+        var failedImport;
+        var refreshFailed;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1816,6 +1819,51 @@
           scheduleRecovery();
         }
 
+        function recoveryUrl() {
+          var url = new URL(window.location.href);
+          url.searchParams.set("openclaw_mount_recovery", recoveryNavigation + 1);
+          return url.href;
+        }
+
+        // Safari remembers a failed import across reloads until the file is fetched past its cache.
+        // The names carry their build, so fresh copies never mix two builds.
+        function reloadFresh(last) {
+          var files = new Set(failedImport);
+          // An app that is only slow keeps the connection for its own download.
+          (failedImport
+            ? document.querySelectorAll(
+                "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
+              )
+            : []
+          ).forEach(function (file) {
+            if (file.type !== "importmap") return files.add(file.src || file.href);
+            for (var path of Object.values(JSON.parse(file.textContent).imports)) {
+              files.add(new URL(path, document.baseURI).href);
+            }
+          });
+          var controller = (recoveryController = new AbortController());
+          function navigate() {
+            if (recoveryController !== controller || controller.signal.aborted) return;
+            window.clearTimeout(recoveryTimer);
+            controller.abort();
+            window.location.replace(recoveryUrl());
+          }
+          // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
+          recoveryTimer = window.setTimeout(function () {
+            if (last) return navigate();
+            cancelRecovery();
+            refreshFailed = true;
+            retryCurrentDocument();
+          }, delay);
+          Promise.all(
+            [...files].map((file) =>
+              fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
+                response.ok ? response.arrayBuffer() : Promise.reject(),
+              ),
+            ),
+          ).then(navigate, last ? navigate : () => {});
+        }
+
         function retryCurrentDocument() {
           if (bootSettled || recoveryController) return;
           if (typeof window.fetch !== "function") {
@@ -1823,30 +1871,27 @@
             setSummary("This browser can’t retry automatically. Reload the page to try again.");
             return;
           }
-          setManualRecovery(false);
-          var documentUrl = new URL(window.location.href);
           if (recoveryNavigation >= maxRecoveryNavigations) {
             setManualRecovery(true);
             setSummary("The app didn’t load in this tab.");
             return;
           }
+          setManualRecovery(false);
           recoveryAttempt += 1;
-          documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
           var controller = new AbortController();
           recoveryController = controller;
           var requestTimer = window.setTimeout(function () {
             controller.abort();
           }, delay);
           window
-            .fetch(documentUrl.href, {
+            .fetch(recoveryUrl(), {
               cache: "no-store",
               credentials: "same-origin",
               signal: controller.signal,
             })
             .then(function (response) {
               if (!response.ok) throw new Error("gateway unavailable");
-              if (!bootSettled && recoveryController === controller)
-                window.location.replace(documentUrl.href);
+              if (!bootSettled && recoveryController === controller) reloadFresh(refreshFailed);
             })
             .catch(function () {
               if (recoveryController !== controller) return;
@@ -1893,7 +1938,7 @@
                 styles.removeEventListener("error", finishDocumentLoad);
               }
               documentLoaded = true;
-              if (!bootSettled) armFallbackTimer();
+              if (!bootSettled && !failedImport) armFallbackTimer();
             }
             if (styles && styles.media === "print") {
               styles.addEventListener("load", finishDocumentLoad, { once: true });
@@ -1937,9 +1982,19 @@
           { once: true },
         );
 
+        // The app could not be imported, so waiting for the rest of the grace period can't help.
+        window.addEventListener("openclaw-control-ui-import-failed", function (event) {
+          if (bootSettled) return;
+          failedImport = event.detail ? [event.detail] : [];
+          documentLoaded = true;
+          window.clearTimeout(timer);
+          showFallback();
+        });
+
         retry.addEventListener("click", function () {
           cancelRecovery();
-          window.location.reload();
+          recoveryNavigation = 0;
+          reloadFresh(true);
         });
       })();
     </script>
