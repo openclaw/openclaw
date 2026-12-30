@@ -605,15 +605,21 @@ export async function runSessionFork<T>(
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
+      let sourceChanged = false;
+      const onSourceChanged = () => {
+        sourceChanged = true;
+      };
+      const run = (recentContextWindow?: number) =>
+        runSessionForkInner(params, abortSignal, onSourceChanged, recentContextWindow);
       try {
-        const result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
+        const result = await run().catch((error: unknown) => {
           if (
             params.sideForkHistory === "recent" &&
             error instanceof SessionForkContextLimitError &&
             error.recentContextWindow !== undefined
           ) {
             abortSignal.throwIfAborted();
-            return runSessionForkInner(params, abortSignal, error.recentContextWindow);
+            return run(error.recentContextWindow);
           }
           throw error;
         });
@@ -625,6 +631,7 @@ export async function runSessionFork<T>(
           error,
           cancelled:
             abortSignal.aborted ||
+            sourceChanged ||
             isExpectedRunCancellation(error) ||
             (error instanceof Error && error.name === "AbortError"),
         };
@@ -639,6 +646,7 @@ export async function runSessionFork<T>(
 async function runSessionForkInner(
   params: SessionForkRunParams,
   abortSignal: AbortSignal,
+  onSourceChanged: () => void,
   recentContextWindow?: number,
 ) {
   const { source, config, runId, workspaceDir } = params;
@@ -872,6 +880,7 @@ async function runSessionForkInner(
   const assertScopeCurrent = () => {
     assertPhysicalCurrent();
     if (sourceLifetime.entry && !sourceLifetime.entry.isCurrent()) {
+      onSourceChanged();
       throw new SessionTranscriptReadFenceError(
         "Session fork source changed. Retry in a new turn.",
       );
@@ -881,6 +890,7 @@ async function runSessionForkInner(
   const assertReceiptCurrent = (token: string | undefined) => {
     assertScopeCurrent();
     if (fileBacked && (token === undefined || readWriteToken() !== token)) {
+      onSourceChanged();
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
   };
