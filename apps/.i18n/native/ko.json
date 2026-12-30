@@ -3679,6 +3679,7 @@
     "native.apple.7b16d7568b44b005": "기기에서 세션이 중지되었습니다",
     "native.apple.7b6cd8b4f8cb3d44": "페어링 패널 표시 (데모)",
     "native.apple.7b73622ab746e0d3": "이 Mac의 기능 사용을 허용할까요?",
+    "native.apple.7b8d22a9eb6012f6": "마지막 로그인을 확인하지 못했습니다. 누락된 항목이 있다면 다시 로그인하세요.",
     "native.apple.7b98fb5e39e7293a": "이 채팅의 도구 초기화",
     "native.apple.7ba6d37a0b82d0e7": "이미지를 불러오지 못했습니다.",
     "native.apple.7bcba17ae138b107": "보안 연결을 통해서만 전송됩니다. Cloudflare Access 서비스 토큰을 사용하려면 헤더 두 개를 추가하세요. 첫 번째는 헤더 이름을 CF-Access-Client-Id로, 헤더 값을 클라이언트 ID로 설정하고, 두 번째는 헤더 이름을 CF-Access-Client-Secret으로, 헤더 값을 클라이언트 시크릿으로 설정하세요.",

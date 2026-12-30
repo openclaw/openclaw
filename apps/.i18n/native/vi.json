@@ -3741,6 +3741,7 @@
     "native.apple.7b16d7568b44b005": "Đã dừng phiên trên thiết bị",
     "native.apple.7b6cd8b4f8cb3d44": "Hiển thị bảng ghép nối (Bản demo)",
     "native.apple.7b73622ab746e0d3": "Cho phép sử dụng các tính năng của máy Mac này?",
+    "native.apple.7b8d22a9eb6012f6": "Không thể xác nhận lần đăng nhập gần nhất. Nếu có gì đó bị thiếu, hãy đăng nhập lại.",
     "native.apple.7b98fb5e39e7293a": "Đặt lại công cụ cho cuộc trò chuyện này",
     "native.apple.7ba6d37a0b82d0e7": "Không thể tải hình ảnh.",
     "native.apple.7bcba17ae138b107": "Chỉ được gửi qua kết nối bảo mật. Đối với mã thông báo dịch vụ Cloudflare Access, hãy thêm hai tiêu đề: đặt Tên tiêu đề là CF-Access-Client-Id và Giá trị tiêu đề là ID ứng dụng khách của bạn, sau đó đặt Tên tiêu đề là CF-Access-Client-Secret và Giá trị tiêu đề là khóa bí mật ứng dụng khách của bạn.",
