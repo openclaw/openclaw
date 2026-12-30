@@ -419,7 +419,7 @@ it.each(["none", "direct", "staged", "both"])(
     expect(storedRow()).toEqual(legacyReceipt);
     const facts = retryFacts(staged.fact);
     const retry = await answer(facts);
-    const restored = (await retry.recorder.resolveMessage())["__openclaw"]?.media;
+    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"]?.media;
     assert(Array.isArray(restored));
     expect(restored.map((fact) => fact.source)).toEqual(facts.map((fact) => fact.source));
     expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
@@ -528,7 +528,7 @@ it("reclaims a restaged attachment from before quote provenance and keeps it quo
   await original.remove();
   const retry = await download();
   const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
-  expect((await redelivery.recorder.resolveMessage())["__openclaw"]?.media).toMatchObject([
+  expect((await redelivery.recorder.resolveMessage())?.["__openclaw"]?.media).toMatchObject([
     { source: "quote" },
   ]);
 });
@@ -565,7 +565,7 @@ it.each([false, true])(
       )
       .run(legacy, JSON.stringify(message), String(receipt?.input_id));
     const retry = await answer([quoted ? { ...video, source: "quote" } : video]);
-    const restored = (await retry.recorder.resolveMessage())["__openclaw"];
+    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
     expect(restored?.mediaSourceRecorded).toBeUndefined();
     expect(restored?.media).toMatchObject([quoted ? { source: "quote" } : { kind: "video" }]);
     await retry.recorder.persistApproved();
@@ -604,7 +604,7 @@ it.each([false, true])(
       ]).stage(),
     ).rejects.toThrow("idempotency key conflicts");
     const retry = await answer([...files, quoted]);
-    const restored = (await retry.recorder.resolveMessage())["__openclaw"];
+    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
     expect(restored?.mediaSourceRecorded).toBeUndefined();
     expect(restored?.media).toContainEqual(expect.objectContaining(quoted));
     await retry.recorder.persistApproved();
