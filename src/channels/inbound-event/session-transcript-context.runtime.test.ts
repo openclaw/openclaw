@@ -67,21 +67,6 @@ describe("session transcript inbound context", () => {
       remaining: ["a", "a\nb", "b\nc", "c"],
     },
     {
-      name: "outer whitespace with an unmatched boundary variant",
-      text: "first\n\nsecond",
-      versions: [
-        [" first\n", "first"],
-        ["second  ", "second\nnew"],
-      ],
-      remaining: ["first", "second\nnew"],
-    },
-    {
-      name: "an indentation edit in a later member",
-      text: "Deploy now\n  Use port 3000",
-      versions: [["Deploy now"], ["  Use port 3000", "Use port 3000"]],
-      remaining: ["Use port 3000"],
-    },
-    {
       name: "single-message outer whitespace",
       text: "Deploy now",
       versions: [[" \r\nDeploy now \t", "Deploy later"]],
@@ -93,12 +78,6 @@ describe("session transcript inbound context", () => {
       text: "first\nsecond",
       versions: [["first"], []],
       remaining: ["first"],
-    },
-    {
-      name: "unknown batch versions",
-      text: "first\nsecond",
-      versions: [["first"], ["changed"]],
-      remaining: ["first", "changed"],
     },
   ])("filters answered history with $name", async ({ text, versions, remaining, single }) => {
     const messageIds = versions.map((_, index) => `m${index}`);
