@@ -259,6 +259,7 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   if (admittedRunAbort.registered) {
+    admittedRunAbort.entry.input.inputEchoId = p.inputEchoId;
     admittedRunAbort.entry.adapter.stopQueuedInput =
       readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
   }

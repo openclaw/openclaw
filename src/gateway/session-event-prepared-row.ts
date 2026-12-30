@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  CHAT_INPUT_ECHO_ID_PATTERN,
+  CHAT_INPUT_ECHO_MAX_IDS,
+} from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import type { SessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
@@ -28,13 +33,57 @@ type PublicationWaiter = {
   reject: (error: unknown) => void;
 };
 
+export type SessionEventInputs = Pick<SessionLifecycleEvent, "inputIds" | "inputIdsIncomplete">;
+
+const INPUT_ID = new RegExp(CHAT_INPUT_ECHO_ID_PATTERN);
+
+export function sessionEventInputs({
+  reason,
+  inputIds,
+  inputIdsIncomplete,
+}: SessionEventInputs & { reason: string }): SessionEventInputs | undefined {
+  if (reason !== "send" && reason !== "agent.input.queued") {
+    return undefined;
+  }
+  if (inputIdsIncomplete !== undefined || !Array.isArray(inputIds) || !inputIds.length) {
+    return { inputIdsIncomplete: true };
+  }
+  const ids = new Set<string>();
+  for (const id of inputIds) {
+    if (
+      typeof id !== "string" ||
+      !INPUT_ID.test(id) ||
+      ids.add(id).size > CHAT_INPUT_ECHO_MAX_IDS
+    ) {
+      return { inputIdsIncomplete: true };
+    }
+  }
+  return { inputIds: [...ids] };
+}
+
+export function mergeSessionEventInputs(
+  previous: SessionEventInputs,
+  next: SessionEventInputs,
+): SessionEventInputs {
+  if (!previous.inputIds || !next.inputIds) {
+    return { inputIdsIncomplete: true };
+  }
+  const ids = new Set([...previous.inputIds, ...next.inputIds]);
+  return ids.size > CHAT_INPUT_ECHO_MAX_IDS ? { inputIdsIncomplete: true } : { inputIds: [...ids] };
+}
+
+type LifecyclePublication = {
+  generation?: string | symbol;
+  inputs?: SessionEventInputs;
+};
+
 type QueuedPublication = {
   queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[];
   consume: (read: SessionRowReadView) => unknown;
   options: SessionRowPreparationOptions | undefined;
   coalesceKey?: string;
   onError?: (error: unknown) => void;
-  lifecycleLimited?: boolean;
+  lifecycle?: LifecyclePublication;
   mainThreadTask?: string;
   tick: number;
   inContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
@@ -45,7 +94,7 @@ type QueuedPublicationOptions = {
   coalesceKey?: string;
   sessionKey?: string;
   onError?: (error: unknown) => void;
-  lifecycleLimited?: boolean;
+  lifecycle?: LifecyclePublication;
   mainThreadTask?: string;
 };
 
@@ -138,7 +187,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
       lanes.delete(laneKey);
       return;
     }
-    if (next.lifecycleLimited && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
+    if (next.lifecycle && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
       readyLanes.delete(laneKey);
       if (!lifecycleBlockedLanes.has(laneKey)) {
         lifecycleBlockedLanes.add(laneKey);
@@ -205,7 +254,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
       }
     } finally {
       lane.inFlight = false;
-      if (entry.lifecycleLimited) {
+      if (entry.lifecycle) {
         activeLifecycleCount--;
       }
       if (shouldRequeue) {
@@ -216,7 +265,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
         }
       }
       classifyLane(laneKey, lane);
-      if (entry.lifecycleLimited) {
+      if (entry.lifecycle) {
         promoteLifecycleBlockedLanes();
       }
       if (readyLanes.size > 0) {
@@ -252,7 +301,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
         lanes.delete(laneKey);
         continue;
       }
-      if (entry.lifecycleLimited && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
+      if (entry.lifecycle && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
         lifecycleBlockedLanes.add(laneKey);
         continue;
       }
@@ -262,7 +311,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
         lane.head = 0;
       }
       lane.inFlight = true;
-      if (entry.lifecycleLimited) {
+      if (entry.lifecycle) {
         activeLifecycleCount++;
       }
       dispatched++;
@@ -286,8 +335,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
       if (options?.selection) {
         return track(projection.withPreparedExactRows(queries, consume, options));
       }
-      const { coalesceKey, sessionKey, onError, lifecycleLimited, mainThreadTask } =
-        publication ?? {};
+      const { coalesceKey, sessionKey, onError, lifecycle, mainThreadTask } = publication ?? {};
       const inContext = AsyncLocalStorage.snapshot();
       return track(
         new Promise<T>((resolve, reject) => {
@@ -314,13 +362,17 @@ function createPublicationOwner(projection: SessionRowProjection) {
             sessionKey !== undefined &&
             tail !== undefined &&
             tail.coalesceKey === fullCoalesceKey &&
+            tail.lifecycle?.generation === lifecycle?.generation &&
             tail.tick === tick
           ) {
             tail.queries = queries;
             tail.consume = consume;
             tail.options = options;
             tail.onError = onError;
-            tail.lifecycleLimited = lifecycleLimited;
+            if (lifecycle?.inputs && tail.lifecycle?.inputs) {
+              lifecycle.inputs = mergeSessionEventInputs(tail.lifecycle.inputs, lifecycle.inputs);
+            }
+            tail.lifecycle = lifecycle;
             tail.mainThreadTask = mainThreadTask;
             tail.inContext = inContext;
             tail.waiters.push(waiter);
@@ -336,7 +388,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
             options,
             coalesceKey: fullCoalesceKey,
             onError,
-            lifecycleLimited,
+            lifecycle,
             mainThreadTask,
             tick,
             inContext,
@@ -347,10 +399,10 @@ function createPublicationOwner(projection: SessionRowProjection) {
             !lane.inFlight &&
             lane.head >= lane.entries.length &&
             (!turnReset || !isTurnBudgetSpent(performance.now())) &&
-            (!lifecycleLimited || activeLifecycleCount < MAX_SESSION_ROW_FACTS_KEYS)
+            (!lifecycle || activeLifecycleCount < MAX_SESSION_ROW_FACTS_KEYS)
           ) {
             lane.inFlight = true;
-            if (lifecycleLimited) {
+            if (lifecycle) {
               activeLifecycleCount++;
             }
             void track(runEntry(laneKey, lane, entry));
@@ -424,7 +476,7 @@ export async function withPreparedEventRow(
   ) => void,
   coalesceKey?: string,
   onError?: (error: unknown) => void,
-  lifecycleLimited?: boolean,
+  lifecycle?: LifecyclePublication,
 ) {
   if (!projection || !query) {
     publish();
@@ -455,7 +507,7 @@ export async function withPreparedEventRow(
       coalesceKey,
       sessionKey: `${query.agentId}\0${query.key}`,
       onError,
-      lifecycleLimited,
+      lifecycle,
       mainThreadTask: "gateway:session-event",
     },
   );

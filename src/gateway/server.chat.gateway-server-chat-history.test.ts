@@ -159,15 +159,18 @@ describe("gateway server chat", () => {
           details: { reason: "chat-session-busy" },
         });
         expect(hello).toMatchObject({
-          features: { capabilities: expect.arrayContaining(["chat.send.requireIdle"]) },
+          features: {
+            capabilities: expect.arrayContaining(["chat.send.requireIdle", "chat-input-echo-v1"]),
+          },
         });
         await withinTest(started.promise, signal);
         const other = responses[0].ok ? second : ws;
-        expect(await send(winner, other)).toMatchObject({
+        const echo = { inputEchoId: "1febb164-da26-4194-acdb-8dcac9f58ba4" };
+        expect(await send(winner, other, echo)).toMatchObject({
           ok: true,
           payload: { status: "in_flight" },
         });
-        expect(await send(winner, other, { message: "changed" })).toMatchObject({
+        expect(await send(winner, other, { ...echo, message: "changed" })).toMatchObject({
           ok: false,
           error: { details: { reason: "chat-request-conflict" } },
         });

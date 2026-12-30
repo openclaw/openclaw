@@ -10,6 +10,7 @@ import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
+  CHAT_INPUT_ECHO_ID_PATTERN,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
   CHAT_INPUT_RUN_ID_MAX_CHARS,
   CHAT_MESSAGE_MAX_CHARS,
@@ -37,6 +38,8 @@ export const LogsTailResultSchema = closedObject({
   skippedBytes: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 
+const ChatInputEchoIdSchema = Type.String({ maxLength: 36, pattern: CHAT_INPUT_ECHO_ID_PATTERN });
+
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
@@ -60,6 +63,7 @@ export const ChatHistoryParamsSchema = closedObject({
   maxBytes: Type.Optional(Type.Integer({ minimum: 1024 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   pendingBefore: Type.Optional(Type.Integer({ minimum: 1 })),
+  includeInputEchoIds: Type.Optional(Type.Literal(true)),
   inputRunIds: Type.Optional(
     Type.Array(Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }), {
       minItems: 1,
@@ -106,6 +110,7 @@ export const ChatPendingInputsPageSchema = closedObject({
       acceptedAt: Type.Number(),
       state: Type.String({ enum: ["queued", "cancelled", "interrupted"] }),
       queued: Type.Optional(Type.Literal(true)),
+      inputEchoId: Type.Optional(ChatInputEchoIdSchema),
       steerOutcome: Type.Optional(ChatQueuedSteerResultSchema),
       /** Queued behind a turn whose forced cleanup is exhausted; it runs only if that turn clears. */
       stuck: Type.Optional(Type.Literal(true)),
@@ -425,6 +430,7 @@ const ChatWorkContextSchema = closedObject({
 
 export const ChatSendParamsSchema = closedObject({
   sessionKey: ChatSendSessionKeyString,
+  inputEchoId: Type.Optional(ChatInputEchoIdSchema),
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),

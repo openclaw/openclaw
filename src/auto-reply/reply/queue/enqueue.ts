@@ -15,6 +15,7 @@ import {
   type SessionControllerSourceInjection,
 } from "../../../sessions/session-controller.contracts.js";
 import {
+  notifySessionControllerInputQueued,
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
 } from "../../../sessions/session-controller.mailbox-source.js";
@@ -185,7 +186,10 @@ export function enqueueFollowupRun(
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
-    publishSessionControllerTurn(queuedInput, "agent.input.queued");
+    publishSessionControllerTurn(
+      queuedInput,
+      options.steerCandidate && queuedInput.inputEchoId ? "mailbox" : "agent.input.queued",
+    );
     if (front) {
       queue.priority = queuedInput;
     }
@@ -549,6 +553,11 @@ export function reserveSteerCandidate(
   const queue = input.mailbox;
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
+  const announceFallback = () => {
+    if (input.inputEchoId && input.payload === "ready") {
+      notifySessionControllerInputQueued(input);
+    }
+  };
   if (!receipt) {
     settleSessionControllerSourceInjectionOrder(input, false);
     retainQueuedHistory(run);
@@ -556,6 +565,7 @@ export function reserveSteerCandidate(
       reapplyDeferredOverflow(queue);
     }
     queue.dispatchEnabled = true;
+    announceFallback();
     queue.wake();
     return undefined;
   }
@@ -577,6 +587,9 @@ export function reserveSteerCandidate(
       }
       injection.finish(consume);
       reapplyDeferredOverflow(queue);
+      if (!consume) {
+        announceFallback();
+      }
     } finally {
       queue.clearing = wasClearing;
       queue.wake();

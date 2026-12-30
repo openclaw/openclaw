@@ -6,6 +6,29 @@ const startup = schemaValidation(S.ChatStartupParamsSchema);
 const history = schemaValidation(S.ChatHistoryCursorResultSchema);
 const chat = schemaValidation(S.ChatEventSchema);
 const send = schemaValidation(S.ChatSendParamsSchema);
+it("allows chat.send without an echo ID or with one random per-input UUID", () => {
+  const input = { sessionKey: "main", message: "Hello", idempotencyKey: "arbitrary" };
+  const inputEchoId = "13d9a544-6a08-4ed2-ad2d-2876ed92c540";
+  send.accepts(input, { ...input, inputEchoId });
+  send.rejects(
+    { ...input, inputEchoId: input.idempotencyKey },
+    { ...input, inputEchoId: inputEchoId.replace("4ed2", "1ed2") },
+    { ...input, inputEchoId: inputEchoId + "\n" },
+  );
+});
+
+it("keeps queue echo evidence optional and validates the returned ID", () => {
+  const query = { sessionKey: "main" };
+  const params = schemaValidation(S.ChatHistoryParamsSchema);
+  params.accepts(query, { ...query, includeInputEchoIds: true });
+  params.rejects({ ...query, includeInputEchoIds: "true" });
+  const page = schemaValidation(S.ChatPendingInputsPageSchema);
+  const item = { id: "item", message: {}, acceptedAt: 1, state: "queued", queued: true };
+  const inputEchoId = "13d9a544-6a08-4ed2-ad2d-2876ed92c540";
+  page.accepts({ items: [item], total: 1 }, { items: [{ ...item, inputEchoId }], total: 1 });
+  page.rejects({ items: [{ ...item, inputEchoId: "not-an-echo" }], total: 1 });
+});
+
 const statusEvent = {
   runId: "run-1",
   sessionKey: "agent:main:main",

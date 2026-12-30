@@ -78,6 +78,7 @@ function createContext(
       return { rowContext: { projectedAgentRuns: buildProjectedAgentRunIndex() } };
     },
     ensureMaterialized: async () => {},
+    capture: () => undefined,
     withPreparedExactRows: async (_queries: unknown, consume: (read: unknown) => unknown) =>
       consume(projection),
     describe: ({ key, agentId }: { key: string; agentId: string }) => ({
@@ -190,6 +191,131 @@ afterEach(async () => {
 });
 
 describe("sessions.changed coalescing", () => {
+  const inputId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+  const ids = Array.from({ length: 33 }, (_, index) => inputId(index));
+
+  it("does not fold a waiting input into a later staging notice", async () => {
+    const context = createContext();
+    const sessionKey = "agent:main:chat";
+    emitSessionsChanged(context, { sessionKey, reason: "patch" });
+    emitSessionsChanged(context, {
+      sessionKey,
+      reason: "agent.input.queued",
+      inputIds: [inputId(0)],
+    });
+    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(1)] });
+    await flushPendingSessionsChangedEvents(context);
+    expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject([
+      { reason: "patch" },
+      { reason: "agent.input.queued", inputIds: [inputId(0)] },
+      { reason: "send", inputIds: [inputId(1)] },
+    ]);
+  });
+
+  it("unions only deferred sends for the same session and counts distinct inputs", async () => {
+    const context = createContext();
+    const a = "agent:main:chat-a";
+    const b = "agent:main:chat-b";
+    const send = (sessionKey: string, id: string) =>
+      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
+    send(a, inputId(32));
+    send(b, inputId(0));
+    for (const id of ids.slice(0, 32)) {
+      send(a, id);
+      send(b, inputId(32));
+    }
+    send(a, inputId(0));
+    await flushPendingSessionsChangedEvents(context);
+    const delivered = broadcasts(context).map(([, payload]) => payload);
+    expect(delivered).toHaveLength(4);
+    expect(delivered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sessionKey: a, inputIds: [inputId(32)] }),
+        expect.objectContaining({ sessionKey: b, inputIds: [inputId(0)] }),
+        expect.objectContaining({ sessionKey: a, inputIds: ids.slice(0, 32) }),
+        expect.objectContaining({ sessionKey: b, inputIds: [inputId(32)] }),
+      ]),
+    );
+    for (const payload of delivered) {
+      expect(payload).not.toHaveProperty("inputIdsIncomplete");
+    }
+  });
+
+  it.each([
+    ["missing", [{ reason: "send" }]],
+    [
+      "explicitly incomplete",
+      [{ reason: "send", inputIds: [inputId(1)], inputIdsIncomplete: true }],
+    ],
+    ["malformed", [{ reason: "send", inputIds: ["not-an-input-id"] }]],
+    ["overflow", ids.map((id) => ({ reason: "send", inputIds: [id] }))],
+    ["replacement", [{ reason: "send", sessionId: "old", inputIds: [inputId(1)] }]],
+  ] satisfies [string, Parameters<typeof emitSessionsChanged>[1][]][])(
+    "keeps %s coverage incomplete after a known send",
+    async (_, changes) => {
+      const context = createContext();
+      const sessionKey = "agent:main:chat";
+      emitSessionsChanged(context, { sessionKey, reason: "send" });
+      for (const change of changes) {
+        emitSessionsChanged(context, { sessionKey, ...change });
+      }
+      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(0)] });
+      await flushPendingSessionsChangedEvents(context);
+      const delivered = broadcasts(context).map(([, payload]) => payload);
+      expect(delivered).toMatchObject([
+        { reason: "send", inputIdsIncomplete: true },
+        { reason: "send", inputIdsIncomplete: true },
+      ]);
+      expect(delivered[1]).not.toHaveProperty("inputIds");
+    },
+  );
+
+  it("does not publish earlier sends under a reset session at the same key", async () => {
+    const sessionKey = "agent:main:chat";
+    const cfg = { agents: { entries: { main: {} } } };
+    const context = createContext(undefined, cfg);
+    const entry = { sessionId: "chat", updatedAt: 1 };
+    const projection = createSessionRowProjectionFixture({ cfg, store: { [sessionKey]: entry } });
+    bindSessionRowProjection(context, () => projection);
+    onTestFinished(() => projection.dispose());
+    const send = (id: string) =>
+      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [id] });
+    send(inputId(0));
+    send(inputId(1));
+    projection.setEntry(sessionKey, { ...entry, lifecycleRevision: "next", updatedAt: 2 });
+    send(inputId(2));
+    await flushPendingSessionsChangedEvents(context);
+    const delivered = broadcasts(context).map(([, payload]) => payload);
+    expect(delivered).toHaveLength(2);
+    for (const payload of delivered) {
+      expect(payload).toMatchObject({ reason: "send", inputIdsIncomplete: true });
+      expect(payload).not.toHaveProperty("inputIds");
+    }
+  });
+
+  it.each(["patch", "send"])("keeps both invalidations with a trailing %s", async (last) => {
+    const context = createContext();
+    const sessionKey = "agent:main:chat";
+    emitSessionsChanged(context, { sessionKey, reason: "create" });
+    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(0)] });
+    emitSessionsChanged(context, { sessionKey, reason: "patch", catalogChanged: true });
+    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [inputId(1)] });
+    if (last === "patch") {
+      emitSessionsChanged(context, { sessionKey, reason: "patch" });
+    }
+    await flushPendingSessionsChangedEvents(context);
+    const delivered = broadcasts(context).map(([, payload]) => payload);
+    const send = { reason: "send", inputIds: [inputId(0), inputId(1)] };
+    const patch = { reason: "patch", catalogChanged: true };
+    expect(delivered).toMatchObject([
+      { reason: "create" },
+      ...(last === "patch" ? [send, patch] : [patch, send]),
+    ]);
+    const ordinary = delivered[last === "patch" ? 2 : 1];
+    expect(ordinary).not.toHaveProperty("inputIds");
+    expect(ordinary).not.toHaveProperty("inputIdsIncomplete");
+  });
+
   it("makes the session desktop ready during roster backoff and fences late list responses", async () => {
     const context = createContext();
     const sessionKey = "agent:main:cloud";

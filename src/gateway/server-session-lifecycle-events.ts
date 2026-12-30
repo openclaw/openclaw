@@ -8,7 +8,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { withPreparedEventRow } from "./session-event-prepared-row.js";
+import { sessionEventInputs, withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -63,7 +63,10 @@ export function createLifecycleEventBroadcastHandler(params: {
         : [emittedEvent.sessionKey],
       dropIfSlow: !runStatusChange,
     };
-    const broadcastInvalidation = (withoutRow: boolean) => {
+    const broadcastInvalidation = (
+      withoutRow: boolean,
+      inputs = sessionEventInputs(emittedEvent),
+    ) => {
       // A keyed fallback reaches plugins too. Lazy dispatch and failed row
       // preparation can both outlive the session that emitted it.
       if (
@@ -79,6 +82,7 @@ export function createLifecycleEventBroadcastHandler(params: {
           sessionKey: emittedEvent.sessionKey,
           ...(eventAgentId ? { agentId: eventAgentId } : {}),
           reason: emittedEvent.reason,
+          ...inputs,
           ...(emittedEvent.catalogChanged ? { catalogChanged: true } : {}),
           ts: Date.now(),
         },
@@ -147,6 +151,26 @@ export function createLifecycleEventBroadcastHandler(params: {
       !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
         ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
         : undefined;
+    const lifecycle = {
+      generation: captured?.generation,
+      inputs: sessionEventInputs(event),
+    };
+    const fallback =
+      runStatusChange || event.reason === "agent.input.queued"
+        ? () => {
+            if (
+              lifecycle.inputs &&
+              projection &&
+              !incognito &&
+              (params.getSessionRowProjection?.() !== projection ||
+                !captured ||
+                !projection.isCurrent(captured))
+            ) {
+              return;
+            }
+            broadcastInvalidation(true, lifecycle.inputs);
+          }
+        : undefined;
     const publish = () =>
       withPreparedEventRow(
         projection,
@@ -173,6 +197,7 @@ export function createLifecycleEventBroadcastHandler(params: {
               sessionKey: event.sessionKey,
               ...(eventAgentId ? { agentId: eventAgentId } : {}),
               reason: event.reason,
+              ...lifecycle.inputs,
               ...(event.catalogChanged ? { catalogChanged: true } : {}),
               parentSessionKey: event.parentSessionKey,
               label: event.label,
@@ -209,14 +234,14 @@ export function createLifecycleEventBroadcastHandler(params: {
           );
         },
         coalesceKey,
-        runStatusChange ? () => broadcastInvalidation(true) : undefined,
-        true,
+        fallback,
+        lifecycle,
       );
     try {
       await runOutsideAsyncWorkScope(publish);
     } catch (error) {
-      if (runStatusChange && !projection) {
-        broadcastInvalidation(true);
+      if (!projection) {
+        fallback?.();
       }
       throw error;
     }

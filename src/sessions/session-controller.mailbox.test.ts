@@ -154,6 +154,26 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("announces an identified input waiting for a direct mailbox claim", async () => {
+    const first = await claimSessionControllerTask(reserveSource(), () => {});
+    const input = reserveSource();
+    const run = source("waiting for the current turn");
+    const id = "35a52649-a3b3-4774-ae31-3ae323b57dcd";
+    input.inputEchoId = id;
+    bindSessionControllerSource(input, run);
+    const queued = vi.fn();
+    using _ = { [Symbol.dispose]: onSessionLifecycleEvent(queued) };
+    const next = claimSessionControllerInput(run);
+    expect.soft(input.phase).toBe("waiting");
+    expect
+      .soft(queued)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: key, reason: "agent.input.queued", inputIds: [id] }),
+      );
+    await releaseClaim(first);
+    await releaseClaim(await next);
+  });
+
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");
     const target = captureSessionTarget({
@@ -1026,6 +1046,43 @@ function earlySource(adapter?: Parameters<typeof reserveSessionControllerSource>
 }
 
 describe("early source injection custody", () => {
+  it.each(["accepted", "rejected", "unavailable"])(
+    "announces only a waiting follow-up for an identified steer: %s",
+    async (outcome) => {
+      activeOperation("active");
+      const policy = { mode: "steer" as const, debounceMs: 0 };
+      const input = reserveSource({ policy });
+      const id = "eefad6ea-41eb-4172-b41b-9742c28067b4";
+      input.inputEchoId = id;
+      const run = source("steer or follow up");
+      bindSessionControllerSource(input, run);
+      if (outcome === "unavailable") {
+        inject(input).finish(false);
+      }
+      const notices: unknown[] = [];
+      const stop = onSessionLifecycleEvent((event) => {
+        if (event.sessionKey === key && event.reason === "agent.input.queued") {
+          notices.push([input.phase, event.inputIds]);
+        }
+      });
+      using _ = { [Symbol.dispose]: stop };
+      const steer = reserveSteerCandidate(key, run, policy, async () => {});
+      if (outcome === "unavailable") {
+        expect(steer).toBeUndefined();
+      } else {
+        assert(steer);
+        expect(await steer.admit()).toBe("steer");
+        expect.soft(notices).toEqual([]);
+        if (outcome === "accepted") {
+          steer.consume("consumed");
+        } else {
+          steer.fallback();
+        }
+      }
+      expect(notices).toEqual(outcome === "accepted" ? [] : [["waiting", [id]]]);
+    },
+  );
+
   it("lets a steer inject behind an older source committed to a later turn", async () => {
     const settings = { mode: "steer" as const, debounceMs: 0 };
     const older = source("queued for the next turn");

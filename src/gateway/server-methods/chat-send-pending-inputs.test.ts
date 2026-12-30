@@ -280,6 +280,11 @@ describe("ordinary chat input admission", () => {
       await using fixture = await createBrowserFollowupFixture({ storage });
       fixture.client.connect.client = { ...fixture.client.connect.client, ...clientInfo };
       fixture.params.queueMode = "followup";
+      const echo =
+        clientInfo.mode === "webchat" ? "f7c3dc7a-20f2-46ef-a767-20014e82455a" : undefined;
+      if (echo) {
+        fixture.params.inputEchoId = echo;
+      }
       const profile = ensureProfileForEmail("alice@example.test");
       setClientProfile(fixture.client, { ...profile, updatedAt: 1 }, "Alice");
       await patchSessionEntryCore(fixture.scope, () => ({
@@ -335,6 +340,7 @@ describe("ordinary chat input admission", () => {
       let transcriptAtAck: ReturnType<typeof loadTranscriptEventsSync> | undefined;
       let pendingAtAck: ReturnType<typeof readPending> | undefined;
       let pendingAtNotification: ReturnType<typeof readPending> | undefined;
+      let notification: Record<string, unknown> | undefined;
       context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
       vi.spyOn(context, "broadcastToConnIds").mockImplementation((event, payload, connIds) => {
         if (
@@ -344,6 +350,7 @@ describe("ordinary chat input admission", () => {
           payload.reason === "send" &&
           payload.sessionKey === scope.sessionKey
         ) {
+          notification = payload;
           pendingAtNotification = readPending();
         }
       });
@@ -380,6 +387,11 @@ describe("ordinary chat input admission", () => {
         });
         await flushPendingSessionsChangedEvents(context);
         expect(await pendingAtNotification).toEqual(await pendingAtAck);
+        expect(notification?.inputIds).toEqual(echo ? [echo] : undefined);
+        expect(rpcSourceTesting.get(params.idempotencyKey)?.input.inputEchoId).toBe(echo);
+        for (const key of ["sender", "message", "clientId", "connectionId", "idempotencyKey"]) {
+          expect(notification).not.toHaveProperty(key);
+        }
         const recorder = await fixture.dispatchedRecorder;
         expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(
           autoFallback ? undefined : modelSelection.previous,

@@ -270,6 +270,7 @@ export async function handleChatHistoryRequest({
         {
           ...runtimeScope,
           before: pendingBefore,
+          includeInputEchoIds: params.includeInputEchoIds,
           limit: max,
           maxChars: effectiveMaxChars,
           cronStorePath: context.cronStorePath,

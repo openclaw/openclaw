@@ -14,7 +14,13 @@ export async function readChatHistoryPendingInputs(
   scope: { agentId: string; sessionKey: string; storePath: string; sessionId?: string },
   options: Pick<
     Parameters<typeof readChatPendingInputs>[1],
-    "before" | "limit" | "maxChars" | "cronStorePath" | "physicalPaths" | "resolveGatewayContext"
+    | "before"
+    | "limit"
+    | "maxChars"
+    | "cronStorePath"
+    | "physicalPaths"
+    | "resolveGatewayContext"
+    | "includeInputEchoIds"
   > & {
     isCurrentSession: boolean;
     inputRunIds?: readonly string[];
@@ -36,6 +42,7 @@ export async function readChatHistoryPendingInputs(
         readChatPendingInputs(current, {
           ...runtimeScope,
           before: options.before,
+          includeInputEchoIds: options.includeInputEchoIds,
           audience: { profileId: options.client?.authenticatedUserProfile?.profileId ?? "" },
           limit: options.limit,
           maxChars: options.maxChars,

@@ -141,7 +141,16 @@ it.each([
     expectedSessionId: sessionId,
     expectedLeafEntryId: "selected",
   };
-  const submit = (request = original) => send(undefined, undefined, request);
+  let sequence = 0;
+  const submit = (request = original) =>
+    send(undefined, undefined, {
+      ...request,
+      ...(scenario === "retry first"
+        ? {
+            inputEchoId: String(++sequence).padStart(8, "0") + "-4026-4b68-aacd-32a3d221a6a0",
+          }
+        : {}),
+    });
   const before = fixture.readTranscript();
   const preparing = createDeferred();
   const release = createDeferred();

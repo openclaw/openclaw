@@ -8,6 +8,8 @@ export type SessionLifecycleEvent = {
   displayName?: string;
   scope?: "runtime" | "session-entry";
   catalogChanged?: true;
+  inputIds?: string[];
+  inputIdsIncomplete?: true;
 } & (
   | { reason: string; swarmGroupId?: never; kind?: never; text?: never }
   | { reason: "swarm-note"; swarmGroupId: string; kind: "phase" | "log"; text: string }

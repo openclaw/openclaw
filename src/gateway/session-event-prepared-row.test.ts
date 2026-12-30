@@ -209,19 +209,37 @@ it("keeps distinct lifecycle reasons separate and preserves arrival order across
     projection.dispose();
   });
 
+  const first = "00000000-0000-4000-8000-000000000001";
+  const second = "00000000-0000-4000-8000-000000000002";
+  const queued = (id?: string) =>
+    handler({ sessionKey, reason: "agent.input.queued", ...(id ? { inputIds: [id] } : {}) });
   await Promise.all([
     handler({ sessionKey, reason: "run-capacity" }),
+    queued(first),
+    queued(second),
+    queued(first),
     handler({ sessionKey, reason: "agent.input.settled" }),
+    queued(first),
+    queued(),
+    queued(second),
     handler({ sessionKey, reason: "background-processes" }),
     handler({ sessionKey, reason: "background-processes" }),
   ]);
   await drainSessionEventPublications(projection);
 
-  expect(preparations).toBe(3);
-  expect(broadcastToConnIds.mock.calls.map(([, payload]) => payload.reason)).toEqual([
-    "run-capacity",
-    "agent.input.settled",
-    "background-processes",
+  expect(preparations).toBe(5);
+  expect(
+    broadcastToConnIds.mock.calls.map(([, payload]) => [
+      payload.reason,
+      payload.inputIds,
+      payload.inputIdsIncomplete,
+    ]),
+  ).toEqual([
+    ["run-capacity", undefined, undefined],
+    ["agent.input.queued", [first, second], undefined],
+    ["agent.input.settled", undefined, undefined],
+    ["agent.input.queued", undefined, true],
+    ["background-processes", undefined, undefined],
   ]);
 });
 
@@ -545,7 +563,14 @@ it.each(["replacement", "reset"])(
   },
 );
 
-it.each(["agent.input.settled", "background-processes", "run-capacity", "subagent-status"])(
+const rowInvalidationReasons = [
+  "agent.input.queued",
+  "agent.input.settled",
+  "background-processes",
+  "run-capacity",
+  "subagent-status",
+];
+it.each(rowInvalidationReasons)(
   "invalidates the roster when %s row preparation fails",
   async (reason) => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -564,11 +589,13 @@ it.each(["agent.input.settled", "background-processes", "run-capacity", "subagen
       sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
       getSessionRowProjection: () => projection,
     });
-    await expect(handler({ sessionKey, reason })).rejects.toBe(error);
+    const inputs =
+      reason === "agent.input.queued" ? { inputIds: ["18df8303-6cb0-4ff3-b91e-7fdf6b897549"] } : {};
+    await expect(handler({ sessionKey, reason, ...inputs })).rejects.toBe(error);
     expect(prepare).toHaveBeenCalledOnce();
     expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
       "sessions.changed",
-      { agentId: "main", sessionKey, reason, ts: expect.any(Number) },
+      { agentId: "main", sessionKey, reason, ...inputs, ts: expect.any(Number) },
       new Set(["viewer"]),
       {
         dropIfSlow: false,

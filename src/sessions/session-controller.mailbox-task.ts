@@ -8,10 +8,10 @@ import type {
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
 import { releaseSessionControllerClaim } from "./session-controller.mailbox-claim.js";
 import {
+  notifySessionControllerInputQueued,
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
-import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function claimSessionControllerTask(
   input: SessionControllerInput,
@@ -68,14 +68,7 @@ export function claimSessionControllerTask(
   if (!input.claim?.operation) {
     publishSessionControllerTurn(input);
   }
-  if (!input.claim) {
-    emitSessionLifecycleEvent({
-      sessionKey: input.mailbox.key,
-      agentId: input.target?.agentId,
-      reason: "agent.input.queued",
-      scope: "runtime",
-    });
-  }
+  notifySessionControllerInputQueued(input);
   return pending.promise;
 }
 

@@ -281,6 +281,8 @@ it.for(["completed", "failed", "cancelled"] as const)(
   async (outcome, { signal }) => {
     const fixture = await createFixture({ preserveContent: true });
     const initialConnId = expectDefined(fixture.client.connId, "browser connection");
+    const inputEchoId = "b4e0b39c-ad42-4412-bf28-9ece31f0b890";
+    fixture.params.inputEchoId = inputEchoId;
     fixture.params.idempotencyKey = `reply-initialization-${outcome}`;
     fixture.params.message = "/verbose on Explain the queued request.";
     const config = steeringConfig(fixture);
@@ -323,12 +325,16 @@ it.for(["completed", "failed", "cancelled"] as const)(
         expect.objectContaining({
           sessionKey: fixture.scope.sessionKey,
           reason: "agent.input.queued",
+          inputIds: [inputEchoId],
         }),
       );
       await initializeSessionReadContext(fixture.context);
       for (const connId of [initialConnId, "reconnected-browser"]) {
         const params = {
           sessionKey: fixture.scope.sessionKey,
+          ...(connId === initialConnId
+            ? {}
+            : { limit: 20, maxBytes: 8 * 1024, includeInputEchoIds: true as const }),
           inputRunIds: [fixture.params.idempotencyKey],
         };
         const respond = vi.fn<RespondFn>();
@@ -341,6 +347,13 @@ it.for(["completed", "failed", "cancelled"] as const)(
           client: { ...fixture.client, connId },
           isWebchatConnect: () => true,
         });
+        const payload = respond.mock.calls[0]?.[1];
+        const path = "pendingInputs.items.0.inputEchoId";
+        if (connId === initialConnId) {
+          expect.soft(payload).not.toHaveProperty(path);
+        } else {
+          expect.soft(payload).toHaveProperty(path, inputEchoId);
+        }
         expect.soft(respond).toHaveBeenCalledWith(
           true,
           expect.objectContaining({

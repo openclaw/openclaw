@@ -5,7 +5,10 @@ import {
   sessionsResult,
 } from "../../../ui/src/lib/sessions/session-capability.test-support.js";
 import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -429,7 +432,9 @@ it("reuses shared payload segment buffers across distinct audiences in emitSessi
   };
   try {
     // 1. emitSessionsChanged (session-change-event.ts:239)
-    emitSessionsChanged(context, { sessionKey, reason: "rename" });
+    const first = "00000000-0000-4000-8000-000000000001";
+    const second = "00000000-0000-4000-8000-000000000002";
+    emitSessionsChanged(context, { sessionKey, reason: "send", inputIds: [first] });
     await flushPendingSessionsChangedEvents(context);
     expect(deliveredA).toHaveLength(1);
     expect(deliveredB).toHaveLength(1);
@@ -456,7 +461,30 @@ it("reuses shared payload segment buffers across distinct audiences in emitSessi
     expect((fallbackA as SerializedGatewayFrame).segments[1]).toBe(
       (fallbackB as SerializedGatewayFrame).segments[1],
     );
+
+    setRuntimeConfigSnapshot(cfg);
+    const lifecycle = createLifecycleEventBroadcastHandler({
+      broadcastToConnIds: connection.broadcastToConnIds,
+      sessionEventSubscribers: { getAll: () => connIds },
+      getSessionRowProjection: () => projection,
+    });
+    await Promise.all(
+      [first, second, first].map((id) =>
+        lifecycle({ sessionKey, agentId: "main", reason: "agent.input.queued", inputIds: [id] }),
+      ),
+    );
+    for (const frames of [deliveredA, deliveredB]) {
+      const payloads = frames.map((frame) => JSON.parse(frame.toString()).payload);
+      expect(payloads).toMatchObject([
+        { reason: "send", inputIds: [first] },
+        { reason: "patch" },
+        { reason: "agent.input.queued", inputIds: [first, second] },
+      ]);
+      expect(payloads[1]).not.toHaveProperty("inputIds");
+      expect(payloads[1]).not.toHaveProperty("inputIdsIncomplete");
+    }
   } finally {
+    clearRuntimeConfigSnapshot();
     await flushPendingSessionsChangedEvents(context);
     detach();
     projection.dispose();

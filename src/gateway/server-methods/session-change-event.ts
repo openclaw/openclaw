@@ -10,6 +10,9 @@ import { hasSessionChangeReceivers } from "../session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import {
   drainSessionEventPublications,
+  mergeSessionEventInputs,
+  sessionEventInputs,
+  type SessionEventInputs,
   sessionEventPublicationRows,
 } from "../session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "../session-event-projection.js";
@@ -33,7 +36,7 @@ import {
 import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import type { GatewayRequestContext } from "./types.js";
 
-type SessionChangedPayload = {
+type SessionChangedPayload = SessionEventInputs & {
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
@@ -56,8 +59,10 @@ type SessionChangeContext = Pick<
 
 type SessionChange = {
   payload: SessionChangedPayload;
+  inputs?: SessionEventInputs;
+  inputGeneration?: string | symbol;
   scope: SessionEventAgentScope | null;
-  incognito: IncognitoEventOwner;
+  incognito?: IncognitoEventOwner;
 };
 
 type SessionChangeOwner = {
@@ -70,7 +75,7 @@ type PendingSessionChange = {
   context: SessionChangeContext;
   owner: SessionChangeOwner;
   key: string;
-  latest?: SessionChange;
+  trailing: SessionChange[];
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -162,8 +167,7 @@ function resolveSessionDrain(
 
 function broadcastSessionsChanged(
   context: SessionChangeContext,
-  payload: SessionChangedPayload,
-  scope: SessionEventAgentScope | null,
+  { payload, scope, inputs, inputGeneration }: SessionChange,
   mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
@@ -256,7 +260,12 @@ function broadcastSessionsChanged(
   };
   const query = snapshotTarget(payload, scope);
   if (!query) {
-    context.broadcastToConnIds("sessions.changed", eventPayload, connIds, broadcastOptions);
+    context.broadcastToConnIds(
+      "sessions.changed",
+      { ...eventPayload, ...inputs },
+      connIds,
+      broadcastOptions,
+    );
     return;
   }
   let preparedRow: ReturnType<SessionRowReadView["describe"]>;
@@ -277,6 +286,10 @@ function broadcastSessionsChanged(
     return;
   }
   const sessionRow = matchesChangedSession(payload, currentRow?.sessionId) ? currentRow : null;
+  const staleInputs =
+    inputs?.inputIds &&
+    ((mode !== "caller-prepared" && inputGeneration !== preparedRow?.generation) ||
+      (currentRow && !sessionRow));
   const activeRunState =
     sessionRow && preparedRow && (sessionRow.key !== "global" || routingAgentId !== undefined)
       ? resolveVisibleActiveSessionRunState({
@@ -295,6 +308,7 @@ function broadcastSessionsChanged(
     "sessions.changed",
     {
       ...eventPayload,
+      ...(staleInputs ? { inputIdsIncomplete: true } : inputs),
       ...(sessionRow
         ? {
             ...buildGatewaySessionSnapshot({
@@ -336,10 +350,13 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   const invalidate = (currentOwner = false) =>
     broadcastSessionsChanged(
       context,
-      incognito && !currentOwner
-        ? { reason: "update", catalogChanged: payload.catalogChanged }
-        : payload,
-      scope,
+      {
+        payload:
+          incognito && !currentOwner
+            ? { reason: "update", catalogChanged: payload.catalogChanged }
+            : payload,
+        scope,
+      },
       "invalidate",
     );
   if (
@@ -358,7 +375,7 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
       invalidate();
       return;
     }
-    broadcastSessionsChanged(context, payload, scope, "snapshot-or-invalidate", read);
+    broadcastSessionsChanged(context, change, "snapshot-or-invalidate", read);
   };
   try {
     if (query && projection) {
@@ -404,13 +421,11 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.latest;
-      if (next) {
-        pending.latest = undefined;
-        await publishSessionChange(pending.context, next);
-      } else {
+      const next = pending.trailing.shift();
+      if (!next) {
         break;
       }
+      await publishSessionChange(pending.context, next);
     }
   };
   pending.work = runWithoutSessionActorStorage(() => runOutsideAsyncWorkScope(drain))
@@ -419,7 +434,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     })
     .then(() => {
       pending.work = undefined;
-      if (pending.due && pending.latest) {
+      if (pending.due && pending.trailing.length) {
         startPendingSessionChange(pending);
       } else if (!pending.timer) {
         releasePendingSessionChange(pending);
@@ -433,7 +448,7 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
     pending.timer = null;
   }
   pending.due = true;
-  if (pending.latest) {
+  if (pending.trailing.length) {
     startPendingSessionChange(pending);
   } else if (!pending.work) {
     releasePendingSessionChange(pending);
@@ -459,7 +474,7 @@ export async function flushPendingSessionsChangedEvents(context?: object): Promi
 
 export function emitSessionsChanged(
   context: SessionChangeContext,
-  payload: SessionChangedPayload,
+  event: SessionChangedPayload,
   options: {
     accessChanged?: boolean;
     rowScope?: "runtime";
@@ -469,6 +484,7 @@ export function emitSessionsChanged(
     catalogOnly?: boolean;
   } = {},
 ): void {
+  const { inputIds, inputIdsIncomplete, ...payload } = event;
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
   if (!options.preparedPublication && !options.rowAlreadyPublished && !catalogOnly) {
     sessionChanges.emit(
@@ -503,29 +519,47 @@ export function emitSessionsChanged(
   ) {
     return;
   }
+  const inputs = payload.sessionKey
+    ? sessionEventInputs({ reason: payload.reason, inputIds, inputIdsIncomplete })
+    : undefined;
   if (options.preparedPublication && payload.sessionKey) {
     return broadcastSessionsChanged(
       context,
-      payload,
-      scope,
+      { payload, scope, inputs },
       "caller-prepared",
       options.sessionRows,
     );
   }
   const query = snapshotTarget(payload, scope);
-  const incognito = query
-    ? captureIncognitoEventOwner(cfg, getSessionRowProjection(context), query)
-    : undefined;
+  const projection = query ? getSessionRowProjection(context) : undefined;
+  const incognito = query ? captureIncognitoEventOwner(cfg, projection, query) : undefined;
+  const inputGeneration =
+    inputs?.inputIds && query
+      ? (incognito ? incognito.record : projection?.capture(query))?.generation
+      : undefined;
+  const change: SessionChange = { payload, scope, incognito, inputs, inputGeneration };
   const publicationKey = sessionChangeKey(cfg, payload, scope);
   const owner = ownerFor(context);
   const pending = owner.pending.get(publicationKey);
   if (pending) {
     pending.catalogChanged ||= payload.catalogChanged === true;
-    const latestPayload = {
-      ...payload,
-      ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
-    };
-    pending.latest = { payload: latestPayload, scope, incognito };
+    if (pending.catalogChanged) {
+      payload.catalogChanged = true;
+    }
+    const index = pending.trailing.findIndex((item) =>
+      inputs ? item.payload.reason === payload.reason : !item.inputs,
+    );
+    const previous = index < 0 ? undefined : pending.trailing.splice(index, 1)[0];
+    if (previous?.inputs && inputs) {
+      const sameSession =
+        previous.scope &&
+        previous.payload.sessionId === payload.sessionId &&
+        previous.inputGeneration === inputGeneration;
+      change.inputs = sameSession
+        ? mergeSessionEventInputs(previous.inputs, inputs)
+        : { inputIdsIncomplete: true };
+    }
+    pending.trailing.push(change);
     if (pending.due) {
       startPendingSessionChange(pending);
       return;
@@ -551,6 +585,7 @@ export function emitSessionsChanged(
     context,
     owner,
     key: publicationKey,
+    trailing: [],
     catalogChanged: payload.catalogChanged === true,
     due: false,
     timer: null,
@@ -561,7 +596,7 @@ export function emitSessionsChanged(
     () => finishPendingSessionChange(next),
     SESSIONS_CHANGED_DEBOUNCE_MS,
   ).unref();
-  startPendingSessionChange(next, { payload, scope, incognito });
+  startPendingSessionChange(next, change);
 }
 
 export function emitSessionTitleChanged(

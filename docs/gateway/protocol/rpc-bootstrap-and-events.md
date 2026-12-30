@@ -196,6 +196,7 @@ query's membership and page stay valid.
 
 - **Clearing values:** omitted optional fields in a full row clear held values. When the nested row omits a field, honor an explicit top-level `null`. Nested values win when present.
 - **Active runs:** `activeRunIds: null` means unknown, omission leaves the cache unchanged, and an array replaces it.
+- **Queued inputs:** If the Gateway advertises `chat-input-echo-v1`, you can include a fresh random UUID v4 as `chat.send.inputEchoId`. Remember it before sending, scoped to this chat and connection. A tagged `send` announces staging. Read the queue on `agent.input.queued`, or after a short delay if a remote input was staged but its queue notice never arrived. Each batch carries up to 32 distinct `inputIds`. For a queue refresh, set `chat.history.includeInputEchoIds: true` to receive `inputEchoId` on visible waiting items. Skip your own echoes and IDs confirmed by the page. An empty or unrelated page does not cover a later queue notice. Refresh on missing IDs or `inputIdsIncomplete: true` for either event. Discard remembered IDs on reconnect. IDs are not delivery receipts or run IDs.
 - **Model changes:** `catalogChanged: true` or a new `sessionModelRevision` means the model catalog for that session needs a refresh.
 - **Commands:** `chat.metadata.changed` invalidates the command list unless `commandsChanged: false`.
 - **Deletions:** delete events carry the removed `sessionId`. Do not delete a replacement with a different ID. A key-only delete or rowless global event only invalidates the list.

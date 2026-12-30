@@ -130,6 +130,7 @@ export async function readChatPendingInputs(
     maxChars: number;
     queuedRunIds?: ReadonlySet<string>;
     includeQueueObservation?: boolean;
+    includeInputEchoIds?: boolean;
     observeTerminalCheck?: (matchesTerminal: PendingInputHistoryTerminalCheck) => void;
     cronStorePath?: string;
     resolveGatewayContext?: GatewayContextResolver;
@@ -225,6 +226,9 @@ export async function readChatPendingInputs(
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
           if (isWaitingChatInput(source)) {
+            if (options.includeInputEchoIds && display.queued && source.input.inputEchoId) {
+              display.inputEchoId = source.input.inputEchoId;
+            }
             display.steerOutcome = source.input.steerOutcome;
             if (isSessionControllerInputBehindStuckRun(source.input)) {
               display.stuck = true;

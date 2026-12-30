@@ -447,7 +447,12 @@ export async function handleChatSendWithStorage(
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
       emitSessionsChanged(
         context,
-        { sessionKey, agentId: selectedAgent.agentId, reason: "send" },
+        {
+          sessionKey,
+          agentId: selectedAgent.agentId,
+          reason: "send",
+          ...(request.p.inputEchoId ? { inputIds: [request.p.inputEchoId] } : {}),
+        },
         { accessChanged: false },
       );
     }

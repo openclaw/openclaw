@@ -28,6 +28,7 @@ import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
+  notifySessionControllerInputQueued,
   publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
@@ -243,6 +244,9 @@ export function claimSessionControllerInput(
   logSessionControllerSourceClaim(input, "waiting");
   publishSessionControllerTurn(input);
   input.mailbox.wake();
+  if (input.inputEchoId && !input.custody.enqueued) {
+    notifySessionControllerInputQueued(input);
+  }
   return pending.promise;
 }
 

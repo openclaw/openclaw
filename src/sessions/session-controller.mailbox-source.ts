@@ -100,16 +100,38 @@ export function publishSessionControllerTurn(
     return;
   }
   publishedTurns.add(input);
-  const publish = (reasonToPublish: string) =>
+  const publishMailbox = () =>
     emitSessionLifecycleEvent({
       sessionKey: input.mailbox.key,
       agentId: input.target?.agentId,
-      reason: reasonToPublish,
+      reason: "mailbox",
       scope: "runtime",
     });
-  const settled = () => publish("mailbox");
-  void input.settlement.promise.then(settled, settled);
-  publish(reason);
+  void input.settlement.promise.then(publishMailbox, publishMailbox);
+  if (reason === "agent.input.queued") {
+    notifySessionControllerInputQueued(input);
+  } else {
+    publishMailbox();
+  }
+}
+
+export function notifySessionControllerInputQueued(input: SessionControllerInput): void {
+  if (
+    input.phase !== "waiting" ||
+    input.claim ||
+    input.retirementRequested ||
+    input.abortSignal.aborted ||
+    input.sourceAdapter?.projectSessionActive === false
+  ) {
+    return;
+  }
+  emitSessionLifecycleEvent({
+    sessionKey: input.mailbox.key,
+    agentId: input.target?.agentId,
+    reason: "agent.input.queued",
+    ...(input.inputEchoId ? { inputIds: [input.inputEchoId] } : {}),
+    scope: "runtime",
+  });
 }
 
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {

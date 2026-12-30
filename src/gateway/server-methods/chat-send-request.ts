@@ -421,14 +421,18 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const requestInput = p.requireIdle
-    ? stableStringify({
-        ...p,
-        attachments: normalizedAttachments,
-        thinking,
-        fastMode,
-        retryAbortedAttempt: undefined,
-      })
+  const guardedInput = p.requireIdle && {
+    ...p,
+    attachments: normalizedAttachments,
+    thinking,
+    fastMode,
+    retryAbortedAttempt: undefined,
+  };
+  if (guardedInput) {
+    delete guardedInput.inputEchoId;
+  }
+  const requestInput = guardedInput
+    ? stableStringify(guardedInput)
     : JSON.stringify([
         p.message,
         ...(params.activeSteer
