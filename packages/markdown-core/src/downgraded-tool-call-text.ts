@@ -63,6 +63,7 @@ type DowngradedToolCallScan = {
 function scanDowngradedToolCalls(
   input: string,
   protectedRegions?: ReturnType<typeof findCodeRegions>,
+  onClosedPayload?: (start: number, end: number) => void,
 ): DowngradedToolCallScan {
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined = protectedRegions;
   let result = "";
@@ -90,6 +91,8 @@ function scanDowngradedToolCalls(
       const payloadEnd = consumeJsonish(input, index);
       if (payloadEnd === null) {
         pending = true;
+      } else {
+        onClosedPayload?.(start, payloadEnd);
       }
       index = payloadEnd ?? index;
     }
@@ -171,6 +174,7 @@ export function stripBlockToolResults(
     protect,
   );
   scanLegacyBracketToolCallBlocks(source, regions, true, protect);
+  scanDowngradedToolCalls(source, regions, protect);
   let depth = 0;
   let reasoningStart = 0;
   for (const tag of scanReasoningTags(source).tags) {

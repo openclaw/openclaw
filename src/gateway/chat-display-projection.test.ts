@@ -1024,6 +1024,17 @@ it("reopens unkeyed provider narration from a settled split only when progress i
   ]);
 });
 
+it("preserves a media boundary between split reply fragments", () => {
+  const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+  const source = assistant([text("<fin"), image, text("al>Done</final>")], {
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  expect(projectStable([source])).toMatchObject([
+    { content: [text("<fin"), { type: "image" }, text("al>Done</final>")] },
+  ]);
+});
+
 it("prefers an explicit final over a draft and keeps silent split answers hidden", () => {
   const note = phasedText("Checking.", "commentary");
   const final = phasedText("Use counter B.", "final_answer");

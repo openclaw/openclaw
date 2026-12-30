@@ -150,21 +150,24 @@ describe("fenced block streaming", () => {
     },
   );
 
-  it.each(["```literal```", "~~~yaml", "Example\n\n~~~yaml", "Example\n\n```yaml"])(
-    "preserves a literal marker line inside the next unlabelled example: %s",
-    async (literal) => {
-      const { emit, subscription, chunks } = fenceHarness(true);
-      const marker = literal.slice(literal.lastIndexOf("\n") + 1).slice(0, 3);
-      const first = marker + "ts\nconst n = 1;\n" + marker;
-      const second = marker + "\n" + literal + "\n" + marker;
-      const message = textAssistant("<final>\n" + first);
-      message.content.push({ type: "text", text: second + "\n</final>" });
-      emit({ type: "message_start", message: { role: "assistant" } });
-      emit({ type: "message_end", message });
-      await subscription.waitForPendingEvents();
-      expect(chunks().join("").trim()).toBe(first + "\n" + second);
-    },
-  );
+  it.each([
+    "```literal```",
+    "~~~yaml",
+    "Example\n\n~~~yaml",
+    "Example\n\n```yaml",
+    "<final>literal</final>\n\n~~~~yaml\nvalue",
+  ])("preserves a literal marker line inside the next unlabelled example: %s", async (literal) => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const marker = literal.includes("~~~") ? "~~~" : "```";
+    const first = marker + "ts\nconst n = 1;\n" + marker;
+    const second = marker + "\n" + literal + "\n" + marker;
+    const message = textAssistant("<final>\n" + first);
+    message.content.push({ type: "text", text: second + "\n</final>" });
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(first + "\n" + second);
+  });
 
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";

@@ -33,34 +33,36 @@ export function sanitizeAssistantPhasedContentBlocks(
   if (!hasPhasedText) {
     return content;
   }
-  const filtered = content.filter((block) => {
-    const entry = readObjectRecord(block);
-    return (
-      !entry ||
-      !isAssistantTextContentType(entry.type) ||
-      assistantBlockPhase(inferFinal, entry) === "final_answer"
-    );
-  });
-  if (openclawSplitAnswer === true && filtered.length > 1) {
-    const blocks = readAssistantTextBlocksForPhase(
-      { content: filtered, openclawSplitAnswer, phase },
-      "final_answer",
-    );
-    const parts = blocks.map((block) => block.text);
-    const assembled = assembleReplyBlocks(parts);
-    if (assembled !== parts) {
-      let index = 0;
-      return filtered.map((block) => {
-        if (block !== blocks[index]) {
-          return block;
+  const filtered: unknown[] = [];
+  let parts: string[] = [];
+  let changed = false;
+  const finishGroup = () => {
+    if (parts.length > 1) {
+      const start = filtered.length - parts.length;
+      for (const [offset, text] of assembleReplyBlocks(parts).entries()) {
+        if (text !== parts[offset]) {
+          filtered[start + offset] = { ...readObjectRecord(filtered[start + offset]), text };
+          changed = true;
         }
-        const text = assembled[index];
-        const original = blocks[index++];
-        return original && text !== original.text ? { ...original, text } : block;
-      });
+      }
+    }
+    parts = [];
+  };
+  for (const block of content) {
+    const entry = readObjectRecord(block);
+    const isText = entry && isAssistantTextContentType(entry.type);
+    const selected = isText && assistantBlockPhase(inferFinal, entry) === "final_answer";
+    if (openclawSplitAnswer === true && selected && typeof entry.text === "string") {
+      parts.push(entry.text);
+    } else if (parts.length) {
+      finishGroup();
+    }
+    if (!isText || selected) {
+      filtered.push(block);
     }
   }
-  return filtered.length === content.length ? content : filtered;
+  finishGroup();
+  return changed || filtered.length !== content.length ? filtered : content;
 }
 
 export function projectAssistantCommentaryFallbacks(

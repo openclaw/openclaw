@@ -1435,6 +1435,10 @@ it.each<{
     ],
     ["Tool result: <think>", "<final>Counter B.</final>"],
     [
+      '[Tool Call: lookup]\nArguments: {"query":"[Tool Result for ID old]"}\n<final>Counter B.</final>',
+      "Outside.",
+    ],
+    [
       "<relevant-memories>[Tool Result for ID lookup]</relevant-memories>",
       "<final>Counter B.</final>",
     ],
