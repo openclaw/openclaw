@@ -256,6 +256,10 @@ suite.define(() => {
           ),
         );
         expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 0);
+        expect((await geometry(page)).shell.bottom).toBe(523);
+        await visualViewport(page, 585);
+        expect((await geometry(page)).shell.bottom).toBe(585);
         await visualViewport(page, 867);
         expect((await geometry(page)).shell.bottom).toBe(585);
         await visualViewport(page, 210, 128);
