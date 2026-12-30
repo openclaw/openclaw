@@ -470,6 +470,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          mobileUiUnavailable: input.bundleTools.absentMobileUiRoute !== undefined,
           sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,

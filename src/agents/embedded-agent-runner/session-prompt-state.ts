@@ -32,7 +32,7 @@ import {
   type ToolUsageRankingSnapshot,
 } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
-import { isBuiltInMobileUiTool } from "../tools/mobile-ui-tool.js";
+import { isBuiltInMobileUiTool, MOBILE_UI_TOOL_NAME } from "../tools/mobile-ui-tool.js";
 import {
   prepareCacheTtlCheckpoint,
   serializeCacheTtlToolResultProjections,
@@ -569,6 +569,7 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
 export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     sessionId?: string;
+    mobileUiUnavailable?: boolean;
     sessionToolDenylist?: string[];
     legacyRefusalAliases?: ReadonlySet<string>;
     clientTools?: ClientToolDefinition[];
@@ -627,7 +628,7 @@ export function prepareSessionToolSurface(
       }
     }
   }
-  const mobileUi = built.get("mobile_ui");
+  const mobileUi = built.get(MOBILE_UI_TOOL_NAME);
   const appendMobileUi =
     mobileUi !== undefined &&
     isBuiltInMobileUiTool(mobileUi) &&
@@ -793,7 +794,14 @@ export function prepareSessionToolSurface(
       reservedNodeNames: reservedNodeNames?.length ? reservedNodeNames : undefined,
     };
   }
-  const unresolved = (params.state.pendingToolSurface ?? known)?.unresolvedToolNames;
+  const current = params.state.pendingToolSurface ?? known;
+  const isMobileUiPin = (pin: ToolDefinition) =>
+    pin.name === MOBILE_UI_TOOL_NAME && pin.mcpIdentity == null;
+  if (params.mobileUiUnavailable && current && pinned.some(isMobileUiPin)) {
+    pinned = pinned.filter((pin) => !isMobileUiPin(pin));
+    params.state.pendingToolSurface = { ...current, tools: pinned };
+  }
+  const unresolved = current?.unresolvedToolNames;
   if (unresolved?.length && params.sessionToolDenylist?.length) {
     const allowed = createToolPolicyMatcher({ deny: params.sessionToolDenylist });
     const deniedServer = createMcpServerToolDenyMatcher(params.sessionToolDenylist);

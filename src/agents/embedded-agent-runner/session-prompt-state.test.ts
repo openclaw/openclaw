@@ -906,7 +906,7 @@ describe("session tool surface", () => {
     expect(definitions(surface([listed]))).toEqual(definitions([listed]));
   });
 
-  it("appends Android UI control after pairing without changing pinned definitions", async () => {
+  it("settles Android UI removal and re-pairing without changing other pinned tools", async () => {
     const entries: SessionEntry[] = [];
     const nodes = tool("nodes", "Discover nodes.");
     const mobileUi = tool("mobile_ui", "Control a paired Android device.");
@@ -918,6 +918,25 @@ describe("session tool surface", () => {
     expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
       { name: nodes.name, description: nodes.description },
       { name: mobileUi.name, description: mobileUi.description },
+    ]);
+    await persist(entries);
+    fixture.reload();
+
+    const afterRemoval = prepareSessionToolSurface({
+      state: fixture.state,
+      routeKey,
+      toolPolicy: "policy-a",
+      entries,
+      tools: [nodes],
+      mobileUiUnavailable: true,
+    });
+    expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
+    await persist(entries);
+    fixture.reload();
+    expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
+    expect(surface([nodes, mobileUi], entries).map(({ name }) => name)).toEqual([
+      "nodes",
+      "mobile_ui",
     ]);
   });
 
