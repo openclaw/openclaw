@@ -603,7 +603,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),
-    modelSelectionLocked: !isRawModelRun && params.sessionEntry?.modelSelectionLocked === true,
+    modelSelectionLocked:
+      !isRawModelRun &&
+      (params.modelSelectionLocked === true || params.sessionEntry?.modelSelectionLocked === true),
     agentHarnessRuntimeOverride: embeddedAgentHarnessOverride,
     agentHarnessRuntimePreparationHint:
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,

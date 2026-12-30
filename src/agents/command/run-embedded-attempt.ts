@@ -21,6 +21,7 @@ import {
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import {
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
@@ -162,6 +163,9 @@ async function runCommandAttempts(
     hasStoredAutoFallbackProvenance,
     effectiveTurnThinkLevel,
   } = params.modelSelection;
+  const recoveryModel = params.prepared.commandRuntimeContext?.nativeRecoveryModel;
+  const recoveryRouteChanged =
+    "The child model or runtime changed. Check the task before continuing.";
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
   let effectiveTurnThinkingCatalog: ThinkingCatalogEntry[] | undefined = thinkingCatalog;
   let sessionEntry = params.sessionEntry;
@@ -389,6 +393,7 @@ async function runCommandAttempts(
           cfg,
         });
       const modelSelectionLocked =
+        Boolean(recoveryModel) ||
         isModelSelectionLocked(sessionEntry) ||
         (parentChatCompletion &&
           isExplicitCliSelection({
@@ -567,6 +572,14 @@ async function runCommandAttempts(
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
           deadline?.remaining();
+          if (
+            recoveryModel &&
+            (providerOverride + "/" + modelOverride !== recoveryModel ||
+              runOptions.route.kind !== "embedded" ||
+              runOptions.plan.runtime !== OPENCLAW_AGENT_RUNTIME_ID)
+          ) {
+            throw new ModelSelectionLockedError(recoveryRouteChanged);
+          }
           const candidateAccounting = compactionAccounting.beginCandidate();
           maintenanceProfiles = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -603,6 +616,12 @@ async function runCommandAttempts(
             const budget = deadline?.remaining();
             const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
+              ...(recoveryModel
+                ? {
+                    agentHarnessRuntimeOverride: OPENCLAW_AGENT_RUNTIME_ID,
+                    modelSelectionLocked: true,
+                  }
+                : {}),
               preparedRunAdmission: params.preparedRunAdmission,
               ...attemptSelection,
               preparedModelProfile: plan.preparedModelProfile,
@@ -739,11 +758,12 @@ async function runCommandAttempts(
         }
       }
       if (err instanceof LiveSessionModelSwitchError) {
-        if (isModelSelectionLocked(sessionEntry)) {
-          lifecycle.emitBasicError(MODEL_SELECTION_LOCKED_MESSAGE);
+        if (recoveryModel || isModelSelectionLocked(sessionEntry)) {
+          const message = recoveryModel ? recoveryRouteChanged : MODEL_SELECTION_LOCKED_MESSAGE;
+          lifecycle.emitBasicError(message);
           await fallbackTrajectoryRecorder?.flush();
           await deferredLifecycle.complete();
-          throw new ModelSelectionLockedError();
+          throw new ModelSelectionLockedError(message);
         }
         if (
           hasNewGeneratedMediaTaskForSessionKey(sessionKey, liveSwitchMediaTaskIds, sessionAgentId)

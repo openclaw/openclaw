@@ -72,6 +72,7 @@ export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   nativeSubagentLaunch?: boolean;
+  nativeRecoveryModel?: string;
 }>;
 
 export async function prepareAgentCommandExecution(
@@ -336,6 +337,9 @@ export async function prepareAgentCommandExecution(
     const isAcpPlacedSession =
       configuredAcpTarget !== undefined ||
       (acpResolution !== null && acpResolution.kind !== "none");
+    if (isAcpPlacedSession && runtimeContext?.nativeRecoveryModel) {
+      throw new Error("Subagent recovery requires the original native runtime.");
+    }
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
     }

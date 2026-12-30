@@ -53,6 +53,9 @@ helper, you may see:
 - **Parent takeover** returns the helper's saved progress to the parent as
   unfinished work without running the helper again.
 
+**Resume** and **Retry** use the original model and runtime. If that model fails,
+OpenClaw doesn’t send the recovered task to a fallback model.
+
 If no action is available, inspect the transcript before deciding what to do
 next. A stopped run, an older run without a verified checkpoint, or a run whose
 access, model, or execution location changed can’t be restarted from this panel.

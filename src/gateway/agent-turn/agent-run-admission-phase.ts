@@ -860,6 +860,7 @@ export async function prepareAgentRunDispatch(
       !modelSelection.configuredAcpTarget
         ? { nativePreparationModel: resolvedRuntime.provider + "/" + resolvedRuntime.model }
         : {}),
+      nativeRecoveryModel: parentResume?.recovery?.model,
       activeGatewayWorkAdmission,
       activeRunAbort,
       ...(cronCreatorAuthority ? { cronCreatorAuthority } : {}),

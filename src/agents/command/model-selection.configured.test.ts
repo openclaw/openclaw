@@ -419,6 +419,31 @@ describe("command selection with configured model facts", () => {
     },
   );
 
+  it("keeps the verified child on its automatic route instead of probing the primary", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
+    fixture.entry().modelOverrideFallbackOriginModel = "base";
+    await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
+    const recovered = await fixture.unchanged({
+      commandRuntimeContext: { nativeRecoveryModel: "custom/child" },
+    });
+    expect(recovered).toMatchObject(expectedRoute("child"));
+    expect(recovered.autoFallbackPrimaryProbe).toBeUndefined();
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses recovery instead of substituting the role's allowed model", async () => {
+    const fixture = createRestrictedFixture();
+    await expect(
+      fixture.unchanged({
+        opts: fixture.opts,
+        commandRuntimeContext: { nativeRecoveryModel: "custom/child" },
+      }),
+    ).rejects.toThrow("The child model");
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+  });
+
   it("preserves the shared account pin across a role-selected provider change", async () => {
     const fixture = createRestrictedFixture();
     fixture.defaults.model = { primary: "other/default", fallbacks: ["custom/manual"] };

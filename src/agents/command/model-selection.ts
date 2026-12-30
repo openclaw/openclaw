@@ -84,11 +84,13 @@ import {
   parseAgentCommandModelRef,
 } from "./model-ref.js";
 import { prepareCommandModelCatalog } from "./model-selection-catalog.js";
+import type { PreparedAgentCommandRuntimeContext } from "./prepare.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
 
 export async function resolveEmbeddedModelSelection(params: {
   cfg: OpenClawConfig;
   opts: AgentCommandOpts;
+  commandRuntimeContext?: Pick<PreparedAgentCommandRuntimeContext, "nativeRecoveryModel">;
   sessionEntry?: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey?: string;
@@ -107,6 +109,7 @@ export async function resolveEmbeddedModelSelection(params: {
   suppressVisibleSessionEffects: boolean;
   runContext: AgentRunContext;
 }) {
+  const recoveryModel = params.commandRuntimeContext?.nativeRecoveryModel;
   const operatorAuthority = params.opts.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
@@ -161,6 +164,7 @@ export async function resolveEmbeddedModelSelection(params: {
     });
 
   if (
+    !recoveryModel &&
     (!hasExplicitRunOverride || !operatorAuthority?.modelPolicy) &&
     !isModelSelectionLocked(sessionEntry) &&
     sessionEntry &&
@@ -365,6 +369,7 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const autoFallbackPrimaryProbe =
+    !recoveryModel &&
     !hasExplicitRunOverride &&
     !isModelSelectionLocked(sessionEntry) &&
     (!primaryModel ||
@@ -455,6 +460,11 @@ export async function resolveEmbeddedModelSelection(params: {
   model = operatorSelection.model;
   const operatorModelOverride =
     provider !== allowedInitialSelection.provider || model !== allowedInitialSelection.model;
+  if (recoveryModel && buildModelCatalogRef(provider, model) !== recoveryModel) {
+    throw new ModelSelectionLockedError(
+      "The child model changed. Check the task before continuing.",
+    );
+  }
   const providerForAuthProfileValidation = provider;
   let sessionEntryForAttempt = autoFallbackPrimaryProbeSessionEntry ?? sessionEntry;
   const initialAgentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({

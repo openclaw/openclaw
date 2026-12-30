@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
+import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
@@ -28,18 +31,19 @@ import {
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
 
-it.each(["resume", "takeover", "retry", "refused"] as const)(
+it.each(["resume", "takeover", "retry", "refused", "limited-resume", "limited-retry"] as const)(
   "recovers only the inspected native checkpoint: %s",
   async (scenario) => {
-    const action = scenario === "refused" ? "resume" : scenario;
-    const retry = action === "retry";
+    const limited = scenario.startsWith("limited-");
+    const retry = scenario === "retry" || scenario === "limited-retry";
+    const action = retry ? "retry" : scenario === "takeover" ? "takeover" : "resume";
+    const childModels: unknown[] = [];
     const spawned = createDeferred<SpawnReceipt>();
     const finish = createDeferred();
     const settle = createDeferred();
     const prompt = "Delegate a release plan check and wait for it.";
     const task = "Review the release plan, then pause before drafting the summary.";
     let parent = 0;
-    let child = 0;
     let handbacks = 0;
     const model = await startOpenAiResponsesModelServer({
       modelId: "checklist",
@@ -69,12 +73,26 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
           } else if (raw.includes("Release plan reviewed.")) {
             handbacks++;
           }
-        } else if (++child === 1 && !retry) {
-          writeToolCall(response, "sessions_yield", {
-            waitFor: "message",
-            acknowledgment: "Release plan reviewed.",
-          });
-          return;
+        } else {
+          const selected = asOptionalRecord(JSON.parse(raw))?.model;
+          childModels.push(selected);
+          if (childModels.length === 1 && !retry) {
+            writeToolCall(response, "sessions_yield", {
+              waitFor: "message",
+              acknowledgment: "Release plan reviewed.",
+            });
+            return;
+          }
+          if (limited && selected === "checklist") {
+            const type = "rate_limit_exceeded";
+            response.writeHead(429, { "content-type": "application/json", "retry-after": "300" });
+            response.end(
+              JSON.stringify({
+                error: { type, code: type, message: "Synthetic rate limit exceeded." },
+              }),
+            );
+            return;
+          }
         }
         writeOpenAiResponsesText(response, {
           text: "Summary ready.",
@@ -84,13 +102,28 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
       },
     });
     const state = await createOpenClawTestState({ label: "subagent-recovery" });
+    const cfg = createSubagentModelConfig(state.workspaceDir, {
+      baseUrl: model.baseUrl + "/v1",
+      modelId: "checklist",
+      runtime: true,
+    });
+    if (limited) {
+      const providers = expectDefined(cfg.models?.providers, "fixture providers");
+      const provider = expectDefined(providers.synthetic, "fixture primary");
+      const primary = expectDefined(provider.models[0], "fixture model");
+      providers["recovery-backup"] = {
+        ...provider,
+        models: [{ ...primary, id: "backup" }],
+      };
+      const subagents = expectDefined(cfg.agents?.defaults?.subagents, "fixture child config");
+      subagents.model = {
+        primary: "synthetic/checklist",
+        fallbacks: ["recovery-backup/backup"],
+      };
+    }
     const gateway = await startGatewayWithClient({
       cfg: {
-        ...createSubagentModelConfig(state.workspaceDir, {
-          baseUrl: model.baseUrl + "/v1",
-          modelId: "checklist",
-          runtime: true,
-        }),
+        ...cfg,
         gateway: { controlUi: { enabled: false } },
       },
       configPath: state.configPath,
@@ -98,6 +131,11 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
     });
     try {
       await gateway.server.startupSettled;
+      if (limited && !retry) {
+        vi.spyOn(announceOutput, "readLatestSubagentOutputWithRetry").mockResolvedValueOnce(
+          undefined,
+        );
+      }
       if (retry) {
         const createSettlement = wake.createRequesterWakeSettlement;
         vi.spyOn(wake, "createRequesterWakeSettlement").mockImplementation((params) => {
@@ -131,7 +169,13 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         idempotencyKey: randomUUID(),
       });
       const { runId, childSessionKey } = await spawned.promise;
-      await gateway.client.request("agent.wait", { runId, timeoutMs: 30000 }, { timeoutMs: 35000 });
+      const waitForRun = (id: string) =>
+        gateway.client.request<{ status: string }>(
+          "agent.wait",
+          { runId: id, timeoutMs: 30000 },
+          { timeoutMs: 35000 },
+        );
+      await waitForRun(runId);
       if (retry) {
         await expect
           .poll(() => subagentRuns.get(runId)?.requesterSettleWake, { timeout: 10000 })
@@ -172,7 +216,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         await expect(gateway.client.request("sessions.subagentRecovery", inspect)).resolves.toEqual(
           { status: "unconfirmed", actions: [], reason: expect.stringMatching(/finishing/) },
         );
-        expect(child).toBe(0);
+        expect(childModels).toHaveLength(0);
         settle.resolve();
         await expect
           .poll(
@@ -219,7 +263,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         const { readUnreadSubagentTask } =
           await import("../config/sessions/session-pending-input-source.js");
         expect(Boolean(await readUnreadSubagentTask(scope, runId, "failed"))).toBe(true);
-        expect(child).toBe(0);
+        expect(childModels).toHaveLength(0);
       } else {
         const page = await readSessionTranscriptBoundedMessageTailPageAsync(scope, {
           offset: 0,
@@ -280,7 +324,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
             actions: [],
             reason: expect.stringMatching(/access.*Gateway admin/i),
           });
-          expect(child).toBe(1);
+          expect(childModels).toEqual(["checklist"]);
           expect(subagentRuns.get(runId)?.recovery).toBe("checkpoint");
         } finally {
           restore.mockRestore();
@@ -310,7 +354,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
           target: { ...recovery.target, generation: recovery.target.generation + 1 },
         }),
       ).resolves.toMatchObject({ status: "stale" });
-      expect(child).toBe(retry ? 0 : 1);
+      expect(childModels).toEqual(retry ? [] : ["checklist"]);
       if (scenario === "refused") {
         const resolve = modelAdmission.resolveAgentRunAdmissionModel;
         vi.spyOn(modelAdmission, "resolveAgentRunAdmissionModel").mockImplementationOnce(
@@ -341,27 +385,30 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
           actions: [],
         });
         expect(subagentRuns.get(runId)?.recoveryAttempt?.admission).toBe("rejected");
-        expect(child).toBe(1);
+        expect(childModels).toEqual(["checklist"]);
         return;
       }
       await expect(
         gateway.client.request("sessions.subagentRecovery", recovery),
       ).resolves.toMatchObject({ status: "accepted" });
-      await expect(
-        gateway.client.request("sessions.subagentRecovery", recovery),
-      ).resolves.toMatchObject({ status: "stale" });
-      await expect(
-        gateway.client.request("sessions.subagentRecovery", {
-          ...recovery,
-          action: "inspect",
+      const checkReceipt = async () => {
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", recovery),
+        ).resolves.toMatchObject({ status: "stale" });
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", {
+            ...recovery,
+            action: "inspect",
+            operation: action,
+          }),
+        ).resolves.toMatchObject({
+          status: "accepted",
           operation: action,
-        }),
-      ).resolves.toMatchObject({
-        status: "accepted",
-        operation: action,
-        target: recovery.target,
-        actions: [],
-      });
+          target: recovery.target,
+          actions: [],
+        });
+      };
+      await checkReceipt();
       await expect(
         gateway.client.request("sessions.subagentRecovery", {
           ...recovery,
@@ -374,10 +421,10 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         expect(subagentRuns.get(runId)?.completion?.resultText).toContain("Release plan reviewed.");
         finish.resolve();
         await expect.poll(() => handbacks, { timeout: 15000 }).toBe(1);
-        expect(child).toBe(1);
+        expect(childModels).toEqual(["checklist"]);
         return;
       }
-      await expect.poll(() => child, { timeout: 10000 }).toBe(retry ? 1 : 2);
+      await expect.poll(() => childModels.length, { timeout: 10000 }).toBe(retry ? 1 : 2);
       const successor = [...subagentRuns.values()].find((row) => row.taskRunId === runId);
       expect(successor?.generation).toBe(run.generation! + 1);
       expect(successor?.childSessionIdentity).toEqual(run.childSessionIdentity);
@@ -389,11 +436,22 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         successorRunId: successor?.runId,
         action,
       });
-      await gateway.client.request(
-        "agent.wait",
-        { runId: successor!.runId, timeoutMs: 30000 },
-        { timeoutMs: 35000 },
-      );
+      const terminal = await waitForRun(successor!.runId);
+      expect(childModels).toEqual(retry ? ["checklist"] : ["checklist", "checklist"]);
+      expect(terminal.status).toBe(limited ? "error" : "ok");
+      if (limited) {
+        expect(session?.modelOverrideSource).toBe("auto");
+        const after = await readSessionEntryReadOnlyInWorker({
+          agentId: "main",
+          sessionKey: childSessionKey,
+        });
+        expect(after?.modelOverrideSource).toBe("auto");
+        expect(after?.modelOverride).toBe(session?.modelOverride);
+        expect(after?.providerOverride).toBe(session?.providerOverride);
+        expect(after?.agentRuntimeOverride).toBe(session?.agentRuntimeOverride);
+        expect(after?.modelSelectionLocked).toBe(session?.modelSelectionLocked);
+        await checkReceipt();
+      }
       finish.resolve();
       if (retry) {
         const consumed = await readSessionSubmittedInput(scope, runId + ":user", {
@@ -403,6 +461,19 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         expect(consumed?.state).toBeUndefined();
         expect(consumed?.messageSeq).toBeGreaterThan(0);
         expect(await readSessionSubmittedInput(scope, successor!.runId + ":user")).toBeUndefined();
+      } else if (limited) {
+        await expect
+          .poll(
+            () => {
+              const row = subagentRuns.get(successor!.runId);
+              return row?.cleanupCompletedAt !== undefined && !row.requesterSettleWake
+                ? row.delivery?.status
+                : undefined;
+            },
+            { timeout: 15000 },
+          )
+          .toBe("delivered");
+        expect(childModels).toEqual(["checklist", "checklist"]);
       } else {
         await expect.poll(() => parent, { timeout: 15000 }).toBe(3);
       }

@@ -521,6 +521,7 @@ async function executeAgentRun(
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
+                nativeRecoveryModel: prepared.nativeRecoveryModel,
                 ...(params.client?.internal?.agentRunTracking === "native_subagent"
                   ? { nativeSubagentLaunch: true }
                   : {}),
