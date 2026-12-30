@@ -33,8 +33,8 @@ import {
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
-import { cronRefusalHashInput } from "../operator-source-error.js";
+import { cronFailureDetailLines, cronRefusalDetail } from "../failure-notification-text.js";
+import { cronRefusalHashInput } from "../host-refusal.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
@@ -62,6 +62,7 @@ import {
 import {
   type FailureAlertIncident,
   inFailureAlertCooldown,
+  OWNER_TOLD_SIGNATURE,
   renewalInCooldown,
   reserveRenewalNotice,
 } from "./failure-alert-state.js";
@@ -722,8 +723,10 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal && params.failureNotificationDetail?.kind !== "missing-creator-channel"
-          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+        : refusal &&
+            params.failureNotificationDetail?.kind !== "missing-creator-channel" &&
+            params.failureNotificationDetail?.kind !== "sender-not-owner"
+          ? [cronRefusalDetail(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
@@ -749,9 +752,7 @@ function buildFailureAlertPayload(params: {
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" &&
-    params.route.mode !== "webhook" &&
-    refusal !== "automation-gateway-secret-changed"
+    ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
       : []),
   ].join("\n");
@@ -1017,6 +1018,7 @@ function maybeEmitFailureAlert(
     job: CronJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
+    executionStarted?: boolean;
     error?: string;
     errorReason?: FailoverReason;
     terminalAuthRecovery?: CronAuthRecovery;
@@ -1027,7 +1029,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
   },
@@ -1045,7 +1047,11 @@ function maybeEmitFailureAlert(
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
-  const alertConfig = params.alertConfig;
+  const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
+  const alertConfig: typeof params.alertConfig =
+    senderNotOwner && params.job.failureAlert !== false
+      ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
+      : params.alertConfig;
   const missingCreatorChannel =
     params.failureNotificationDetail?.kind === "missing-creator-channel";
   // A private run outcome shares the incident and reminder policy. It neither
@@ -1131,7 +1137,8 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  let transportOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let transportOnly =
+    senderNotOwner || params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     params.status === "error" &&
     !transportOnly &&
@@ -1143,17 +1150,35 @@ function maybeEmitFailureAlert(
   if (ownerConversation && ownerIncident && renewalInCooldown(prior, ownerIncident, now)) {
     return;
   }
-  const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;
+  if (
+    ownerConversation &&
+    consecutiveCount > 1 &&
+    prior?.signature?.split("~")[0] === OWNER_TOLD_SIGNATURE &&
+    inFailureAlertCooldown(now, params.job.state.lastFailureAlertAtMs, true, cooldownMs)
+  ) {
+    return;
+  }
+  const repairPending = [REPAIR_SIGNATURE, OWNER_TOLD_SIGNATURE].includes(
+    prior?.signature?.split("~")[0] ?? "",
+  );
   const needsOwnerAction = isSignInFailure(params.errorReason) || missingCreatorChannel;
   const repair =
     ownerConversation &&
     !needsOwnerAction &&
+    !(params.executionStarted === false && readOperatorRefusalCause(params.error)) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : ownerConversation && ownerIncident
       ? ownerIncident
       : failureIncident({ ...params, route: alertConfig });
+  if (
+    senderNotOwner &&
+    prior?.signature?.split("~")[0] === incident.signature &&
+    params.previousAlert?.status !== "not-delivered"
+  ) {
+    return;
+  }
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, now);
   } else {
@@ -1162,7 +1187,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
@@ -1217,7 +1242,7 @@ function maybeEmitFailureAlert(
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
-    ...(missingCreatorChannel && alertConfig.mode === "webhook"
+    ...(alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,
@@ -1234,13 +1259,19 @@ function maybeEmitFailureAlert(
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
+        previousFailureAlert: params.previousAlert,
         terminal,
       }),
     });
     return;
   }
   if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+    const guidance =
+      "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
+    alert.payload.text = `${alert.payload.text}\n${guidance}`;
+    if (alert.ownerFallbackText) {
+      alert.ownerFallbackText += `\n${guidance}`;
+    }
   }
   params.deferredNotifications.push(alert);
 }
@@ -1261,6 +1292,7 @@ export function finalizeCronFailureNotifications(
     alertConfig: ResolvedFailureAlert | null;
     result: {
       status: "ok" | "error" | "skipped";
+      executionStarted?: boolean;
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
@@ -1315,7 +1347,6 @@ export function finalizeCronFailureNotifications(
   ) {
     params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
   }
-  const previousAlertNotDelivered = params.previousAlert?.status === "not-delivered";
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
@@ -1325,6 +1356,7 @@ export function finalizeCronFailureNotifications(
       job: params.job,
       alertConfig: params.alertConfig,
       status: params.result.status,
+      executionStarted: params.result.executionStarted,
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
@@ -1340,7 +1372,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered,
+      previousAlert: params.previousAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1359,32 +1391,33 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
     }
     const job = cronNotificationJob(params.job);
     const route = params.alertConfig;
-    const detailLines =
-      route.mode === "webhook"
-        ? [
-            `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
-          ]
-        : cronFailureDetailLines(params.job.state.lastErrorReason);
     const jobName = job.name || job.id;
-    const headline =
-      route.mode === "webhook"
-        ? `Automation "${jobName}" delivery failed`
-        : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
+    const ownerFallbackText = [
+      `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`,
+      ...cronFailureDetailLines(params.job.state.lastErrorReason),
+    ].join("\n");
     const payload: ReplyPayload = {
-      text: [headline, ...detailLines].join("\n"),
+      text:
+        route.mode === "webhook"
+          ? [
+              `Automation "${jobName}" delivery failed`,
+              `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
+            ].join("\n")
+          : ownerFallbackText,
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
       ...(notification === "retry" ? { skipSessionFallback: true } : {}),
       job,
       payload,
+      ...(route.mode === "webhook" ? { ownerFallbackText } : {}),
       runAtMs: params.result.startedAt,
       route,
     });

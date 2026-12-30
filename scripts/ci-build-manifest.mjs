@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -303,10 +304,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -577,14 +577,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runBaselineRatchets
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -1097,9 +1106,18 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  frozenTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1364,6 +1382,8 @@ const schemaReaderFloorPaths = [
   "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-transcript-v2-schema.ts",
+  "src/infra/database-engine/postgres-schema-fragment.ts",
   "src/state/openclaw-agent-db-schema.ts",
   "src/state/openclaw-state-schema-publication.ts",
 ];
@@ -2174,6 +2194,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",

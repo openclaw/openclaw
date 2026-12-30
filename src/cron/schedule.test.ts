@@ -12,6 +12,19 @@ function expectOccurrences(schedule: CronSchedule, now: string, next?: string, p
 describe("cron schedule", () => {
   describe("daylight-saving transitions", () => {
     it.each([
+      ["15,30,45 2 * * *", "2026-10-02T15:20:00Z", "2026-10-02T15:45:00Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:29:59.999Z", "2026-10-03T15:30:00Z"],
+      ["15,35,45 2 * * *", "2026-10-03T15:20:00Z", "2026-10-03T15:35:00Z"],
+      ["30 15,30,45 2 * * *", "2026-10-03T15:20:00Z", "2026-10-03T15:30:30Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:30:00Z", "2026-10-03T15:45:00Z"],
+      ["15,30,45 2 * * *", "2026-10-03T15:30:00.001Z", "2026-10-03T15:45:00Z"],
+      ["15,30,45 1 * * *", "2026-04-04T15:05:00Z", "2026-04-05T14:45:00Z"],
+    ])("selects the first Lord Howe occurrence of %s strictly after %s", (expr, now, next) => {
+      const schedule = { kind: "cron", expr, tz: "Australia/Lord_Howe" } as const;
+      expect(computeNextRunAtMs(schedule, Date.parse(now))).toBe(Date.parse(next));
+    });
+
+    it.each([
       [
         "Lord Howe repeated half-hour skips duplicate per-second occurrences",
         "Australia/Lord_Howe",

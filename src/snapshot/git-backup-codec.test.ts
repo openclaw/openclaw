@@ -3,6 +3,11 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  pruneSessionStateEventsInDatabase,
+  recordSessionStateEventsInDatabase,
+  upsertSeedCursor,
+} from "../sessions/session-state-events.kernel.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
 import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
@@ -25,6 +30,38 @@ const restore = (
   expectedIdentity: Parameters<typeof restoreGitBackupDirectory>[0]["expectedIdentity"],
   target = targetPath,
 ) => restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: target, expectedIdentity });
+
+it("keeps new events visible to a restored watcher after retention prunes all events", async () => {
+  const event = {
+    sessionKey: "agent:main:subagent:child",
+    agentId: "main",
+    kind: "goal_changed",
+    actorType: "human",
+    summary: "goal updated",
+  } as const;
+  const now = 31 * 24 * 60 * 60_000;
+  createGlobalDatabase(sourcePath);
+  const cursor = withDatabase(sourcePath, (db) => {
+    const { rows } = recordSessionStateEventsInDatabase(db, [{ event, now: 1 }]);
+    const sequence = rows[0]!.sequence;
+    pruneSessionStateEventsInDatabase(db, now);
+    upsertSeedCursor({
+      db,
+      watcherSessionKey: "agent:main:main",
+      targetSessionKey: event.sessionKey,
+      sequence,
+      now,
+    });
+    return sequence;
+  });
+  await dump({ role: "global" });
+  await restore({ role: "global" });
+  const { rows, notices } = withDatabase(targetPath, (db) =>
+    recordSessionStateEventsInDatabase(db, [{ event, now: now + 1 }]),
+  );
+  expect(notices[0]?.lastSeenSequence).toBe(cursor);
+  expect(rows[0]?.sequence).toBeGreaterThan(cursor);
+});
 
 it("restores only the generic store schema even when table names overlap the agent schema", async () => {
   withDatabase(sourcePath, (source) => {

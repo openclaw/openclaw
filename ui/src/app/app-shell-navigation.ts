@@ -10,6 +10,7 @@ import { pathForSession } from "../app-session-path-builder.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { enterCommunityInviteVisit } from "../components/community-invite-state.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { prepareSessionNavigationHandoff } from "../lib/sessions/navigation-handoff.ts";
 import {
   findUiSessionRow,
@@ -137,7 +138,11 @@ export class ShellNavigationOwner {
     ) {
       // The destination can retire its opener; return to the stable content surface.
       this.host.closeNavDrawer({
-        restoreFocus: routeId === "new-session" ? false : "content",
+        restoreFocus:
+          routeId === "new-session" &&
+          (typeof context.newSessionFocus === "object" || !isMobileBrowserPlatform())
+            ? false
+            : "content",
         finishMotion: true,
       });
     }

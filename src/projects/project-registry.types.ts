@@ -1,3 +1,5 @@
+export type ProjectCheckoutAcquisition = { waitMs?: number; maxWaitMs?: number };
+
 export type ProjectRegistryIdentity = {
   id: string;
   repoRoot: string;
