@@ -428,10 +428,16 @@ ensure_git() {
 }
 
 parse_args() {
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--json" ]]; then
+      JSON=1
+      break
+    fi
+  done
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json)
-        JSON=1
         shift
         ;;
       --prefix|--version|--compatible-with|--node-version|--install-method|--method|--git-dir|--dir)

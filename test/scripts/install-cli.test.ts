@@ -726,19 +726,25 @@ fi
     ]);
   });
 
-  it.each([false, true])(
-    "rejects unknown arguments with preserved status and JSON bytes (json=%s)",
-    (json) => {
-      const result = runInstallCliShell(`main ${json ? "--json " : ""}--synthetic-invalid`);
+  describe.each([
+    ["--synthetic-invalid", "Unknown option: --synthetic-invalid"],
+    ["--prefix", "Missing value for --prefix"],
+  ])("rejects invalid installer arguments (%s)", (invalid, message) => {
+    it.each([
+      ["omitted", "", ""],
+      ["before", "--json ", ""],
+      ["after", "", " --json"],
+    ])("preserves exit status and error output with --json %s", (position, before, after) => {
+      const result = runInstallCliShell(`main ${before}${invalid}${after}`);
       expect(result.status).toBe(1);
       expect(result.stderr).toBe("");
       expect(result.stdout).toBe(
-        json
-          ? '{"event":"error","message":"Unknown option: --synthetic-invalid"}\n'
-          : "ERROR: Unknown option: --synthetic-invalid\nSupport: https://community.openclaw.ai/\n",
+        position === "omitted"
+          ? `ERROR: ${message}\nSupport: https://community.openclaw.ai/\n`
+          : `{"event":"error","message":"${message}"}\n`,
       );
-    },
-  );
+    });
+  });
 
   it.each([false, true])(
     "surfaces the captured npm-version reason and support without changing JSON output (json=%s)",
