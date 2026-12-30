@@ -2559,6 +2559,8 @@ internal fun ChatBubble(
   val addReaction: (() -> Unit)? = if (canReact) ({ reactionPickerOpen = true }) else null
   val collapsibleUserText = shouldUseUserMessageDisclosure(isUser, displayableContent)
   var userMessageExpanded by rememberSaveable(messageId, messageText) { mutableStateOf(false) }
+  // Keep the existing saved-state parcel shape when using primitive state at runtime.
+  var imagePage by rememberSaveable(messageId, stateSaver = autoSaver<Int>()) { mutableIntStateOf(0) }
   val messageSpeech = speechState?.takeIf { it.messageId == messageId }
   val canListen = !live && messageId != null && normalizedRole == "assistant" && messageText.isNotBlank()
   val toggleListen: (() -> Unit)? =
@@ -2591,8 +2593,6 @@ internal fun ChatBubble(
     // One image window for the whole message, including separated assistant runs.
     // Paging disposes previews instead of retaining every decoded bitmap in Compose.
     val imageCount = displayableContent.count { it.type == "image" && it.isDetachedChatAttachment() }
-    // Keep the existing saved-state parcel shape when using primitive state at runtime.
-    var imagePage by rememberSaveable(messageId, stateSaver = autoSaver<Int>()) { mutableIntStateOf(0) }
     val lastImagePage = ((imageCount - 1) / CHAT_MESSAGE_IMAGE_WINDOW).coerceAtLeast(0)
     val currentImagePage = imagePage.coerceIn(0, lastImagePage)
     val orderedContent =

@@ -37,6 +37,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -104,6 +105,40 @@ class ChatMessageMediaLayoutTest {
     composeRule.onNodeWithContentDescription("Close image preview").assertIsDisplayed().performClick()
     composeRule.onNodeWithText("Previous images").performClick()
     awaitImages(4)
+  }
+
+  @Test
+  fun restoringAnAssistantCaptionKeepsTheImagePageForThatMessageOnly() {
+    val images = (1..5).map { image(it) }
+    val content = mutableStateOf(images)
+    val messageId = mutableStateOf("first")
+    val dark = mutableStateOf(true)
+    val bytes = fixtureImage(480, 320)
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      ClawDesignTheme(dark = dark.value) {
+        Message(content.value, "assistant", messageId = messageId.value, bytes = { bytes })
+      }
+    }
+
+    fun assertImage(index: Int) {
+      composeRule.waitForIdle()
+      imageDecodeDispatcher.scheduler.advanceUntilIdle()
+      composeRule.onNodeWithContentDescription("Garden $index", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    awaitImages(4)
+    composeRule.onNodeWithText("Next images").performClick()
+    assertImage(5)
+    composeRule.runOnIdle { content.value = listOf(ChatMessageContent(text = "Reading the index.")) + images }
+    composeRule.onNodeWithText("Reading the index.", useUnmergedTree = true).assertIsDisplayed()
+    assertImage(5)
+    composeRule.runOnIdle { dark.value = false }
+    assertImage(5)
+    restoration.emulateSavedInstanceStateRestore()
+    assertImage(5)
+    composeRule.runOnIdle { messageId.value = "second" }
+    assertImage(1)
   }
 
   @Test
@@ -403,11 +438,12 @@ class ChatMessageMediaLayoutTest {
   private fun Message(
     content: List<ChatMessageContent>,
     role: String,
+    messageId: String = "media-$role",
     bytes: suspend (String) -> ByteArray,
   ) {
     CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
       ChatBubble(
-        messageId = "media-$role",
+        messageId = messageId,
         entryId = "entry-$role",
         role = role,
         live = false,
