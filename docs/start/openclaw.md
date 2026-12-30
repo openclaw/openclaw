@@ -211,7 +211,7 @@ Which local files the agent can send:
 - With `tools.fs.workspaceOnly: true`: files in the workspace, the OpenClaw temp directory, the media cache, and the session's own sandbox.
 - With `tools.fs.workspaceOnly: false`: also host files the agent can already read.
 - Local paths can be absolute, workspace-relative, or home-relative with `~/`.
-- Host files must be images, audio, video, PDF, Office documents (including `.xlsm`), archives (gzip, ZIP, tar, 7z), or text documents (Markdown, TXT, JSON, YAML).
+- Host files must be images, audio, video, PDF, Office documents (including `.xlsm`), archives (gzip, ZIP, tar, 7z), or text documents (Markdown, TXT, JSON, YAML, diffs and patches).
 
 <Warning>
 OpenClaw does not scan attachments for secrets or unsafe macros. If the agent can read `secret.txt` or `config.json`, it can send that file. Keep sensitive files where the agent cannot read them, or set `tools.fs.workspaceOnly: true`.

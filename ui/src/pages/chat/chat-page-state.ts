@@ -1,6 +1,10 @@
 import { createEffect, createMemo, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
-import { mergeChatPageChrome, mobileNavLayoutMediaQuery } from "../../app/mobile-nav-layout.ts";
+import {
+  isMobileNavLayout,
+  listenNavigationLayout,
+  mergeChatPageChrome,
+} from "../../app/mobile-nav-layout.ts";
 import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { createMcpAppUnmountGate } from "../../components/mcp-app-unmount.ts";
@@ -13,7 +17,7 @@ import {
   isUiGlobalSessionKey,
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { stillOwnsCanonicalLocation } from "./chat-canonical-location.ts";
+import { currentRouteLocation, stillOwnsCanonicalLocation } from "./chat-canonical-location.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { ChatPageCloseFocus } from "./chat-page-close-focus.ts";
 import { createChatPageDropIndicator } from "./chat-page-drop-indicator.ts";
@@ -80,7 +84,7 @@ export function createChatPageState(
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
   const ipad = document.documentElement.hasAttribute("data-ipad-browser");
   const mediaQuery = window.matchMedia(ipad ? "all" : CHAT_SPLIT_NARROW_QUERY);
-  const mobileNavMediaQuery = ipad ? mediaQuery : window.matchMedia(mobileNavLayoutMediaQuery());
+  const webNavigation = () => !nativeConversation && (ipad || isMobileNavLayout());
   const state: {
     splitLayout: ChatSplitLayout | undefined;
     narrow: boolean;
@@ -92,7 +96,7 @@ export function createChatPageState(
   } = projectChatFields({
     splitLayout: nativeConversation ? undefined : loadSettings().chatSplitLayout,
     narrow: mediaQuery.matches,
-    webNavigation: mobileNavMediaQuery.matches && !nativeConversation,
+    webNavigation: webNavigation(),
     mounted: host.isConnected,
     consumedDraftData: null,
     classicColumnId: "c1",
@@ -205,6 +209,7 @@ export function createChatPageState(
           state.consumedDraftData === data
             ? locationWithoutDraft(data.canonicalLocation)
             : data.canonicalLocation,
+          currentRouteLocation(),
         );
         return;
       }
@@ -218,7 +223,7 @@ export function createChatPageState(
         ) {
           const canonical =
             state.consumedDraftData === data ? locationWithoutDraft(location) : location;
-          context().replace(data.face ?? "chat", canonical);
+          context().replace(data.face ?? "chat", canonical, currentRouteLocation());
         }
       });
       if (routeChanged || !singleBoundPane()) {
@@ -287,7 +292,7 @@ export function createChatPageState(
       keepFocusedDraftInFront();
     }
     state.narrow = mediaQuery.matches;
-    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
+    state.webNavigation = webNavigation();
   };
 
   const handleUiCommand = (event: Event) => {
@@ -777,7 +782,7 @@ export function createChatPageState(
   onSettled(() => {
     state.mounted = host.isConnected;
     const stopViewport = listen(mediaQuery, "change", handleViewportChange);
-    const stopNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
+    const stopNavigation = listenNavigationLayout(handleViewportChange);
     handleViewportChange();
     return () => {
       stopViewport();

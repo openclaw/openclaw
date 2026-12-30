@@ -1,5 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 
+const BACKTICK_FENCE_PATTERN = /^(`{3,})([^`]*)$/u;
+
 type StoryInline =
   | string
   | { imageBlock: { src: string; alt: string } }
@@ -310,7 +312,7 @@ function lineIndent(line: string): number {
 function startsTopLevelStoryBlock(line: string): boolean {
   return (
     /^(#{1,6})\s+(.+)$/.test(line) ||
-    line.startsWith("```") ||
+    BACKTICK_FENCE_PATTERN.test(line) ||
     line.startsWith("> ") ||
     /^(-{3,}|\*{3,})$/.test(line.trim())
   );
@@ -505,13 +507,16 @@ export function markdownToStory(markdown: string): Story {
       preservedListMarkerKey = undefined;
     }
 
-    if (line.startsWith("```")) {
-      const lang = line.slice(3).trim() || "plaintext";
+    const fence = line.match(BACKTICK_FENCE_PATTERN);
+    if (fence) {
+      const fenceLength = expectDefined(fence[1], "fence marker capture").length;
+      const lang = fence[2]?.trim() || "plaintext";
       const codeLines: string[] = [];
       i++;
       while (true) {
         const codeLine = lines.at(i);
-        if (codeLine === undefined || codeLine.startsWith("```")) {
+        const closingLength = codeLine?.match(/^(`+)[ \t]*\r?$/u)?.[1]?.length ?? 0;
+        if (codeLine === undefined || closingLength >= fenceLength) {
           break;
         }
         codeLines.push(codeLine);

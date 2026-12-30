@@ -68,6 +68,7 @@ const enSessionOrganization = {
     transcriptSearchEmptyRecent:
       "No matching messages in recent history. Add a distinctive word to search older messages.",
     transcriptSearchMatches: "Message matches: {count}",
+    transcriptSearchOtherForks: "Also in other forks: {count}",
     transcriptSearchTruncated: "More matches may exist. Refine your search.",
     user: en.sessionsView.user,
     assistant: en.sessionsView.assistant,
@@ -285,7 +286,7 @@ const enSessionOrganization = {
     sort: "Sort",
     subagentCountOne: "1 subagent",
     subagentCountOther: "{count} subagents",
-    viaChannel: "via {channel}",
+    viaChannel: sharedSessions.viaChannel,
     viaAutomation: "via automation",
     alsoShow: "Also show",
     globalSession: "Global session",

@@ -11,11 +11,23 @@ import { getCurrentSessionControllerOwner } from "../../sessions/session-control
 import { hasUnsettledCronDescendants } from "./delivery-subagent-registry.runtime.js";
 import { listDescendantRunsForRequester } from "./run-subagent-registry.runtime.js";
 
+function publicBranches(parentFirst: SubagentRunRecord[]) {
+  const privateSessions = new Set<string>();
+  return parentFirst.filter((run) => {
+    if (run.completionTarget === "parent" || privateSessions.has(run.requesterSessionKey)) {
+      privateSessions.add(run.childSessionKey.trim());
+      return false;
+    }
+    return true;
+  });
+}
+
 export async function readDescendantSubagentFallbackReply(params: {
   sessionKey: string;
   runStartedAt: number;
 }): Promise<string | undefined> {
-  const descendants = (await listDescendantRunsForRequester(params.sessionKey)).filter(
+  const runs = await listDescendantRunsForRequester(params.sessionKey);
+  const descendants = publicBranches(runs).filter(
     (entry) =>
       typeof entry.execution.endedAt === "number" &&
       entry.execution.endedAt >= params.runStartedAt &&

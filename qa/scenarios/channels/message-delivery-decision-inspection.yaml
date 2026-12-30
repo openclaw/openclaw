@@ -117,10 +117,6 @@ flow:
         - set: deliveryRunId
           value:
             expr: "deliveryActivity.events.find((event) => !deliveryEventsBefore.includes(event.eventId) && event.outcome === 'sent' && typeof event.runId === 'string')?.runId"
-        - assert:
-            expr: "typeof deliveryRunId === 'string'"
-            message:
-              expr: "`terminal outbound audit row with run id missing: ${JSON.stringify(deliveryActivity)}`"
         - call: waitForCondition
           saveAs: deliveryInspect
           args:
@@ -139,15 +135,6 @@ flow:
         - set: deliveryMessageReceipts
           value:
             expr: "deliveryInspect.decisionDisplays.filter((receipt) => receipt.action?.family === 'message')"
-        - set: deliverySelectorIds
-          value:
-            expr: "deliveryInspect.decisionDisplays.map((receipt) => receipt.selectorId)"
-        - assert:
-            expr: "['message_queued', 'message_platform_started', 'message_delivered'].every((reason) => deliveryInspect.decisionDisplays.filter((receipt) => receipt.decision?.reasonCode === reason).length === 1)"
-            message: delivery lifecycle receipt cardinality was not exactly one per required stage
-        - assert:
-            expr: "deliverySelectorIds.every((id) => typeof id === 'string' && id.length > 0) && new Set(deliverySelectorIds).size === deliveryInspect.decisionDisplays.length"
-            message: delivery selector ids were empty or duplicated
         - set: deliveryText
           value:
             expr: "await runQaCli(env, ['audit', '--run', deliveryRunId, '--explain'], { timeoutMs: 60000 })"

@@ -104,6 +104,7 @@ function buildContextEngineMaintenanceRuntimeContext(
       return result;
     },
   } satisfies ContextEngineRuntimeContext;
+  delete runtimeContext.requestFromEntryId;
   const source = readCompactionAccountingRecorder(params.runtimeContext);
   if (source) {
     attachCompactionAccountingRecorder(runtimeContext, source);

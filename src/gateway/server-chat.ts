@@ -1047,6 +1047,10 @@ export function createAgentEventHandler({
         runContext?.webchatCompactionNotices && {
           data: { ...eventForClients.data, webchatNotice: true },
         }),
+      ...(lifecyclePhase === "start" &&
+        runContext?.wakeSource && {
+          data: { ...eventForClients.data, continuation: { source: runContext.wakeSource } },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),

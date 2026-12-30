@@ -7,7 +7,11 @@ import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
-import { formatStartupStateDatabaseCorruption } from "../infra/state-repair-message.js";
+import {
+  formatDamagedServiceDatabase,
+  formatStartupStateDatabaseCorruption,
+  GatewayServiceDatabaseCorruptionError,
+} from "../infra/state-repair-message.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { ExitError } from "../runtime.js";
 import {
@@ -37,6 +41,15 @@ export function rethrowStartupConfigFailure(error: unknown): never {
     throw error;
   }
   const failures = collectNestedErrorCandidates(error);
+  const serviceDatabaseCorruption = failures.find(
+    (failure) => failure instanceof GatewayServiceDatabaseCorruptionError,
+  );
+  if (serviceDatabaseCorruption) {
+    return throwStartupMigrationRefusal(
+      `OpenClaw cannot start: ${formatDamagedServiceDatabase(serviceDatabaseCorruption, serviceDatabaseCorruption.databasePath)}`,
+      error,
+    );
+  }
   const corruption = failures.findLast(
     (failure) => failure instanceof Error && failure.message && isSqliteCorruptionError(failure),
   );

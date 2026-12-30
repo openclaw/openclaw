@@ -23,6 +23,8 @@ const sessionKey = "agent:main:steer-send-now";
 const prompt = "Check the sample project, then wait for my correction.";
 const correction = "Focus on the startup error first.";
 const answer = "The check finished. I will focus on the startup error.";
+const later = "Then write the summary.";
+const laterAnswer = "Here is the summary.";
 
 async function startProvider() {
   const started = createDeferred();
@@ -70,15 +72,16 @@ async function startProvider() {
             writeToolCallResponse(response, item, "response_check", 1, 1);
             return;
           }
-          expect(requests).toBe(2);
+          expect(requests).toBeLessThanOrEqual(3);
           expect(processClosed, "next inference must wait for physical command cleanup").toBe(true);
           const input = JSON.stringify(body.input);
           expect(input).toContain("Check finished");
           expect(input.split(correction)).toHaveLength(2);
+          expect(input.split(later)).toHaveLength(requests === 2 ? 1 : 2);
           writeOpenAiResponsesText(response, {
-            text: answer,
-            messageId: "message_corrected",
-            responseId: "response_corrected",
+            text: requests === 2 ? answer : laterAnswer,
+            messageId: `message_corrected_${requests}`,
+            responseId: `response_corrected_${requests}`,
           });
         })().catch((error: unknown) => {
           failure.reject(error);
@@ -155,7 +158,7 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
   });
   suite.define(() => {
     it(
-      "keeps the tool running and delivers the correction once after it finishes",
+      "reads a default steer in the running reply and a message queued before it afterwards",
       (test) =>
         suite.runScenario(test, {
           retainedState: () => instance.stateDir,
@@ -178,7 +181,6 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 await pairFixture(page, instance);
                 await page.goto(new URL("settings/appearance", suite.server.baseUrl).href);
                 await waitForControlUiGatewayReady(page);
-                await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
                 await page.locator('[data-test-id="send-shortcut-enter"]').click();
                 await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
                 await waitForControlUiGatewayReady(page);
@@ -189,8 +191,16 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 const sent = await wire.waitFor((rpc) => rpc.request.method === "chat.send");
                 expect(sent.response.ok, sent.response.error?.code).toBe(true);
                 await provider.waitStarted(signal);
-                await composer.fill(correction);
+                const steer = pane.getByRole("button", { name: "Steer this reply", exact: true });
+                await composer.fill(later);
+                await steer.waitFor();
                 await composer.press("Control+Enter");
+                const waiting = (text: string) =>
+                  pane.locator(".chat-queue__item", { hasText: text });
+                await waiting(later).waitFor();
+                await composer.fill(correction);
+                await steer.waitFor();
+                await composer.press("Enter");
                 const accepted = await wire.waitFor(
                   (rpc) =>
                     rpc.request.method === "chat.send" &&
@@ -199,28 +209,31 @@ describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
                 expect(accepted.response.ok).toBe(true);
                 expect(provider.requests()).toBe(1);
                 const bubble = pane.locator(".chat-group.user", { hasText: correction });
-                await bubble.waitFor();
-                const link = bubble.getByRole("button", { name: "Send now", exact: true });
-                expect(await link.count()).toBe(0);
+                const row = waiting(correction);
+                await row.getByText("Steering", { exact: false }).waitFor();
+                expect(await bubble.count()).toBe(0);
+                expect(await row.getByRole("button", { name: "Send now" }).count()).toBe(0);
                 const frame = await takeControlUiScreenshotFrame(
                   page,
-                  bubble,
-                  [bubble.getByText(correction, { exact: true })],
-                  { animations: "disabled", scrollTo: bubble, elements: [bubble] },
+                  row,
+                  [row.getByText(correction, { exact: true })],
+                  { animations: "disabled", elements: [row] },
                 );
                 await writeFile(path.join(suite.artifactDir, "steer-pending.png"), frame.png);
-                await writeFile(
-                  path.join(suite.artifactDir, "steer-bubble.png"),
-                  frame.elements[0]!.png,
-                );
                 expect(provider.requests()).toBe(1);
                 provider.finish();
                 await provider.waitClosed(signal);
-                await pane.getByRole("paragraph").filter({ hasText: answer }).waitFor();
+                await pane.getByRole("paragraph").filter({ hasText: laterAnswer }).waitFor();
                 await stop.waitFor({ state: "hidden" });
-                await expect.poll(() => link.count()).toBe(0);
-                expect(await bubble.count()).toBe(1);
-                expect(provider.requests()).toBe(2);
+                await expect.poll(() => pane.locator(".chat-queue__item").count()).toBe(0);
+                expect(provider.requests()).toBe(3);
+                const shown = (await pane.locator(".chat-thread").allInnerTexts()).join("\n");
+                const order = [prompt, correction, answer, later, laterAnswer];
+                expect(order.map((text) => shown.split(text).length - 1)).toEqual(
+                  order.map(() => 1),
+                );
+                const places = order.map((text) => shown.indexOf(text));
+                expect(places).toEqual(places.toSorted((left, right) => left - right));
                 const final = await takeControlUiScreenshotFrame(
                   page,
                   bubble,
