@@ -17,7 +17,10 @@ import {
 import { resolveSubagentSessionCompletion } from "../agents/subagents/registry/subagent-session-reconciliation.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
-import { resolveSessionStorePathCore, type SessionEntry } from "../config/sessions.js";
+import {
+  resolveSessionStorePathCore,
+  type InternalSessionEntry as SessionEntry,
+} from "../config/sessions.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntry,
