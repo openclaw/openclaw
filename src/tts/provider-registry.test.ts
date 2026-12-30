@@ -86,6 +86,7 @@ describe("speech provider registry", () => {
 
   it("selects providers through async availability and observes subsequent changes", async () => {
     let configured = true;
+    let fallbackConfigured = true;
     const isConfigured = vi.fn(() => {
       throw new Error("sync availability must not run");
     });
@@ -96,11 +97,13 @@ describe("speech provider registry", () => {
       isConfiguredAsync: async ({ providerConfig }) =>
         configured && providerConfig.apiKey === "fixture-key",
     });
-    const fallback = provider("fallback", { autoSelectOrder: 2, models: ["voice"] });
-    const availableProviders = [first, fallback];
-    const config = resolveTtsConfig({
-      agents: { defaults: { voiceModel: { fallbacks: ["fallback/voice"] } } },
+    const fallback = provider("fallback", {
+      autoSelectOrder: 2,
+      models: ["voice"],
+      isConfigured: () => fallbackConfigured,
     });
+    const availableProviders = [first, fallback];
+    const config = resolveTtsConfig({});
     const registry = createSpeechProviderRegistry({
       getProvider: (id) => availableProviders.find((entry) => entry.id === id),
       listProviders: () => availableProviders,
@@ -110,6 +113,12 @@ describe("speech provider registry", () => {
     configured = false;
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("fallback");
     configured = true;
+    const fallbackOnly = resolveTtsConfig({
+      agents: { defaults: { voiceModel: { fallbacks: ["fallback/voice"] } } },
+    });
+    expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("fallback");
+    fallbackConfigured = false;
+    expect(await resolveTtsProviderAsync(fallbackOnly, "/unused", registry, {})).toBe("first");
     const explicit = resolveTtsConfig({
       agents: { defaults: { voiceModel: { primary: "fallback/voice" } } },
     });

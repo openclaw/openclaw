@@ -402,16 +402,26 @@ function* ttsProviderChoices(
     return;
   }
   const providers = sortSpeechProvidersForAutoSelection(effectiveCfg, undefined, registry);
+  const voiceModel = normalizeSpeechVoiceModelConfig(
+    effectiveCfg?.agents?.defaults?.voiceModel,
+    providers,
+  );
   const voiceProvider = resolveSupportedVoiceModelRefs({
-    config: normalizeSpeechVoiceModelConfig(effectiveCfg?.agents?.defaults?.voiceModel, providers)
-      .primary,
+    config: voiceModel.primary,
     providers,
   })[0]?.provider;
   if (voiceProvider && registry.getSpeechProvider(voiceProvider, effectiveCfg)) {
     yield { chosen: voiceProvider };
     return;
   }
-  for (const provider of providers) {
+  const candidates = new Set(providers);
+  for (const ref of resolveSupportedVoiceModelRefs({ config: voiceModel, providers })) {
+    const candidate = findInventoryProvider(providers, ref.provider);
+    if (candidate && candidates.delete(candidate)) {
+      yield { candidate };
+    }
+  }
+  for (const provider of candidates) {
     yield { candidate: provider };
   }
 }

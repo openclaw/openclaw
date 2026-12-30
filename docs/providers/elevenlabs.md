@@ -30,9 +30,11 @@ works for the voice list, and for speech when ElevenLabs is the provider you cho
 or a speech-capable fallback in `agents.defaults.voiceModel.fallbacks`. This works
 for Gateway speech, agent replies, automatic text-to-speech and local conversion.
 Automatic provider fallback and transcription-only references such as
-`elevenlabs/scribe_v2` do not activate saved keys. Fallback entries do not replace
-a working automatically selected provider. To use ElevenLabs first, choose it
-with `tts.provider` or `agents.defaults.voiceModel.primary`.
+`elevenlabs/scribe_v2` do not activate saved keys. A fallback that only has a saved
+key does not replace a working automatically selected provider. Fallbacks with
+config or environment keys keep their existing priority. To use a saved-key
+ElevenLabs provider first, choose it with `tts.provider` or
+`agents.defaults.voiceModel.primary`.
 
 ## Text-to-speech
 
