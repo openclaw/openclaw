@@ -1064,12 +1064,7 @@ async function runCliWithPreparedOutputMode(
         return;
       }
       const { runTuiCliAction } = await import("./tui-cli.js");
-      await runTuiCliAction(
-        bareSessionInvocation.target,
-        bareSessionInvocation.options,
-        "tui",
-        explicitProfile,
-      );
+      await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
       return;
     }
 
