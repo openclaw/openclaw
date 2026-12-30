@@ -34,7 +34,7 @@ it("resumes discovery beyond replay depth while another catalog is still loading
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const release = createDeferred<void>();
+  const release = createDeferred();
   outage.wait = release.promise;
   const peer = createDeferred<ReturnType<typeof catalogPage>>();
   const root = { catalogs: catalogPage([], "A", "beam").catalogs };

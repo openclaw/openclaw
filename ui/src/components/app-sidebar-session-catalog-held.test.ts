@@ -34,7 +34,7 @@ it("publishes peers and admits another root while an expanded window waits for c
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const release = createDeferred<void>();
+  const release = createDeferred();
   outage.wait = release.promise;
   const request = createGatewayRequestMock()
     .mockResolvedValueOnce(beam("Original", "more"))

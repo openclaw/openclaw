@@ -34,7 +34,7 @@ it("keeps only current replay work and releases it on manual replacement or view
   onTestFinished(() => {
     vi.useRealTimers();
   });
-  const release = createDeferred<void>();
+  const release = createDeferred();
   outage.wait = release.promise;
   const request = createGatewayRequestMock()
     .mockResolvedValueOnce(beam("Original", "more"))
