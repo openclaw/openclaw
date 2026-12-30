@@ -1335,8 +1335,10 @@ add_worktree() {
   done
   "$git" "$@" || exit "$?"
   fill_worktree
-  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet
-  exit "$?"
+  "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet && exit 0
+  result=$?
+  "$git" -C "$common" worktree remove --force "$worktree_path" >/dev/null 2>&1
+  exit "$result"
 }
 case $0 in
   */openclaw-prefetch.????????/git)

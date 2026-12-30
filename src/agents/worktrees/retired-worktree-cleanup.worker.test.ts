@@ -149,17 +149,33 @@ it.each([
   }
 });
 
-it.skipIf(process.platform === "win32")(
-  "finishes a verified subvolume deletion under sustained I/O pressure",
-  async () => {
+it.skipIf(process.platform === "win32").each([false, true])(
+  "finishes a verified subvolume deletion under sustained I/O pressure (nested: %s)",
+  async (hasNested) => {
     vi.resetModules();
     const root = await fs.realpath(directories.make("retired-subvolume-pressure-"));
     const retired = path.join(root, "retired");
     await fs.mkdir(retired);
     await fs.writeFile(path.join(root, "btrfs"), '#!/bin/sh\nrmdir "$4"\n', { mode: 0o755 });
+    const nested = path.join(retired, "scratch", "copy");
+    if (hasNested) {
+      await fs.mkdir(nested, { recursive: true });
+      await fs.writeFile(
+        path.join(root, "btrfs"),
+        `#!/bin/sh
+case $4 in
+  */copy) rmdir "$4" ;;
+  *) [ ! -e "$4/scratch/copy" ] && rmdir "$4/scratch" && rmdir "$4" ;;
+esac
+`,
+      );
+    }
     const lstat = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = lstat(...args);
+      if (stat && args[0] === nested) {
+        return Object.assign(stat, { ino: 256, dev: Number(stat.dev) + 1 });
+      }
       return stat && args[0] === retired ? Object.assign(stat, { ino: 256 }) : stat;
     });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");

@@ -51,6 +51,29 @@ function hasTrustedSubvolumeParents(target: string, uid: number): boolean {
   }
 }
 
+async function deleteSubvolume(target: string): Promise<void> {
+  await run("btrfs", ["subvolume", "delete", "--", target], { maxBuffer: 64 * 1024 });
+}
+
+async function removeNestedSubvolumes(directory: string, dev: number): Promise<boolean> {
+  let removed = false;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const target = path.join(directory, entry.name);
+    const stat = fs.lstatSync(target);
+    if (stat.dev === dev) {
+      removed = (await removeNestedSubvolumes(target, dev)) || removed;
+    } else if (stat.ino === 256) {
+      await removeNestedSubvolumes(target, stat.dev);
+      await deleteSubvolume(target).catch(() => undefined);
+      removed ||= !fs.existsSync(target);
+    }
+  }
+  return removed;
+}
+
 async function cleanup(): Promise<void> {
   const hasIoPressure = createHostIoPressureProbe(directory, process.argv[3] === "resume");
   let entries = 0;
@@ -80,19 +103,22 @@ async function cleanup(): Promise<void> {
     ) {
       return false;
     }
-    try {
-      await run("btrfs", ["subvolume", "delete", "--", subvolume.path], {
-        maxBuffer: 64 * 1024,
-      });
-    } catch (error) {
-      const remaining = fs.lstatSync(subvolume.path, { throwIfNoEntry: false });
-      if (!remaining) {
-        return true;
+    for (let retry = true; ; retry = false) {
+      try {
+        await deleteSubvolume(subvolume.path);
+        break;
+      } catch (error) {
+        const remaining = fs.lstatSync(subvolume.path, { throwIfNoEntry: false });
+        if (!remaining) {
+          return true;
+        }
+        if (remaining.dev !== current.dev || remaining.ino !== current.ino) {
+          throw error;
+        }
+        if (!retry || !(await removeNestedSubvolumes(subvolume.path, current.dev))) {
+          return false;
+        }
       }
-      if (remaining.dev !== current.dev || remaining.ino !== current.ino) {
-        throw error;
-      }
-      return false;
     }
     if (fs.lstatSync(subvolume.path, { throwIfNoEntry: false })) {
       throw new Error("Retired checkout is still present after subvolume deletion");

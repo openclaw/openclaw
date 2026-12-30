@@ -1,0 +1,117 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { withTempDir } from "../test-utils/temp-dir.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
+
+const TEMPLATE_ID = "11111111-2222-3333-4444-555555555555";
+
+function run(command: string, args: string[], cwd: string) {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+  return { ...result, output: `${result.stdout}${result.stderr}` };
+}
+
+function git(cwd: string, ...args: string[]) {
+  const result = run("git", args, cwd);
+  expect(result.status, result.output).toBe(0);
+  return result.stdout.trim();
+}
+
+async function createFixture(root: string) {
+  const bin = path.join(root, "bin");
+  const repo = path.join(root, "repo");
+  await fs.mkdir(bin);
+  await fs.mkdir(repo);
+  await installAgentGitShim(bin, process.env.PATH ?? "");
+  git(repo, "init", "-q", "-b", "main");
+  for (const name of ["kept", "changed", "deleted"]) {
+    await fs.writeFile(path.join(repo, name), `${name}\n`);
+  }
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "first");
+  const first = git(repo, "rev-parse", "HEAD");
+  await fs.writeFile(path.join(repo, "changed"), "new content\n");
+  await fs.writeFile(path.join(repo, "added"), "added\n");
+  git(repo, "rm", "-q", "deleted");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "second");
+  const agentGit = (...args: string[]) => run(path.join(bin, "git"), args, repo);
+  return { repo, first, second: git(repo, "rev-parse", "HEAD"), agentGit };
+}
+
+async function expectCheckout(target: string, commit: string) {
+  expect(git(target, "rev-parse", "HEAD")).toBe(commit);
+  expect(git(target, "status", "--porcelain", "--ignored")).toBe("");
+  expect((await fs.readdir(target)).toSorted()).toEqual([".git", "added", "changed", "kept"]);
+  expect(await fs.readFile(path.join(target, "changed"), "utf8")).toBe("new content\n");
+}
+
+it.skipIf(process.platform === "win32")("adds worktrees without a managed template", () =>
+  withTempDir("agent-git-worktree-", async (root) => {
+    const { repo, second, agentGit } = await createFixture(root);
+    const added = agentGit("worktree", "add", "--detach", "../plain", second);
+    expect(added.status, added.output).toBe(0);
+    await expectCheckout(path.join(root, "plain"), second);
+    expect(git(repo, "worktree", "list")).toContain("plain");
+  }),
+);
+
+it("adds worktrees from a managed Btrfs template", (context) =>
+  withTempDir("agent-git-snapshot-", async (root) => {
+    const template = path.join(root, ".templates", TEMPLATE_ID);
+    await fs.mkdir(path.dirname(template));
+    if (
+      process.platform !== "linux" ||
+      run("btrfs", ["subvolume", "create", template], root).status !== 0
+    ) {
+      context.skip("requires a Btrfs temporary directory and btrfs-progs");
+    }
+    const { repo, first, second, agentGit } = await createFixture(root);
+    git(repo, "worktree", "add", "-q", "--no-checkout", "--detach", "../seed", first);
+    await fs.rename(path.join(root, "seed", ".git"), path.join(template, ".git"));
+    git(repo, "worktree", "repair", template);
+    git(template, "reset", "-q", "--hard");
+    const kept = await fs.stat(path.join(template, "kept"));
+
+    for (const [name, args] of [
+      ["detached", ["worktree", "add", "--detach", "../detached", second]],
+      ["branch", ["worktree", "add", "-b", "topic", "../branch", second]],
+      ["relative", ["-C", repo, "worktree", "add", "-q", "../relative", "--detach", second]],
+    ] as const) {
+      const target = path.join(root, name);
+      const added = agentGit(...args);
+      expect(added.status, added.output).toBe(0);
+      await expectCheckout(target, second);
+      expect((await fs.stat(target)).ino).toBe(256);
+      const file = await fs.stat(path.join(target, "kept"));
+      expect({ ino: file.ino, ctimeMs: file.ctimeMs }).toEqual({
+        ino: kept.ino,
+        ctimeMs: kept.ctimeMs,
+      });
+    }
+    expect(git(path.join(root, "branch"), "branch", "--show-current")).toBe("topic");
+    expect(git(template, "status", "--porcelain")).toBe("");
+
+    await fs.writeFile(path.join(root, "detached", "kept"), "private\n");
+    expect(await fs.readFile(path.join(template, "kept"), "utf8")).toBe("kept\n");
+    const removed = agentGit("worktree", "remove", "--force", "../detached");
+    expect(removed.status, removed.output).toBe(0);
+    await expect(fs.stat(path.join(root, "detached"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    const index = path.join(repo, ".git", "worktrees", "seed", "index");
+    await fs.writeFile(`${index}.lock`, "");
+    expect(agentGit("worktree", "add", "--detach", "../locked", second).status).toBe(0);
+    await expectCheckout(path.join(root, "locked"), second);
+    expect((await fs.stat(path.join(root, "locked"))).ino).not.toBe(256);
+    await fs.rm(`${index}.lock`);
+
+    const missingTree = git(repo, "commit-tree", `${second}^{tree}`, "-m", "unreadable");
+    const tree = git(repo, "rev-parse", `${second}:`);
+    const object = path.join(repo, ".git", "objects", tree.slice(0, 2), tree.slice(2));
+    await fs.rename(object, `${object}.hidden`);
+    expect(agentGit("worktree", "add", "--detach", "../broken", missingTree).status).not.toBe(0);
+    await expect(fs.stat(path.join(root, "broken"))).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.rename(`${object}.hidden`, object);
+    expect((await fs.readdir(root)).filter((name) => name.includes(".openclaw-"))).toEqual([]);
+  }));
