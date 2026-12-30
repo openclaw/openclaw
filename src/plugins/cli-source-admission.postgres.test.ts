@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
@@ -14,12 +14,13 @@ import { usePostgresTestHarness } from "../infra/postgres-sync/postgres.test-sup
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { patchManifest } from "./cli-lifetime.test-support.js";
+import { patchManifest, pluginConfig } from "./cli-lifetime.test-support.js";
 import {
   createPluginCliLoadSession,
   loadPluginCliRegistrationEntriesWithDefaults,
   resolvePluginCliRootOwnerIds,
 } from "./cli-registry-loader.js";
+import * as metadataState from "./installed-plugin-index-record-state.js";
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { readCurrentInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import { resetPluginLoaderTestStateForTest, writePlugin } from "./loader.test-fixtures.js";
@@ -152,11 +153,41 @@ module.exports = { id: "receipt-memory", register(api) {
               primaryCommand: "logs",
             }),
           ).toEqual([]);
-          await expect(loadPluginCliRegistrationEntriesWithDefaults(params)).rejects.toMatchObject({
-            message: expect.stringContaining("CLI_RECEIPT_DSN"),
-            humanOutput: expect.stringContaining("database.postgres.connection"),
-            machineOutput: expect.stringContaining("database.postgres.connection"),
+          const legacy = writePlugin({
+            id: "legacy-cli",
+            dir: state.statePath("legacy-cli"),
+            filename: "index.cjs",
+            body: `require("node:fs").writeFileSync(${JSON.stringify(evaluated)}, "1");
+module.exports = { id: "legacy-cli", register(api) {
+  api.registerCli(() => {}, { commands: ["prepared"] });
+} };`,
           });
+          const legacyParams = {
+            cfg: { ...cfg, ...pluginConfig(legacy, { enabled: true }) },
+            env: missing,
+            primaryCommand: "prepared",
+          };
+          expect(await resolvePluginCliRootOwnerIds(legacyParams)).toBeNull();
+          const hint =
+            "Cannot resolve database.postgres.connection for plugin state. Restore the CLI_RECEIPT_DSN environment variable if missing, check its secret provider, and retry.";
+          for (const request of [params, legacyParams]) {
+            const registration = loadPluginCliRegistrationEntriesWithDefaults(request);
+            await expect(registration).rejects.toMatchObject({
+              humanOutput: hint,
+              machineOutput: hint,
+            });
+          }
+          using prepare = vi
+            .spyOn(metadataState, "preparePluginMetadataMachineStateAsync")
+            .mockRejectedValue(new Error("postgresql://private:secret@invalid"));
+          const help = { cfg, env, primaryCommand: "skills" };
+          expect(await loadPluginCliRegistrationEntriesWithDefaults(help, "metadata")).toEqual([]);
+          expect(prepare).toHaveBeenCalled();
+          const unavailable =
+            "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.";
+          await expect(
+            loadPluginCliRegistrationEntriesWithDefaults({ cfg, env, primaryCommand: "memory" }),
+          ).rejects.toMatchObject({ humanOutput: unavailable, machineOutput: unavailable });
           expect(fs.existsSync(evaluated)).toBe(false);
         }
         await load(false);

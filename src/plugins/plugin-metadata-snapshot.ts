@@ -69,7 +69,6 @@ export function readPluginMetadataSnapshotCache(key: string): PluginMetadataSnap
   const snapshots = getPluginCache().metadata.snapshots;
   const snapshot = snapshots.get(key);
   if (snapshot) {
-    // Config validation can prime the same snapshot under a read-only admission view.
     preparePluginNativeAdmissions(snapshot.index, getPluginMetadataSnapshotCache(snapshot));
     snapshots.delete(key);
     snapshots.set(key, snapshot);

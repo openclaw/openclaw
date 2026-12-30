@@ -1,7 +1,7 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { expectedCliError } from "../cli/expected-cli-error.js";
 import type { CliPluginInvocationResources } from "../cli/plugin-invocation-resources.js";
 import { collectUniqueCommandDescriptors } from "../cli/program/command-descriptor-utils.js";
 import { getCliPluginInvocationResources } from "../cli/runtime-cleanup-scope.js";
@@ -21,6 +21,7 @@ import { resolvePluginActivationSourceConfig } from "./activation-source-config.
 import { bindPluginCliProgram } from "./cli-callback-binding.js";
 import { pluginCliGatewayNodesRuntime } from "./cli-gateway-nodes-runtime.js";
 import { withPluginCliServiceScheduler } from "./cli-service-scheduler.js";
+import { normalizePluginsConfig } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
 import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import type { PluginLoadOptions } from "./loader.js";
@@ -30,6 +31,7 @@ import {
   loadOpenClawPluginsAsync,
   loadPluginRegistryHandle,
 } from "./loader.js";
+import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { getPluginValueInstance } from "./plugin-instance-scope.js";
@@ -169,7 +171,7 @@ export function createPluginCliLoadSession(
 function withPreparedPluginCliLoad<T>(
   params: PluginCliPublicLoadParams,
   load: (prepared: PreparedPluginCliLoad) => Promise<T>,
-  onUnavailable: (owners: string[] | undefined, error: unknown) => T,
+  onUnavailable: (owners: string[] | undefined, envKey?: string) => T,
 ): Promise<T> {
   const session = params.session ?? createPluginCliLoadSession();
   return session.withCache(() => {
@@ -178,8 +180,7 @@ function withPreparedPluginCliLoad<T>(
       config,
       params.env,
       () => load(session.resolve({ ...params, cfg: config })),
-      (error) => {
-        // A manifest can identify a root without opening state or evaluating plugin code.
+      (envKey) => {
         const env = params.env ?? process.env;
         const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
         const manifestRegistry = loadPluginManifestRegistryCore({
@@ -193,7 +194,19 @@ function withPreparedPluginCliLoad<T>(
           { activationSourceConfig, workspaceDir, env, manifestRegistry },
           params.primaryCommand,
         );
-        return onUnavailable(owners, error);
+        if (owners?.length === 0) {
+          const normalizedConfig = normalizePluginsConfig(activationSourceConfig.plugins);
+          if (
+            manifestRegistry.plugins.some(
+              (plugin) =>
+                plugin.cliCommands === undefined &&
+                passesManifestOwnerBasePolicy({ plugin, normalizedConfig }),
+            )
+          ) {
+            return onUnavailable(undefined, envKey);
+          }
+        }
+        return onUnavailable(owners, envKey);
       },
     );
   });
@@ -267,7 +280,6 @@ async function inspectCliRegistry(
   if (prepared.resources) {
     return prepared.resources.acquire(() => acquirePluginRegistryForInspection(options));
   }
-  // PostgreSQL migration readiness must be read asynchronously before loading any entry.
   if (getDatabaseEngineInput("state")) {
     return loadOpenClawPluginsAsync({ ...options, activate: false });
   }
@@ -478,18 +490,15 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   return withPreparedPluginCliLoad(
     params,
     (prepared) => loadPreparedPluginCliEntries(prepared, params, mode, needsSelection),
-    (owners, error) => {
+    (owners, envKey) => {
       if (mode === "metadata" || owners?.length === 0) {
         return [];
       }
-      const hint =
-        "Cannot resolve database.postgres.connection for plugin state. Run `openclaw config validate` to check the configuration.";
-      throw new ExpectedCliError({
-        message: error instanceof Error ? error.message : hint,
-        humanOutput: hint,
-        machineOutput: hint,
-        cause: error,
-      });
+      throw expectedCliError(
+        envKey
+          ? `Cannot resolve database.postgres.connection for plugin state. Restore the ${envKey} environment variable if missing, check its secret provider, and retry.`
+          : "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.",
+      );
     },
   );
 }
