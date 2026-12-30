@@ -99,21 +99,26 @@ posixIt("imports ordinary source files through symlinks", async () => {
   expect(await fs.readFile(instructions, "utf8")).toBe("# Linked instructions\n");
 });
 
-posixIt("imports skill folders through symlinks and skips broken links", async () => {
+posixIt("imports skill folders through symlinks and skips links to anything else", async () => {
   const content = "# Linked skill\n";
   const linked = at("shared/review-v2/SKILL.md");
   await writeFile(linked, content);
   const notes = await workspace.write("notes.md", "# Not a skill\n");
   const skills = at("project", ".claude/skills");
-  await fs.mkdir(skills, { recursive: true });
+  await writeFile(path.join(skills, "review-v2/SKILL.md"), "# Own skill\n");
+  await fs.mkdir(at("shared/no-skill-file/SKILL.md"), { recursive: true });
+  await fs.symlink(at("shared/no-skill-file"), path.join(skills, "no-skill-file"));
   await fs.symlink(path.dirname(linked), path.join(skills, "review"));
   await fs.symlink(notes, path.join(skills, "notes"));
   await fs.symlink(at("missing"), path.join(skills, "broken"));
 
   const result = await provider.apply(ctx);
 
-  expect(result.items.map((item) => [item.id, item.status])).toEqual([
-    ["skill:review", "migrated"],
+  // The source keeps the link path: `--skill review-v2` must match only the skill of that name.
+  const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
+  expect(items.map((item) => [item.id, item.source, item.status])).toEqual([
+    ["skill:review", path.join(skills, "review"), "migrated"],
+    ["skill:review-v2", path.join(skills, "review-v2"), "migrated"],
   ]);
   const target = at("target", "skills/review");
   expect((await fs.lstat(target)).isDirectory()).toBe(true);

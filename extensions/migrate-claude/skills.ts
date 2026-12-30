@@ -8,13 +8,16 @@ import {
   MIGRATION_REASON_MISSING_SOURCE_OR_TARGET,
   MIGRATION_REASON_TARGET_EXISTS,
 } from "openclaw/plugin-sdk/migration";
-import { backupMigrationItemTarget } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  backupMigrationItemTarget,
+  copyMigrationFileItem,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { exists, sanitizeName } from "./helpers.js";
+import { exists, isFile, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
 
 type PlannedSkill = {
@@ -40,17 +43,16 @@ async function collectSkillDirs(
       continue;
     }
     const skillDir = path.join(dir, entry.name);
-    if (!(await exists(path.join(skillDir, "SKILL.md")))) {
+    if (!(await isFile(path.join(skillDir, "SKILL.md")))) {
       continue;
     }
-    const source = entry.isSymbolicLink() ? await fs.realpath(skillDir) : skillDir;
     const name = sanitizeName(entry.name);
     if (!name) {
       continue;
     }
     planned.push({
       name,
-      source,
+      source: skillDir,
       target: path.join(targets.workspaceDir, "skills", name),
       action: "copy",
       sourceLabel: `${scope} Claude skill`,
@@ -128,6 +130,26 @@ export async function buildSkillItems(params: {
     );
   }
   return items;
+}
+
+// A linked skill stays in the plan under its Claude path, because `--skill` also
+// matches the source folder name. The link is followed only for the copy.
+export async function copySkillItem(
+  item: MigrationItem,
+  reportDir: string,
+  opts: { overwrite?: boolean } = {},
+): Promise<MigrationItem> {
+  if (!item.source) {
+    return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
+  }
+  let source: string;
+  try {
+    source = await fs.realpath(item.source);
+  } catch (err) {
+    return markMigrationItemError(item, err instanceof Error ? err.message : String(err));
+  }
+  const result = await copyMigrationFileItem({ ...item, source }, reportDir, opts);
+  return { ...result, source: item.source };
 }
 
 export async function applyGeneratedSkillItem(

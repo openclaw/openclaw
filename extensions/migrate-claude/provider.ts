@@ -21,7 +21,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { appendItem } from "./helpers.js";
 import { buildClaudePlan } from "./plan.js";
-import { applyGeneratedSkillItem } from "./skills.js";
+import { applyGeneratedSkillItem, copySkillItem } from "./skills.js";
 import { discoverClaudeSource, hasClaudeSource } from "./source.js";
 
 export function buildClaudeMigrationProvider(
@@ -70,6 +70,8 @@ export function buildClaudeMigrationProvider(
           items.push(await appendItem(item));
         } else if (item.action === "create" && item.kind === "skill") {
           items.push(await applyGeneratedSkillItem(item, reportDir, { overwrite: ctx.overwrite }));
+        } else if (item.kind === "skill") {
+          items.push(await copySkillItem(item, reportDir, { overwrite: ctx.overwrite }));
         } else if (item.kind === "memory") {
           items.push(
             await copyMemoryMigrationFileItem(item, reportDir, {

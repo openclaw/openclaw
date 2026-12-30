@@ -30,6 +30,10 @@ export async function isDirectory(dirPath: string): Promise<boolean> {
   return (await safeStat(dirPath))?.isDirectory() === true;
 }
 
+export async function isFile(filePath: string): Promise<boolean> {
+  return (await safeStat(filePath))?.isFile() === true;
+}
+
 export function sanitizeName(name: string): string {
   return name
     .trim()
