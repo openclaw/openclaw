@@ -826,7 +826,16 @@ pub(crate) fn register_linux(
         installed,
     )?;
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
-    let cached = prior_order.contains(&generated);
+    let mut cached = prior_order.contains(&generated);
+    let set_position = |position| {
+        update_cached_handler(
+            &applications.join("mimeinfo.cache"),
+            &mime,
+            &generated,
+            position,
+            &[],
+        )
+    };
     let keep = matches!(action, Registration::Keep);
     let removed = matches!(action, Registration::Removed);
     if !installed && (keep || removed) {
@@ -870,11 +879,9 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        if (withdraw || restore)
-            && stock
-            && registered.as_deref() == Some(command.as_str())
-            && !custom_launch(&entry)?
-        {
+        // The user removes an association by ID. An edited command must
+        // retain its arguments, but it must not bypass that removal.
+        if (withdraw || restore) && stock && registered.is_some() && !custom_launch(&entry)? {
             if withdraw {
                 entry.remove_key("Desktop Entry", "MimeType")?;
                 entry.set_string("Desktop Entry", WITHDRAWN, &mime);
@@ -883,6 +890,15 @@ pub(crate) fn register_linux(
                 entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
             }
             entry.save_to_file(&file)?;
+            // Re-enable discovery behind existing routers. An empty user
+            // index can still hide a system router if we insert ourselves.
+            if restore
+                && !cached
+                && (!prior_order.is_empty() || matches!(action, Registration::Repair))
+            {
+                set_position(Some(prior_order.len()))?;
+                cached = true;
+            }
         }
         // GIO can still launch an opted-out handler from a stale cache.
         // An edited Exec blocks command repair, not index maintenance.
@@ -896,13 +912,7 @@ pub(crate) fn register_linux(
             if cached && (registered.is_some() || named) {
                 // A full rebuild can reorder unrelated routers. Remove
                 // only our stale association, even with an indexer present.
-                update_cached_handler(
-                    &applications.join("mimeinfo.cache"),
-                    &mime,
-                    &generated,
-                    None,
-                    &[],
-                )?;
+                set_position(None)?;
             }
             return Ok(());
         }
@@ -954,16 +964,9 @@ pub(crate) fn register_linux(
     }
     if let Registration::Selected { global_first } = action {
         // Generic xdg-mime can skip a quoted Exec and send links to the
-        // system index. Only a global first choice may fill an empty slot.
-        // A per-desktop choice must not displace another desktop's router.
-        if global_first && exec.starts_with('"') && prior_order.is_empty() {
-            update_cached_handler(
-                &applications.join("mimeinfo.cache"),
-                &mime,
-                &generated,
-                Some(0),
-                &[],
-            )?;
+        // first cached router. Only a global first choice can take that slot.
+        if global_first && exec.starts_with('"') && prior_order.first() != Some(&generated) {
+            set_position(Some(0))?;
         }
         return Ok(());
     }

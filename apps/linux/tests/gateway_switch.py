@@ -400,26 +400,29 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart respects a removed URL scheme even at the same path")
 
         # A desktop can also persist a removal outside the launcher itself.
-        generated.write_bytes(original)
-        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
         removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
-        preferences.write_bytes(removed)
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("The test cache did not retain the removed association")
-        app = restart_for_registration()
-        expect_no_handler()
-        if preferences.read_bytes() != removed or "text/plain=editor.desktop;" not in cache.read_text().splitlines():
-            raise RuntimeError("Removing one stale association changed another preference")
-        if shutil.which("update-desktop-database"):
-            self.chrome.command("update-desktop-database", str(applications))
+        for entry in (original, original.replace(b" %u\n", b" --user-option %u\n", 1)):
+            generated.write_bytes(entry)
+            cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
+            preferences.write_bytes(removed)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("The test cache did not retain the removed association")
+            app = restart_for_registration()
             expect_no_handler()
-        cache.unlink()
-        expect_no_handler()
-        preferences.unlink()
-        app = restart_for_registration()
-        expect_current_handler()
-        if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("Clearing the removal did not restore ordinary discovery")
+            if preferences.read_bytes() != removed or "text/plain=editor.desktop;" not in cache.read_text().splitlines():
+                raise RuntimeError("Removing one stale association changed another preference")
+            if shutil.which("update-desktop-database"):
+                self.chrome.command("update-desktop-database", str(applications))
+                expect_no_handler()
+            cache.unlink()
+            expect_no_handler()
+            preferences.unlink()
+            app = restart_for_registration()
+            expect_handler(generated.name)
+            if sorted(generated.read_bytes().splitlines()) != sorted(entry.splitlines()):
+                raise RuntimeError("Re-enabling the association changed the launcher")
+            if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("Clearing the removal did not restore ordinary discovery")
         generated.unlink()
         cache.unlink()
         preferences.write_bytes(removed)
@@ -1038,6 +1041,17 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("The returning package displaced a quoted global selection")
         wait("Studio Gateway", "heading")
         expect_dashboard_link(self.chrome.until(lambda: next(iter(self.windows(app)), None), "quoted launcher"))
+        fallback_router.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec={receiver.name} %u\nMimeType={mime};\n"
+        )
+        cache.write_text(f"[MIME Cache]\n{mime}={fallback_router.name};{generated.name};\n")
+        app = restart_for_registration(executable)
+        expect_current_handler(executable)
+        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+            raise RuntimeError("The cached router displaced the quoted global choice")
+        if f"{mime}={generated.name};{fallback_router.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("The quoted choice lost its fallback router")
+        fallback_router.unlink()
         record("restart recovers from a stale package cache with and without saved defaults")
 
         # The saved apps are both offline. Only the existing cached
