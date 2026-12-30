@@ -22,7 +22,7 @@ export type SqliteSnapshotReclamation = { removed: number; bytes: number; skippe
 
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
 
-export const SQLITE_READONLY_TYPED_FAILURES_ARG = "--openclaw-sqlite-readonly-typed-failures";
+export const SQLITE_READONLY_TYPED_FAILURES_ENV = "OPENCLAW_SQLITE_READONLY_TYPED_FAILURES";
 
 export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
 
@@ -82,12 +82,17 @@ export function projectSqliteReadOnlyWorkerResult(
   if (result.ok || typedFailures) {
     return result;
   }
-  const { capacity, contention, allocationRefused, ...failure } = result;
+  const { capacity, contention, allocationRefused, cleanup, ...failure } = result;
   const prefix =
     (capacity ? "SQLite snapshot capacity unavailable: " : "") +
     (contention ? "Retryable SQLite inspection contention: " : "") +
     (allocationRefused ? "SQLite snapshot directory creation refused: " : "");
-  return { ...failure, message: `${prefix}${failure.message}` };
+  return {
+    ...failure,
+    message: cleanup
+      ? `${failure.message}\nSQLite snapshot cleanup failed: ${cleanup.messages.join("; ")}`
+      : `${prefix}${failure.message}`,
+  };
 }
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}

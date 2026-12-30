@@ -90,14 +90,8 @@ async function expectWorkerFailure(
     Object.setPrototypeOf(
       {
         ...process,
-        argv: [
-          process.execPath,
-          "worker",
-          "--openclaw-sqlite-readonly-child",
-          mode,
-          "/db",
-          ...(typed ? ["--openclaw-sqlite-readonly-typed-failures"] : []),
-        ],
+        argv: [process.execPath, "worker", "--openclaw-sqlite-readonly-child", mode, "/db"],
+        env: { ...process.env, OPENCLAW_SQLITE_READONLY_TYPED_FAILURES: typed ? "1" : undefined },
         stdin: new PassThrough(),
         stdout: new PassThrough(),
       },
@@ -404,5 +398,46 @@ it("preserves released allocation refusal and contention together", async () => 
     codedError({ errcode: 5 }),
     "Retryable SQLite inspection contention: SQLite snapshot directory creation refused: failure (errcode=5)",
     { mode: "staging-create", typed: false, refused: true },
+  );
+});
+
+it("projects cleanup diagnostics into the released failure shape without enabling retries", async () => {
+  const { projectSqliteReadOnlyWorkerResult, isSqliteReadOnlyWorkerResult } =
+    await import("./sqlite-readonly-worker-protocol.js");
+  const result = projectSqliteReadOnlyWorkerResult(
+    {
+      ok: false,
+      message: "operation failed",
+      errcode: 5,
+      capacity: true,
+      contention: true,
+      allocationRefused: true,
+      cleanup: { messages: ["cleanup denied", "read failed"] },
+    },
+    false,
+  );
+  expect(result).toEqual({
+    ok: false,
+    errcode: 5,
+    message: "operation failed\nSQLite snapshot cleanup failed: cleanup denied; read failed",
+  });
+  expect(Object.keys(result).toSorted()).toEqual(["errcode", "message", "ok"]);
+  expect(isSqliteReadOnlyWorkerResult(result)).toBe(true);
+  expect(await readFailure(JSON.stringify(result), "staging-create")).toMatchObject({
+    capacity: false,
+    contention: false,
+    refused: false,
+  });
+});
+
+it("preserves cleanup diagnostics through the legacy one-shot worker boundary", async () => {
+  const { SqliteSnapshotCleanupError } = await import("./sqlite-lifecycle-errors.js");
+  await expectWorkerFailure(
+    new AggregateError(
+      [new Error("read failed"), new SqliteSnapshotCleanupError("cleanup denied")],
+      "read and cleanup failed",
+    ),
+    "read and cleanup failed\nSQLite snapshot cleanup failed: read and cleanup failed; cleanup denied; read failed",
+    { mode: "sync", typed: false },
   );
 });

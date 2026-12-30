@@ -23,7 +23,7 @@ import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.j
 import {
   createSqliteReadOnlyWorkerFailure,
   projectSqliteReadOnlyWorkerResult,
-  SQLITE_READONLY_TYPED_FAILURES_ARG,
+  SQLITE_READONLY_TYPED_FAILURES_ENV,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   SQLITE_READONLY_SESSION_READY_ARG,
   isSqliteSnapshotStagingMode,
@@ -104,10 +104,23 @@ function runSession(typedFailures: boolean): void {
       stop(true);
     }
   };
+  const projectReply = (
+    id: number,
+    inspected: SqliteReadOnlyWorkerResult,
+  ): SqliteReadOnlyWorkerResult => {
+    const projected = projectSqliteReadOnlyWorkerResult(inspected, typedFailures);
+    return Buffer.byteLength(JSON.stringify({ id, result: projected })) >
+      SQLITE_READONLY_WORKER_MAX_BUFFER
+      ? { ok: false, message: "exceeded its output buffer" }
+      : projected;
+  };
   const fail = (id: number, error: unknown) => {
     send(
       id,
-      createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      projectReply(
+        id,
+        createSqliteReadOnlyWorkerFailure(error, formatSqliteReadOnlyInspectionFailure(error)),
+      ),
       true,
     );
   };
@@ -304,21 +317,13 @@ function runSession(typedFailures: boolean): void {
         }),
       )
       .then((inspected) => {
-        const result: SqliteReadOnlyWorkerResult =
-          Buffer.byteLength(JSON.stringify(inspected)) > SQLITE_READONLY_WORKER_MAX_BUFFER
-            ? { ok: false, message: "exceeded its output buffer" }
-            : inspected;
-        send(
-          id,
-          projectSqliteReadOnlyWorkerResult(result, typedFailures),
-          !result.ok && !staging,
-          () => {
-            if (prepared) {
-              releaseSnapshotTempDirectory(prepared.cleanupRoot ?? path.dirname(prepared.location));
-            }
-            busy = false;
-          },
-        );
+        const result = projectReply(id, inspected);
+        send(id, result, !result.ok && !staging, () => {
+          if (prepared) {
+            releaseSnapshotTempDirectory(prepared.cleanupRoot ?? path.dirname(prepared.location));
+          }
+          busy = false;
+        });
       })
       .catch((error: unknown) => fail(id, error))
       .finally(scheduleOpenClawCompileCacheFlush);
@@ -339,12 +344,12 @@ function runSession(typedFailures: boolean): void {
 if (process.argv[2] === SQLITE_READONLY_CHILD_ARG) {
   routeLogsToStderr();
   useConnectionScopedSqliteDatabaseAdmissionFacts();
-  const typedFailures = process.argv.includes(SQLITE_READONLY_TYPED_FAILURES_ARG);
+  const typedFailures = process.env[SQLITE_READONLY_TYPED_FAILURES_ENV] === "1";
   if (process.argv[3] === "session" && process.send) {
     runSession(typedFailures);
   } else {
     process.stdout.on("error", () => {});
-    const args = process.argv.slice(3).filter((arg) => arg !== SQLITE_READONLY_TYPED_FAILURES_ARG);
+    const args = process.argv.slice(3);
     void import("./sqlite-readonly-location.inspection.js")
       .then(({ runSqliteReadOnlyInspection }) => runSqliteReadOnlyInspection(args, typedFailures))
       .catch((error: unknown) => {
