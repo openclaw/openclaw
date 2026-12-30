@@ -708,12 +708,15 @@ export async function runAcpHarnessAttempt(params: {
   const answerText = (value: string) => {
     const visible = sanitizeAssistantVisibleText(
       antigravity ? stripAgyCompletionMarker(value) : value,
-    )
-      .replace(/<[^>]*>|&nbsp;/gu, " ")
-      .trim()
-      .replace(HEARTBEAT_EDGE_ACKS, "")
-      .trim();
-    return isSilentReplyText(visible) ? "" : visible;
+    ).trim();
+    const cleaned = visible.includes("HEARTBEAT_OK")
+      ? visible
+          .replace(/<[^>]*>|&nbsp;/giu, " ")
+          .trim()
+          .replace(HEARTBEAT_EDGE_ACKS, "")
+          .trim()
+      : visible;
+    return isSilentReplyText(cleaned) ? "" : cleaned;
   };
   const hasVisibleAnswer = (value: string) => Boolean(answerText(value));
   const joinedText = () => {
@@ -1771,7 +1774,10 @@ export async function runAcpHarnessAttempt(params: {
       let replace = false;
       if (pendingNewAssistantStream) {
         const heartbeatStart =
-          denied && "HEARTBEAT_OK".startsWith(answerText(next).replace(/^[*`~_]+/u, ""));
+          denied &&
+          "HEARTBEAT_OK".startsWith(
+            answerText(next).replace(/^(?:<[^>]*>|&nbsp;|[*`~_\s])+/giu, ""),
+          );
         if (!next || heartbeatStart) {
           return;
         }
@@ -2216,7 +2222,14 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (denied && !generationFailure && !toolFacts?.didDeliverSourceReplyViaMessageTool) {
+    const quietCronReply =
+      input.trigger === "cron" && isSilentReplyText(text) && !toolFacts?.didSendViaMessagingTool;
+    if (
+      denied &&
+      !generationFailure &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool &&
+      !quietCronReply
+    ) {
       const answered = hasVisibleAnswer(text);
       if (!answered && (emptyReply || !cancelled)) {
         const message = `${params.label} could not complete this turn because permission was not granted.`;

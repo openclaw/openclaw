@@ -2716,6 +2716,32 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
+  it("preserves quiet NO_REPLY on a scheduled cron turn after a denied tool", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-1",
+          title: "MCP Tool read",
+          status: "completed",
+          text: "read",
+        });
+        await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput({ trigger: "cron" }));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    expect(result.permissionDenial).toBeUndefined();
+  });
+
   describe("runAcpHarnessAttempt denied request settlement", () => {
     it.each([
       { name: "stops after the denied tool", after: [], noted: true },
@@ -2838,6 +2864,24 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       {
         name: "acknowledges a heartbeat in HTML",
         after: ["<b>HEARTBEAT_OK</b>"],
+        noted: true,
+      },
+      {
+        name: "acknowledges a heartbeat with uppercase nbsp",
+        after: ["&NBSP;HEARTBEAT_OK"],
+        noted: true,
+      },
+      {
+        name: "returns an XML tag reply after a denial",
+        before: "",
+        after: ["<result/>"],
+        reply: "<result/>",
+        noted: true,
+      },
+      {
+        name: "returns an XML tag reply after pre-tool text and denial",
+        after: ["<result/>"],
+        reply: "<result/>",
         noted: true,
       },
       {
