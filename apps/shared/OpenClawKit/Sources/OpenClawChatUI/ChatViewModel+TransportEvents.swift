@@ -1679,7 +1679,7 @@ extension OpenClawChatViewModel {
                             self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                             await self.confirmOutboxCommandsNow(
                                 in: incoming,
-                                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                                cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
                                 consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                             return (payload, incoming)
                         })
@@ -1694,7 +1694,7 @@ extension OpenClawChatViewModel {
                     self.noteGatewayHeldInputs(payload, asked: inputRunIDs)
                     await confirmOutboxCommandsNow(
                         in: incoming,
-                        cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs),
+                        cancelledInputs: payload.cancelledInputs.filter { inputRunIDs.contains($0.key) },
                         consumedEventIDs: payload.consumedInputEventIDs.filter { inputRunIDs.contains($0.key) })
                 }
             } catch is CancellationError {
