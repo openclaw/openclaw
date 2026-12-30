@@ -87,6 +87,10 @@ cached sidebar, conversation, and drafts offline. With a password, trusted proxy
 Tailscale, or automatic browser sign-in, the Gateway must confirm your account
 before the browser shows saved chats. Passwords are never saved.
 
+If the browser has no saved sign-in method for its pairing, it must connect before
+showing cached chats. Reconnecting does not make that older pairing eligible for
+later offline reload. Online chat still works and saved data is retained.
+
 - You can read, draft, and queue input offline. Everything else waits for the
   Gateway.
 - Cached data never authorizes Gateway actions.

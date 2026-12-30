@@ -119,6 +119,19 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     validate.rejects(1.5, /Validation failed for tool "nullable-limit"/);
   });
 
+  it("rejects a single value where a list of lists is expected", () => {
+    const cell = Type.Unsafe<string | number>({ type: ["string", "number"] });
+    const row = Type.Array(cell, { minItems: 1 });
+    const rows = Type.Optional(Type.Array(row, { minItems: 1 }));
+    const table = validator(Type.Object({ rows }), "table");
+    for (const value of ["a | b", 5]) {
+      expect(() => table({ rows: value })).toThrow(/rows: must be array/);
+    }
+    expect(table({ rows: ["a", "b"] })).toEqual({ rows: [["a"], ["b"]] });
+    expect(table({ rows: [["a"]] })).toEqual({ rows: [["a"]] });
+    expect(validator(Type.Object({ row }), "list")({ row: "a" })).toEqual({ row: ["a"] });
+  });
+
   it.each([
     { name: "object/null", types: ["object", "null"] },
     { name: "null/object", types: ["null", "object"] },

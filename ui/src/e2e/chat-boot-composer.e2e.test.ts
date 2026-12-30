@@ -24,7 +24,12 @@ const phoneOptions = {
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
 };
 
-async function bootGateway(page: Page, heldMethods: string[], identified = false) {
+async function bootGateway(
+  page: Page,
+  heldMethods: string[],
+  identified = false,
+  initialSessionKey = sessionKey,
+) {
   if (identified) {
     await installControlUiMockBootstrapDocument(
       page,
@@ -32,11 +37,11 @@ async function bootGateway(page: Page, heldMethods: string[], identified = false
     );
   }
   return installMockGateway(page, {
-    sessionKey,
+    sessionKey: initialSessionKey,
     presenceUsers:
       identified && !heldMethods.includes("users.self") ? [{ id: "demo", self: true }] : [],
     sessions: [
-      { key: sessionKey, kind: "direct", sessionId: "boot-composer-session" },
+      { key: initialSessionKey, kind: "direct", sessionId: "boot-composer-session" },
       createControlUiSessionRow("agent:main:other", "Other chat", 1),
     ],
     historyMessages: [{ role: "assistant", content: "Earlier reply", timestamp: 1 }],
@@ -308,6 +313,56 @@ suite.define(() => {
       if (automatic) {
         await page.unrouteAll({ behavior: "wait" });
       }
+    });
+  });
+
+  it("retires queued startup input when the sidebar leaves an unresolved chat", async () => {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      await page.clock.install();
+      const gateway = await bootGateway(
+        page,
+        ["connect", "sessions.resolve"],
+        true,
+        "agent:main:12345678-1234-4321-8123-123456789abc",
+      );
+      await page.goto(`${suite.server.baseUrl}chat/main/itinerary-12345678`);
+      const boot = page.locator("#openclaw-boot-composer");
+      await boot.fill("Only send to the original itinerary");
+      await boot.press("Enter");
+      expect(await boot.getAttribute("data-submit-queued")).toBe("");
+      await connect(gateway);
+      await gateway.waitForRequest("sessions.resolve", { match: { shortId: "12345678" } });
+      await evaluateControlUiContext(page, async (ctx) => {
+        await ctx.sessions.refresh({ agentId: "main", force: true });
+      });
+      await page.getByRole("button", { name: "Sessions", exact: true }).click();
+      const other = page.locator('a[href$="/chat/main/other"]').first();
+      await other.waitFor();
+      expect(new URL(page.url()).pathname).toBe("/chat/main/itinerary-12345678");
+      expect(await page.locator("openclaw-chat-pane").count()).toBe(0);
+      expect(await boot.inputValue()).toBe("Only send to the original itinerary");
+      await expect
+        .poll(() => evaluateControlUiContext(page, (ctx) => ctx.bootDraftAccount))
+        .toBe("matched");
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+
+      await other.click();
+      await page.waitForURL("**/chat/main/other");
+      await gateway.resolveDeferred("sessions.resolve");
+      await page.getByText("Earlier reply", { exact: true }).waitFor();
+      const composer = page.locator(
+        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__composer-combobox textarea',
+      );
+      await composer.waitFor();
+      await page.clock.fastForward(3_000);
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+          }),
+      );
+      expect(await composer.inputValue()).toBe("");
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
     });
   });
 

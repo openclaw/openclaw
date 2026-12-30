@@ -25,6 +25,7 @@ const reloadProfiles = [
   "different",
   "device-token",
   "trusted-proxy",
+  "trusted-proxy-different",
   "legacy-rail",
   "large",
   "short-tail",
@@ -436,6 +437,9 @@ suite.define(() => {
           }
         };
         const timestamp = Date.now();
+        const protectedReload = profile.startsWith("trusted-proxy");
+        const differentProfile = profile === "different" || profile === "trusted-proxy-different";
+        const bootDraft = "Unidentified startup writer draft";
         const imported = profile === "imported";
         const shortTail = profile === "short-tail";
         const olderMessages =
@@ -485,8 +489,12 @@ suite.define(() => {
           sessionKey,
           assistantName: "Observatory",
           heldMethods: ["connect"],
-          authMethod: profile === "trusted-proxy" || profile === "device-token" ? profile : "token",
-          authMode: profile === "trusted-proxy" ? "trusted-proxy" : "token",
+          authMethod: protectedReload
+            ? "trusted-proxy"
+            : profile === "device-token"
+              ? profile
+              : "token",
+          authMode: protectedReload ? "trusted-proxy" : "token",
           presenceUsers: [
             {
               id: "profile-a",
@@ -572,7 +580,7 @@ suite.define(() => {
         });
         await page.goto(
           controlUiSessionUrl(suite.server.baseUrl, sessionKey) +
-            (profile === "device-token" || profile === "trusted-proxy" ? "" : "#token=test-token"),
+            (profile === "device-token" || protectedReload ? "" : "#token=test-token"),
         );
         await gateway.waitForRequest("connect");
         await page.locator(".chat-pane__connection-state", { hasText: /^Connecting$/u }).waitFor();
@@ -631,7 +639,7 @@ suite.define(() => {
         }
 
         let bootstrapRequests = 0;
-        if (profile === "trusted-proxy") {
+        if (protectedReload) {
           const documentPath = new URL(page.url()).pathname;
           await page.route(
             (url) => url.pathname === documentPath,
@@ -730,20 +738,23 @@ suite.define(() => {
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
         const cachedRow = sidebar.getByText("Cached only session", { exact: true });
         const cachedReply = transcript.getByText(transcriptText, { exact: true });
-        if (profile === "trusted-proxy") {
+        if (protectedReload) {
           const boot = page.locator("#openclaw-boot-composer");
           await boot.or(cachedReply).first().waitFor();
           expect(await cachedRow.count()).toBe(0);
           expect(await cachedReply.count()).toBe(0);
           expect(await page.title()).not.toContain(currentRow.label);
           expect(await boot.isEditable()).toBe(true);
+          await boot.fill(bootDraft);
+          await boot.press("Enter");
+          expect(await boot.getAttribute("data-submit-queued")).toBe("");
         } else {
           await cachedRow.waitFor();
           await cachedReply.waitFor();
         }
         expect(await gateway.getRequests("sessions.list")).toEqual([]);
         expect(await gateway.getRequests("chat.startup")).toEqual([]);
-        if (profile === "trusted-proxy") {
+        if (protectedReload) {
           await capture("bootstrap-before-hello.png");
           expect(bootstrapRequests).toBe(0);
         }
@@ -781,7 +792,7 @@ suite.define(() => {
               "live-only",
               "Live only session",
               timestamp,
-              profile === "different" ? "profile-b" : "profile-a",
+              differentProfile ? "profile-b" : "profile-a",
             ),
           ],
         });
@@ -835,7 +846,7 @@ suite.define(() => {
             ],
           });
         }
-        if (profile === "different") {
+        if (differentProfile) {
           const client = isRecord(connect.params) ? connect.params.client : null;
           if (!isRecord(client) || typeof client.instanceId !== "string") {
             throw new Error("Expected a client instance ID in the connect request");
@@ -855,7 +866,7 @@ suite.define(() => {
           await gateway.resolveDeferred("connect");
         }
         const startup = await gateway.waitForRequest("chat.startup");
-        if (profile === "different") {
+        if (differentProfile) {
           expect(startup.params).toMatchObject({ sessionKey });
           expect(startup.params).not.toHaveProperty("cursor");
           await expect
@@ -877,9 +888,15 @@ suite.define(() => {
         await sidebar.getByText("Live only session", { exact: true }).waitFor();
         await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
         expect(await sidebar.getByText("Cached only session", { exact: true }).count()).toBe(0);
-        const finalText =
-          profile === "different" ? "This is profile B's conversation." : transcriptText;
+        const finalText = differentProfile ? "This is profile B's conversation." : transcriptText;
         await transcript.getByText(finalText, { exact: true }).waitFor();
+        if (protectedReload) {
+          const composer = page.locator(".agent-chat__composer-combobox textarea");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await expect.poll(() => composer.inputValue()).toBe(differentProfile ? "" : bootDraft);
+          expect(await composer.isEditable()).toBe(true);
+          expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
+        }
         if (profile === "matching") {
           expect(
             await page.evaluate(() =>

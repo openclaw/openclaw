@@ -32,8 +32,8 @@ export function subscribeWarmBootConnection(
   onRejected: () => void,
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
-  let pendingBoot = record?.confirmOnBoot ? null : record;
-  let retainedScope = pendingBoot?.recoveryScope;
+  let pendingBoot = record;
+  let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
     ({ scope, external, replacement, retiredOwner }) => {

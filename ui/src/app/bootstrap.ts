@@ -252,9 +252,7 @@ export function bootstrapApplication(
     const account = draftAccount();
     if (
       account === "changed" ||
-      (account === "unknown" &&
-        snapshot.phase === "connected" &&
-        (viewer || draftRecord?.profileId)) ||
+      (account === "unknown" && snapshot.phase === "connected" && viewer) ||
       snapshot.lastErrorAuthReason ||
       snapshot.lastErrorCode === ConnectErrorDetailCodes.PAIRING_EXPIRED ||
       snapshot.lastErrorCode === ConnectErrorDetailCodes.PAIRING_REJECTED ||

@@ -245,14 +245,22 @@ function moduleSpecifier(expression: ts.Expression | undefined): string | undefi
   return undefined;
 }
 
-function isolationException(source: ts.SourceFile, call: ts.Node) {
+function isolationException(
+  source: ts.SourceFile,
+  call: ts.Node,
+  onIsolation?: (line: number) => void,
+) {
   const line = source.getLineAndCharacterOfPosition(call.getStart(source)).line;
   const start = source.getLineStarts()[line - 1];
   if (start === undefined || start < call.pos) {
     return false;
   }
   const previous = source.text.slice(start, source.getLineStarts()[line]).trim();
-  return /^\/\/ mock-isolation: \S.*$/u.test(previous);
+  if (!/^\/\/ mock-isolation: \S.*$/u.test(previous)) {
+    return false;
+  }
+  onIsolation?.(line);
+  return true;
 }
 
 function factoryFunction(
@@ -512,6 +520,7 @@ function preservesRealModule(
 export function scanClosedMockFactories(
   source: ts.SourceFile,
   resolve: ModuleResolver,
+  onIsolation?: (line: number) => void,
 ): ClosedMockFactory[] {
   const writes = collectBindingWrites(source);
   const viNames = new Set(["vi", "vitest"]);
@@ -549,7 +558,7 @@ export function scanClosedMockFactories(
         factory &&
         !ts.isObjectLiteralExpression(unwrap(factory)) &&
         targets.length > 0 &&
-        !isolationException(source, node) &&
+        !isolationException(source, node, onIsolation) &&
         !preservesRealModule(factory, targets, resolve, viNames, writes)
       ) {
         const nodes = factoryIdentityNodes(factory, writes);

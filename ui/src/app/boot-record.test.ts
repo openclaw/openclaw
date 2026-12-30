@@ -14,6 +14,7 @@ import {
   clearBootRecords,
   persistBootRecord,
   readBootRecord,
+  readBootRecordProfileId,
   resolveBootRecordAuth,
   selectBootRecordSignIn,
   subscribeBootRecordChanges,
@@ -248,6 +249,46 @@ describe("Control UI boot record", () => {
     ["oversized record", { ...record(), sectionOrder: ["x".repeat(64 * 1024)] }],
   ])("removes %s without blocking startup", (_name, value) => {
     localStorage.setItem(recordKey, typeof value === "string" ? value : JSON.stringify(value));
+    expect(readBootRecord(recordScope, credential)).toBeNull();
+    expect(localStorage.getItem(recordKey)).toBeNull();
+  });
+
+  it.each([
+    [65_520, true],
+    [65_536, true],
+    [65_537, false],
+  ] as const)(
+    "keeps the %i-byte data budget when confirmation metadata is added",
+    async (bytes, fits) => {
+      const saved = record({ recoveryScope: "account-a", sectionOrder: [""] });
+      saved.sectionOrder = [
+        "x".repeat(bytes - new TextEncoder().encode(JSON.stringify(saved)).length),
+      ];
+      const original = JSON.stringify(saved);
+      expect(new TextEncoder().encode(original).length).toBe(bytes);
+      await write(saved);
+      expect(readBootRecord(recordScope, credential)).toEqual(fits ? saved : null);
+
+      for (const confirmOnBoot of [true, false]) {
+        const confirmed = { ...saved, confirmOnBoot };
+        const json = JSON.stringify(confirmed);
+        expect(new TextEncoder().encode(json).length).toBe(bytes + (confirmOnBoot ? 21 : 22));
+        await write(confirmed);
+        expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
+        expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
+
+        localStorage.setItem(recordKey, json);
+        expect(readBootRecordProfileId(recordScope, "account-a")).toBe(
+          fits ? "profile-a" : undefined,
+        );
+        expect(readBootRecord(recordScope, credential)).toEqual(fits ? confirmed : null);
+        expect(localStorage.getItem(recordKey)).toBe(fits ? json : null);
+      }
+    },
+  );
+
+  it.each([null, "false", 0])("rejects invalid confirmation metadata %s", (confirmOnBoot) => {
+    localStorage.setItem(recordKey, JSON.stringify({ ...record(), confirmOnBoot }));
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(localStorage.getItem(recordKey)).toBeNull();
   });

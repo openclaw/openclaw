@@ -281,15 +281,19 @@ describe("warm boot profile validation", () => {
     expect(agents.state.agentsError).toContain("roster unavailable");
   });
 
-  it.each([
-    { profileId: "profile-b", clears: 1, credentialsChanged: false },
-    { profileId: "profile-a", clears: 0, credentialsChanged: false },
-    { profileId: "profile-b", clears: 0, credentialsChanged: true },
-  ])(
-    "clears $clears times for connected $profileId (credential change: $credentialsChanged)",
-    async ({ profileId, clears, credentialsChanged }) => {
+  it.each(
+    [
+      { profileId: "profile-b", clears: 1, credentialsChanged: false },
+      { profileId: "profile-a", clears: 0, credentialsChanged: false },
+      { profileId: "profile-b", clears: 0, credentialsChanged: true },
+    ].flatMap((scenario) =>
+      [false, true].map((confirmOnBoot) => Object.assign({ confirmOnBoot }, scenario)),
+    ),
+  )(
+    "clears $clears times for connected $profileId (credential change: $credentialsChanged, protected: $confirmOnBoot)",
+    async ({ profileId, clears, credentialsChanged, confirmOnBoot }) => {
       window.history.replaceState({}, "", "/chat");
-      const { scope } = seedBootRecord({ recoveryScope: "cached-account" });
+      const { scope } = seedBootRecord({ recoveryScope: "cached-account", confirmOnBoot });
       const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
       let connectionRevision = 0;
       const publish = captureGatewayConnection(
@@ -307,7 +311,7 @@ describe("warm boot profile validation", () => {
         () => connectionRevision,
       );
       const runtime = bootstrapApplication();
-      expect(runtime.warmBoot).toBe(true);
+      expect(runtime.warmBoot).toBe(!confirmOnBoot);
       if (credentialsChanged) {
         connectionRevision += 1;
       }
@@ -315,7 +319,7 @@ describe("warm boot profile validation", () => {
       expect(clearSnapshots).not.toHaveBeenCalled();
 
       publish("connected");
-      expect(runtime.warmBoot).toBe(!credentialsChanged && !clears);
+      expect(runtime.warmBoot).toBe(!confirmOnBoot && !credentialsChanged && !clears);
       expect(clearSnapshots).toHaveBeenCalledTimes(clears);
       if (clears > 0) {
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();

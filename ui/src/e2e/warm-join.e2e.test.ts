@@ -303,14 +303,32 @@ suite.define(() => {
         await releaseModule(page, pane);
         await page.clock.runFor(400);
         expectComplete(await readSurface(page));
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        expect(await composer.inputValue()).toBe("Synthetic draft typed in the deadline fallback");
+        expect(await composer.isVisible()).toBe(true);
+        expect(await composer.isEditable()).toBe(true);
+        expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
         if (queued) {
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          return;
+          await composer.fill("Revised offline draft");
+          expect(await composer.inputValue()).toBe("Revised offline draft");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await composer.fill("");
+          expect(await composer.inputValue()).toBe("");
+          expect(
+            await page.evaluate(() => {
+              const event = new Event("beforeunload", { cancelable: true });
+              window.dispatchEvent(event);
+              return event.defaultPrevented;
+            }),
+          ).toBe(false);
+          await gateway.waitForRequest("connect");
+          await page.clock.resume();
+          await gateway.resolveDeferred("connect");
+          await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
+          expect(await composer.inputValue()).toBe("");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
         }
-        expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
-          "Synthetic draft typed in the deadline fallback",
-        );
-        expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
       } finally {
         pane.release();
       }

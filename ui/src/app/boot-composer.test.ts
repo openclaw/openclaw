@@ -31,6 +31,8 @@ describe("boot composer", () => {
     ["a", null, "other", "changed"],
     [undefined, null, "other", "changed"],
     ["a", "a", "other", "matched"],
+    [undefined, "a", "saved", "unknown"],
+    [undefined, "b", "saved", "unknown"],
     ["a", null, "saved", "unknown"],
     ["b", null, "other", "unknown"],
     ["a", null, undefined, "pending"],

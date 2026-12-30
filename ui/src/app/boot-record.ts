@@ -141,6 +141,7 @@ function isBootRecord(value: unknown): value is BootRecord {
   const agents = value.agents;
   return (
     value.version === 2 &&
+    (value.confirmOnBoot === undefined || typeof value.confirmOnBoot === "boolean") &&
     (["token", "device-token"].includes(String(value.authMethod)) ||
       (requiresBootConfirmation(value.authMethod) &&
         typeof value.recoveryScope === "string" &&
@@ -170,13 +171,21 @@ function isBootRecord(value: unknown): value is BootRecord {
   );
 }
 
+function fitsBootRecordBudget(raw: string, record: BootRecord): boolean {
+  const metadata =
+    record.confirmOnBoot === undefined ? "" : `,"confirmOnBoot":${record.confirmOnBoot}`;
+  return new TextEncoder().encode(raw).length - metadata.length <= BOOT_RECORD_MAX_BYTES;
+}
+
 function parseBootRecord(raw: string | null, scope: string | undefined): BootRecord | null {
-  if (!raw || new TextEncoder().encode(raw).length > BOOT_RECORD_MAX_BYTES) {
+  if (!raw || raw.length > BOOT_RECORD_MAX_BYTES + ',"confirmOnBoot":false'.length) {
     return null;
   }
   try {
     const record: unknown = JSON.parse(raw);
-    return isBootRecord(record) && record.scope === scope ? record : null;
+    return isBootRecord(record) && record.scope === scope && fitsBootRecordBudget(raw, record)
+      ? record
+      : null;
   } catch {
     return null;
   }
@@ -339,7 +348,7 @@ function flushBootRecord(): void {
       }),
     };
     const json = JSON.stringify({ ...record, agents });
-    if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
+    if (!fitsBootRecordBudget(json, record)) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {
       storage.setItem(key, json);

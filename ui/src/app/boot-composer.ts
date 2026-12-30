@@ -8,15 +8,10 @@ export function bootDraftAccount(
   record: BootRecord | null,
   viewer: string | undefined,
 ) {
-  const writer = viewer || record?.profileId;
+  const writer = viewer;
   const scope = !viewer || viewer === record?.profileId ? record?.recoveryScope : undefined;
   if (snapshot.phase !== "connected") {
-    if (
-      scope &&
-      !record?.confirmOnBoot &&
-      scope === snapshot.client?.offlineRecoveryScope &&
-      !element?.hasAttribute("data-submit-queued")
-    ) {
+    if (scope && !record?.confirmOnBoot && scope === snapshot.client?.offlineRecoveryScope) {
       return "unknown";
     }
     return "pending";
