@@ -742,12 +742,89 @@ class GatewaySwitchFixture(GatewayFixture):
         write_launcher(binary.name)
         record("restart restores the desktop choice with a working or unavailable XDG query")
 
-        # Removing just the launcher file leaves XDG trying an ID that
-        # GIO skips. The working router still owns the second slot.
         preferences.unlink()
         os.environ["XDG_DATA_DIRS"] = system_data
+        # A system router can defer restoring a wrapper's user cache slot.
+        # Removing the router on a later login must not strand the wrapper.
+        custom = legacy_entry.replace(f'"{previous}"', "/usr/bin/echo --profile mine")
+        generated.write_text(custom)
+        preferences.write_bytes(removed)
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
+        app = restart_for_registration()
+        expect_no_handler()
+        preferences.unlink()
+        cache.unlink()
+        system_router = alternate / "system-router.desktop"
+        system_router.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
+        )
+        system_cache = alternate / "mimeinfo.cache"
+        system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+        app = restart_for_registration()
+        expect_handler(system_router.name)
+        if generated.read_text() != custom or cache.exists():
+            raise RuntimeError("Restoring the wrapper displaced a working system router")
+        system_router.unlink()
+        system_cache.unlink()
+        app = restart_for_registration()
+        expect_handler(generated.name)
+        if preferences.exists() or generated.read_text() != custom:
+            raise RuntimeError("Rediscovering a custom launcher changed its command or settings")
+        for opener in (("xdg-open",), ("gio", "open")):
+            if self.chrome.command(*opener, "openclaw://dashboard") != "--profile mine openclaw://dashboard":
+                raise RuntimeError("The re-enabled wrapper did not receive its arguments and URL")
+        record("restart rediscovers a custom handler after a system router disappears")
+
         router = applications / "z-router.desktop"
         alternate_router = applications / "a-router.desktop"
+        router.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
+        )
+        # Run the real app from Tauri's mount layout with a separate URL
+        # receiver as the outer image. The test needs neither FUSE nor a bundle.
+        mount = Path(os.environ["TMPDIR"]) / ".mount_OpenClaw"
+        inner = mount / "usr/bin" / binary.name
+        inner.parent.mkdir(parents=True)
+        shutil.copy2(binary, inner)
+        outer = Path.home() / "OpenClaw.AppImage"
+        shutil.copy2("/usr/bin/echo", outer)
+        wrapper = previous.with_name("OpenClaw.AppImage")
+        selected = legacy_entry.replace(str(previous), str(wrapper))
+        generated.write_text(selected)
+        preferences.write_bytes(single_default)
+        os.environ.update(APPIMAGE=str(outer), APPDIR=str(mount))
+        try:
+            app = restart_for_registration(inner)
+            if generated.read_text() != selected or preferences.read_bytes() != single_default:
+                raise RuntimeError("Another AppImage replaced a disconnected wrapper")
+            wrapper.write_text('#!/bin/sh\nprintf "wrapper %s\\n" "$@"\n')
+            wrapper.chmod(0o700)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "wrapper openclaw://dashboard":
+                raise RuntimeError("The returning wrapper did not receive its URL")
+            wrapper.unlink()
+            generated.unlink()
+            saved_router = f"[Default Applications]\n{mime}={router.name};\n".encode()
+            preferences.write_bytes(saved_router)
+            cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
+            app = restart_for_registration(inner)
+            expect_handler(router.name)
+            if preferences.read_bytes() != saved_router or generated.name not in self.chrome.command("gio", "mime", mime):
+                raise RuntimeError("The portable image is not available beside the saved router")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("The portable image displaced the saved router")
+            self.chrome.command("xdg-mime", "default", generated.name, mime)
+            expect_current_handler(outer)
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("Selecting the portable image did not deliver the link")
+        finally:
+            del os.environ["APPIMAGE"], os.environ["APPDIR"]
+        inner.unlink()
+        outer.unlink()
+        record("a standalone image preserves offline wrappers and stays selectable beside a saved router")
+
+        # Removing just the launcher file leaves XDG trying an ID that
+        # GIO skips. The working router still owns the second slot.
         router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
         preferences.write_bytes(removed)
         portable = previous.with_name("Travel Copy.AppImage")

@@ -279,6 +279,11 @@ fn can_repair_target(
     if recorded.is_none() && previous == Path::new(PACKAGED_EXECUTABLE) {
         return false;
     }
+    // A wrapper on a disconnected drive can use even the exact release
+    // filename. Adopt an unrecorded image in place before following a move.
+    if state == PreviousTarget::Missing && original.is_none() && previous != target {
+        return false;
+    }
     // Tauri also registered images renamed to the product name alone.
     if !image && !same_name && previous.file_name() != Some(OsStr::new(product)) {
         return false;
@@ -304,12 +309,9 @@ fn can_repair_target(
                 || can_replace_version(version, running, live)
         });
     }
-    // The first launch at a custom path records the image. Until then,
-    // the same filename on a second drive cannot identify an offline copy.
     match state {
-        PreviousTarget::SameFile | PreviousTarget::Missing => {
-            previous == target || product_image(previous, product)
-        }
+        PreviousTarget::SameFile => previous == target || product_image(previous, product),
+        PreviousTarget::Missing => previous == target,
         PreviousTarget::DisabledImage => product_image(previous, product),
         // The product name alone cannot establish a forward upgrade.
         PreviousTarget::RunnableImage => false,
@@ -378,6 +380,7 @@ fn has_other_entry(dir: &Path, id: &str, candidate: Option<&Path>) -> std::io::R
 #[cfg(target_os = "linux")]
 enum Registration {
     Keep,
+    Offer,
     Removed,
     Selected { promote_quoted: bool },
     Repair,
@@ -636,16 +639,30 @@ fn saved_registration(
             }
             let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
             if first.as_str() != generated && !fallback {
-                higher_default = true;
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
-                    // A desktop default settles the command, but a generic
-                    // list can still withdraw our association on all desktops.
-                    selected = Some(Registration::Keep);
+                    // A working saved router can have a new portable app
+                    // beside it. Implicit system handlers, missing first
+                    // choices and conflicting lookups can lose to a user
+                    // cache entry. Keep scanning for an explicit removal.
+                    selected = Some(
+                        if !higher_default
+                            && first.as_str() == gio
+                            && gio != package
+                            && gio == xdg
+                            && (name == "mimeapps.list"
+                                || user_cache.first().is_some_and(|id| id == gio))
+                        {
+                            Registration::Offer
+                        } else {
+                            Registration::Keep
+                        },
+                    );
                     others.clear();
                     continue;
                 }
+                higher_default = true;
                 // An uninstalled package leaves its ID in the user's file.
                 // Keep other results for the remaining preference checks.
                 // A router found only by GIO need not be a saved choice.
@@ -839,7 +856,7 @@ pub(crate) fn register_linux(
         installed,
         &prior_order,
     )?;
-    let mut cached = prior_order.contains(&generated);
+    let cached = prior_order.contains(&generated);
     let set_position = |position| {
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
@@ -849,10 +866,12 @@ pub(crate) fn register_linux(
             &[],
         )
     };
-    let keep = matches!(action, Registration::Keep);
+    let appimage = app.env().appimage;
+    let keep = matches!(action, Registration::Keep | Registration::Offer);
+    let offer = matches!(action, Registration::Offer) && appimage.is_some() && !cached;
     let removed = matches!(action, Registration::Removed);
     let recover_xdg = matches!(action, Registration::RecoverXdg);
-    if !installed && (keep || removed) {
+    if !installed && ((keep && !offer) || removed) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
         if removed && cached && owns_entry(&generated, None, None)? {
@@ -861,14 +880,11 @@ pub(crate) fn register_linux(
         return Ok(());
     }
     let entry = KeyFile::new();
-    let appimage = app.env().appimage;
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
-    let Some(exec) = desktop_exec(target) else {
-        return Ok(());
-    };
-    let write_launcher = if installed {
+    let exec = desktop_exec(target);
+    let (exec, write_launcher) = if installed {
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
@@ -884,6 +900,9 @@ pub(crate) fn register_linux(
         let named = entry
             .value("Desktop Entry", "Name")
             .is_ok_and(|value| value.as_str() == product);
+        let association = (named || registered.is_some())
+            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
+            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false);
         let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
@@ -901,11 +920,7 @@ pub(crate) fn register_linux(
         // Removal names the desktop ID. Even a renamed image or a wrapper
         // reappears on reindex if its launcher still advertises the scheme.
         // Only command repair below needs to identify the executable.
-        if (withdraw || restore)
-            && stock
-            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
-            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
-        {
+        if (withdraw || restore) && association {
             if withdraw {
                 // Updating the key in place preserves other types and the
                 // position of a legacy Exec appended by Tauri.
@@ -929,18 +944,6 @@ pub(crate) fn register_linux(
                 }
             }
             entry.save_to_file(&file)?;
-            // A custom command can skip the normal refresh below. Restore
-            // discovery here, ahead of a stale ID but behind working routers.
-            // Creating a user entry can mask a working system router.
-            if restore && recover_xdg {
-                set_position(Some(0))?;
-            } else if restore
-                && !cached
-                && (!prior_order.is_empty() || matches!(action, Registration::Repair))
-            {
-                set_position(Some(prior_order.len()))?;
-                cached = true;
-            }
         }
         // GIO can still launch an opted-out handler from a stale cache.
         // An edited Exec blocks command repair, not index maintenance.
@@ -958,18 +961,29 @@ pub(crate) fn register_linux(
             }
             return Ok(());
         }
-        let Some(previous) =
-            generated_target(&command, registered.as_deref(), name, product, target)
-        else {
+        let repair = !keep
+            && stock
+            && !custom_launch(&entry)?
+            && generated_target(&command, registered.as_deref(), name, product, target)
+                .is_some_and(|previous| {
+                    can_repair_target(&entry, &previous, target, product, &mime, image_version)
+                });
+        let exec = exec.filter(|_| repair);
+        // A wrapper can be eligible for discovery long after the user
+        // cleared a removal. Recheck on each launch: a system router
+        // that kept us out of the user cache may have gone away.
+        if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
+            let append = !cached
+                && ((restore && !prior_order.is_empty())
+                    || matches!(action, Registration::Repair)
+                    || offer);
+            if (recover_xdg || append) && (restore || installed_handler(&generated)) {
+                set_position(Some(if recover_xdg { 0 } else { prior_order.len() }))?;
+            }
+        }
+        let Some(exec) = exec else {
             return Ok(());
         };
-        if keep
-            || !stock
-            || custom_launch(&entry)?
-            || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
-        {
-            return Ok(());
-        }
         // Switching away and back with Tauri can leave the original command
         // last. Restore our order so a later in-place edit stays user-owned.
         let restore_order = registered.is_some() && exec_is_last(&entry);
@@ -979,11 +993,15 @@ pub(crate) fn register_linux(
                 entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
             }
         }
-        registered.is_none()
+        let write = registered.is_none()
             || restore_order
             || command.as_str() != exec
-            || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version
+            || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
+        (exec, write)
     } else {
+        let Some(exec) = exec else {
+            return Ok(());
+        };
         if !owns_entry(&generated, Some(&file), None)? {
             return Ok(());
         }
@@ -992,7 +1010,7 @@ pub(crate) fn register_linux(
         entry.set_string("Desktop Entry", "Name", product);
         entry.set_boolean("Desktop Entry", "NoDisplay", true);
         entry.set_boolean("Desktop Entry", "Terminal", false);
-        true
+        (exec, true)
     };
     if write_launcher {
         // The generic cacheless scan needs a literal trailing delimiter.
@@ -1003,6 +1021,11 @@ pub(crate) fn register_linux(
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         }
         entry.save_to_file(&file)?;
+    }
+    if offer {
+        // A full rebuild can sort us ahead of the user's existing router.
+        set_position(Some(prior_order.len()))?;
+        return Ok(());
     }
     if let Registration::Selected { promote_quoted } = action {
         // Generic xdg-mime can skip a quoted Exec and send links to the
@@ -1281,6 +1304,11 @@ mod tests {
         let live_local = upgrade(&renamed, "0.1.0");
         std::fs::remove_file(&renamed).unwrap();
         assert!(!live_local);
+        assert!(!upgrade(&renamed, "0.1.0"));
+        let command = desktop_exec(&renamed).unwrap();
+        entry.set_string("Desktop Entry", "Exec", &command);
+        entry.set_string("Desktop Entry", REGISTERED_EXEC, &command);
+        entry.set_string("Desktop Entry", "MimeType", &format!("{mime};"));
         assert!(upgrade(&renamed, "0.1.0"));
         assert!(!upgrade(&renamed, "0.1.1"));
         assert!(!upgrade(&image, "0.1.0"));
@@ -1290,9 +1318,11 @@ mod tests {
         entry.set_string("Desktop Entry", IMAGE_VERSION, "unknown");
         let unknown = upgrade(&renamed, "2026.12.24");
         entry.remove_key("Desktop Entry", IMAGE_VERSION).unwrap();
+        entry.remove_key("Desktop Entry", REGISTERED_EXEC).unwrap();
+        entry.set_string("Desktop Entry", "MimeType", mime);
         let missing = versions.map(|v| upgrade(&image, v));
         let legacy = dir.join("OpenClaw");
-        assert!(upgrade(&legacy, "2026.12.24"));
+        assert!(!upgrade(&legacy, "2026.12.24"));
         assert!(!repair(&legacy, None));
         std::fs::remove_dir(dir).unwrap();
         assert!(disabled && !downgrade);
@@ -1300,7 +1330,7 @@ mod tests {
         assert!(disabled_product && !live_product);
         assert!(!other_program && !unknown && !native && !native_offline);
         assert_eq!(detached, [false, false, true, true]);
-        assert_eq!(missing, [false, true, true, true]);
+        assert_eq!(missing, [false; 4]);
         assert_eq!(named, [false, false, true, true]);
         assert_eq!(updated, [false, false, false, true]);
         assert_eq!(moved, updated);
@@ -1466,7 +1496,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn legacy_bundle_names_identify_a_move_but_a_custom_name_can_belong_to_two_copies() {
+    fn legacy_images_need_in_place_adoption_before_an_offline_move() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -1482,7 +1512,8 @@ mod tests {
             let image = dir.join(format!("OpenClaw_{local}_{arch}.AppImage"));
             assert_eq!(release_filename(&image, "OpenClaw"), Some(local));
             let target = dir.join("OpenClaw.AppImage");
-            assert!(repair(&image, &target, local));
+            assert!(!repair(&image, &target, local));
+            assert!(repair(&image, &image, local));
             assert!(!repair(&image, &target, "2026.12.23"));
             assert!(repair(&image, &image, "2026.12.23"));
             entry.remove_key("Desktop Entry", "Terminal").unwrap();
@@ -1517,7 +1548,8 @@ mod tests {
         assert!(!runnable && same && !local && recover && !edited);
         assert!(!repair(&product, &target, "2026.12.23"));
         entry.set_boolean("Desktop Entry", "Terminal", false);
-        assert!(repair(&product, &target, "2026.12.23"));
+        assert!(!repair(&product, &target, "2026.12.23"));
+        assert!(repair(&product, &product, "2026.12.23"));
         entry.set_string("Desktop Entry", "MimeType", "text/plain");
         assert!(!repair(&product, &target, "2026.12.23"));
     }
