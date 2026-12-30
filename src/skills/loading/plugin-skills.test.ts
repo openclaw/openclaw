@@ -27,6 +27,7 @@ import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { materializeSkillResources, prepareSkillResourceDelivery } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
+import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 
@@ -335,6 +336,53 @@ describe("resolvePluginSkillRoots", () => {
       false,
     ]);
   });
+  it.each(["valid", "invalid"] as const)(
+    "preserves Claude directory fallback and flat siblings with a %s configured root",
+    async (rootState) => {
+      const configured = `---\nname: configured\n${rootState === "valid" ? "description: Configured root\n" : ""}---\nConfigured instructions.\n`;
+      const nested = "---\nname: nested\ndescription: Nested fallback\n---\nNested instructions.\n";
+      const flat = "---\nname: flat\ndescription: Flat sibling\n---\nFlat instructions.\n";
+      const agents = path.join(f.p, "agents");
+      const control = path.join(f.o, "configured");
+      for (const root of [agents, control]) {
+        await write(root, configured);
+        await write(path.join(root, "skills"), nested);
+      }
+      const selectedName = rootState === "valid" ? "configured" : "nested";
+      expect(
+        loadSkillRootRecords({ dir: control, source: "openclaw-extra" }).map(
+          ({ skill }) => skill.name,
+        ),
+      ).toEqual([selectedName]);
+      await write(agents, flat, "flat.md");
+      await write(
+        path.join(f.p, "commands", "review_pr"),
+        "---\nname: review_pr\ndescription: Command control\n---\nCommand instructions.\n",
+      );
+      register(
+        makePlugin(f.p, {
+          format: "bundle",
+          bundleFormat: "claude",
+          skills: ["agents", "commands"],
+        }),
+      );
+      const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m }).filter(
+        ({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m),
+      );
+      expect
+        .soft(entries.map(({ skill }) => skill.name).toSorted())
+        .toEqual([selectedName, "flat", "review_pr"].toSorted());
+      const selected = entries.find(({ skill }) => skill.name === selectedName)?.skill;
+      expect
+        .soft(selected ? await fs.readFile(selected.filePath, "utf8") : undefined)
+        .toBe(rootState === "valid" ? configured : nested);
+      const flatSkill = entries.find(({ skill }) => skill.name === "flat")?.skill;
+      expect.soft(flatSkill ? await fs.readFile(flatSkill.filePath, "utf8") : undefined).toBe(flat);
+      expect(entries.find(({ skill }) => skill.name === "review_pr")?.skill.description).toBe(
+        "Command control",
+      );
+    },
+  );
   it("loads flat Claude agents alongside directory skills and opens the selected instruction", async () => {
     const agents = path.join(f.p, "agents");
     const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";

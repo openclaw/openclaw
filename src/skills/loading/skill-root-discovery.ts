@@ -449,10 +449,9 @@ export function discoverSkillCandidates(params: {
       : undefined;
   };
   const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
-  const baseDir =
-    rootIsContainer || params.markdownFiles
-      ? rootDir
-      : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
+  const baseDir = rootIsContainer
+    ? rootDir
+    : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
   const resolveCandidateDirectory = (candidatePath: string, boundaryRealPath: string) => {
     if (!shouldEnforceConfiguredSkillRootContainment(params.source)) {
       return tryRealpath(candidatePath);
@@ -512,11 +511,6 @@ export function discoverSkillCandidates(params: {
     path.resolve(baseDir) !== rootDir && hasSkillFileCandidate(rootDir)
       ? readCandidate(rootDir, rootRealPath)
       : undefined;
-  if (!rootIsContainer && hasSkillFileCandidate(baseDir)) {
-    const candidate = readCandidate(baseDir, baseDirRealPath);
-    return { candidates: candidate ? [candidate] : [], rootIsSkill: true, configuredRootCandidate };
-  }
-
   const maxCandidatesPerRoot = Math.max(0, params.limits.maxCandidatesPerRoot);
   const maxSkillsLoadedPerSource = Math.max(0, params.limits.maxSkillsLoadedPerSource);
   const nestedSkillsRootPath = path.resolve(baseDir, "skills");
@@ -551,10 +545,55 @@ export function discoverSkillCandidates(params: {
       ...(nestedDir ? { maxGroupedSkillScanDepth: MAX_GROUPED_SKILL_SCAN_DEPTH } : {}),
     });
   };
+  const appendMarkdownCandidates = (
+    candidates: CandidateSkillDir[],
+    names?: string[],
+  ): CandidateSkillDir[] => {
+    const available = Math.max(0, maxCandidatesPerRoot - candidates.length);
+    if (!params.markdownFiles || maxSkillsLoadedPerSource <= 0 || available === 0) {
+      return candidates;
+    }
+    if (!names) {
+      const scan = listChildDirectories(rootDir, {
+        budget: discoveryBudget,
+        followSymlinks: false,
+        includeMarkdownFiles: true,
+        maxCandidateDirs: maxCandidatesPerRoot,
+        onDiagnostic: params.onDiagnostic,
+      });
+      reportTruncatedScan(scan, rootDir === baseDir ? undefined : rootDir);
+      names = scan.files ?? [];
+    }
+    for (const name of names
+      .filter((name) => name !== "SKILL.md")
+      .toSorted()
+      .slice(0, available)) {
+      const candidate = readCandidate(
+        rootDir,
+        rootRealPath,
+        path.basename(name, ".md"),
+        undefined,
+        name,
+      );
+      if (candidate) {
+        candidates.push(candidate);
+      }
+    }
+    return candidates;
+  };
+  if (!rootIsContainer && hasSkillFileCandidate(baseDir)) {
+    const candidate = readCandidate(baseDir, baseDirRealPath);
+    return {
+      candidates: appendMarkdownCandidates(candidate ? [candidate] : []),
+      rootIsSkill: true,
+      configuredRootCandidate,
+    };
+  }
+
   const childDirScan = listChildDirectories(baseDir, {
     budget: discoveryBudget,
     followSymlinks: !acceptDirectChild,
-    includeMarkdownFiles: params.markdownFiles,
+    includeMarkdownFiles: params.markdownFiles && baseDir === rootDir,
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
@@ -664,6 +703,9 @@ export function discoverSkillCandidates(params: {
     }
   }
 
+  const candidates = skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name));
+  candidates.push(...legacy);
+  appendMarkdownCandidates(candidates, baseDir === rootDir ? childDirScan.files : undefined);
   if (discoveryBudget.truncated) {
     params.onDiagnostic?.({
       kind: "invalid",
@@ -680,23 +722,6 @@ export function discoverSkillCandidates(params: {
     });
   }
 
-  const candidates = skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name));
-  candidates.push(...legacy);
-  if (params.markdownFiles && maxSkillsLoadedPerSource > 0) {
-    const available = Math.max(0, maxCandidatesPerRoot - candidates.length);
-    for (const name of (childDirScan.files ?? []).toSorted().slice(0, available)) {
-      const candidate = readCandidate(
-        baseDir,
-        baseDirRealPath,
-        path.basename(name, ".md"),
-        undefined,
-        name,
-      );
-      if (candidate) {
-        candidates.push(candidate);
-      }
-    }
-  }
   return {
     candidates,
     rootIsSkill: false,
