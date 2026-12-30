@@ -50,6 +50,18 @@ describe("sendTranscriptEcho", () => {
     );
   });
 
+  it("records the echo without moving the idle-reset deadline", async () => {
+    await sendTranscriptEcho({
+      ctx: createCtx(),
+      cfg: EMPTY_CONFIG,
+      transcript: "hello world",
+    });
+
+    expect(mockDeliverOutboundPayloads).toHaveBeenCalledWith(
+      expect.objectContaining({ preserveIdleDeadline: true }),
+    );
+  });
+
   it("skips non-deliverable channels", async () => {
     await sendTranscriptEcho({
       ctx: createCtx({ Provider: "internal-system", From: "some-source" }),

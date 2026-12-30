@@ -24,6 +24,7 @@ export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
     session: params.session,
     transcriptProvenance: params.transcriptProvenance,
     transcriptDisplayOnly: params.transcriptDisplayOnly,
+    preserveIdleDeadline: params.preserveIdleDeadline,
     gatewayClientScopes: params.gatewayClientScopes,
     preparedMessageId: params.preparedMessageId,
   };

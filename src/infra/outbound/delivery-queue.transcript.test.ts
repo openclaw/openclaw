@@ -274,6 +274,68 @@ describe("delivery-queue confirmed transcript recovery", () => {
       });
     },
   );
+  it("keeps a transcript echo's idle deadline through recovery", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const id = "transcript-recovery-echo";
+      const payload = { text: '📝 "Accepted normalized result"' };
+      const scope = await createConversationRecoveryFixture(
+        id,
+        {
+          channel: "telegram",
+          to: "group:-100123",
+          session: { agentId: "main", key: "agent:main:background-job" },
+          preserveIdleDeadline: true,
+          preparedBatch: {
+            schemaVersion: 1,
+            sourcePayloadCount: 1,
+            channelNormalized: true,
+            entries: [
+              {
+                status: "accepted",
+                sourceIndex: 0,
+                payload,
+                replyHookChanged: false,
+                messageHookChanged: false,
+                preparedMediaCount: 0,
+              },
+            ],
+          },
+          renderedBatchPlan: {
+            payloadCount: 1,
+            textCount: 1,
+            mediaCount: 0,
+            voiceCount: 0,
+            presentationCount: 0,
+            interactiveCount: 0,
+            channelDataCount: 0,
+            items: [{ index: 0, kinds: ["text"], text: payload.text, mediaUrls: [] }],
+          },
+        },
+        stateDir,
+      );
+      const cfg = { session: { store: scope.storePath } };
+      await markConversationDeliverySent(scope, id, "visible-platform-message");
+      await closeStateDatabaseForTest();
+      await closeConversationAgentDatabases();
+      const commit = vi.spyOn(confirmedVisibleMessage, "commitConfirmedVisibleMessage");
+      try {
+        const result = await recoverPendingDeliveries({
+          cfg,
+          stateDir,
+          deliver: vi.fn(),
+          log: createRecoveryLog(),
+        });
+        expect(result).toMatchObject({ recovered: 1 });
+        expect(commit).toHaveBeenCalledWith(
+          expect.objectContaining({ preserveIdleDeadline: true }),
+        );
+      } finally {
+        commit.mockRestore();
+        await closeStateDatabaseForTest();
+        await closeConversationAgentDatabases();
+      }
+    });
+  });
   it.each(["sent", "reconciled"] as const)(
     "warns without retrying a %s delivery when transcript commit fails",
     async (state) => {

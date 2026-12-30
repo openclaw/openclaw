@@ -43,6 +43,7 @@ export type BackgroundPayloadsCommitParams = {
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  preserveIdleDeadline?: true;
   onCommitAttempt?: () => void;
   config: OpenClawConfig;
   signal?: AbortSignal;
@@ -81,6 +82,7 @@ export async function commitBackgroundPayloadsToSession(
       idempotencyKey: params.idempotencyKey,
       provenance: params.provenance,
       displayOnly: params.displayOnly,
+      preserveIdleDeadline: params.preserveIdleDeadline,
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,

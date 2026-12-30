@@ -20,7 +20,11 @@ import {
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   readTranscriptEventId,
@@ -749,4 +753,33 @@ it("writes a display-only row while the producing turn holds the session", async
       placement: "pending",
     },
   ]);
+});
+
+it("records an echoed transcript without moving the idle-reset deadline", async () => {
+  const target = await createTarget();
+  await target.replace({ lastInteractionAt: 1_000, lastActivityAt: 1_000 });
+
+  await expect(
+    target.commit({
+      text: '📝 "a synthetic voice note"',
+      idempotencyKey: "outbound-delivery:echo-1:0",
+      provenance: { kind: "session", sessionKey: target.sessionKey },
+      preserveIdleDeadline: true,
+    }),
+  ).resolves.toEqual({ ok: true });
+
+  const afterEcho = loadSessionEntryReadOnly(target.scope);
+  expect(afterEcho?.lastInteractionAt).toBe(1_000);
+  expect(afterEcho?.lastActivityAt).toBeGreaterThan(1_000);
+
+  await expect(
+    target.commit({
+      text: "A visible automation result.",
+      idempotencyKey: "cron-current-completion:cron:job-3:3000",
+      provenance: { kind: "cron", jobId: "job-3", runId: "cron:job-3:3000" },
+    }),
+  ).resolves.toEqual({ ok: true });
+
+  const afterResult = loadSessionEntryReadOnly(target.scope);
+  expect(afterResult?.lastInteractionAt).toBeGreaterThan(1_000);
 });

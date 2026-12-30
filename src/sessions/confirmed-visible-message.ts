@@ -43,6 +43,7 @@ export type ConfirmedVisibleMessageParams = {
   expectedGeneration?: { sessionKey?: string };
   provenance?: BackgroundSessionResultProvenance;
   displayOnly?: true;
+  preserveIdleDeadline?: true;
   assertCurrent?: () => void;
   assertDirectAdapterHandoff?: () => void;
   stateDir?: string;
@@ -141,6 +142,7 @@ export async function commitConfirmedVisibleMessage(
       sessionKey: destinationKey,
       payloads: [params.payload],
       displayOnly: params.displayOnly,
+      preserveIdleDeadline: params.preserveIdleDeadline,
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
       provenance:
         params.provenance ??
