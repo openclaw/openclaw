@@ -11,7 +11,6 @@ import { resolveProviderEnvAuthEvidence } from "./model-auth-env.js";
 import type { ObservedProviderAuthResolution } from "./model-auth-failure-provenance-context.js";
 
 export {
-  recordObservedProviderAuthResolution,
   withObservedProviderAuthResolution,
   type ObservedProviderAuthResolution,
 } from "./model-auth-failure-provenance-context.js";
