@@ -354,22 +354,42 @@ function mergeReplyFragments(
   return assembled ?? blocks;
 }
 
+export function startsReplyItem<T>(
+  blocks: readonly T[],
+  index: number,
+  itemId: (block: T) => string | undefined,
+): boolean {
+  const left = blocks[index - 1];
+  const right = blocks[index];
+  if (left === undefined || right === undefined) {
+    return false;
+  }
+  const previous = itemId(left);
+  const current = itemId(right);
+  return Boolean(previous && current && previous !== current);
+}
+
 export function joinSelectedReplyBlocks<T>(
   content: readonly unknown[],
   selected: readonly T[],
   text: (block: T) => string,
+  itemId: (block: T) => string | undefined,
   enforceFinalTag = false,
 ) {
   const groups: string[] = [];
   let parts: string[] = [];
   let index = 0;
+  const joinGroup = () =>
+    joinReplyBlocks(parts, undefined, (at) =>
+      startsReplyItem(selected, index - parts.length + at, itemId),
+    );
   for (const block of content) {
     const next = selected[index];
     if (next !== undefined && next === block) {
       parts.push(text(next));
       index++;
     } else if (parts.length) {
-      const group = joinReplyBlocks(parts);
+      const group = joinGroup();
       groups.push(
         enforceFinalTag && index < selected.length && group.includes("<")
           ? splitTrailingBlockTagFragment(group, buildCodeSpanIndex(group).isInside).text
@@ -379,7 +399,7 @@ export function joinSelectedReplyBlocks<T>(
     }
   }
   if (parts.length) {
-    groups.push(joinReplyBlocks(parts));
+    groups.push(joinGroup());
   }
   return groups.filter(Boolean).join("\n");
 }
@@ -387,6 +407,7 @@ export function joinSelectedReplyBlocks<T>(
 export function joinReplyBlocks(
   blocks: readonly string[],
   remainingFromLast?: () => string,
+  startsItem?: (index: number) => boolean,
 ): string {
-  return assembleReplyBlocks(blocks, remainingFromLast).filter(Boolean).join("\n");
+  return assembleReplyBlocks(blocks, remainingFromLast, startsItem).filter(Boolean).join("\n");
 }

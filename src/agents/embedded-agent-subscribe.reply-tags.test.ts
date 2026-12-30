@@ -104,26 +104,34 @@ describe("fenced block streaming", () => {
     expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n" + left + right + "\nAfter");
   });
 
-  it.each([
-    ["~~~xml", "<tool_call>{}</tool_call>\n~~~"],
-    ["~~~xml", "[Tool Result for ID lookup]\nexample\n~~~"],
-    ["```", "pwd\nls [ab]*\n```"],
-    ["~~~", "ts\nconst n = 1;\n~~~"],
-  ])("keeps literal code across signed answer blocks: %s %s", async (...parts) => {
-    const { emit, subscription, chunks } = fenceHarness();
-    const message = {
-      ...textAssistant(""),
-      content: parts.map((text, index) => ({
-        type: "text" as const,
-        text,
-        textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: String(index) }),
-      })),
-    };
-    emit({ type: "message_start", message: { role: "assistant" } });
-    emit({ type: "message_end", message });
-    await subscription.waitForPendingEvents();
-    expect(chunks().join("").trim()).toBe(parts.join("\n"));
-  });
+  it.each(
+    [false, true].flatMap((split) =>
+      [
+        ["~~~xml", "<tool_call>{}</tool_call>\n~~~"],
+        ["~~~xml", "[Tool Result for ID lookup]\nexample\n~~~"],
+        ["```", "pwd\nls [ab]*\n```"],
+        ["~~~", "ts\nconst n = 1;\n~~~"],
+      ].map((parts) => ({ parts, split })),
+    ),
+  )(
+    "keeps literal code across signed answer blocks: $parts (split=$split)",
+    async ({ parts, split }) => {
+      const { emit, subscription, chunks } = fenceHarness();
+      const message = {
+        ...textAssistant(""),
+        openclawSplitAnswer: split,
+        content: parts.map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: String(index) }),
+        })),
+      };
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(parts.join("\n"));
+    },
+  );
 
   it.each([
     ["```", "ts", "const n = 1;"],

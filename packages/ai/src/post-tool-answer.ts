@@ -78,7 +78,13 @@ export function resolvePostToolReply(
     }
     answer.push(block);
   }
-  const source = joinSelectedReplyBlocks(content, answer, (block) => block.text, enforceFinalTag);
+  const source = joinSelectedReplyBlocks(
+    content,
+    answer,
+    (block) => block.text,
+    (block) => parseOpenAIResponsesTextSignature(block.textSignature)?.id,
+    enforceFinalTag,
+  );
   const reply = resolveReplyDisposition(source, enforceFinalTag);
   if (reply.disposition === "visible") {
     const kind = marked ? "final_answer" : "unphased";

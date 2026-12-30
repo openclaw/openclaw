@@ -6,6 +6,7 @@ import {
 import {
   assembleReplyBlocks,
   assembleReplyFences,
+  startsReplyItem,
 } from "../../packages/markdown-core/src/reply-blocks.js";
 import {
   assistantBlockPhase,
@@ -38,13 +39,19 @@ export function sanitizeAssistantPhasedContentBlocks(
   }
   const filtered: unknown[] = [];
   let parts: string[] = [];
-  let itemId: string | undefined;
   let changed = false;
   const finishGroup = () => {
     if (parts.length > 1) {
       const start = filtered.length - parts.length;
+      const startsItem = (at: number) =>
+        startsReplyItem(filtered, start + at, (block) => {
+          const entry = readObjectRecord(block);
+          return entry && parseAssistantTextSignature(entry)?.id;
+        });
       const assembled =
-        openclawSplitAnswer === true ? assembleReplyBlocks(parts) : assembleReplyFences(parts);
+        openclawSplitAnswer === true
+          ? assembleReplyBlocks(parts, undefined, startsItem)
+          : assembleReplyFences(parts, startsItem);
       for (const [offset, text] of assembled.entries()) {
         if (text !== parts[offset]) {
           filtered[start + offset] = { ...readObjectRecord(filtered[start + offset]), text };
@@ -53,7 +60,6 @@ export function sanitizeAssistantPhasedContentBlocks(
       }
     }
     parts = [];
-    itemId = undefined;
   };
   for (const block of content) {
     const entry = readObjectRecord(block);
@@ -61,11 +67,6 @@ export function sanitizeAssistantPhasedContentBlocks(
     const selected =
       isText && (!hasPhasedText || assistantBlockPhase(inferFinal, entry) === "final_answer");
     if (selected && typeof entry.text === "string") {
-      const id = openclawSplitAnswer === true ? undefined : parseAssistantTextSignature(entry)?.id;
-      if (id && itemId && id !== itemId) {
-        finishGroup();
-      }
-      itemId = id;
       parts.push(entry.text);
     } else if (parts.length) {
       finishGroup();

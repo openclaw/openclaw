@@ -1,6 +1,9 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
-import { joinFenceLookahead } from "../../packages/markdown-core/src/reply-blocks.js";
+import {
+  joinFenceLookahead,
+  startsReplyItem,
+} from "../../packages/markdown-core/src/reply-blocks.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
@@ -196,9 +199,8 @@ function prepareEmbeddedAssistantTextForPhase(
     text: string;
     phase?: AssistantPhase;
     contentIndex: number;
-    itemBoundary: boolean;
+    itemId?: string;
   }[] = [];
-  let previousItemId: string | undefined;
   for (const [contentIndex, block] of msg.content.entries()) {
     if (!block || typeof block !== "object") {
       continue;
@@ -220,12 +222,10 @@ function prepareEmbeddedAssistantTextForPhase(
     const sanitizerPhase =
       resolvedPhase ??
       (requestedPhase === "final_answer" && signature?.id ? "final_answer" : undefined);
-    const itemId = splitBlocks ? undefined : signature?.id;
-    const itemBoundary = Boolean(previousItemId && itemId && itemId !== previousItemId);
-    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex, itemBoundary });
-    previousItemId = itemId;
+    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex, itemId: signature?.id });
   }
   if (prepareText) {
+    const startsItem = (at: number) => startsReplyItem(parts, at, (item) => item.itemId);
     let sources: readonly string[] | undefined;
     let start = 0;
     for (const [index, part] of parts.entries()) {
@@ -242,7 +242,7 @@ function prepareEmbeddedAssistantTextForPhase(
         const group = parts.slice(start, end);
         sources = prepareBlocks(
           group.map((item) => item.text),
-          (at) => Boolean(group[at]?.itemBoundary),
+          (at) => startsItem(start + at),
         );
       }
       part.text = prepareText(
@@ -252,7 +252,7 @@ function prepareEmbeddedAssistantTextForPhase(
         part.contentIndex,
         () => joinFenceLookahead(parts.slice(index).map((item) => item.text)),
         part.text,
-        part.itemBoundary,
+        startsItem(index),
       );
     }
   }

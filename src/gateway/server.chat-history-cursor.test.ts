@@ -426,6 +426,24 @@ describe("chat.history cursor catch-up", () => {
     progress?: string;
     mediaUrls?: string[];
   }>([
+    ...[false, true].flatMap((enforce) =>
+      [false, true].map((sameItem) => ({
+        text: [
+          enforce ? "<final>\n~~~" : "~~~",
+          "ts\nconst n = 1;\n~~~" + (enforce ? "\n</final>" : ""),
+        ].map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: sameItem ? "code" : "code-" + index,
+          }),
+        })),
+        enforce,
+        replies: [sameItem ? "~~~ts\nconst n = 1;\n~~~" : "~~~\nts\nconst n = 1;\n~~~"],
+      })),
+    ),
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
     { text: "Tool result: <final>Done.</final>", enforce: true, replies: ["Counter B."] },
     {
@@ -671,6 +689,28 @@ describe("chat.history cursor catch-up", () => {
       ]);
     },
   );
+
+  test("keeps a literal fence inside a longer saved example across provider items", async () => {
+    const parts = ["````md", "```", "ts\nconst n = 1;\n````"];
+    const { context } = await createCursorSession([
+      transcriptEvent(
+        "example",
+        null,
+        "assistant",
+        parts.map((text, index) => ({
+          type: "text",
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: index ? "body" : "start",
+          }),
+        })),
+      ),
+    ]);
+    const history = await callChat<History>(context, "chat.history");
+    expect(history.payload?.messages.map((row) => extractText(row))).toEqual([parts.join("\n")]);
+  });
 
   test.each([true, false])(
     "reopens held pre-call text as progress (async=%s)",

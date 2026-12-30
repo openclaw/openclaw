@@ -277,8 +277,11 @@ function inferredText(message: unknown, phase: AssistantPhase | undefined) {
     return null;
   }
   return phase
-    ? joinSelectedReplyBlocks(entry.content, blocks[phase], (block) =>
-        block.text.trim() ? block.text : "",
+    ? joinSelectedReplyBlocks(
+        entry.content,
+        blocks[phase],
+        (block) => (block.text.trim() ? block.text : ""),
+        (block) => parseAssistantTextSignature(block)?.id,
       )
     : "";
 }
@@ -341,6 +344,7 @@ export function readTerminalSourceReplyDeliveryMirror(
 
 type AssistantSilenceBlockFact = {
   raw?: string;
+  itemId?: string;
   ignored: boolean;
   text?: string | null;
   phase?: AssistantPhase;
@@ -360,6 +364,7 @@ function collectAssistantSilenceBlockFact(
   const trimmed = text?.trim().toUpperCase();
   return {
     raw,
+    itemId: textType && block ? parseAssistantTextSignature(block)?.id : undefined,
     ignored:
       block?.type === "thinking" ||
       block?.type === "reasoning" ||
@@ -418,7 +423,12 @@ function isSilentAssistantFromFacts(
   );
   const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
   if (split && selected.length > 1) {
-    const assembled = joinSelectedReplyBlocks(blocks, selected, (block) => block.raw ?? "");
+    const assembled = joinSelectedReplyBlocks(
+      blocks,
+      selected,
+      (block) => block.raw ?? "",
+      (block) => block.itemId,
+    );
     const tagged = readTaggedReplyControl(assembled);
     return tagged ? tagged.text === undefined : isSilentReplyText(assembled);
   }
