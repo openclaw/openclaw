@@ -36,10 +36,16 @@ fn desktop_exec(path: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn command_program(command: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
+    path.is_absolute().then_some(path)
+}
+
+#[cfg(target_os = "linux")]
 fn desktop_path(command: &str) -> Option<PathBuf> {
     // Accept just Tauri's quoted command or our own round trip. A desktop
     // ID can survive a user edit, including a change of program or flags.
-    let path = PathBuf::from(glib::shell_parse_argv(command).ok()?.into_iter().next()?);
+    let path = command_program(command)?;
     if command != desktop_exec(&path)? && command != format!("\"{}\" %u", path.to_str()?) {
         return None;
     }
@@ -67,16 +73,25 @@ fn generated_target(
     if registered.is_some_and(|saved| matches_record(command, &path, saved)) {
         return Some(path);
     }
+    legacy_program(command, &path, binary, product, target).then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn legacy_program(
+    command: &str,
+    path: &Path,
+    binary: &OsStr,
+    product: &str,
+    target: &Path,
+) -> bool {
     // Tauri wrote no record and always quoted the program.
-    if !command.starts_with('"') {
-        return None;
-    }
-    let name = path.file_name()?;
-    (name == binary
-        || product_image(&path, product)
-        || Some(name) == target.file_name()
-        || release_filename(&path, product).is_some())
-    .then_some(path)
+    command.starts_with('"')
+        && path.file_name().is_some_and(|name| {
+            name == binary
+                || product_image(path, product)
+                || Some(name) == target.file_name()
+                || release_filename(path, product).is_some()
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -875,7 +890,6 @@ pub(crate) fn register_linux(
             .value("Desktop Entry", "Name")
             .is_ok_and(|value| value.as_str() == product);
         let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
-        let previous = generated_target(&command, registered.as_deref(), name, product, target);
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
         // we recorded can be undone when the user clears the removal.
@@ -889,11 +903,16 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        // Tauri's original launcher has a quoted command but no record.
-        // Launch conditions constrain command repair, not MIME withdrawal.
+        // Extra arguments must prevent command repair, but the same
+        // program would reappear after reindexing unless we withdraw it.
+        let owns_scheme = || {
+            registered.is_some()
+                || command_program(&command)
+                    .is_some_and(|path| legacy_program(&command, &path, name, product, target))
+        };
         if (withdraw || restore)
             && stock
-            && (registered.is_some() || previous.is_some())
+            && owns_scheme()
             && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
             && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
             && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
@@ -947,7 +966,9 @@ pub(crate) fn register_linux(
             }
             return Ok(());
         }
-        let Some(previous) = previous else {
+        let Some(previous) =
+            generated_target(&command, registered.as_deref(), name, product, target)
+        else {
             return Ok(());
         };
         if keep
@@ -1546,6 +1567,19 @@ mod tests {
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
         let current = Path::new("/apps/My custom name");
+        for (command, owns_scheme) in [
+            ("\"/opt/openclaw-desktop\" --profile mine %u", true),
+            ("\"/opt/router\" \"/opt/openclaw-desktop\" %u", false),
+            ("\"openclaw-desktop\" --profile mine %u", false),
+        ] {
+            assert_eq!(
+                command_program(command).is_some_and(|path| legacy_program(
+                    command, &path, binary, "OpenClaw", current
+                )),
+                owns_scheme
+            );
+            assert!(generated_target(command, None, binary, "OpenClaw", current).is_none());
+        }
         // A real install in /opt must not turn a missing-target case into a live one.
         let missing = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         for name in [

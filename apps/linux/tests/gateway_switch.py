@@ -724,21 +724,21 @@ class GatewaySwitchFixture(GatewayFixture):
         alternate_router = applications / "a-router.desktop"
         router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
         preferences.write_bytes(removed)
-        for legacy_present in (True, False):
-            if legacy_present:
-                generated.write_text(old_entry.replace(str(previous), str(binary)))
+        for legacy_command in (f'"{binary}" %u', f'"{binary}" --profile mine %u', None):
+            if legacy_command:
+                generated.write_text(old_entry.replace(f'"{previous}" %u', legacy_command))
             else:
                 generated.unlink()
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{router.name};\n")
             if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("Expected a cached opt-out before startup")
             app = restart_for_registration()
-            if preferences.read_bytes() != removed or generated.exists() != legacy_present:
+            if preferences.read_bytes() != removed or generated.exists() != bool(legacy_command):
                 raise RuntimeError("Startup recreated a deleted handler or changed the removal")
             if f"{mime}={router.name};" not in cache.read_text().splitlines():
                 raise RuntimeError("An opted-out handler still blocks the router")
-            if legacy_present:
-                if f'Exec="{binary}" %u' not in generated.read_text().splitlines():
+            if legacy_command:
+                if f"Exec={legacy_command}" not in generated.read_text().splitlines():
                     raise RuntimeError("Opting out changed the legacy command")
                 if shutil.which("update-desktop-database"):
                     self.chrome.command("update-desktop-database", str(applications))
