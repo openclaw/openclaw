@@ -974,14 +974,14 @@ UNION ALL SELECT ${columns({
   const pair = params.page.creatorModel;
   const modelGroup = pair
     ? sql`
-UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, num: sql`sum(m.total_tokens)` })}
-  FROM pop JOIN rowattr a ON a.row_id = pop.row_id
+UNION ALL SELECT ${columns({ kind: "creator-model", k1: creator, num: sql`sum(m.total_tokens)` })}
+  FROM pop JOIN ps ON ps.row_id = pop.row_id
   CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
   WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
     ${pair.provider !== undefined ? sql`AND m.provider = ${pair.provider ?? ""}` : sql``}
     ${pair.model !== undefined ? sql`AND m.model = ${pair.model ?? ""}` : sql``}
-    ${selectedDays ? sql`AND pop.row_id < ${keptStart} AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
-  GROUP BY a.creator_id`
+    ${matched ? sql`AND (${matched}) AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
+  GROUP BY ps.creator_id`
     : sql``;
   const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({

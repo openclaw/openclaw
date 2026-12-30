@@ -1064,6 +1064,17 @@ it.each([false, true])(
           expect(after.totals.totalCost).toBeCloseTo(0.03, 9);
           expect(creatorTokens(after)).toEqual({ [ada.id]: 103, [bob.id]: 20 });
           expect(await modelTokens(pair)).toEqual({ [adaKey]: 3, [bobKey]: 20 });
+          const selection = {
+            selectedDays: [new Date(now).toISOString().slice(0, 10)],
+            mode: "utc",
+          };
+          const selected = await readUsage({ ...request, ...selection });
+          const selectedTokens = creatorTokens(selected);
+          expect(selectedTokens[bob.id]).toBeUndefined();
+          expect(await modelTokens({ model: "Beta" }, selection)).toEqual({ [adaKey]: 90 });
+          expect(await modelTokens({ provider: "Q" }, selection)).toEqual({
+            [adaKey]: selectedTokens[ada.id],
+          });
           expect(await readCost()).toBe(123);
           const { db } = openOpenClawAgentDatabase({ agentId });
           db.exec("ALTER TABLE session_usage_sources DROP COLUMN applied_seq;");

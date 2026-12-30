@@ -83,23 +83,31 @@ async function pick(element: Element, label: string) {
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("false"));
 }
 
-it("offers the picker to a solo creator without repeating the report totals", async () => {
-  const solo = [
-    session("Alex", [
-      ["first", 81],
-      ["second", 40, "other"],
-    ]),
-  ];
-  const { page } = await loadUsagePage(async (method: string, params?: Params) =>
-    method === "sessions.usage" ? report(params, solo) : { providers: [] },
-  );
-  expect(page.querySelector(selector)).not.toBeNull();
-  expect(cells(page.element)).toEqual([]);
-  await pick(page.element, "shared, All providers");
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
-  await pick(page.element, "All models and providers");
-  expect(cells(page.element)).toEqual([]);
-});
+it.each([false, true])(
+  "offers the picker without duplicating a solo creator's totals (mixed models: %s)",
+  async (mixed) => {
+    const solo = [
+      session(
+        "Alex",
+        mixed
+          ? [
+              ["first", 81],
+              ["second", 40, "other"],
+            ]
+          : [["first", 81]],
+      ),
+    ];
+    const { page } = await loadUsagePage(async (method: string, params?: Params) =>
+      method === "sessions.usage" ? report(params, solo) : { providers: [] },
+    );
+    expect(page.querySelector(selector)).not.toBeNull();
+    expect(cells(page.element)).toEqual([]);
+    await pick(page.element, "shared, All providers");
+    await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+    await pick(page.element, "All models and providers");
+    expect(cells(page.element)).toEqual([]);
+  },
+);
 
 it("retains the expanded creators while a text query hides the old analytics", async () => {
   const many = Array.from({ length: 9 }, (_, i) => session("Person" + i, [["first", i + 1]]));
