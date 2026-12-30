@@ -497,7 +497,6 @@ describe("latest turns", () => {
       sendRunId: "correction",
       sendState: "sending",
       sendAttempts: 1,
-      displayTargetRunId: "run-1",
       waitingForInjection: true,
     };
     await expectFullBuilds([...events, events.at(-1)!], (step) => ({

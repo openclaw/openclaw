@@ -316,6 +316,44 @@ describe("CommandPalette search", () => {
       expect(palette.querySelector(".cmd-palette__create")).toBeNull();
     },
   );
+  it("labels known sources only for matching session titles without changing selection", async () => {
+    const title = "Launch checklist";
+    const telegram = "agent:main:telegram:direct:private-peer";
+    const discord = "agent:main:discord:channel:private-room:thread:private-thread";
+    const result = createSessionResult(telegram, title);
+    const row = result.sessions[0]!;
+    const sessions = [
+      { ...row, key: "agent:main:dashboard:draft", updatedAt: 3 },
+      { ...row, key: "agent:main:private-provider:direct:private-peer", updatedAt: 2 },
+      { ...row, key: discord, updatedAt: 4 },
+      {
+        ...row,
+        updatedAt: 5,
+        deliveryContext: { channel: "telegram", accountId: "private-account", to: "private-peer" },
+      },
+      {
+        ...row,
+        key: "agent:main:slack:channel:private-room",
+        displayName: `${title} notes`,
+        updatedAt: 6,
+      },
+    ];
+    const { palette, queryAll } = await mountSearch({}, async () => ({
+      ...result,
+      count: sessions.length,
+      sessions,
+    }));
+    await searchPalette(palette, title);
+    const metadata = Array.from(queryAll(".cmd-palette__item-meta"), (el) => el.textContent);
+    expect(metadata).toEqual(["main · via Telegram", "main · via Discord", "main", "main", "main"]);
+    expect(palette.textContent).not.toMatch(/private-|agent:main/i);
+    const input = paletteInput(palette);
+    pressKey(input, "ArrowDown");
+    await palette.updateComplete;
+    pressKey(input, "Enter");
+    expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(discord);
+  });
+
   it("waits for two characters before searching sessions", async () => {
     const list = vi.fn(async () => createSessionResult("agent:main:test", "Test"));
     const { palette, query } = await mountSearch({ methods: ["sessions.search"] }, list);

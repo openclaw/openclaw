@@ -6,7 +6,9 @@ import {
   supportsSetupManualSecret,
   supportsSetupTextInference,
 } from "../system-agent/setup-inference-auth-options.js";
+import { normalizePluginsConfig } from "./config-state.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
+import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import type { OfficialExternalProviderAuthChoice } from "./official-external-plugin-catalog.js";
 import { normalizePluginProviderBaseUrl } from "./plugin-metadata-provider-facts.js";
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
@@ -312,6 +314,7 @@ export function resolveModelProviderCapabilities(
     includeUntrustedWorkspacePlugins: false,
   };
   const resolveProvider = (provider: string) => resolveProviderIdForAuth(provider, lookup);
+  const normalizedConfig = normalizePluginsConfig(params.config?.plugins);
   const { providers, modelCatalogProviders } = lookup.metadataSnapshot.owners;
   const modelProviders = new Set(
     [...providers.keys(), ...modelCatalogProviders.keys()].map(resolveProvider),
@@ -343,6 +346,7 @@ export function resolveModelProviderCapabilities(
     const quickApiKeySetup =
       apiKeySupported &&
       supportsSetupManualSecret(choice) &&
+      passesManifestOwnerBasePolicy({ plugin: { id: choice.pluginId }, normalizedConfig }) &&
       (!hasKeyChoices || Boolean(configured));
     if (quickApiKeySetup && !hasKeyChoices) {
       quickChoices.add(formatProviderLoginChoiceRef(choice));

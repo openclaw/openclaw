@@ -484,6 +484,7 @@ describe("auditGatewayServiceConfig systemd", () => {
   it.each([
     ["no", "memory pids", "cpu memory pids", "cpu, io", true],
     ["yes", "cpu memory pids", "cpu memory pids", "io", true],
+    ["yes", "io memory pids", "cpu io memory", "cpu", false],
     ["no", "cpu memory pids", "cpu io memory", "io", false],
   ] as const)(
     "distinguishes missing service and user-manager controllers (%s, %s, %s)",
@@ -509,6 +510,13 @@ describe("auditGatewayServiceConfig systemd", () => {
       });
       const issue = findIssue(await auditUnit(), codes.systemdExecDelegation);
       expect(issue?.message).toContain(`missing: ${missing}`);
+      expect(issue?.message).toContain("Shared sampled memory protection remains");
+      if (service.includes("cpu")) {
+        expect(issue?.message).toContain("does not disable CPU weighting");
+      } else {
+        expect(issue?.message).toContain("exec cgroup placement is unavailable");
+        expect(issue?.message).not.toContain("does not disable CPU weighting");
+      }
       if (host) {
         expect(issue?.message).toContain("user@1234.service lacks io");
         expect(issue?.message).toContain("/etc/systemd/system/user@1234.service.d/override.conf");
@@ -517,6 +525,10 @@ describe("auditGatewayServiceConfig systemd", () => {
         expect(issue?.message).toContain("daemon-reload and recheck delegation");
         expect(issue?.message).toContain("reboot");
         expect(issue?.message).not.toContain("doctor --fix");
+        expect(issue?.repair).toBe("host");
+      } else if (delegate === "yes") {
+        expect(issue?.message).toContain(`user@1234.service lists ${missing}`);
+        expect(issue?.message).toContain("enclosing slices");
         expect(issue?.repair).toBe("host");
       } else {
         expect(issue?.message).toContain("Delegate=yes");
