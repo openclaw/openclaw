@@ -248,8 +248,8 @@ export function createTelegramInboundBuffers({
     buildKey: (entry) => entry.debounceKey,
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
-      const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      const last = entries.at(-1);
+      if (last?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
@@ -257,14 +257,18 @@ export function createTelegramInboundBuffers({
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
       return updates.some((update) => {
-        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+        if (!isRecord(update) || typeof update.update_id !== "number") {
+          return false;
+        }
+        const msg = update.message ?? update.channel_post;
         return (
           isRecord(msg) &&
           msg.forward_origin != null &&
           isRecord(msg.chat) &&
-          msg.chat.id === first.msg.chat.id &&
+          msg.chat.id === last.msg.chat.id &&
           isRecord(msg.from) &&
-          msg.from.id === first.msg.from?.id
+          msg.from.id === last.msg.from?.id &&
+          canJoinForward(entries, msg as unknown as Message, update.update_id)
         );
       });
     },
