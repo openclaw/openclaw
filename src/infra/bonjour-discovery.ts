@@ -199,7 +199,6 @@ function parseDnsSdBrowse(stdout: string): string[] {
       continue;
     }
     const instance = decodeDnsSdEscapes(match[4].trim());
-    // Removing one interface/domain must not remove another active advertisement.
     const key = JSON.stringify([match[2], match[3], instance]);
     if (match[1] === "Add") {
       instances.set(key, instance);
