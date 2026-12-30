@@ -96,6 +96,23 @@ exec "$@"
   expectOutput(unavailable.stdout, "sha", true);
 });
 
+it("compares numeric branch tips as literal object IDs", () => {
+  const bin = tempDirs.make("openclaw-ref-numeric-");
+  const tip = "1".repeat(40);
+  writeFileSync(join(bin, "timeout"), `#!/bin/sh\necho "${tip} refs/heads/main"\n`, {
+    mode: 0o755,
+  });
+  for (const sha of [tip, `${tip.slice(0, -1)}2`]) {
+    const result = runResolver(
+      remoteRepo,
+      ["--ref", sha, "--branch-tip-timeout-seconds", "7"],
+      `${bin}:${process.env.PATH}`,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`fallback=${sha !== tip}`);
+  }
+});
+
 it.each(["0", "-1", "1s", "1000"])("rejects an invalid branch-tip budget %s", (budget) => {
   const result = runResolver(remoteRepo, [
     "--ref",

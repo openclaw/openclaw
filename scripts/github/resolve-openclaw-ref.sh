@@ -170,7 +170,7 @@ if [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
   write_output ref_kind sha
   if [[ -n "$BRANCH_TIP_TIMEOUT_SECONDS" ]] &&
     timeout --signal=KILL "${BRANCH_TIP_TIMEOUT_SECONDS}s" git ls-remote --heads "$REMOTE_URL" |
-      awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }'; then
+      awk -v sha="$sha" '("oid:" $1) == ("oid:" sha) && $2 ~ /^refs\/heads\// { found = 1 } END { exit !found }'; then
     write_output fast true
     write_output fallback false
   else
