@@ -112,6 +112,7 @@ export function finalizeCronRunsInWorker(
               resolveUserTimezone: () => policy.userTimezone,
               log: createCronMutationLogger(outcome.logs),
             },
+            failureAlertTargetMatches: policy.failureAlertTargetMatches,
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
@@ -306,6 +307,16 @@ export function finalizeCronRunsInWorker(
                       "cron: admission remains deferred",
                     );
                   }
+                }
+                const releasedRetryAtMs = completed.request?.releasedRetryAtMs;
+                if (
+                  releasedRetryAtMs !== undefined &&
+                  !isJobEnabled(currentJob) &&
+                  currentJob.state.nextRunAtMs === undefined &&
+                  currentJob.state.forcePreservedNextRunAtMs === undefined &&
+                  receipt?.configRevision === resolveCronJobConfigRevision(currentJob)
+                ) {
+                  currentJob.state.forcePreservedNextRunAtMs = releasedRetryAtMs;
                 }
                 delete currentJob.state.queuedAtMs;
                 delete currentJob.state.runningAtMs;

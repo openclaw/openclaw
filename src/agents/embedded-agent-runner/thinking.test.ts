@@ -378,15 +378,16 @@ describe("wrapAnthropicStreamWithRecovery", () => {
   });
 
   it("does not retry when the stream fails after yielding a chunk", async () => {
+    const event: Event = { type: "start", partial: message("") };
     const { wrapped, inner } = harness(
       () =>
         (async function* () {
-          yield "chunk";
+          yield event;
           throw anthropicThinkingError;
         })() as unknown as ReturnType<StreamFn>,
     );
     const response = invokeSync(wrapped);
-    expect(await collect(response)).toEqual(["chunk"]);
+    expect(await collect(response)).toEqual([event]);
     await expect(response.result()).rejects.toBe(anthropicThinkingError);
     expect(inner).toHaveBeenCalledTimes(1);
   });

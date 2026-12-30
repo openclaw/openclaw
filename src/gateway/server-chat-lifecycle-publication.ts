@@ -6,6 +6,7 @@ import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { wakeSessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
@@ -211,6 +212,7 @@ export function createSessionLifecyclePublisher(
         void persistence
           .then(
             async () => {
+              wakeSessionControllerMailboxes(sessionKey);
               await broadcastSessionChange();
             },
             async (err: unknown) => {

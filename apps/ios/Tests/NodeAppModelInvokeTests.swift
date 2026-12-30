@@ -4733,18 +4733,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)
     }
 
-    @Test @MainActor func `backgrounding cancels chat dictation and preserves audio admission`() async throws {
+    @Test(arguments: [nil, "Meet at noon"]) @MainActor
+    func `backgrounding keeps recognized chat dictation and releases audio`(partial: String?) async throws {
         let (talkMode, appModel) = makeTalkModel()
         defer { appModel.setScenePhase(.active) }
         let transcription = Task { @MainActor in
             try await appModel.transcribeChatDraft()
         }
-        await waitForTalkCondition { appModel.isChatDictationActive }
+        await waitForTalkCondition { appModel.chatDictationPhase == .listening }
+        let id = try #require(talkMode._test_activePushToTalkCaptureId())
+        await talkMode._test_handlePushToTalkTranscript(partial ?? "", isFinal: false, captureId: id)
 
         appModel.setScenePhase(.background)
 
         let transcript = try await transcription.value
-        #expect(transcript == nil)
+        #expect(transcript == partial)
         #expect(!appModel.isChatDictationActive)
         #expect(talkMode._test_activePushToTalkCaptureId() == nil)
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)

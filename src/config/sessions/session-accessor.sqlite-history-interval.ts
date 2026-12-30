@@ -414,6 +414,7 @@ export function readHistoricalHistoryAnchorPage(
   );
   return {
     events,
+    historical: true,
     found: true,
     hasOverreadContext: range.hasOverreadContext && events[0]?.seq === range.readStart + 1,
     offset: total - (events.at(-1)?.seq ?? range.endExclusive),

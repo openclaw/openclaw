@@ -149,6 +149,18 @@ export function ChoiceText(props: {
   );
 }
 
+export function CheckRunningLink() {
+  return (
+    <a
+      href="https://docs.openclaw.ai/cli/id#after-you-remove-a-device"
+      target="_blank"
+      rel="noreferrer"
+    >
+      {roleText("checkRunning")}
+    </a>
+  );
+}
+
 export function ConfirmAction(props: {
   page: AccessModel;
   id: string;

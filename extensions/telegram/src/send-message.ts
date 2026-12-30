@@ -17,6 +17,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
+import { isTelegramControlOnlyText } from "./interactive-fallback.js";
 import { deliverTelegramMediaBatches, MediaRejectedError } from "./outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
@@ -309,6 +310,8 @@ export async function sendMessageTelegram(
     };
     type PreparedMedia = Awaited<ReturnType<typeof prepareMedia>>;
     const mediaLabel = (item: PreparedMedia) => item.mediaPlan.fileName || "Attachment";
+    const missing: Array<{ label: string; mediaUrl: string }> = [];
+    let rejection: unknown;
     const sendMediaBatch = async (
       batch: [PreparedMedia, ...PreparedMedia[]],
     ): Promise<TelegramSendResult> => {
@@ -372,7 +375,13 @@ export async function sendMessageTelegram(
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
           recordActivity();
-          mediaPlan.fileName = `${mediaLabel(first)} (only its text)`;
+          if (batchReplyMarkup && isTelegramControlOnlyText(text)) {
+            missing.push({ label: mediaLabel(first), mediaUrl: first.mediaUrl });
+            rejection = error;
+            mediaPlan.fileName = "buttons";
+          } else {
+            mediaPlan.fileName = `${mediaLabel(first)} (only its text)`;
+          }
           heldText = undefined;
           return textResult;
         }
@@ -528,7 +537,6 @@ export async function sendMessageTelegram(
       }
       try {
         const results: TelegramSendResult[] = [];
-        let rejection: unknown;
         const failed = await deliverTelegramMediaBatches({
           sender,
           mediaUrls,
@@ -562,14 +570,14 @@ export async function sendMessageTelegram(
             sendLogger.warn(`telegram media rejected: ${formatErrorMessage(error)}`);
           },
         });
-        if (failed.length > 0) {
-          throw rejection instanceof PlatformMessageNotDispatchedError
+        missing.push(
+          ...failed.map((item) => ({ label: mediaLabel(item), mediaUrl: item.mediaUrl })),
+        );
+        if (missing.length > 0) {
+          throw failed.length === missing.length &&
+            rejection instanceof PlatformMessageNotDispatchedError
             ? rejection
-            : new MediaRejectedError(
-                accepted,
-                failed.map((item) => ({ label: mediaLabel(item), mediaUrl: item.mediaUrl })),
-                rejection,
-              );
+            : new MediaRejectedError(accepted, missing, rejection);
         }
         const result = results.at(-1);
         if (result) {

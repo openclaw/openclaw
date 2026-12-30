@@ -173,7 +173,7 @@ function context(pr, root, lockRef, lockOid, workflow, binding, outcome, nativeS
   );
   const env = { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" };
   const binary = process.env.OPENCLAW_PR_GIT || process.env.GIT_EXEC || "git";
-  const git = (args, input, overrides = {}) =>
+  const git = (args, input, overrides = {}, maxBuffer = MAX_PLAN_BYTES) =>
     execFileSync(
       binary,
       [
@@ -186,7 +186,7 @@ function context(pr, root, lockRef, lockOid, workflow, binding, outcome, nativeS
         "core.untrackedCache=false",
         ...args,
       ],
-      { env: { ...env, ...overrides }, input, maxBuffer: MAX_PLAN_BYTES, timeout: 120_000 },
+      { env: { ...env, ...overrides }, input, maxBuffer, timeout: 120_000 },
     );
   const text = (args) => decoder.decode(git(args)).trim();
   const admin = fs.realpathSync(text(["rev-parse", "--absolute-git-dir"]));
@@ -653,7 +653,10 @@ function requireCompatibleWorkflow(c, planned) {
       .split("\0");
     assert(rows.pop() === "", "Invalid recovery workflow tree");
     const audit = JSON.parse(c.git(["show", `${revision}:scripts/pr-lib/dependency-inputs.json`]));
-    return { wrapper, rows, dependencies: projectDependencyInputs(rows, audit) };
+    const dependencies = projectDependencyInputs(rows, audit, (blob, maxBuffer) =>
+      c.git(["cat-file", "blob", blob], undefined, {}, maxBuffer),
+    );
+    return { wrapper, rows, dependencies };
   };
   const before = inputs(planned);
   const after = inputs(c.workflow);

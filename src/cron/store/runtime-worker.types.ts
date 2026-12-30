@@ -1,6 +1,5 @@
 import type { SessionEntryCurrentSource } from "../../config/sessions/session-entry-current.types.js";
 import type { CronConfig } from "../../config/types.cron.js";
-import type { LegacyOpenClawIdMemberRoleImport } from "../../gateway/openclaw-id/member-source-role-import.js";
 import type {
   OperatorApprovalConsumptionInput,
   OperatorApprovalRecord,
@@ -14,11 +13,13 @@ import type { CronJobScratchWriteInput, CronJobScratchWriteOutcome } from "../sc
 import type {
   CronNotificationIntent,
   CronNotificationRouting,
+  FailureAlertTargetMatches,
 } from "../service/notification-intents.js";
 import type { CronStreamExecMutation } from "../stream-exec-authority.js";
 import type {
   CronCompletionStatus,
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJobExecutionResult,
   CronResolvedDeliveryState,
   CronJob,
@@ -88,13 +89,13 @@ export type CronExternalStateChange =
   | {
       kind: "failure";
       error: string;
+      detail?: CronFailureNotificationDetail;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
     }
   | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
-  "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
   "cron.provisionDefaultProactive": {
     storeKey: string;
     agentId: string;
@@ -153,7 +154,7 @@ export type CronRuntimeMutationInputs = {
     notificationId: string | undefined;
     reserveRenewalAtMs?: number;
     outcome:
-      | CronFailureNotificationDelivery
+      | (CronFailureNotificationDelivery & { ownerTold?: true })
       | { rejectedRepairId: string }
       | { missedRenewalId: string };
   };
@@ -191,6 +192,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
     runId?: string;
     preserveCadence: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     onExitWatcherCompletion?: boolean;
   };
 };
@@ -201,11 +203,6 @@ type CronScheduleOwnershipFacts = {
 };
 
 export type CronRuntimeMutationContracts = {
-  "cron.importLegacyMemberSources": {
-    input: LegacyOpenClawIdMemberRoleImport;
-    snapshot: Record<string, never>;
-    outcome: { storeKeys: string[] };
-  };
   "cron.provisionDefaultProactive": {
     input: CronRuntimeMutationInputs["cron.provisionDefaultProactive"];
     snapshot: Record<string, never>;
@@ -278,6 +275,7 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
+      failureAlertTargetMatches?: FailureAlertTargetMatches;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

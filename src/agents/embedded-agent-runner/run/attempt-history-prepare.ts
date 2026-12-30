@@ -1,5 +1,6 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
+import { hasSessionActiveAutoModelFallback } from "../../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { isExplicitChatFork } from "../../../config/sessions/session-entry-lineage.js";
@@ -23,13 +24,20 @@ import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
+import { listProfilesForProvider } from "../../auth-profiles/profile-list.js";
+import { ensureAuthProfileStoreAsync } from "../../auth-profiles/store-runtime.js";
+import { waitForHeldSummary } from "../../context-pressure.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
+  type ModelSwitch,
   mayUseSwitchView,
+  hasConfiguredHandoffCap,
+  readModelSwitch,
   resolveHandoffMaxBytes,
   selectSwitchView,
+  sendsWholeHistoryOnSwitch,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
@@ -45,6 +53,7 @@ import {
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { resolveSessionModelRef } from "../../session-model-ref.js";
 import {
   readCompactionOutputLimit,
   requiredReplyTokens,
@@ -242,8 +251,10 @@ export async function prepareEmbeddedAttemptHistory(
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  let windowedHistory = false;
   // The switch view this request opens its route's run with, which its replies record.
   let handoffRecord: ContextHandoffRecord | undefined;
+  let modelSwitch: (ModelSwitch & { previousAvailable: boolean }) | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
   const setSystemPrompt = (nextSystemPrompt: string) => {
     systemPromptText = nextSystemPrompt;
@@ -490,8 +501,9 @@ export async function prepareEmbeddedAttemptHistory(
           assertActive();
         }
       }
+      const beforeLimit = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
       limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
+        beforeLimit,
         getHistoryLimitFromSessionKey(
           attempt.sandboxSessionKey ?? attempt.sessionKey,
           attempt.config,
@@ -507,6 +519,7 @@ export async function prepareEmbeddedAttemptHistory(
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+      windowedHistory = limited.length < beforeLimit.length;
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -542,17 +555,29 @@ export async function prepareEmbeddedAttemptHistory(
         held.route.model === attempt.modelId
           ? held
           : undefined;
+      const awaitsSummary =
+        !cacheReadFork &&
+        waitForHeldSummary(
+          attempt.runId,
+          ownHeld !== undefined &&
+            Date.now() > ownHeld.expiresAt &&
+            (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget)),
+        );
       const compaction = attempt.config?.agents?.defaults?.compaction;
+      const readsHistory = () => capabilityToolNames.has("sessions_history");
+      const automation = attempt.trigger === "cron" || attempt.bootstrapContextRunKind === "cron";
       const idleReturn =
         !cacheReadFork &&
         sessionEntry &&
-        isPromptCacheKeepWarmSessionKey(sessionKey) &&
+        // Automations, in a chat's session too, and other sessions only when they can read back
+        // what a view omits (leaf subagents cannot); a forked child's history starts with its
+        // parent's, so its own request is not the first one.
+        (isPromptCacheKeepWarmSessionKey(sessionKey)
+          ? !automation || readsHistory()
+          : readsHistory() && !sessionEntry.forkSource) &&
         compaction?.idle !== false &&
         compaction?.enabled !== false &&
-        !(
-          ownHeld &&
-          (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget))
-        )
+        !awaitsSummary
           ? {
               minPromptTokens: IDLE_COMPACTION_MIN_PROMPT_TOKENS,
               cacheExpiresAt: sessionEntry.promptCacheExpiresAt,
@@ -569,6 +594,41 @@ export async function prepareEmbeddedAttemptHistory(
           : undefined;
       let entryIds: Map<unknown, string> | undefined;
       const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
+      const wholeOnSwitch =
+        compactionEnabled &&
+        attempt.trigger !== "memory" &&
+        sendsWholeHistoryOnSwitch(attempt.config);
+      const switching =
+        wholeOnSwitch && !cacheReadFork ? readModelSwitch(replaySource, route) : undefined;
+      if (switching) {
+        const selected = resolveSessionModelRef(attempt.config ?? {}, sessionEntry, sessionAgentId);
+        const served =
+          sessionKey &&
+          promptCacheKeepWarmState.served.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          );
+        const previous =
+          served &&
+          served.at >= switching.answeredAt &&
+          served.route.provider === switching.previous.provider &&
+          served.route.model === switching.previous.model
+            ? served.route
+            : undefined;
+        modelSwitch = {
+          ...switching,
+          ...(previous ? { previous } : {}),
+          previousAvailable:
+            previous !== undefined &&
+            (previous.authProfileId !== undefined ||
+              listProfilesForProvider(
+                await ensureAuthProfileStoreAsync(attempt.agentDir, { config: attempt.config }),
+                previous.provider,
+              ).length === 0) &&
+            !hasSessionActiveAutoModelFallback(sessionEntry) &&
+            selected?.provider === attempt.provider &&
+            selected.model === attempt.modelId,
+        };
+      }
       // The admitted turn travels apart from the history, but its tool work is route evidence.
       const view = selectSwitchView({
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
@@ -585,12 +645,16 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: resolveHandoffMaxBytes({
-          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
-          config: attempt.config,
-          maxActiveTranscriptBytes: transcriptMaxBytes,
-        }),
+        wholeOnSwitch,
+        maxBytes: (bytesPerToken) =>
+          resolveHandoffMaxBytes({
+            contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+            config: attempt.config,
+            maxActiveTranscriptBytes: transcriptMaxBytes,
+            bytesPerToken,
+          }),
         transcriptMaxBytes,
+        strictMaxBytes: hasConfiguredHandoffCap(attempt.config),
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
@@ -711,6 +775,8 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(windowedHistory ? { windowedHistory: true as const } : {}),
     ...(handoffRecord ? { handoffRecord } : {}),
+    ...(modelSwitch ? { modelSwitch } : {}),
   };
 }

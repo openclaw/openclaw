@@ -1269,6 +1269,13 @@ final class TalkModeManager {
         }
         self.cancelFinishingPushToTalk()
         let pendingCaptureId = self.activePTTCaptureId
+        let dictation: String? = if self.activePushToTalk?.transcriptionOnly == true,
+                                    self.isPushToTalkActive, !self.lastTranscript.isEmpty
+        {
+            self.lastTranscript
+        } else {
+            nil
+        }
         self.cancelPendingStart()
         self.isListening = false
         self.isPushToTalkActive = false
@@ -1292,8 +1299,8 @@ final class TalkModeManager {
         if let pendingCaptureId {
             let payload = OpenClawTalkPTTStopPayload(
                 captureId: pendingCaptureId,
-                transcript: nil,
-                status: "cancelled")
+                transcript: dictation,
+                status: dictation == nil ? "cancelled" : "transcribed")
             self.finishPTTOnce(payload)
             // Release Voice Wake only after PTT has relinquished the audio engine.
             self.finishActivePushToTalk(pendingCaptureId)
