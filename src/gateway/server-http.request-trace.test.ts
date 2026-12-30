@@ -111,11 +111,12 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
   });
   const logHooks = createSubsystemLogger("test/hook-route");
   using warn = vi.spyOn(logHooks, "warn").mockImplementation(() => {});
+  const hooksConfig = vi.fn(() => hooks);
   const runtime = await createGatewayRuntimeStateForTest(registry, {
     logHooks,
     resolvedAuth: AUTH_TOKEN,
     getResolvedAuth: () => AUTH_TOKEN,
-    hooksConfig: () => hooks,
+    hooksConfig,
   });
   onTestFinished(
     () =>
@@ -138,6 +139,8 @@ it("retains matched HTTP routes on plugin auth, hook transform and restart failu
   await check("/private-exact", 401, "/{pluginRoute}");
   await check("/api/channels/private-prefix/private-id", 401, "/{pluginRoute}/{path}");
   await check("/api/channels/unknown", 401);
+  hooksConfig.mockReturnValueOnce({ ...hooks, basePath: "/hooks" });
+  await check("/hooks/wake", 404);
   await check("/private-hooks/private-trigger", 500, "/{hookBase}/{name}");
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("transform failed"));
   onTestFinished(() => resetGatewayWorkAdmission());

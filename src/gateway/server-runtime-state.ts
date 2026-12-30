@@ -39,7 +39,7 @@ import { createGatewayPortalService, type GatewayPortalService } from "./portals
 import { bindGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
 import type { ControlUiRootState } from "./server-control-ui-root.js";
-import { setGatewayHookRoute } from "./server-http-trace.js";
+import { setGatewayHookRoute, setGatewayHttpRoute } from "./server-http-trace.js";
 import { attachGatewayUpgradeHandler } from "./server-http-upgrades.js";
 import { createGatewayHttpServer, getGatewayHttpRequestHandler } from "./server-http.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -220,6 +220,7 @@ export async function createGatewayHttpTransport(params: {
             : {}),
         });
       }
+      setGatewayHttpRoute(res, undefined);
       return await loadedHooksRequestHandler(req, res);
     });
   };
