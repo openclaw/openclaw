@@ -2745,6 +2745,66 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     },
   );
 
+  it("preserves quiet <final>NO_REPLY</final> after pre-tool text on a scheduled cron turn", async () => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "Checking.",
+          messageId: "before",
+        });
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-1",
+          title: "MCP Tool read",
+          status: "completed",
+          text: "read",
+        });
+        await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        await params.onOutputEvent({
+          type: "text_delta",
+          stream: "output",
+          text: "<final>NO_REPLY</final>",
+          messageId: "after",
+        });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput({ trigger: "cron" }));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["<final>NO_REPLY</final>"]);
+    expect(result.permissionDenial).toBeUndefined();
+  });
+
+  it("preserves quiet NO_REPLY on cron after a final:false progress send and denial", async () => {
+    toolsMock.close.mockResolvedValue({
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: false,
+    });
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "NO_REPLY" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runToolsTurn(makeInput({ trigger: "cron" }));
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(result.assistantTexts).toEqual(["NO_REPLY"]);
+    expect(result.permissionDenial).toBeUndefined();
+  });
+
   describe("runAcpHarnessAttempt denied request settlement", () => {
     it.each([
       { name: "stops after the denied tool", after: [], noted: true },
@@ -2891,6 +2951,13 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         name: "returns a heartbeat acknowledgement followed by an XML tag reply",
         after: ["HEARTBEAT_OK\n<result/>"],
         reply: "HEARTBEAT_OK\n<result/>",
+        noted: true,
+      },
+      {
+        name: "returns an XML tag with a heartbeat attribute after a denial",
+        before: "",
+        after: ['<result status="HEARTBEAT_OK"/>'],
+        reply: '<result status="HEARTBEAT_OK"/>',
         noted: true,
       },
       {

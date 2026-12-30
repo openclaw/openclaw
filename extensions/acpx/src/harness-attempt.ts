@@ -722,10 +722,17 @@ export async function runAcpHarnessAttempt(params: {
     if (direct !== visible && direct) {
       return isSilentReplyText(direct) ? "" : direct;
     }
-    const normalized = stripEdgeHeartbeats(visible.replace(/<[^>]*>|&nbsp;/giu, " ").trim());
+    const stripHtml = visible.replace(/<[^>]*>|&nbsp;/giu, " ").trim();
+    if (!stripHtml.includes("HEARTBEAT_OK")) {
+      return visible;
+    }
+    const normalized = stripEdgeHeartbeats(stripHtml);
     return isSilentReplyText(normalized) ? "" : normalized;
   };
   const hasVisibleAnswer = (value: string) => Boolean(answerText(value));
+  const isSilentCronReply = (value: string) =>
+    input.trigger === "cron" &&
+    prepareAgentRunTerminalReply({ rawText: value }).terminalReply.disposition === "silent";
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -2207,7 +2214,10 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
         preToolFallbackText = "";
       }
-      if ((!text || (denied && !hasVisibleAnswer(text))) && preToolFallbackText) {
+      if (
+        (!text || (denied && !hasVisibleAnswer(text) && !isSilentCronReply(text))) &&
+        preToolFallbackText
+      ) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
       }
@@ -2229,10 +2239,7 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    const quietCronReply =
-      input.trigger === "cron" &&
-      prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "silent" &&
-      !toolFacts?.didSendViaMessagingTool;
+    const quietCronReply = isSilentCronReply(text);
     if (
       denied &&
       !generationFailure &&
