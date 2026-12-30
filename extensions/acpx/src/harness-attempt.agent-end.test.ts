@@ -2661,19 +2661,25 @@ describe("runAcpHarnessAttempt native permission requests", () => {
           turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
           onPromptStarted: (event: { authoritative: boolean }) => Promise<void>;
           onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+          onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
         }) => {
           prompts += 1;
           await params.onPromptStarted({ authoritative: true });
           if (prompts === 1) {
-            const say = (text: string, messageId: string) =>
-              params.onOutputEvent({ type: "text_delta", stream: "output", text, messageId });
+            const say = (text: string, messageId?: string) =>
+              params.onOutputEvent({
+                type: "text_delta",
+                stream: "output",
+                text,
+                ...(messageId ? { messageId } : {}),
+              });
             await say("Checking.", "before");
             await params.turn.onPermissionRequest(permissionRequest, {
               signal: new AbortController().signal,
             });
             for (const part of warning) {
-              await say(part, "warning");
-              await params.onOutputEvent({ type: "status", text: "usage", tag: "usage_update" });
+              await say(part);
+              await params.onEvent?.({ type: "status", text: "usage", tag: "usage_update" });
             }
           }
           return { sawOutput: true, terminalStatus: "completed" };
@@ -2760,6 +2766,18 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         noted: true,
       },
       { name: "acknowledges a heartbeat in parts", after: ["HEART", "BEAT_OK"], noted: true },
+      { name: "acknowledges a heartbeat in bold", after: ["**HEARTBEAT_OK**"], noted: true },
+      {
+        name: "acknowledges a bold heartbeat in parts",
+        after: ["**HEART", "BEAT_OK**"],
+        noted: true,
+      },
+      {
+        name: "answers by repeating its opening words",
+        before: "All clear. I'll double-check.",
+        after: ["All clear."],
+        reply: "All clear.",
+      },
       { name: "answers and calls a tool", after: ["Done.", ""], reply: "Done." },
       { name: "replies by message tool", after: [], sent: true },
       { name: "only uses the message tool", before: "", after: [], sent: true, reply: "" },

@@ -114,6 +114,7 @@ const ACP_TOOL_NARRATION =
 // ("NO_REPLY{% endraw %}"). Read that line as the plain token; core rules do the rest.
 const LIQUID_ENDRAW = "{% ENDRAW %}";
 const TAGGED_SILENT_LINE = /^(\s*NO_REPLY)[ \t]*\{% endraw %\}(?=[ \t]*(?:\n|$))/iu;
+const HEARTBEAT_ACK_ONLY = /^[*`~_]*HEARTBEAT_OK[*`~_]*$/u;
 const plainSilentLine = (text: string) => text.replace(TAGGED_SILENT_LINE, "$1");
 function mayBecomeAcpSilentText(text: string): boolean {
   const candidate = plainSilentLine(text).trimStart().toUpperCase();
@@ -703,12 +704,13 @@ export async function runAcpHarnessAttempt(params: {
   let lastCommentaryItemId: string | undefined;
   let requestTextStart = 0;
   let antigravity = false;
-  let replyAtDenial: string | undefined;
-  const presentedText = (value: string) =>
-    sanitizeAssistantVisibleText(antigravity ? stripAgyCompletionMarker(value) : value)
-      .replaceAll(SILENT_REPLY_TOKEN, "")
-      .replaceAll("HEARTBEAT_OK", "")
-      .trim();
+  let replyLengthAtDenial: number | undefined;
+  const presentedText = (value: string) => {
+    const visible = sanitizeAssistantVisibleText(
+      antigravity ? stripAgyCompletionMarker(value) : value,
+    ).trim();
+    return HEARTBEAT_ACK_ONLY.test(visible) || isSilentReplyText(visible) ? "" : visible;
+  };
   const joinedText = () => {
     if (!text) {
       return plainSilentLine(segmentText);
@@ -720,8 +722,7 @@ export async function runAcpHarnessAttempt(params: {
     return `${text}${separator}${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
   const noteDenial = () => {
-    const current = joinedText();
-    replyAtDenial = presentedText(current) ? current : preToolFallbackText;
+    replyLengthAtDenial = joinedText().length;
   };
   const readGenerationFailure = (joined: string, streaming = false) => {
     if (!segmentText.trimStart().startsWith("⚠")) {
@@ -1769,7 +1770,8 @@ export async function runAcpHarnessAttempt(params: {
       let replace = false;
       if (pendingNewAssistantStream) {
         const hidden =
-          replyAtDenial !== undefined && "HEARTBEAT_OK".startsWith(presentedText(next));
+          replyLengthAtDenial !== undefined &&
+          "HEARTBEAT_OK".startsWith(presentedText(next).replace(/^[*`~_]+/u, ""));
         if (!next || hidden) {
           return;
         }
@@ -1981,6 +1983,7 @@ export async function runAcpHarnessAttempt(params: {
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
+                replyLengthAtDenial &&= 0;
               }
             }
             fallbackBoundary = false;
@@ -2190,10 +2193,13 @@ export async function runAcpHarnessAttempt(params: {
         text = "";
         preToolFallbackText = "";
       }
-      const hiddenAfterDenial = replyAtDenial !== undefined && !presentedText(text);
+      const hiddenAfterDenial = replyLengthAtDenial !== undefined && !presentedText(text);
       if ((!text || hiddenAfterDenial) && preToolFallbackText) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
+        if (replyLengthAtDenial !== undefined) {
+          replyLengthAtDenial = text.length;
+        }
       }
       if (antigravity) {
         text = stripAgyCompletionMarker(text);
@@ -2215,16 +2221,16 @@ export async function runAcpHarnessAttempt(params: {
     const emptyReply = !text.trim();
     const answer = presentedText(text);
     const sourceReplied = toolFacts?.didDeliverSourceReplyViaMessageTool === true;
-    const unsettledDenial =
-      replyAtDenial !== undefined && !generationFailure && !sourceReplied
-        ? presentedText(replyAtDenial)
-        : undefined;
+    const unsettledDenial = !generationFailure && !sourceReplied ? replyLengthAtDenial : undefined;
     if (unsettledDenial !== undefined && !answer && (emptyReply || !cancelled)) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     permissionDenial =
-      unsettledDenial?.startsWith(answer) && answer && !cancelled
+      unsettledDenial !== undefined &&
+      answer &&
+      !cancelled &&
+      answer === presentedText(text.slice(0, unsettledDenial))
         ? { agentLabel: params.label }
         : undefined;
     if (permissionDenial) {
