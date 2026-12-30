@@ -1982,7 +1982,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       resolved.prompt === undefined &&
       completion.currentTaskReceipt &&
       completion.completedToolName === "read"
-        ? { ...resolved, ...previousState?.task.readReply }
+        ? { ...resolved, ...completion.readReply }
         : resolved;
     const taskPrompt = activeTask.prompt ?? "";
     const scenarioState: MockScenarioState = previousState ?? {
@@ -1990,7 +1990,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       compactionOverflowInjected: false,
       task: {
         started: false,
-        issued: new WeakSet(),
+        issued: new WeakMap(),
         compactionRetry: "idle",
         yields: [],
         waits: [],
@@ -2065,7 +2065,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     if (startsTask) {
       scenarioState.task = {
         started: true,
-        issued: new WeakSet(),
+        issued: new WeakMap(),
         promptDigest,
         compactionRetry: compactionTask ? "active" : "idle",
         yields: [],
@@ -2087,16 +2087,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           );
     const fixtureText = failedRead ? taskPrompt : allInputText;
     const { task } = scenarioState;
-    if (
-      (startsTask || !task.started) &&
-      (activeTask.failedReadMarker || activeTask.priorReadCodes)
-    ) {
-      task.readReply = {
-        failedReadMarker: activeTask.failedReadMarker,
-        priorReadCodes: activeTask.priorReadCodes?.slice(0, 2),
-        handoff: activeTask.handoff,
-      };
-    }
+    const readReply =
+      activeTask.failedReadMarker || activeTask.priorReadCodes
+        ? {
+            failedReadMarker: activeTask.failedReadMarker,
+            priorReadCodes: activeTask.priorReadCodes?.slice(0, 2),
+            handoff: activeTask.handoff,
+          }
+        : undefined;
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
       allInputText,
@@ -2127,7 +2125,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         !compactionTask &&
         !compactionWrite
       ) {
-        task.exec = echoedPlan;
+        task.exec =
+          echoedPlan.plannedToolName === "read" ? { ...echoedPlan, readReply } : echoedPlan;
       }
     }
     const completedToolCallId = recovering
@@ -2351,7 +2350,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         if (rejectionAck) {
           rejectionAck.acknowledged = true;
         }
-        task.issued.add(recorded);
+        task.issued.set(recorded, plan.plannedToolName === "read" ? readReply : undefined);
         task.started = true;
         task.promptDigest ??= promptDigest;
       }
@@ -2363,7 +2362,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {
-        task.exec = plan;
+        task.exec = plan.plannedToolName === "read" ? { ...plan, readReply } : plan;
       } else if (plan.plannedToolName === "wait" && root && !replay) {
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();

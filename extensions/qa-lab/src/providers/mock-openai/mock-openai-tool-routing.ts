@@ -763,6 +763,7 @@ export function readScenarioToolCompletion(
     toolOutputCallId,
     toolOutputStructuredError: readToolOutputStructuredError(output),
     currentTaskReceipt,
+    readReply: currentTaskReceipt ? plan.readReply : undefined,
     taskOrigin:
       activeCall ??
       waitTarget ??

@@ -160,17 +160,14 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
     return summary.split(" ");
   }
   const codes: string[] = [];
-  const labeled: string[] = [];
-  for (const [match, label] of turn.text.matchAll(
-    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+  for (const [match, label, identifier] of turn.text.matchAll(
+    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id)\s*[:=]?\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
-    if (label) {
-      labeled.push(label);
-    } else {
-      codes.push(match);
+    if (!identifier) {
+      codes.push(label ?? match);
     }
   }
-  return labeled.length ? labeled : codes;
+  return codes;
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
@@ -190,7 +187,6 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
       if (answer.length) {
         firstAnswer = answer.reverse();
       }
-    } else if (turn.role === "toolResult") {
     } else if (turn.role === "toolResult") {
       for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
         if (match[1]) {

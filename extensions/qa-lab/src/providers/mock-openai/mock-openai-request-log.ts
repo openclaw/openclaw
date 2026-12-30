@@ -95,6 +95,7 @@ export function createMockOpenAiRequestLog() {
             ...request,
             matchedWait,
             waits,
+            readReply: task?.issued.get(request),
             retired: task && !task.issued.has(request),
           };
         }

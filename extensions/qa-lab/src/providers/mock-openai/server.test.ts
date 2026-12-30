@@ -4320,6 +4320,14 @@ describe("qa mock openai server", () => {
         `QA checks the repo from source and docs, ${oldCode}.`,
       );
       expectNoTool(await respondOpenAi(server, mixed, options));
+      const firstReport = `QA checks the repo from source and docs, ${oldCode}.`;
+      const mixedLabels = retained(
+        `Previous read code ${oldCode}, and the file now contains ${newCode}.`,
+        firstReport,
+      );
+      expectNoTool(await respondOpenAi(server, mixedLabels, options));
+      const onlyId = retained(`${firstReport} Run ID: ${newCode}.`, firstReport);
+      findToolCall(await respondOpenAi(server, onlyId, options), "read");
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");
@@ -4394,6 +4402,16 @@ describe("qa mock openai server", () => {
       );
       expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
       const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
+      const byResult = await openAiReply(server, [current], alternate);
+      expect(byResult).toContain("model switch handoff confirmed");
+      expect(byResult).toContain("bbbbbbbb-2222");
+      expect(byResult).toContain("cccccccc-3333");
+      if (mode === "projected resume") {
+        const original = await openAiReply(server, [previous], options);
+        expect(original).toContain("bbbbbbbb-2222");
+        expect(original).not.toContain("handoff confirmed");
+        expect(original).not.toContain("cccccccc-3333");
+      }
       const projected = `${resumedHistory}\n\n[toolResult]\ntool result: late (read)\nRead code: eeeeeeee-5555`;
       const input =
         mode === "projected resume"
@@ -4442,6 +4460,19 @@ describe("qa mock openai server", () => {
     expect(resumed).toContain("model switch handoff confirmed");
     expect(resumed).toContain("aaaaaaaa-1111");
     expect(resumed).toContain("aaaaaaaa-2222");
+    const projected = await reply(
+      server,
+      userInputs(
+        project(
+          "[user]\nRead QA_MODEL_SWITCH.md first.\n\n[toolResult]\ntool result: saved (read)\nRead code: aaaaaaaa-1111",
+          followup,
+        ),
+        currentRead,
+      ),
+      { model: "gpt-5.6-luna-alt" },
+    );
+    expect(projected).toContain("aaaaaaaa-1111");
+    expect(projected).toContain("aaaaaaaa-2222");
     const withoutHistory = await reply(server, userInputs(followup, currentRead));
     expect(withoutHistory).toContain("aaaaaaaa-2222");
     expect(withoutHistory).not.toContain("aaaaaaaa-1111");

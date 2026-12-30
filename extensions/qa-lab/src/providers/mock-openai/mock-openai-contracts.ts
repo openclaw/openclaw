@@ -182,7 +182,10 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
 };
 
 type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
-export type MockToolPlan = MockCallIdentity & { completed?: true } & Pick<
+export type MockToolPlan = MockCallIdentity & {
+  completed?: true;
+  readReply?: { failedReadMarker?: string; priorReadCodes?: string[]; handoff?: boolean };
+} & Pick<
     MockOpenAiRequestSnapshot,
     | "plannedToolName"
     | "plannedToolArgs"
@@ -417,8 +420,7 @@ export type MockScenarioState = {
   task: {
     started: boolean;
     promptDigest?: string;
-    readReply?: { failedReadMarker?: string; priorReadCodes?: string[]; handoff?: boolean };
-    issued: WeakSet<MockToolPlan>;
+    issued: WeakMap<MockToolPlan, MockToolPlan["readReply"]>;
     compactionRetry: "idle" | "active" | "failed";
     write?: MockToolPlan;
     exec?: MockToolPlan;
