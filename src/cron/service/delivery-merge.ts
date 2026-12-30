@@ -4,7 +4,9 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
+import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -37,9 +39,22 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-export function stripTelegramCarriedTopic(raw: string): string {
-  // The host may not have loaded the Telegram session adapter yet.
-  return stripPrefixes(raw, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+function effectiveNestedFailureMode(
+  fd: CronDelivery["failureDestination"] | undefined,
+  inheritedFailureMode?: "announce" | "webhook",
+): "announce" | "webhook" | undefined {
+  if (!fd) {
+    return inheritedFailureMode;
+  }
+  const explicit = normalizeOptionalString(fd.mode);
+  if (explicit === "announce" || explicit === "webhook") {
+    return explicit;
+  }
+  // Match the planner's implicit-announce rule for a nested channel or prefixed recipient.
+  const to = normalizeOptionalString(fd.to);
+  const channel =
+    normalizeMessageChannel(fd.channel) ?? (to ? resolveTargetPrefixedChannel(to) : undefined);
+  return channel !== undefined ? "announce" : inheritedFailureMode;
 }
 
 function canKeepRecipientThread(
@@ -53,7 +68,10 @@ function canKeepRecipientThread(
   const to = stripPrefixes(after, prefixes);
   if (channel === "telegram" || from !== before || to !== after) {
     if (independentThread) {
-      return stripTelegramCarriedTopic(from) === stripTelegramCarriedTopic(to);
+      // The host may not have loaded the Telegram session adapter yet.
+      const chat = (id: string) =>
+        stripPrefixes(id, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+      return chat(from) === chat(to);
     }
     const conversation = (rawId: string) =>
       resolveSessionConversation({
@@ -195,8 +213,8 @@ export function mergeCronDelivery(
             nextFd[field] = normalizeOptionalString(patchFd[field]);
           }
         }
-        const previousMode = existingFd?.mode ?? inheritedFailureMode;
-        const nextMode = nextFd.mode ?? inheritedFailureMode;
+        const previousMode = effectiveNestedFailureMode(existingFd, inheritedFailureMode);
+        const nextMode = effectiveNestedFailureMode(nextFd, inheritedFailureMode);
         if (!("to" in patchFd) && previousMode && nextMode && previousMode !== nextMode) {
           delete nextFd.to;
           if (!("threadId" in patchFd)) {

@@ -3,10 +3,8 @@ import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import type { CronFailureDestinationConfig } from "../config/types.cron.js";
 import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-prefix.js";
-import { stripNormalizedTargetProviderPrefixes } from "../infra/outbound/target-normalization.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
   cronDeliveryUsesDefaultDestination,
@@ -14,10 +12,8 @@ import {
   type CronDeliveryDefaultsScope,
 } from "./delivery-defaults.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
-import { stripTelegramCarriedTopic } from "./service/delivery-merge.js";
 import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronDeliveryPlan, CronJob, CronMessageChannel } from "./types.js";
-import { normalizeHttpWebhookUrl } from "./webhook-url.js";
 
 export type { CronDeliveryPlan } from "./types.js";
 
@@ -72,23 +68,6 @@ type CronFailureDeliveryPlan = CronFailureDestinationInput & {
 };
 
 type CronFailureDestinationInput = NonNullable<CronDelivery["failureDestination"]>;
-
-function clearCarriedFailureTopic(to: string, channel: CronMessageChannel | undefined): string {
-  const raw = stripNormalizedTargetProviderPrefixes(to, ["telegram", "tg"]);
-  if (resolveAnnounceChannel({ channel, to }) !== "telegram" && raw === to) {
-    return to;
-  }
-  const stripped = stripTelegramCarriedTopic(raw);
-  if (stripped !== raw) {
-    return stripped;
-  }
-  const conversation = resolveSessionConversation({
-    channel: "telegram",
-    kind: "group",
-    rawId: raw,
-  });
-  return conversation?.threadId !== undefined ? conversation.baseConversationId : to;
-}
 
 function normalizeFailureMode(value: unknown): "announce" | "webhook" | undefined {
   const trimmed = normalizeOptionalLowercaseString(value);
@@ -173,24 +152,14 @@ export function resolveFailureDestination(
       const globalMode = mode ?? "announce";
       const resolvedOverrideMode = effectiveOverrideMode ?? "announce";
       if (globalMode !== resolvedOverrideMode) {
-        const keepConfiguredChat =
-          routeOverride === jobFailureDest &&
-          globalMode === "webhook" &&
-          resolvedOverrideMode === "announce" &&
-          to !== undefined &&
-          normalizeHttpWebhookUrl(to) === null;
         if (!hasThreadField) {
           threadId = undefined;
         }
-        if (keepConfiguredChat) {
-          to = clearCarriedFailureTopic(to, channel);
-        } else {
-          if (!hasChannelField) {
-            channel = undefined;
-          }
-          if (!hasExplicitTo) {
-            to = undefined;
-          }
+        if (!hasChannelField) {
+          channel = undefined;
+        }
+        if (!hasExplicitTo) {
+          to = undefined;
         }
         if (!hasAccountIdField) {
           accountId = undefined;

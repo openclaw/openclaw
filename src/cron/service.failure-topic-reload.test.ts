@@ -250,7 +250,7 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
-    name: "switch an inherited nested webhook to announce keeps a configured failure chat default",
+    name: "switch an inherited nested webhook to announce uses the report chat",
     initial: {
       delivery: {
         ...primary,
@@ -259,7 +259,19 @@ const cases: TopicCase[] = [
     },
     config: { failureAlert: { mode: "webhook", channel: "telegram", to: c } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: { to: c },
+    expected: primary,
+  },
+  {
+    name: "making announce explicit on an implicit nested announce destination keeps its chat and topic",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { channel: "telegram", to: "-1004444444444", threadId: 41 },
+      },
+    },
+    config: { failureAlert: { mode: "webhook", channel: "telegram", to: c } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: "-1004444444444", threadId: 41 },
   },
   {
     name: "making announce explicit under an agent-scoped announce default keeps the nested chat",
@@ -308,7 +320,7 @@ const cases: TopicCase[] = [
     },
     config: { failureAlert: { mode: "webhook", channel: "telegram", to: `${c}:topic:41` } },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: { to: c },
+    expected: primary,
   },
   {
     name: "a separate configured failure topic is cleared on an inherited nested webhook switch",
@@ -322,7 +334,7 @@ const cases: TopicCase[] = [
       failureAlert: { mode: "webhook", channel: "telegram", to: c, threadId: 41 },
     },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
-    expected: { to: c },
+    expected: primary,
   },
   {
     name: "switch a nested failure destination from the report chat to a webhook",

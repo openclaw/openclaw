@@ -97,29 +97,61 @@ describe("failure destination threads", () => {
     });
   });
 
+  it("keeps the report route for an existing nested announce job under a webhook default", () => {
+    const config: CronConfig = {
+      failureAlert: { mode: "webhook", channel: "telegram", to: "-1002222222222" },
+    };
+    const job = makeCronJob({
+      delivery: {
+        ...primary,
+        to: "-1001111111111",
+        threadId: 33,
+        failureDestination: { mode: "announce" },
+      },
+    });
+    expect(alert(config, job)).toMatchObject({
+      mode: "announce",
+      to: "-1001111111111",
+      threadId: 33,
+    });
+  });
+
+  it("preserves an explicit encoded Telegram replacement topic on a nested webhook-to-announce switch", () => {
+    const config: CronConfig = {
+      failureAlert: { mode: "webhook", to: "https://example.invalid/notify" },
+    };
+    const job = makeCronJob({
+      delivery: {
+        ...primary,
+        failureDestination: {
+          mode: "announce",
+          to: "telegram:-1002222222222:topic:41",
+        },
+      },
+    });
+    expect(alert(config, job)).toMatchObject({
+      mode: "announce",
+      to: "telegram:-1002222222222:topic:41",
+      threadId: undefined,
+    });
+  });
+
   it.each([
-    [
-      "encoded",
-      { mode: "webhook", channel: "telegram", to: "-1002222222222:topic:41" },
-      { to: "-1002222222222", threadId: undefined },
-    ],
-    [
-      "separate",
-      { mode: "webhook", channel: "telegram", to: "-1002222222222", threadId: 41 },
-      { to: "-1002222222222", threadId: undefined },
-    ],
-  ])(
+    ["encoded", { mode: "webhook", channel: "telegram", to: "-1002222222222:topic:41" }],
+    ["separate", { mode: "webhook", channel: "telegram", to: "-1002222222222", threadId: 41 }],
+  ] as const)(
     "clears a carried %s failure topic on a nested webhook-to-announce switch",
-    (_name, config, expected) => {
+    (_name, config) => {
       const job = makeCronJob({
         delivery: {
           ...primary,
           failureDestination: { mode: "announce" },
         },
       });
-      const resolved = resolveFailureDestination(job, config);
-      expect(resolved?.to).toBe(expected.to);
-      expect(resolved?.threadId).toBeUndefined();
+      expect(alert({ failureAlert: config }, job)).toMatchObject({
+        to: "-100123456789",
+        threadId: 7,
+      });
     },
   );
 
