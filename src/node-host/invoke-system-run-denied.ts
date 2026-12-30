@@ -23,6 +23,7 @@ export type SystemRunDeniedReason =
   | "permission:screenRecording";
 
 const transportErrorCodes: Partial<Record<SystemRunDeniedReason, string>> = {
+  "approval-store-unavailable": "UNAVAILABLE",
   "companion-unavailable": "UNAVAILABLE",
   timeout: "TIMEOUT",
   "response-lost": "UNKNOWN",

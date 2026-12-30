@@ -497,7 +497,7 @@ describe("administrative CLI state owner routing", () => {
     expect(observed).toMatchObject({ missingCustody: 0, ownerPids: [observed.pid] });
   });
 
-  it("keeps an unstored default policy absent when a live owner serves approvals get", async () => {
+  it("keeps an unstored default policy absent for live and concurrent offline reads", async () => {
     const current = readExecApprovalsSnapshot();
     expect(await restoreExecApprovalsSnapshotLocked(missingApprovals, current.hash)).toBe(true);
     const result = await run(["approvals", "get", "--json"]);
@@ -506,5 +506,12 @@ describe("administrative CLI state owner routing", () => {
     expect(readExecApprovalsSnapshot()).toMatchObject({ exists: false, raw: null });
     expect(methods).toEqual(["exec.approvals.get"]);
     expect((await readObservation()).adminSql).toBe(0);
+
+    await releaseOwner();
+    const get = () => run(["approvals", "native", "--stdin", "--json"], '{"operation":"get"}');
+    for (const read of await Promise.all([get(), get()])) {
+      expect(read.code, read.stderr).toBe(0);
+      expect(JSON.parse(read.stdout)).toMatchObject({ exists: false, hash: missingApprovals.hash });
+    }
   });
 });

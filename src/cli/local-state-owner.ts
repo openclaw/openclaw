@@ -92,6 +92,7 @@ export async function runWithLocalStateOwner<T>(params: {
   requiredCapabilities?: readonly string[];
   clientCaps?: GatewayClientCap[];
   scopes?: readonly OperatorScope[];
+  lockTimeoutMs?: number;
   timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
@@ -374,6 +375,7 @@ export async function runWithLocalStateOwner<T>(params: {
       lock = await acquireGatewayLock({
         env,
         role: params.databasePortMaintenance ? "sqlite-maintenance" : "agent-embedded",
+        timeoutMs: params.lockTimeoutMs,
         allowInTests: true,
         databasePortRecovery,
         databaseAccess: params.databaseAccess,
