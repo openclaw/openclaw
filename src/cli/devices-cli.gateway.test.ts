@@ -326,6 +326,9 @@ it.each<[string, Admitted, string[] | undefined, string[], string[][], string[]]
   await run("list", "--json");
   const [list] = expectDefined(transport.runtime.writeJson.mock.calls[0], "list output");
   expect(list.paired.map((device) => device.deviceId).toSorted()).toEqual(devices);
+  expect(list.pending.map((request) => request.requestId)).toEqual(
+    devices === everyDevice ? [companion.request.requestId] : [],
+  );
   expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual(requests);
   expect(transport.runtime.error).not.toHaveBeenCalled();
   transport.request.mockClear();
@@ -442,7 +445,7 @@ it("keeps the first list and says why when the admin read is refused", async () 
 it("selects nothing for approve --latest when the admin read is refused", async () => {
   await refuseAdminRead();
   await expect(run("approve", "--latest", "--json")).rejects.toThrow(
-    /selected\. Run the command again to retry\. .* run: .*approve '<requestId>' --json\nReason: device token scope mismatch/u,
+    /selected\. Run the command again to retry\. To approve a request you already know, rerun this command in the same shell with the request ID instead of --latest\.\nReason: device token scope mismatch/u,
   );
   expect(transport.runtime.writeJson).not.toHaveBeenCalled();
   expect(transport.runtime.error).not.toHaveBeenCalled();
@@ -450,32 +453,17 @@ it("selects nothing for approve --latest when the admin read is refused", async 
     ["operator.pairing"],
     ["operator.admin"],
   ]);
-  const remote = ["approve", "--latest", "--url", "wss://gateway.example", "--token", "typed"];
-  await expect(run(...remote, "--json")).rejects.toThrow(
-    /reuse --token, then run: .*approve '<requestId>' --url wss:\/\/gateway\.example --json\nReason:/u,
-  );
+  const url = "wss://user-marker:pass-marker@gateway.example";
+  const remote = ["approve", "--latest", "--url", url, "--token", "typed"];
+  const error = await run(...remote, "--json").then(() => "", String);
+  expect(error).toContain("no request was selected");
   await run(...remote);
   expect(transport.runtime.error).toHaveBeenCalledWith(
-    expect.stringMatching(
-      /reuse --token, then run: .*approve '<requestId>' --url wss:\/\/gateway\.example$/u,
-    ),
+    expect.stringMatching(/with the request ID instead of --latest\.$/u),
   );
   expect(transport.runtime.exit).toHaveBeenCalledWith(1);
-  const withSecret = remote.with(3, "wss://user-marker:pass-marker@gateway.example");
-  const error = await run(...withSecret, "--json").then(() => "", String);
-  expect(error).toMatch(
-    /reuse --url and --token, then run: .*approve '<requestId>' --url '<original-gateway-url>' --json\n/u,
-  );
-  await run(...withSecret);
-  expect(`${error}${JSON.stringify(transport.runtime.error.mock.calls)}`).not.toContain("marker");
-  vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://work.example");
-  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "unused");
-  await expect(run("approve", "--latest", "--json", "--token", "typed")).rejects.toThrow(
-    /already know, reuse --token, then run: .*--url wss:\/\/work\.example --json\n/u,
-  );
-  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "typed");
-  await expect(run("approve", "--latest", "--json")).rejects.toThrow(
-    /reuse OPENCLAW_GATEWAY_TOKEN as --token, then run: .*approve '<requestId>' --url wss:\/\/work\.example --json\n/u,
+  expect(`${error}${JSON.stringify(transport.runtime.error.mock.calls)}`).not.toMatch(
+    /marker|--url|devices approve/u,
   );
 });
 
@@ -517,6 +505,13 @@ it("makes one read when the first sign-in is already granted admin", async () =>
   expect(JSON.stringify(transport.runtime.writeJson.mock.calls)).not.toContain("marker");
   expect(transport.request.mock.calls.map(([scopes]) => scopes)).toEqual([["operator.pairing"]]);
   expect(transport.runtime.error).not.toHaveBeenCalled();
+  vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://gateway.example");
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "caller-device-token");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "unused");
+  await run("approve", "--latest");
+  expect(transport.runtime.error).toHaveBeenLastCalledWith(
+    "Reuse the same OPENCLAW_GATEWAY_URL/OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD options when rerunning.",
+  );
 });
 
 it("makes one read when the caller's role does not allow admin, and still previews", async () => {

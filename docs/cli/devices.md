@@ -53,7 +53,9 @@ Browsers marked `(OpenClaw ID)` (`managedBy: "openclaw-id"` in JSON) sign in thr
 
 ### `openclaw devices approve [requestId] [--latest]`
 
-Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`. If the administrator read fails, the CLI selects no request and prints the command to approve one by ID.
+Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`. If the administrator read fails, the CLI selects no request. To approve one you already know, rerun the command with its ID.
+
+If the URL you passed with `--url` contains credentials, the printed approve command shows `<original-gateway-url>` in its place: replace it with your URL. In `--json` output, `requiresAuthFlags.url` is then `true`.
 
 ```bash
 openclaw devices approve --latest

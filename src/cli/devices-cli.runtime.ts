@@ -18,7 +18,6 @@ import {
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { GatewayCallBinding } from "../gateway/call-options.js";
 import { formatGatewayTransportErrorJson, gatewayCallBindingFor } from "../gateway/call.js";
-import { resolveGatewayUrlOverride } from "../gateway/client-bootstrap.js";
 import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import type {
   DevicePairingList,
@@ -113,29 +112,26 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
 
 type AdminReadFailure = { reason: string; nextStep: string };
 
-function approveCommandFor(requestId: string, opts: DevicesRpcOpts, recovery = false) {
-  const given = resolveGatewayUrlOverride({ gatewayUrl: opts.url });
-  const fromEnv = given.source === "env";
-  const url = fromEnv && !recovery ? undefined : given.url;
+function approveCommandFor(requestId: string, opts: DevicesRpcOpts) {
+  const url = normalizeOptionalString(opts.url);
+  const fromEnv = !url && normalizeOptionalString(process.env.OPENCLAW_GATEWAY_URL);
   const hideUrl = url !== undefined && projectGatewayUrlForDiagnostics(url) !== url;
   const explicit = normalizeOptionalString(opts.token) ?? normalizeOptionalString(opts.password);
-  const envCredential =
+  const envCredentials =
     !fromEnv || explicit
-      ? undefined
-      : normalizeOptionalString(process.env.OPENCLAW_GATEWAY_TOKEN)
-        ? ["OPENCLAW_GATEWAY_TOKEN", "--token"]
-        : normalizeOptionalString(process.env.OPENCLAW_GATEWAY_PASSWORD)
-          ? ["OPENCLAW_GATEWAY_PASSWORD", "--password"]
-          : undefined;
+      ? []
+      : ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"].filter((name) =>
+          normalizeOptionalString(process.env[name]),
+        );
   return {
     command: formatPairingApproveCommand("devices", requestId, {
       ...opts,
       url: hideUrl ? "<original-gateway-url>" : url,
     }),
     reuse: [
-      ...(fromEnv && (!recovery || hideUrl) ? ["OPENCLAW_GATEWAY_URL"] : []),
-      ...(envCredential ? [recovery ? envCredential.join(" as ") : envCredential[0]] : []),
-      ...(hideUrl && !fromEnv ? ["--url"] : []),
+      ...(fromEnv ? ["OPENCLAW_GATEWAY_URL"] : []),
+      ...envCredentials,
+      ...(hideUrl ? ["--url"] : []),
       ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
       ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
     ],
@@ -858,12 +854,9 @@ export async function runDevicesApproveCommand(
       return;
     }
     if (adminRead.failure !== undefined) {
-      const recovery = approveCommandFor("<requestId>", opts, true);
-      const sameAuth =
-        recovery.reuse.length === 0 ? "" : ` reuse ${recovery.reuse.join(" and ")}, then`;
       failDevicesCommand(
         opts.json,
-        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know,${sameAuth} run: ${recovery.command}`,
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know, rerun this command in the same shell with the request ID instead of --latest.`,
         terminalText`Reason: ${adminRead.failure.reason}`,
       );
       return;
