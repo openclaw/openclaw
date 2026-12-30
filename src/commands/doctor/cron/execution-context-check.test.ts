@@ -99,7 +99,7 @@ async function noteText(cfg: OpenClawConfig): Promise<string | null> {
   return mocks.note.mock.calls[0]?.[0] ?? null;
 }
 
-const ownerTools = "owner-only tools such as sessions, portal, nodes, gateway and plugins";
+const ownerTools = "owner-only tools such as nodes and portal";
 
 it.each([
   ["owner", null, {}, false],
@@ -118,7 +118,7 @@ it.each([
   const text = await noteText(cfg);
   expect(text).toEqual(losesAccess ? expect.stringContaining(ownerTools) : null);
   expect(text ?? "").not.toMatch(
-    /Doctor could not verify it|could not be evaluated|unsandboxed execution/,
+    /Doctor could not verify the requester's owner status offline|could not be evaluated|unsandboxed execution/,
   );
 });
 
@@ -137,17 +137,22 @@ it("checks a transferred job's requester by its own role, not its creator's", as
   expect(await noteText(roleConfig)).toEqual(expect.stringContaining(ownerTools));
 });
 
-const unverified = "Doctor could not verify it";
+const unverified = "Doctor could not verify the requester's owner status offline";
+const nextStep =
+  ". To do the work now, run the tools in an interactive owner turn; if you are not an owner, ask the Gateway owner";
+const recordedLimit =
+  "the automation's recorded access limit does not include operator admin access";
+const notOwner = "the requester is not currently an owner";
 it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, string | null]>([
   ["an owner without roles", {}, {}, null],
-  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, ownerTools],
-  ["a demoted admin", roleConfig, {}, ownerTools],
+  ["a limited owner", {}, { scopeLimit: ["operator.write"] }, recordedLimit],
+  ["a demoted admin", roleConfig, {}, notOwner],
   ["an admin-role owner", roleConfig, { role: "admin" }, null],
   [
     "a limited admin-role owner",
     roleConfig,
     { role: "admin", scopeLimit: ["operator.write"] },
-    ownerTools,
+    recordedLimit,
   ],
 ])("checks a job of %s", async (_name, cfg, { role, scopeLimit }, expected) => {
   mocks.profiles = new Map([["profile-1", role ?? null]]);
@@ -161,8 +166,8 @@ it.each<[string, OpenClawConfig, { scopeLimit?: string[]; role?: string }, strin
     expect(text).toBeNull();
     return;
   }
-  expect(text).toContain(`- chat (chat): ${ownerTools}`);
-  expect(text).toContain(`- shell (shell): ${ownerTools}`);
+  expect(text).toContain(`- chat (chat): ${ownerTools} (${expected})${nextStep}`);
+  expect(text).toContain(`- shell (shell): ${ownerTools} (${expected})${nextStep}`);
   expect(text).not.toContain(unverified);
 });
 
@@ -182,6 +187,36 @@ it("accepts a configured channel owner", async () => {
     }),
   ];
   expect(await noteText({ commands: { ownerAllowFrom: ["telegram:42"] } })).toBeNull();
+});
+
+it("accepts the built-in Shared owner without a saved profile row", async () => {
+  const sharedOwner = {
+    createdActor: { type: "human", source: "profile", id: "gateway-owner" } as const,
+    ownerProfileId: "gateway-owner",
+  };
+  mocks.jobs = [
+    jobRow("shared-owner-parent", sharedOwner),
+    jobRow("shared-owner-isolated", { ...sharedOwner, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map();
+  expect(await noteText(roleConfig)).toBeNull();
+});
+
+it("checks a parentless job's recorded channel requester", async () => {
+  mocks.jobs = [
+    jobRow("channel", {
+      sourceConversation: undefined,
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: { version: 1, channel: "telegram", accountId: "default", senderId: "42" },
+      },
+    }),
+  ];
+  expect(await noteText({ commands: { ownerAllowFrom: ["telegram:42"] } })).toBeNull();
+  const text = await noteText({});
+  expect(text).toContain(`- channel (channel): ${ownerTools}`);
+  expect(text?.includes(unverified)).toBe(false);
 });
 
 it("continues a read-only parent review after errors and reports only applicable job warnings", async () => {
@@ -211,7 +246,9 @@ it("continues a read-only parent review after errors and reports only applicable
   expect(text).toContain(`- archived (archived): \`${archivedKey}\` is archived`);
   expect(text).toContain("a creating conversation with no stored chat type");
   expect(text).toContain(`- no-chat-type (no-chat-type): \`${PARENT}\``);
-  expect(text).toContain(`- other (other): ${ownerTools}`);
+  expect(text).toContain(
+    `- other (other): ${ownerTools} (the automation has no recorded requester)${nextStep}`,
+  );
   expect(text?.split("\n").filter((line) => line.includes("main-"))).toEqual([
     "- main-removed (main-removed): `agent:main:dashboard:gone` was removed",
   ]);
