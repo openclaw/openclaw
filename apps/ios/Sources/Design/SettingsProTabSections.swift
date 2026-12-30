@@ -706,7 +706,7 @@ extension SettingsProTab {
                 .buttonStyle(.plain)
                 .disabled(self.connectingGateway != nil)
                 .accessibilityAddTraits(isActive ? .isSelected : [])
-                if self.connectingGateway == .gateway(entry.id) {
+                if !isActive, self.connectingGateway == .gateway(entry.id) {
                     ProgressView().controlSize(.small)
                 }
                 Menu {
