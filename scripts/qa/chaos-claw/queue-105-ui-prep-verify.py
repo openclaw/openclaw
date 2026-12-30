@@ -1,4 +1,5 @@
 """Retain only reviewed preparation facts; never publish source, browser files or raw logs."""
+import base64
 import hashlib
 import json
 import os
@@ -9,7 +10,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 PROFILE = "queue-105-ui-prep"
-PARENT = "00b69c7e2dfa05466b4094343930d78979d29782"
+PARENT = "9149b1eade6e8beae301877cd46876670113d533"
+PULL_FAILED_HEAD = "00b69c7e2dfa05466b4094343930d78979d29782"
 AUTH_FAILED_HEAD = "1777a6ae914d5d7cbdd6ae06f0f674229701475c"
 SUCCESS_HEAD = "4790f598207023473594334e672c242fb3ecbe05"
 PRODUCT = "1d192703af089e713df2414981e343d5f0578b05"
@@ -140,6 +142,20 @@ def verify():
     for module in html.modules:
         files["control-ui/" + module] = digest(dist/"control-ui"/module)
 
+    # Hash the cached original bytes; installed package files are not the archive input.
+    worker_inputs = {}
+    for target, pin in (
+        ("darwin-arm64", "edPKuNmB2NUZLNrjo9gSkTaRV7YRoITuFxyBjIyNxrdFG+RIcMmYL5gbMgzxo9pm+glQqjy2adNh8UATtXdlIg=="),
+        ("darwin-x64", "etFIpuq+QkshgbqNxUEztyZQfH8y36BAXVuFY+eEvMerpiEguBaTGpHZudryiOIwPluQMgFYfcC2xYs44z4dIQ=="),
+    ):
+        sri = "sha512-" + pin
+        suffix = hashlib.sha256(sri.encode("ascii")).hexdigest()
+        archive = root / "app/.artifacts/worker-native-assets" / f"{target}-0.29.1-{suffix}.tgz"
+        with checked_file(archive, 32 * 1024**2) as stream:
+            need(hashlib.file_digest(stream, "sha512").digest() == base64.b64decode(pin, validate=True),
+                 "wrong worker native archive")
+        worker_inputs[f"@openclaw/fs-safe-{target}@0.29.1"] = sri
+
     now = time.monotonic_ns() // 1_000_000
     deadline = os.environ["DEADLINE"]
     need(matches(r"[0-9]{10}", deadline), "invalid deadline")
@@ -154,9 +170,13 @@ def verify():
     result = dict(profile=PROFILE, qualification="preparation-only", harness=sha, signedParent=PARENT,
                   priorSuccessRun="52851767444", priorSuccessHead=SUCCESS_HEAD,
                   failedRun="52855237173", failedHead=AUTH_FAILED_HEAD,
-                  priorPrepFailure={"run":"52856670903", "head":PARENT, "attempt":1,
+                  priorPrepFailure={"run":"52856670903", "head":PULL_FAILED_HEAD, "attempt":1,
                                     "authorizationJob":"163627595353", "qualificationJob":"163627655747",
                                     "qualificationStep":"failure", "receiptArtifacts":0},
+                  priorOfflineFailure={"run":"52859759484", "head":PARENT, "attempt":1,
+                                       "authorizationJob":"163637992660", "qualificationJob":"163638060772",
+                                       "qualificationStep":"failure", "receiptArtifacts":0},
+                  workerNativeArchives=worker_inputs,
                   host={"kind":host[0], "os":host[1], "arch":host[2], "distribution":host[3],
                         "client":host[4], "pullOption":host[5], "imageCopyRetries":0},
                   run=run, attempt=1, product=PRODUCT, tree=TREE, images=images,

@@ -130,9 +130,10 @@ git --git-dir="$meta" --work-tree="$root/app" read-tree "$source_sha"
 mark sourceReady
 failure=frozen-dependencies
 seconds=$(remaining)
+deps_status=0
 timeout -k 2 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --network=slirp4netns:allow_host_loopback=false \
   --mount="type=bind,src=$root/app,dst=/workspace,rw" --mount="type=bind,src=$root/tool,dst=/tool,rw" \
-  --env=PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 --interactive "$node_id" -eu -s 3>&- <<'DEPS'
+  --env=PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 --interactive "$node_id" -eu -s 3>&- <<'DEPS' || deps_status=$?
     no_oom() { awk '$1=="oom" || $1=="oom_kill" {n++; if ($2 != 0) bad=1} END {exit (n!=2 || bad)}' /sys/fs/cgroup/memory.events; }
     no_oom
     [ "$(pwd -P)" = /workspace ] && [ -r pnpm-lock.yaml ] && [ -w . ] && [ -w /tool ] || exit 40
@@ -167,33 +168,70 @@ timeout -k 2 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
       }
     ' || exit 52
     cmp -s /tool/node /usr/local/bin/node || exit 58
+    # The worker-deploy plugin consumes both original tarballs even on Linux. Seed only
+    # these frozen registry inputs; do not execute package hooks or build with egress.
+    /tool/node --input-type=module <<'ARCHIVES' || exit 59
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+const root = "/workspace/.artifacts", cache = root + "/worker-native-assets";
+await mkdir(root, { recursive: true, mode: 0o700 });
+assert.equal(await realpath(root), root);
+await mkdir(cache, { mode: 0o700 });
+for (const [target, integrity] of [
+  ["darwin-arm64", "sha512-edPKuNmB2NUZLNrjo9gSkTaRV7YRoITuFxyBjIyNxrdFG+RIcMmYL5gbMgzxo9pm+glQqjy2adNh8UATtXdlIg=="],
+  ["darwin-x64", "sha512-etFIpuq+QkshgbqNxUEztyZQfH8y36BAXVuFY+eEvMerpiEguBaTGpHZudryiOIwPluQMgFYfcC2xYs44z4dIQ=="],
+]) {
+  const slug = "fs-safe-" + target, version = "0.29.1";
+  const response = await fetch("https://registry.npmjs.org/@openclaw/" + slug + "/-/" + slug + "-" + version + ".tgz",
+    { redirect: "error", credentials: "omit", signal: AbortSignal.timeout(60_000) });
+  assert.ok(response.status === 200 && response.body);
+  const chunks = []; let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength; assert.ok(size <= 32 * 1024 ** 2); chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks, size);
+  assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), integrity);
+  const name = target + "-" + version + "-" + createHash("sha256").update(integrity).digest("hex") + ".tgz";
+  await writeFile(cache + "/" + name, bytes, { flag: "wx", mode: 0o400 });
+}
+ARCHIVES
     no_oom
 DEPS
+if (( deps_status != 0 )); then
+  if (( deps_status == 59 )); then failure=worker-native-archive-preparation; fi
+  exit "$deps_status"
+fi
 mark dependenciesReady
 failure=source-or-tools-changed
 git --git-dir="$meta" --work-tree="$root/app" diff --quiet HEAD --
 [[ ! -e dist && ! -L dist && ! -e .git && ! -L .git ]]
 mkdir .git
 printf '%s  %s\n' 8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 "$root/tool/pnpm" | sha256sum -c --status
-failure=offline-browser-or-runtime-build
+failure=offline-container
 mark offlineStart
 seconds=$(remaining)
+offline_status=0
 timeout -k 2 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --network=none \
   --mount="type=bind,src=$root/app,dst=/workspace,rw" --mount="type=bind,src=$meta,dst=/workspace/.git,ro" \
   --mount="type=bind,src=$root/tool,dst=/tool,ro" --mount="type=bind,src=$root/out,dst=/evidence,rw" \
   --env=COREPACK_ENABLE_NETWORK=0 --env=npm_config_offline=true --env=PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
   --env=PLAYWRIGHT_BROWSERS_PATH=/ms-playwright --env=GIT_CONFIG_NOSYSTEM=1 --env=GIT_CONFIG_GLOBAL=/dev/null \
   --env=GIT_OPTIONAL_LOCKS=0 --env=OPENCLAW_BUILD_CACHE=0 --env=GIT_COMMIT="$source_sha" \
-  --interactive "$pw_id" -eu -s 3>&- <<'OFFLINE'
+  --interactive "$pw_id" -eu -s 3>&- <<'OFFLINE' || offline_status=$?
+    phase=70
+    trap 'rc=$?; if [ "$rc" -ne 0 ]; then exit "$phase"; fi' 0
     mkdir -m 700 "$HOME"
     test "$(ls /sys/class/net)" = lo
     test "$(id -u)" != 0
     grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
     grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
+    phase=71
     test "$(command -v node)" = /tool/node
     test "$(node -v)" = v24.24.0
     test "$(command -v pnpm)" = /tool/pnpm
     test "$(pnpm --version)" = 12.15.0
+    phase=72
     test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
     test "$(git rev-parse 'HEAD^{tree}')" = 400dddbe6b38058dd77f82bb2daa14cbd61b638c
     git diff --quiet HEAD --
@@ -201,8 +239,11 @@ timeout -k 2 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
     test ! -L dist
     # The private cgroup belongs to this container; any OOM is a failed qualification.
     no_oom() { awk '$1=="oom" || $1=="oom_kill" {n++; if ($2 != 0) bad=1} END {exit (n!=2 || bad)}' /sys/fs/cgroup/memory.events; }
+    phase=73
     no_oom
-    node --input-type=module <<'BROWSER'
+    phase=74
+    browser_status=0
+    node --input-type=module <<'BROWSER' || browser_status=$?
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { createReadStream, realpathSync, writeFileSync } from "node:fs";
@@ -223,23 +264,42 @@ const executable = realpathSync(pw.chromium.executablePath());
 assert.ok(executable.startsWith("/ms-playwright/chromium-" + expected.revision + "/"));
 const hash = createHash("sha256");
 for await (const chunk of createReadStream(executable)) hash.update(chunk);
-const browser = await pw.chromium.launch({ executablePath: executable, headless: true, timeout: 30_000 });
+const browser = await pw.chromium.launch({ executablePath: executable, headless: true, timeout: 30_000 })
+  .catch(() => process.exit(75));
 let observed;
 try { assert.ok(browser.isConnected()); observed = browser.version(); assert.equal(observed, expected.browserVersion); }
-finally { await browser.close(); }
-assert.equal(browser.isConnected(), false);
+finally { await browser.close().catch(() => process.exit(76)); }
+if (browser.isConnected()) process.exit(76);
 writeFileSync("/evidence/browser.json", JSON.stringify({ playwright: version, chromium: observed,
   revision: expected.revision, executableSha256: hash.digest("hex"), startedMs: start,
   closedMs: Date.now(), closed: true }), { flag: "wx", mode: 0o600 });
 BROWSER
+    if [ "$browser_status" -ne 0 ]; then
+      case "$browser_status" in 75|76) phase=$browser_status ;; esac
+      exit 1
+    fi
+    phase=73
     no_oom
+    phase=77
     build_start=$(date +%s%3N)
     node --import ./scripts/tsx.mjs scripts/build-all.mts runtime
     build_end=$(date +%s%3N)
+    phase=73
     no_oom
+    phase=78
     printf '{"node":"%s","pnpm":"%s","startedMs":%s,"finishedMs":%s}\n' \
       "$(node -v)" "$(pnpm --version)" "$build_start" "$build_end" > /evidence/build.json
 OFFLINE
+if (( offline_status != 0 )); then
+  case "$offline_status" in
+    70) failure=offline-isolation ;; 71) failure=offline-node-pnpm ;;
+    72) failure=offline-source ;; 73) failure=offline-memory-check ;;
+    74) failure=chromium-identity-or-receipt ;; 75) failure=chromium-launch ;; 76) failure=chromium-close ;;
+    77) failure=stock-runtime-build ;; 78) failure=build-observation ;;
+    124|137) failure=offline-timeout-or-kill ;;
+  esac
+  exit "$offline_status"
+fi
 mark offlineEnd
 failure=evidence
 python3 -I -S -B "$assets/queue-105-ui-prep-verify.py" 3>&-

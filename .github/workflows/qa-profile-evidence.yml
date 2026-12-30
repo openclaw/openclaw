@@ -286,7 +286,8 @@ jobs:
             if (process.env.CHECK_PROFILE === "queue-105-ui-prep") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "00b69c7e2dfa05466b4094343930d78979d29782";
+              const parent = "9149b1eade6e8beae301877cd46876670113d533";
+              const pullFailedHead = "00b69c7e2dfa05466b4094343930d78979d29782";
               const authFailedHead = "1777a6ae914d5d7cbdd6ae06f0f674229701475c";
               const successHead = "4790f598207023473594334e672c242fb3ecbe05";
               const inputs = context.payload.inputs ?? {};
@@ -357,8 +358,9 @@ jobs:
                 }
               };
               try {
-                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, authFailedHead, successHead]).size === 4);
-                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-prep-failed", parent, authFailedHead],
+                insist(/^[0-9a-f]{40}$/.test(context.sha) && new Set([context.sha, parent, pullFailedHead, authFailedHead, successHead]).size === 5);
+                for (const [name, sha, expected] of [["signed-child", context.sha, parent], ["signed-offline-failed", parent, pullFailedHead],
+                  ["signed-prep-failed", pullFailedHead, authFailedHead],
                   ["signed-failed", authFailedHead, successHead],
                   ["signed-success", successHead, null]]) {
                   const c = await read(name, "/git/commits/" + sha);
@@ -412,30 +414,35 @@ jobs:
                     "994c1493fd6a557449d4c88419bdf718cb9aef380362bd6b29f2502e02695659" &&
                     data.toString("utf8").includes("\n  queue_105_ui_prep:\n    name: " + prepName + "\n    needs: authorize_actor\n"));
                 }
-                const prepFailure = await onlyDispatch("unique-failed-qualification", parent);
-                verifyRun(prepFailure, 52856670903, parent, "queue-105-ui-prep", "failure");
-                insist(prepFailure.workflow_id === prior.workflow_id);
-                const previousJobs = await attemptJobs("failed-qualification-jobs", prepFailure);
-                const exactJob = (id, name, conclusion) => {
-                  const matches = previousJobs.filter(j => j.id === id || j.name === name);
-                  insist(matches.length === 1 && matches[0].id === id && matches[0].name === name &&
-                    matches[0].conclusion === conclusion);
-                  return matches[0];
-                };
-                exactJob(163627595353, "Authorize workflow actor", "success");
-                const qualification = exactJob(163627655747, prepName, "failure");
-                insist(Array.isArray(qualification.steps) && qualification.steps.length > 0 &&
-                  new Set(qualification.steps.map(s => s.number)).size === qualification.steps.length &&
-                  qualification.steps.every(s => Number.isSafeInteger(s.number) && s.number > 0 && typeof s.name === "string"));
-                const exactStep = (name, conclusion) => {
-                  const matches = qualification.steps.filter(s => s.name === name);
-                  insist(matches.length === 1 && matches[0].status === "completed" && matches[0].conclusion === conclusion);
-                  return matches[0].number;
-                };
-                const stoppedAt = exactStep("Qualify both images, offline browser and exact runtime build once", "failure");
-                insist(stoppedAt < exactStep("Retain only the bounded verified receipt", "skipped"));
-                const artifacts = await read("failed-qualification-artifacts", "/actions/runs/52856670903/artifacts?per_page=100&page=1");
-                insist(artifacts.total_count === 0 && Array.isArray(artifacts.artifacts) && artifacts.artifacts.length === 0);
+                for (const [tag, head, runId, authJob, prepJob] of [
+                  ["failed-qualification", pullFailedHead, 52856670903, 163627595353, 163627655747],
+                  ["failed-offline-qualification", parent, 52859759484, 163637992660, 163638060772],
+                ]) {
+                  const prepFailure = await onlyDispatch("unique-" + tag, head);
+                  verifyRun(prepFailure, runId, head, "queue-105-ui-prep", "failure");
+                  insist(prepFailure.workflow_id === prior.workflow_id);
+                  const previousJobs = await attemptJobs(tag + "-jobs", prepFailure);
+                  const exactJob = (id, name, conclusion) => {
+                    const matches = previousJobs.filter(j => j.id === id || j.name === name);
+                    insist(matches.length === 1 && matches[0].id === id && matches[0].name === name &&
+                      matches[0].conclusion === conclusion);
+                    return matches[0];
+                  };
+                  exactJob(authJob, "Authorize workflow actor", "success");
+                  const qualification = exactJob(prepJob, prepName, "failure");
+                  insist(Array.isArray(qualification.steps) && qualification.steps.length > 0 &&
+                    new Set(qualification.steps.map(s => s.number)).size === qualification.steps.length &&
+                    qualification.steps.every(s => Number.isSafeInteger(s.number) && s.number > 0 && typeof s.name === "string"));
+                  const exactStep = (name, conclusion) => {
+                    const matches = qualification.steps.filter(s => s.name === name);
+                    insist(matches.length === 1 && matches[0].status === "completed" && matches[0].conclusion === conclusion);
+                    return matches[0].number;
+                  };
+                  const stoppedAt = exactStep("Qualify both images, offline browser and exact runtime build once", "failure");
+                  insist(stoppedAt < exactStep("Retain only the bounded verified receipt", "skipped"));
+                  const artifacts = await read(tag + "-artifacts", "/actions/runs/" + runId + "/artifacts?per_page=100&page=1");
+                  insist(artifacts.total_count === 0 && Array.isArray(artifacts.artifacts) && artifacts.artifacts.length === 0);
+                }
                 const current = await onlyDispatch("unique-current-dispatch", context.sha);
                 verifyRun(current, context.runId, context.sha, "queue-105-ui-prep", null);
                 insist(current.workflow_id === prior.workflow_id && current.actor?.login === context.actor);
@@ -3448,7 +3455,7 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=00b69c7e2dfa05466b4094343930d78979d29782
+          parent=9149b1eade6e8beae301877cd46876670113d533
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
           changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-105-ui-prep-{run.sh,verify.py})
           git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
@@ -3456,8 +3463,8 @@ jobs:
             [[ -f "$file" && ! -L "$file" ]] || exit 1
           done
           sha256sum -c --strict --status <<'SHA256'
-          a889a9d98e77c3cc5ddc3efd49f2e21bbaa10af5564d3dadfb0b7af5d18fbf3b  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
-          ca9f562765daa535db77e96442b9ed5204f60f086f9548772901e9187f2bba89  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
+          b34568ce14ca0fa351757496e87fe07b0300738f4b8023a91528ecc23f5cdbd4  scripts/qa/chaos-claw/queue-105-ui-prep-run.sh
+          810516eb8ad934fa15b66a6a6596d4833a8812354c6d205810911dc255e5b02e  scripts/qa/chaos-claw/queue-105-ui-prep-verify.py
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
