@@ -57,6 +57,7 @@ it.each([
     state.cronJobs = [job];
     startCronEdit(state, job);
     state.cronForm.name = "Draft";
+    state.cronFormEdited = true;
     await addCronJob(state);
     if (loadFails) {
       expect.soft(translate).toHaveBeenCalledWith("cron.changedOnGatewayLoadFailed", undefined);

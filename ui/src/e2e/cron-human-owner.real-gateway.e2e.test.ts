@@ -62,6 +62,7 @@ let legacyCalls = 0;
 let legacyWitness = "";
 const legacyModels: unknown[] = [];
 const chatEditJobId = "legacy-chat-edit";
+const hourlyJobId = "hourly-session-ping";
 const offeredJobId = "offered-before-update";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
@@ -360,6 +361,21 @@ const suite = createControlUiE2eSuite({
             state: {},
           });
           jobs.push({
+            id: hourlyJobId,
+            name: "Hourly session ping",
+            agentId: "main",
+            ownerProfileId: profiles[1],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "Send the hourly test ping." },
+            delivery: { mode: "none" },
+            state: {},
+          });
+          jobs.push({
             id: offeredJobId,
             name: "Hand over the garden watch",
             agentId: "main",
@@ -562,16 +578,7 @@ suite.define(() => {
       pages.push(page);
     }
     const [admin, alice, bob] = pages as [Page, Page, Page];
-    const job = await rpc<CronJob>(alice, "cron.add", {
-      name: "Hourly session ping",
-      agentId: "main",
-      enabled: false,
-      schedule: { kind: "every", everyMs: 3_600_000 },
-      sessionTarget: "isolated",
-      wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Send the hourly test ping." },
-      delivery: { mode: "none" },
-    });
+    const job = await rpc<CronJob>(admin, "cron.get", { id: hourlyJobId });
     expect(
       await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
