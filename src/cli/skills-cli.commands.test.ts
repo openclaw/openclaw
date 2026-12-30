@@ -11,6 +11,7 @@ import {
   resolveDefaultAgentId,
   type AgentSelectionContext,
 } from "../agents/agent-scope-config.js";
+import { normalizeOpenClawVersionBase } from "../config/version.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -19,6 +20,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { VERSION } from "../version.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -243,6 +245,30 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
         ],
+      });
+
+      stdout.length = 0;
+      const current = normalizeOpenClawVersionBase(VERSION);
+      await fs.writeFile(
+        file,
+        [
+          "---",
+          "name: sample",
+          "description: Sample.",
+          "---",
+          "Upgraded from OpenClaw 2024.1.1.",
+          "~~~",
+          "Installed OpenClaw 2024.1.2",
+          "~~~",
+          `Running OpenClaw ${current}.`,
+          "On the installed OpenClaw 2024.1.3 Codex harness, check tools.",
+        ].join("\r\n"),
+      );
+      await run(["lint", "--agent", "reader", "--json"]);
+      expect(JSON.parse(stdout.join(""))).toEqual({
+        skills: 3,
+        findings: [],
+        versionHints: [{ skill: "sample", file, line: 10, stated: "2024.1.3", current }],
       });
     });
   });

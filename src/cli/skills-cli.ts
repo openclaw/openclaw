@@ -639,7 +639,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
 
   skills
     .command("lint")
-    .description("Find missing file references in a local agent’s skills")
+    .description("Check local skills for missing files and installed version claims")
     .argument(
       "[project-directory]",
       "Include skills and source files from this execution workspace",
@@ -659,6 +659,11 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         const lines = findings.map(
           ({ skill, file, line, target }) => terminalText`${skill} (${file}:${line}): ${target}`,
         );
+        for (const { skill, file, line, stated, current } of report.versionHints ?? []) {
+          lines.push(
+            terminalText`Review ${skill} (${file}:${line}): skill says OpenClaw ${stated} is installed. Local CLI: ${current}.`,
+          );
+        }
         const missing = findings.length
           ? `${findings.length} missing file reference${findings.length === 1 ? "" : "s"}.`
           : "No missing file references.";

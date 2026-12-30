@@ -45,7 +45,7 @@ openclaw skills workshop list
 | `list`                         | List skills. This is the default action. `--eligible` shows ready skills.  |
 | `info <name>`                  | Show one skill.                                                            |
 | `check`                        | Report which skills are ready and visible to the agent.                    |
-| `lint [directory]`             | Find missing files referenced by skills.                                   |
+| `lint [directory]`             | Check file references and installed version claims.                        |
 | `library`                      | Manage your [personal skill library](#personal-skill-library).             |
 | `workshop`                     | Manage [learned skills](#skill-workshop).                                  |
 
@@ -191,6 +191,13 @@ is usually not checked.
 
 The Control UI Skills page shows **Missing files** for the same problems, and
 **Fix in chat** opens an unsent repair request.
+
+After an upgrade, run lint on the Gateway host. If a skill says
+“installed OpenClaw” or “running OpenClaw” followed by a release number
+that differs from the local CLI, lint points to the first mismatch in that
+skill. Check the instruction against the running Gateway before editing it.
+This advisory skips fenced examples, appears in JSON as `versionHints` when
+present, and leaves the exit code unchanged.
 
 ## Release trust
 

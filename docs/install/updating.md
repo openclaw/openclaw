@@ -473,7 +473,8 @@ Run `openclaw update status` on the Gateway host to read the latest report. See
 
 ## After updating
 
-A successful `openclaw update` already restarts and checks the Gateway. Use these steps after a manual install or when checking a reported problem.
+`openclaw update` restarts and checks the Gateway. See below for
+manual installs or troubleshooting.
 
 <Steps>
 
@@ -505,6 +506,9 @@ openclaw health
 openclaw update status
 openclaw gateway status --deep
 ```
+
+[Review skill instructions](/cli/skills#check-an-agents-skill-references)
+with `openclaw skills lint`.
 
 </Steps>
 
