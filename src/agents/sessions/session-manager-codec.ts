@@ -409,10 +409,17 @@ export function reuseResidentSessionEntryStrings(
   }
 }
 
+function restoreSessionBranch(entries: SessionEntry[]): SessionContext {
+  return buildSessionContextWithReporter(
+    entries as CoreSessionTreeEntry[],
+    reportUnavailableBackgroundResult,
+  ) as SessionContext;
+}
+
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
-  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
+  restore: (entries: SessionEntry[]) => SessionContext = restoreSessionBranch,
   pending?: ReadonlyMap<object, SessionEntry | undefined>,
 ): SessionContext {
   if (residentEntries) {
@@ -463,10 +470,7 @@ export function buildSessionContext(
     current = current.parentId ? byId.get(current.parentId) : undefined;
   }
   path.reverse();
-  return buildSessionContextWithReporter(
-    path as CoreSessionTreeEntry[],
-    reportUnavailableBackgroundResult,
-  ) as SessionContext;
+  return restoreSessionBranch(path);
 }
 
 export function buildSessionTree(
