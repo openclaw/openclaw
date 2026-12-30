@@ -140,7 +140,7 @@ export class ShellNavigationOwner {
       this.host.closeNavDrawer({
         restoreFocus:
           routeId === "new-session" &&
-          (context.newSessionFocus === "composer" || !isMobileBrowserPlatform())
+          (typeof context.newSessionFocus === "object" || !isMobileBrowserPlatform())
             ? false
             : "content",
         finishMotion: true,

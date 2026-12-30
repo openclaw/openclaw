@@ -284,6 +284,8 @@ export class ShellOwner
         const destination = state.pendingMatches[0] ?? state.matches[0];
         if (
           destination?.routeId !== "new-session" ||
+          (typeof context.newSessionFocus === "object" &&
+            context.newSessionFocus.composerSearch !== destination.location.search) ||
           destination.status === "error" ||
           destination.status === "notFound"
         ) {

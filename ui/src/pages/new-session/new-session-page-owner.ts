@@ -251,8 +251,8 @@ export class NewSessionPageOwner {
   focusComposer(): void {
     const context = this.context;
     const owner = this.routeOwnerKey();
-    if (context?.newSessionFocus === "composer") {
-      if (owner !== catalog.routeKeyFromSearch(window.location.search)) {
+    if (typeof context?.newSessionFocus === "object") {
+      if (owner !== catalog.routeKeyFromSearch(context.newSessionFocus.composerSearch)) {
         return;
       }
       context.newSessionFocus = undefined;
@@ -390,13 +390,11 @@ export class NewSessionPageOwner {
         ownedMentions,
       );
       const focus = this.context?.newSessionFocus;
-      if (this.context) {
-        this.context.newSessionFocus = undefined;
-      }
-      if (focus === "composer" || !isMobileBrowserPlatform()) {
+      if (typeof focus === "object" || !isMobileBrowserPlatform()) {
         this.focusComposer();
-      } else {
-        focus?.();
+      } else if (focus && this.context) {
+        this.context.newSessionFocus = undefined;
+        focus();
       }
       return;
     }

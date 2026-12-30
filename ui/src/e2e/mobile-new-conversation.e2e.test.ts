@@ -13,7 +13,10 @@ import {
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeEmbed, installNativeWebChrome } from "./native-nav.test-support.ts";
 import { waitForMobileSidebarDrawerOpen } from "./session-management.test-support.ts";
 
@@ -163,14 +166,7 @@ suite.define(() => {
             Object.defineProperty(navigator, "platform", { value: "MacIntel" });
           });
           await installScenario(page, undefined, true);
-          const entry = /\/new-session-page-entry[.-]/;
-          const requested = Promise.withResolvers<void>();
-          const release = Promise.withResolvers<void>();
-          await page.route(entry, async (route) => {
-            requested.resolve();
-            await release.promise;
-            await route.continue();
-          });
+          const draftModule = await holdModuleResponse(page, /\/new-session-page-entry[.-]/);
           await page.goto(suite.server.baseUrl + "sessions");
           await waitForControlUiGatewayReady(page);
           const link = page.locator(
@@ -181,7 +177,7 @@ suite.define(() => {
             await link.focus();
           }
           try {
-            await Promise.all([requested.promise, page.keyboard.press("Meta+Shift+o")]);
+            await Promise.all([draftModule.request, page.keyboard.press("Meta+Shift+o")]);
             await page.waitForURL(
               await link.evaluate((element: HTMLAnchorElement) => element.href),
             );
@@ -198,7 +194,7 @@ suite.define(() => {
               await page.waitForURL(draft);
             }
           } finally {
-            release.resolve();
+            draftModule.release();
           }
           await page.locator(".new-session-page__message").waitFor();
           if (action !== "history") {
@@ -212,7 +208,67 @@ suite.define(() => {
     },
   );
 
-  it.each(["chat", "failed chat", "creating"] as const)(
+  it.each(["creating", "group history"] as const)(
+    "keeps shortcut focus on the requested iPad draft during %s",
+    async (source) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+          });
+          const gateway = await installMockGateway(page, {
+            sessions: [{ key: "agent:main:work", label: "Drafts", category: "Claws" }],
+            sessionGroups: ["Claws"],
+            featureMethods: [
+              "chat.startup",
+              "sessions.create",
+              "sessions.groups.list",
+              "sessions.groups.put",
+            ],
+          });
+          const grouped = suite.server.baseUrl + "new?agent=main&group=Claws";
+          const held = await holdModuleResponse(
+            page,
+            source === "creating" ? /\/chat[/-]route-entry[.-]/ : /\/new-session-page-entry[.-]/,
+          );
+          try {
+            if (source === "creating") {
+              await page.goto(grouped);
+              await page.locator(".new-session-page__message").fill("Draft for Claws");
+              await gateway.deferNext("sessions.create");
+              await page.locator(".new-session-page__start-submit").tap();
+              await held.request;
+              await page.locator("openclaw-new-session-page").waitFor({ state: "attached" });
+            } else {
+              await page.goto(suite.server.baseUrl + "sessions");
+              await waitForControlUiGatewayReady(page);
+              await page.getByRole("link", { name: "New session in Claws" }).press("Enter");
+              await held.request;
+            }
+            await page.waitForURL(grouped);
+            await page.keyboard.press("Meta+Shift+o");
+            await page.waitForURL(suite.server.baseUrl + "new?agent=main");
+            if (source === "group history") {
+              await page.goBack();
+              await page.waitForURL(grouped);
+            }
+          } finally {
+            held.release();
+          }
+          if (source === "group history") {
+            await page.locator(".new-session-page__message").waitFor();
+            await waitForLayoutSettled(page, ".new-session-page__composer");
+            expect(await page.locator(".new-session-page__message:focus").count()).toBe(0);
+          } else {
+            await page.locator(".new-session-page__message:focus").waitFor();
+          }
+        },
+      );
+    },
+  );
+
+  it.each(["chat", "failed chat"] as const)(
     "focuses the iPad shortcut destination from %s",
     async (source) => {
       await suite.withPage(
@@ -221,22 +277,7 @@ suite.define(() => {
           await page.addInitScript(() => {
             Object.defineProperty(navigator, "platform", { value: "MacIntel" });
           });
-          if (source === "creating") {
-            const gateway = await installMockGateway(page, {
-              sessionGroups: ["Claws"],
-              featureMethods: [
-                "chat.startup",
-                "sessions.create",
-                "sessions.groups.list",
-                "sessions.groups.put",
-              ],
-            });
-            await page.goto(suite.server.baseUrl + "new?agent=main&group=Claws");
-            await page.locator(".new-session-page__message").fill("Draft for Claws");
-            await gateway.deferNext("sessions.create");
-            await page.locator(".new-session-page__start-submit").tap();
-            await page.locator("openclaw-pending-session-create").waitFor();
-          } else if (source === "failed chat") {
+          if (source === "failed chat") {
             await installMockGateway(page, {
               methodResponses: {
                 "sessions.resolve": {
@@ -252,9 +293,6 @@ suite.define(() => {
             await page.locator(".agent-chat__composer-combobox textarea").waitFor();
           }
           await page.keyboard.press("Meta+Shift+o");
-          if (source === "creating") {
-            await page.waitForURL(suite.server.baseUrl + "new?agent=main");
-          }
           await page.locator(".new-session-page__message:focus").waitFor();
         },
       );
