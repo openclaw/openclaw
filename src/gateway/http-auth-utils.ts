@@ -26,6 +26,7 @@ import {
   listControlUiPluginTabAuthGrants,
   type ControlUiPluginTabAuthGrant,
 } from "./control-ui-plugin-tabs.js";
+import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import {
   prepareControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
@@ -69,6 +70,7 @@ import {
 } from "./method-scopes.js";
 import { hasCurrentGatewayOperatorAccess } from "./operator-access-policy.js";
 import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { resolveBrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
@@ -366,7 +368,15 @@ async function checkHttpOperatorCredentials(
       authResult: resolvedAuthResult,
       authGeneration,
       ...(deviceToken ? { deviceToken } : {}),
-      ...(deviceToken && nativeAppLogin?.ok ? { connectionBound: true as const } : {}),
+      ...(deviceToken &&
+      nativeAppLogin?.ok &&
+      !shouldUseGatewayOwnerProfile({
+        role: "operator",
+        authMethod: "device-token",
+        rolesConfigured: isNamedOperatorRoleEnforcementEnabled(params.cfg ?? getRuntimeConfig()),
+      })
+        ? { connectionBound: true as const }
+        : {}),
     };
   };
 

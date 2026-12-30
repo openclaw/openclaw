@@ -1445,6 +1445,11 @@ test("keeps a native device-token reconnect within its device and identity grant
     profileId = await verifiedProfile(ws, connected);
     deviceToken = responseAuth(connected)?.deviceToken;
 
+    const independent = await nativeRead(server, `${media}&meta=1`);
+    expect(independent.status).toBe(200);
+    const independentMeta = (await independent.json()) as { mediaTicket?: string };
+    expect(independentMeta.mediaTicket).toEqual(expect.any(String));
+
     testTailscaleWhois.value = null;
     expect((await nativeRead(server, thumbnail)).status).toBe(200);
     testTailscaleWhois.value = { login, name: "Native Person" };
