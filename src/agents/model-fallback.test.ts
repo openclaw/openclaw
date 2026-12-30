@@ -424,12 +424,12 @@ describe("runWithModelFallback", () => {
     const cfg: OpenClawConfig = {
       ...createModelFallbackConfig("openai/gpt-5.5", ["anthropic/claude-opus-4-6"]),
       auth: {
-        profiles: { [profileId]: { provider: "openai", mode: "token", quotaReservePercent: 20 } },
+        profiles: { [profileId]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 } },
       },
     };
     const store: AuthProfileStore = {
       version: AUTH_STORE_VERSION,
-      profiles: { [profileId]: { type: "token", provider: "openai", token: "synthetic" } },
+      profiles: { [profileId]: { type: "oauth", provider: "openai", access: "synthetic", refresh:"synthetic",expires:Date.now()+3600000 } },
     };
     const agentDir = installAuthStore(store);
     const reserved = () =>

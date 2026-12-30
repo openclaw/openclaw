@@ -57,7 +57,7 @@ When 20% or less is left in any usage window the account reports, including mode
 - A turn that is already running can go below the reserve.
 - The reserve applies when OpenClaw picks an account. `/codex review`, Codex goals, and native Codex compaction use the thread's attached account, even below its reserve.
 
-`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys, other providers, or ChatGPT sign-ins that use token sharing, which report no subscription usage.
+`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys, static tokens, other providers, or ChatGPT sign-ins that use token sharing, which report no subscription usage.
 
 ### Environment isolation
 

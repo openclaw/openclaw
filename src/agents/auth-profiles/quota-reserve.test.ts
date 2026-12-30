@@ -287,6 +287,12 @@ describe("auth profile quota reserve", () => {
     }
   });
 
+  it("does not withhold an unmetered static token",async()=>{
+    const store=twoAccounts();store.profiles[primary]={type:"token",provider:"openai",token:"synthetic"};
+    const cfg:OpenClawConfig={auth:{profiles:{[primary]:{provider:"openai",mode:"token",quotaReservePercent:20}}}};
+    await expect(select(cfg,store)).resolves.toBe(primary);expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("ignores a reserve on a sign-in that reports no subscription usage", async () => {
     const store = twoAccounts();
     store.profiles[primary] = { ...credential("primary"), authFlow: "chatgpt-token-sharing" };

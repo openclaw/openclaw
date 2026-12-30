@@ -1584,6 +1584,7 @@ it.each([
   {source:"auto" as const, serves:"incognito"},
   { source: "user" as const, serves: "openai:reserved" },
 ])("serves a bound turn from $serves after an $source selection", async ({ source, serves }) => {
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(null,{status:503})));
   const reserved = "openai:reserved";
   const session = sourceSession("reserve-source");
   const storePath = path.join(tempDir, "reserve.sqlite");
@@ -1594,7 +1595,7 @@ it.each([
   agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
     version: 1,
     profiles: {
-      [reserved]: { type: "token", provider: "openai", token: "synthetic-reserved" },
+      [reserved]: { type: "oauth", provider: "openai", access: "synthetic-reserved",refresh:"synthetic",expires:Date.now()+3600000 },
       "openai:next": { type: "token", provider: "openai", token: "synthetic-next" },
     },
     order: { openai: [reserved, "openai:next"] },
@@ -1630,7 +1631,7 @@ it.each([
         session: { store: storePath },
         auth: {
           profiles: {
-            [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 },
+            [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
           },
         },
       },
@@ -1651,10 +1652,11 @@ it.each([
 });
 
 it("does not name the account when a bound turn stops at the quota reserve", async () => {
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response(null,{status:503})));
   const reserved = "openai:private@example.test";
   agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
     version: 1,
-    profiles: { [reserved]: { type: "token", provider: "openai", token: "synthetic-reserved" } },
+    profiles: { [reserved]: { type: "oauth", provider: "openai", access: "synthetic-reserved",refresh:"synthetic",expires:Date.now()+3600000 } },
   });
   const sessionFile = await boundSession("reserve-held.jsonl", {
     threadId: "thread-1",
@@ -1664,7 +1666,7 @@ it("does not name the account when a bound turn stops at the quota reserve", asy
     config: {
       auth: {
         profiles: {
-          [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 },
+          [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
         },
       },
     },

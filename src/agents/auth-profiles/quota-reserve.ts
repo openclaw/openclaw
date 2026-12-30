@@ -1,4 +1,4 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -8,7 +8,7 @@ import {
 } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { FailoverError } from "../failover/error.js";
-import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
+import { isWhamOAuthProfile } from "./usage-wham-request.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import type { QuotaReading } from "./usage-wham.js";
 
@@ -62,17 +62,7 @@ function reservePercentFor(
   profileId: string,
 ): number | undefined {
   const reserve = cfg?.auth?.profiles?.[profileId]?.quotaReservePercent;
-  return reserve &&
-    credential &&
-    credential.type !== "api_key" &&
-    normalizeProviderId(credential.provider) === "openai" &&
-    (credential.type !== "oauth" ||
-      resolveProviderModelAuthPolicy({
-        provider: credential.provider,
-        mode: credential.type,
-        authFlow: credential.authFlow,
-      }).authRequirement === "subscription")
-    ? reserve
+  return reserve && isWhamOAuthProfile(credential) ? reserve
     : undefined;
 }
 
