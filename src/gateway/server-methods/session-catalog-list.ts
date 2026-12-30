@@ -6,7 +6,6 @@ import {
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { withGatewayCatalogPath } from "../../infra/gateway-shell-path.js";
-import { withPreparedShellPath } from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
@@ -91,9 +90,10 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       }
       respond(true, {
         catalogs: selected.map((provider) => {
-          const createTarget = withPreparedShellPath(
-            () => null,
-            () => resolveProviderCreateTarget(provider, metadataAgent.agentId, metadataConfig),
+          const createTarget = resolveProviderCreateTarget(
+            provider,
+            metadataAgent.agentId,
+            metadataConfig,
           );
           return catalogResult(
             provider,

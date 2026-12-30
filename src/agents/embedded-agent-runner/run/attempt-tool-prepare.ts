@@ -590,7 +590,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         )
       ) {
         assertActive();
-        startLocalShellPath(attempt.config ?? {}, params.runAbortController.signal, {
+        startLocalShellPath(attempt.config ?? {}, abortSignal, {
           agentId: params.setup.sessionAgentId,
           run: attempt.admittedRunContext.operationalRunInstance,
           execOverrides: codingToolOptions.exec,

@@ -418,7 +418,6 @@ export function prepareShellPathFromLoginShell(
         if (binding) {
           if (loginPath) {
             trustedShellPath = { key, path: loginPath };
-            cachedShellPath = loginPath;
           }
           return loginPath;
         }
@@ -436,18 +435,11 @@ export function prepareShellPathFromLoginShell(
     return lookup();
   }
   const { shell, args } = createLoginShellExecSpec(request);
-  const result = authorize({
+  return authorize({
     argv: [shell, ...args],
     cwd: request.cwd ?? process.cwd(),
     env: request.env,
   }).then(lookup);
-  if (!pendingShellPathProbes.has(cacheKey)) {
-    pendingShellPathProbes.set(
-      cacheKey,
-      result.catch(() => null).finally(() => pendingShellPathProbes.delete(cacheKey)),
-    );
-  }
-  return result;
 }
 
 type UserShellExecutableResolution = {

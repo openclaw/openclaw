@@ -81,9 +81,18 @@ describe("MCP resolver ownership", () => {
 });
 
 describe("session catalog isolation", () => {
+  it("preserves SDK fallback for external catalogs without a declaration", () => {
+    const { registry, apiFor } = fixture();
+    apiFor("external").registerSessionCatalog(createCatalog());
+    expect(catalogNeedsLoginShellPath({}, registry.sessionCatalogs)).toBe(true);
+    expect(
+      catalogNeedsLoginShellPath({ plugins: { enabled: false } }, registry.sessionCatalogs),
+    ).toBe(false);
+  });
+
   it("counts only admitted local PATH consumers with enabled discovery", () => {
     const { registry, apiFor } = fixture();
-    const remote = { ...createCatalog(), openTerminal: vi.fn() };
+    const remote = { ...createCatalog(), usesLoginShellPath: false, openTerminal: vi.fn() };
     apiFor("remote").registerSessionCatalog(remote);
     expect(catalogNeedsLoginShellPath({}, registry.sessionCatalogs)).toBe(false);
     const local = { ...createCatalog(), id: "local", usesLoginShellPath: true as const };

@@ -64,6 +64,13 @@ it.skipIf(process.platform === "win32")(
       expect(fs.existsSync(marker)).toBe(false);
       owners[0]?.abort();
       allow([shell, "-l", "-c", "printf '\\0'; env -0"]);
+      const prompting = new AbortController();
+      owners.push(prompting);
+      startGatewayShellPath({ tools: { exec: { ask: "always" } } }, prompting.signal);
+      await expect(readGatewayShellPath()).rejects.toThrow("cannot ask");
+      expect(fs.existsSync(marker)).toBe(false);
+      prompting.abort();
+      owners.pop();
       owners.push(start());
       await expect(readGatewayShellPath()).rejects.toThrow("restart the Gateway");
       owners[1]?.abort();
@@ -78,6 +85,16 @@ it.skipIf(process.platform === "win32")(
         "separate shell permission",
       );
       expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
+      const catalog = () => getShellPathFromLoginShell({ env: process.env });
+      await withGatewayCatalogPath("main", async () => {
+        expect(catalog()).toBe(login);
+        saveExecApprovals({ version: 1 });
+        await Promise.resolve();
+        expect(catalog()).toBeNull();
+      });
+      await expect(readGatewayShellPath()).rejects.toThrow("separate shell permission");
+      allow([shell, "-l", "-c", "printf '\\0'; env -0"]);
+      await expect(readGatewayShellPath()).resolves.toBe(login);
       owners[2]?.abort();
       allow([shell, "-l", "-c", "printf '\\0'; env -0"], false, "always");
       owners.push(start());

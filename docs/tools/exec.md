@@ -278,11 +278,12 @@ The check does not apply on the Gateway in a full-permission session, or in elev
 Local Codex also uses it. Per-agent lists replace global ones. Nodes ignore it with a warning.
 Set the node service's `PATH` or use standard installation directories.
 
-POSIX Gateways prepare login `PATH` at startup or when a policy reload enables host commands.
-This includes saved Gateway overrides, even with environment import off. Local runs prepare it independently.
+POSIX Gateways prepare login `PATH` on startup or reload for enabled host commands, including saved overrides,
+even without environment import. Local runs prepare it separately.
 
-Local session catalogs can also need login `PATH` when exec is disabled. Catalogs wait for preparation.
-If it fails or lacks permission, put the CLI on the Gateway service's `PATH` and restart to restore discovery.
+With exec disabled, enabled external session catalogs still share one lookup unless they opt out.
+This includes older remote catalogs. Listings and local terminals respect current agent permissions.
+If discovery fails, add the CLI to the Gateway service's `PATH` and restart.
 
 Check login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS` on failure. For private shells, verify the resolved path and
 [approve](/cli/approvals) the reported `argPattern` for `-l -c` running `printf '\0'; env -0` in the service directory.

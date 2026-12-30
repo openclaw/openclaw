@@ -137,7 +137,7 @@ it.skipIf(process.platform === "win32")(
         id: "local-catalog",
         register(api) {
           api.registerSessionCatalog({
-            id: "local", label: "Local", usesLoginShellPath: true, supportsProcessHomeIsolation: true,
+            id: "local", label: "Local", supportsProcessHomeIsolation: true,
             list: async () => [], read: async ({hostId, threadId}) => ({hostId, threadId, items: []})
           });
         }

@@ -111,10 +111,14 @@ describe("session catalog Gateway methods", () => {
         lookup.resolve("/catalog/bin");
         expectCatalog(await pending, { id: "local", hosts: [] });
         expect(paths).toEqual(["/catalog/bin"]);
+        const fresh = {};
+        expectCreateCapability(await listCatalogs({}, fresh));
+        expectCreateCapability(await listCatalogs({ metadataOnly: true }, fresh));
+        expect(metadataPaths).toEqual([null, null]);
         expect(prepare).toHaveBeenCalledOnce();
         owner.abort();
         await listCatalogs({}, config);
-        expect(paths).toEqual(["/catalog/bin", null]);
+        expect(paths).toEqual(["/catalog/bin", "/catalog/bin", null]);
         expect(prepare).toHaveBeenCalledOnce();
       } finally {
         lookup.resolve("/catalog/bin");
@@ -274,6 +278,63 @@ describe("session catalog Gateway methods", () => {
       "unknown session catalog: pi",
     );
   });
+
+  it.skipIf(process.platform === "win32")(
+    "scopes visibility lookups without waiting on unrestricted reads",
+    async () => {
+      const owner = new AbortController();
+      const preparation = createDeferredCore<string>();
+      using prepare = vi
+        .spyOn(shellEnv, "prepareShellPathFromLoginShell")
+        .mockReturnValue(preparation.promise);
+      const paths: (string | null)[] = [];
+      const archive = vi.fn(async () => ({ ok: true as const }));
+      useCatalogs(
+        provider("local", {
+          audience: "gateway-operators",
+          list: async () => {
+            paths.push(shellEnv.getShellPathFromLoginShell({ env: process.env }));
+            return [catalogHost({ sessions: [catalogSession("visible", { canArchive: true })] })];
+          },
+          archive,
+        }),
+      );
+      const locator = { catalogId: "local", hostId: "gateway:local", threadId: "visible" };
+      try {
+        startGatewayShellPath({}, owner.signal);
+        await call("sessions.catalog.read", locator);
+        expect(paths).toEqual([]);
+        hoisted.hasMultipleSessionSharingIdentities.mockReturnValue(true);
+        preparation.resolve("/login/bin");
+        const client = { connect: gatewayConnect(["operator.read", "operator.write"]) };
+        const config = {};
+        await call("sessions.catalog.read", locator, config, client);
+        await call(
+          "sessions.catalog.archive",
+          { ...locator, confirmNoOtherRunner: true },
+          config,
+          client,
+        );
+        const blocked = await call(
+          "sessions.catalog.archive",
+          { ...locator, threadId: "missing", confirmNoOtherRunner: true },
+          config,
+          client,
+        );
+        expect(blocked).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ code: ErrorCodes.FORBIDDEN }),
+        );
+        expect(archive).toHaveBeenCalledOnce();
+        expect(paths).toEqual(["/login/bin", "/login/bin", "/login/bin"]);
+        expect(prepare).toHaveBeenCalledOnce();
+      } finally {
+        preparation.resolve("/login/bin");
+        owner.abort();
+      }
+    },
+  );
 
   it("forwards one explicit multi-agent owner through list, read, continue, and archive", async () => {
     const host = catalogHost({

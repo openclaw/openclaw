@@ -164,7 +164,7 @@ export type SessionCatalogProvider = {
   label: string;
   audience?: "gateway-operators" | "session-viewers";
   requiresFreshList?: true;
-  usesLoginShellPath?: true;
+  usesLoginShellPath?: boolean;
   supportsProfileRelation?: true;
   shareRoute?: SessionCatalogShareRoute;
   ownedRoute?: {

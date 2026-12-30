@@ -282,7 +282,7 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     }
     registry.sessionCatalogs.push({
       ...createRegistration(record, { provider: catalog }),
-      ...(normalizedProvider.usesLoginShellPath === true
+      ...((normalizedProvider.usesLoginShellPath ?? record.origin !== "bundled")
         ? { loginShellPath: { nativeDefault: gate?.legacyDefaultAllowed } }
         : {}),
     });

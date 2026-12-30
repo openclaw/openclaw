@@ -18,8 +18,10 @@ import {
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import { withGatewayCatalogPath } from "../../infra/gateway-shell-path.js";
 import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
+import { withPreparedShellPath } from "../../infra/shell-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -228,6 +230,7 @@ async function openTerminalSessionWithSource(
   const deadline = createTerminalOpenDeadline();
 
   let catalogPlan: SessionCatalogTerminalPlan | undefined;
+  let isCatalogPathCurrent: (() => boolean) | undefined;
   let title: string | undefined;
   let createBackend: (() => ReturnType<typeof createNodeRelayBackend>) | undefined;
   let nodeRelay:
@@ -242,10 +245,19 @@ async function openTerminalSessionWithSource(
   if (request.resolveCatalogPlan) {
     const resolveCatalogPlan = request.resolveCatalogPlan;
     try {
-      catalogPlan = await waitForTerminalOpenDeadline(
-        () => resolveCatalogPlan(launch.plan.agentId),
-        deadline,
-      );
+      catalogPlan = await waitForTerminalOpenDeadline(() => {
+        const agentId = launch.plan.agentId;
+        if (request.catalogNodeId) {
+          return withPreparedShellPath(
+            () => null,
+            () => resolveCatalogPlan(agentId),
+          );
+        }
+        return withGatewayCatalogPath(agentId, (isCurrent) => {
+          isCatalogPathCurrent = isCurrent;
+          return resolveCatalogPlan(agentId);
+        });
+      }, deadline);
     } catch (error) {
       if (error instanceof TerminalOpenDeadlineError) {
         unavailable("terminal open timed out");
@@ -446,6 +458,10 @@ async function openTerminalSessionWithSource(
       : buildTerminalEnv(process.env);
   const closeOpenedSession = (sessionId: string) =>
     agentOwner ? manager.closeAgent(agentOwner, sessionId) : manager.close(connId, sessionId);
+  if (isCatalogPathCurrent && !isCatalogPathCurrent()) {
+    unavailable("Gateway login PATH permission changed. Retry the operation.");
+    return;
+  }
   let openingTerminal: ReturnType<typeof manager.open> | undefined;
   let outcome: Awaited<ReturnType<typeof manager.open>>;
   try {

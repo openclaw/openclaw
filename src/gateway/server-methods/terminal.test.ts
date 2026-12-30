@@ -5,6 +5,8 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { startGatewayShellPath } from "../../infra/gateway-shell-path.js";
+import * as shellEnv from "../../infra/shell-env.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
@@ -190,6 +192,50 @@ async function expectOpenFailure(
   expect(sessions.open).not.toHaveBeenCalled();
   expectFailure(respond, error);
 }
+
+it.skipIf(process.platform === "win32")(
+  "uses the prepared PATH for a local catalog terminal",
+  async () => {
+    using prepare = vi
+      .spyOn(shellEnv, "prepareShellPathFromLoginShell")
+      .mockResolvedValue("/catalog/bin");
+    const owner = new AbortController();
+    try {
+      startGatewayShellPath({}, owner.signal);
+      const paths: (string | null)[] = [];
+      const resolvePlan = async () => {
+        paths.push(shellEnv.getShellPathFromLoginShell({ env: process.env }));
+        return localPlan();
+      };
+      installTerminalCatalog(resolvePlan);
+      const { opts, sessions } = makeOpts(catalogParams());
+      await runTerminal("terminal.open", opts);
+      await openTerminalSession(
+        { ...opts, ...gatewayHandlerRequest("sessions.catalog.startTerminal", opts.params) },
+        {
+          cols: 80,
+          rows: 24,
+          requireCliAgents: true,
+          resolveCatalogPlan: resolvePlan,
+        },
+      );
+      expect(sessions.open).toHaveBeenCalledTimes(2);
+      expect(paths).toEqual(["/catalog/bin", "/catalog/bin"]);
+      installTerminalCatalog(async () => {
+        const plan = await resolvePlan();
+        owner.abort();
+        return plan;
+      });
+      await expectOpenFailure(makeOpts(catalogParams()), {
+        code: ErrorCodes.UNAVAILABLE,
+        message: expect.stringContaining("login PATH"),
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+    } finally {
+      owner.abort();
+    }
+  },
+);
 
 const uploadFile = { name: "report.pdf", contentBase64: "dGVzdA==" };
 

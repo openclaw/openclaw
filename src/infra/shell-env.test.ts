@@ -106,12 +106,11 @@ describe("async login-shell PATH preparation", () => {
     const authorize = vi.fn(async () => "verified");
     const first = api.prepareShellPathFromLoginShell(options, authorize);
     const second = api.prepareShellPathFromLoginShell(options, authorize);
-    const other = api.prepareShellPathFromLoginShell(options);
     await Promise.resolve();
     expect(authorize).toHaveBeenCalledTimes(2);
     expect(probe.exec).toHaveBeenCalledOnce();
     probe.finish(null);
-    await expect(Promise.all([first, second, other])).resolves.toEqual(Array(3).fill("/shell/bin"));
+    await expect(Promise.all([first, second])).resolves.toEqual(["/shell/bin", "/shell/bin"]);
     await expect(api.prepareShellPathFromLoginShell(options, authorize)).resolves.toBe(
       "/shell/bin",
     );
@@ -122,6 +121,21 @@ describe("async login-shell PATH preparation", () => {
     probe.finish(null, "\0PATH=/new/bin\0");
     await expect(changed).resolves.toBe("/new/bin");
     expect(probe.sync).not.toHaveBeenCalled();
+  });
+
+  it("keeps authorized PATH out of standalone probes and their cache", async () => {
+    const probe = await holdProbe();
+    const options = { env: { PATH: "/service" } };
+    const privatePath = api.prepareShellPathFromLoginShell(options, async () => "verified");
+    await Promise.resolve();
+    const authorized = probe.child;
+    const standalone = api.prepareShellPathFromLoginShell(options);
+    probe.finish(null, "\0PATH=/standalone\0");
+    authorized.stdout.emit("data", Buffer.from("\0PATH=/private\0"));
+    authorized.emit("close", 0, null);
+    await expect(privatePath).resolves.toBe("/private");
+    await expect(standalone).resolves.toBe("/standalone");
+    expect(api.getShellPathFromLoginShell(options)).toBe("/standalone");
   });
 
   it("shares an in-flight probe and makes later synchronous resolution immediate", async () => {
