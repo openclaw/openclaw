@@ -160,7 +160,7 @@ extension GatewayProcessManager {
                 }))
         } catch {
             change.recoveryFailure = error.localizedDescription
-            if GatewayHostingError.isRuntimeSelectionChanged(error) {
+            if self.gatewayStartGeneration == change.generation, GatewayHostingError.isRuntimeSelectionChanged(error) {
                 self.desiredActive = false
                 self.fail(error.localizedDescription)
                 self.appendLog("[gateway] \(error.localizedDescription)\n")

@@ -4,7 +4,6 @@ export class RuntimePinSelectionChangedError extends Error {
       message ??
         `${service} service or runtime pin changed before installation. The newer selection was preserved; inspect it before retrying.`,
     );
-    this.name = "RuntimePinSelectionChangedError";
   }
 }
 
