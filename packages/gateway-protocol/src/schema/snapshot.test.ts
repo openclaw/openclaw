@@ -13,7 +13,7 @@ function snapshotWithPresence() {
 
 describe("SnapshotSchema", () => {
   it("accepts bounded queue-read unavailability without exposing raw errors", () => {
-    const snapshot = snapshotWithPresence({ ts: 1 });
+    const snapshot = snapshotWithPresence();
     const withQueues = (deliveryQueues: Record<string, unknown>) => ({
       ...snapshot,
       health: { deliveryQueues },
