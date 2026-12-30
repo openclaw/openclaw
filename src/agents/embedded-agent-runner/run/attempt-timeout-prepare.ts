@@ -76,6 +76,12 @@ export function prepareEmbeddedAttemptTimeout(input: {
     }),
     getRunAbortDeadlineAtMs: () =>
       deadline.kind === "bounded" ? deadline.deadlineAtMs : undefined,
+    getRunAbortRemainingMs: () =>
+      deadline.kind === "bounded"
+        ? Math.max(0, deadline.monotonicDeadlineMs - monotonicNow())
+        : deadline.kind === "paused"
+          ? deadline.remainingMs
+          : undefined,
     onRunAbortDeadlineChanged: deadlineChanged.subscribe,
     clearTimers,
   };

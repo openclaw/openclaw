@@ -14,7 +14,12 @@ import {
 } from "../agents/embedded-agent-runner/provider-prompt-state.js";
 import { messageFingerprints } from "../agents/embedded-agent-runner/prompt-cache-history.js";
 import { createPromptCacheRequestObserver } from "../agents/embedded-agent-runner/prompt-cache-request-observer.js";
-import { streamWithIdleTimeout } from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
+import {
+  resolveLlmFirstEventTimeoutMs,
+  resolveLlmIdleTimeoutMs,
+  streamWithIdleTimeout,
+} from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
+import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
 import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
@@ -311,6 +316,13 @@ const ELIGIBLE_AGENT_ID = "eligible";
 const ELIGIBLE_MODEL_REF = `${ELIGIBLE_PROVIDER_ID}/${ELIGIBLE_MODEL_ID}`;
 const ELIGIBLE_REPLY_DELAY_MS = 19_000;
 const ELIGIBLE_RECOVERY_RELEASE_MS = 1_300;
+const NEAR_PROVIDER_ID = "mock-openai-near";
+const NEAR_MODEL_ID = "prompt-worker-capacity-near";
+const NEAR_AGENT_ID = "near";
+const NEAR_MODEL_REF = `${NEAR_PROVIDER_ID}/${NEAR_MODEL_ID}`;
+const NEAR_REPLY_DELAY_MS = 28_500;
+const CRON_REPLY_DELAY_MS = 59_000;
+const CRON_RECOVERY_RELEASE_MS = 1_300;
 
 function selectOuterSummaryWatchdog() {
   const matching = ownerProbes.summaryWatchdogStarts.filter((start) => start.summaryRequest);
@@ -778,6 +790,9 @@ describe("gateway prompt worker capacity behavior", () => {
             }
             if (summary) {
               traceEvent("summary_history_preparation", entry);
+              if (summary) {
+                expect(capacityWaitBudgetMs).toBe(0);
+              }
             }
           }
         },
@@ -982,7 +997,7 @@ describe("gateway prompt worker capacity behavior", () => {
             timeoutSeconds: 30,
             model: { primary: model.modelRef, fallbacks: [] },
             modelPolicy: {
-              allow: [model.modelRef, K_MODEL_REF, ELIGIBLE_MODEL_REF],
+              allow: [model.modelRef, K_MODEL_REF, ELIGIBLE_MODEL_REF, NEAR_MODEL_REF],
             },
           },
           entries: {
@@ -990,6 +1005,7 @@ describe("gateway prompt worker capacity behavior", () => {
             main: {},
             [K_AGENT_ID]: { model: { primary: K_MODEL_REF, fallbacks: [] } },
             [ELIGIBLE_AGENT_ID]: { model: { primary: ELIGIBLE_MODEL_REF, fallbacks: [] } },
+            [NEAR_AGENT_ID]: { model: { primary: NEAR_MODEL_REF, fallbacks: [] } },
           },
         },
         models: {
@@ -1013,6 +1029,15 @@ describe("gateway prompt worker capacity behavior", () => {
                 name: ELIGIBLE_MODEL_ID,
               })),
               timeoutSeconds: 20,
+            },
+            [NEAR_PROVIDER_ID]: {
+              ...model.config,
+              models: model.config.models.map((entry) => ({
+                ...entry,
+                id: NEAR_MODEL_ID,
+                name: NEAR_MODEL_ID,
+              })),
+              timeoutSeconds: 30,
             },
           },
         },
@@ -1051,6 +1076,28 @@ describe("gateway prompt worker capacity behavior", () => {
             replyMs: roundedMs(lastEligibleProviderReplyAt - lastEligibleProviderRequestAt),
           });
           return "Near-deadline eligible loopback reply.";
+        }
+        if (body.includes("near-deadline-hard-attempt")) {
+          lastSlowProviderRequestAt = performance.now();
+          traceEvent("near_attempt_provider_request", { replyDelayMs: NEAR_REPLY_DELAY_MS });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, NEAR_REPLY_DELAY_MS);
+          });
+          traceEvent("near_attempt_provider_reply", {
+            replyMs: roundedMs(performance.now() - lastSlowProviderRequestAt),
+          });
+          return "Near-deadline hard attempt loopback reply.";
+        }
+        if (body.includes("cron-silence-loopback")) {
+          lastSlowProviderRequestAt = performance.now();
+          traceEvent("cron_silence_provider_request", { replyDelayMs: CRON_REPLY_DELAY_MS });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, CRON_REPLY_DELAY_MS);
+          });
+          traceEvent("cron_silence_provider_reply", {
+            replyMs: roundedMs(performance.now() - lastSlowProviderRequestAt),
+          });
+          return "Cron silence loopback reply.";
         }
         if (body.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
           counters.summaryRequests++;
@@ -1204,7 +1251,7 @@ describe("gateway prompt worker capacity behavior", () => {
     describe(`round ${round}`, () => {
       it("A: large prompt and history complete on the worker after refusal while health responds", async () => {
         const capacity = getWorkerComputeCapacity();
-        const sessionKey = `agent:main:capacity-a-${randomUUID()}`;
+        const sessionKey = `agent:${ELIGIBLE_AGENT_ID}:capacity-a-${randomUUID()}`;
         await sendChatAndWait(
           fixture.client,
           sessionKey,
@@ -1267,7 +1314,7 @@ describe("gateway prompt worker capacity behavior", () => {
           const startedAt = performance.now();
           const pending = sendChatAndWait(
             fixture.client,
-            `agent:main:capacity-b-${randomUUID()}`,
+            `agent:${ELIGIBLE_AGENT_ID}:capacity-b-${randomUUID()}`,
             "Reply while the shared budget stays full.",
             30_000,
           );
@@ -1287,7 +1334,7 @@ describe("gateway prompt worker capacity behavior", () => {
 
       it("C: history admission refusal recovers while compute permits stay occupied and falls back on deadline", async () => {
         const capacity = getWorkerComputeCapacity();
-        const sessionKey = `agent:main:capacity-c-${randomUUID()}`;
+        const sessionKey = `agent:${ELIGIBLE_AGENT_ID}:capacity-c-${randomUUID()}`;
         await sendChatAndWait(fixture.client, sessionKey, "Warm the session history.", 30_000);
         resetCounters();
         beginScenario("C");
@@ -1529,7 +1576,7 @@ describe("gateway prompt worker capacity behavior", () => {
         beginScenario("E");
         const blocker = await startBudgetBlocker();
         try {
-          const sessionKey = `agent:main:capacity-e-${randomUUID()}`;
+          const sessionKey = `agent:${ELIGIBLE_AGENT_ID}:capacity-e-${randomUUID()}`;
           const accepted = await fixture.client.request<{ runId: string; status: string }>(
             "chat.send",
             {
@@ -1811,6 +1858,17 @@ describe("gateway prompt worker capacity behavior", () => {
       }, 60_000);
 
       it("I: warm request-boundary summary honors a one-second compaction watchdog under saturation", async () => {
+        // Reset keep-warm candidates from prior scenarios and re-establish the
+        // same fresh warmup state the fixture has at start, so the warm
+        // request-boundary path and its summary history observer are stable.
+        promptCacheKeepWarmState.held.clear();
+        promptCacheKeepWarmState.early.clear();
+        await sendChatAndWait(
+          fixture.client,
+          `agent:main:capacity-warmup-${randomUUID()}`,
+          "Warm up the fixture.",
+          120_000,
+        );
         await seedLongSession(110_000, "prompt-worker-capacity");
         resetCounters();
         await patchCompactionConfig(1);
@@ -2075,10 +2133,14 @@ describe("gateway prompt worker capacity behavior", () => {
             const warmSummaryHistoryPreparations = summaryHistoryPreparations.filter(
               (entry) => entry.atMs <= warmSummaryRequestAt,
             );
+            expect(warmSummaryHistoryPreparations.length).toBeGreaterThanOrEqual(1);
             for (const entry of warmSummaryHistoryPreparations) {
               expect(entry.atMs).toBeGreaterThan(warmSummaryWatchdogAt);
               expect(entry.atMs).toBeLessThan(warmSummaryReplyAt);
               expect(entry.atMs).toBeLessThan(watchdogDeadline);
+              expect(entry.workerSubmissions).toBe(0);
+              expect(entry.refusals).toBe(0);
+              expect(entry.inlineFallbacks).toBe(0);
             }
             expect(
               promptSubmissions.some(
@@ -2388,6 +2450,346 @@ describe("gateway prompt worker capacity behavior", () => {
           blocker.release();
         }
       }, 90_000);
+
+      it("M: a 30-second model watchdog nearly filling the 30-second hard attempt budget still accepts a slow reply", async () => {
+        const sessionKey = `agent:${NEAR_AGENT_ID}:capacity-m-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          "Seed session for the near-full attempt budget.",
+          60_000,
+        );
+        resetCounters();
+        beginScenario("M", {
+          parentTurnTimeoutSeconds: 30,
+          providerWatchdogSeconds: 30,
+          replyDelayMs: NEAR_REPLY_DELAY_MS,
+        });
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          const pending = sendChatAndWait(
+            fixture.client,
+            sessionKey,
+            "near-deadline-hard-attempt reply please",
+            30_000,
+          );
+          await waitForWorkerTask((event) => event.outcome === "failed");
+          const runId = await pending;
+          const elapsed = performance.now() - startedAt;
+          const deadlineProbe = ownerProbes.attemptDeadlines.get(runId);
+          const providerRequestToReplyMs =
+            lastSlowProviderRequestAt > 0
+              ? roundedMs(performance.now() - lastSlowProviderRequestAt)
+              : undefined;
+          traceEvent("chat_settled", {
+            elapsedMs: roundedMs(elapsed),
+            parentTurnTimeoutSeconds: 30,
+            providerWatchdogMs: 30_000,
+            providerRequestToReplyMs,
+            attemptDeadlineWindowMs: deadlineProbe
+              ? roundedMs(deadlineProbe.deadlineAtMs - deadlineProbe.observedAtMs)
+              : undefined,
+            providerWatchdogStreams: ownerProbes.watchdogStreams.map((stream) => ({
+              firstEventTimeoutMs: stream.firstEventTimeoutMs,
+              timeoutMs: stream.timeoutMs,
+              tMs: roundedMs(stream.atMs - scenarioStartedAt),
+            })),
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            submissions: traceSubmissions(),
+          });
+          expect(
+            ownerProbes.watchdogStreams.some((stream) => stream.firstEventTimeoutMs === 30_000),
+          ).toBe(true);
+          expect(promptSubmissions.some((entry) => entry.timeoutMs !== undefined)).toBe(false);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+          expect(providerRequestToReplyMs).toBeDefined();
+          expect(providerRequestToReplyMs!).toBeGreaterThanOrEqual(NEAR_REPLY_DELAY_MS);
+          expect(elapsed).toBeLessThan(30_000);
+          expect(deadlineProbe?.timeoutMs).toBe(30_000);
+          expect(deadlineProbe!.deadlineAtMs - deadlineProbe!.observedAtMs).toBeLessThanOrEqual(
+            30_000,
+          );
+        } finally {
+          blocker.release();
+        }
+      }, 60_000);
+
+      it("N: a slow cloud cron reply still fits its 60-second silence limit when worker recovery is declined", async () => {
+        const config = await fixture.client.request<{
+          config: { models?: { providers?: Record<string, { baseUrl?: string }> } };
+        }>("config.get", {});
+        const baseUrl = config.config?.models?.providers?.["mock-openai"]?.baseUrl;
+        if (!baseUrl) {
+          throw new Error("Expected loopback provider baseUrl in the Gateway fixture");
+        }
+        const model = {
+          ...buildOpenAiResponsesTestModel("prompt-worker-capacity-fixture"),
+          provider: "mock-openai",
+          baseUrl,
+          apiKey: "test",
+        } as unknown as Model;
+        const cronConfig = {
+          ...config.config,
+          models: {
+            ...config.config?.models,
+            providers: {
+              ...config.config?.models?.providers,
+              "mock-openai": {
+                ...config.config?.models?.providers?.["mock-openai"],
+                remote: true,
+              },
+            },
+          },
+        } as unknown as NonNullable<Parameters<typeof resolveLlmIdleTimeoutMs>[0]>["cfg"];
+        const timeoutOptions = {
+          cfg: cronConfig,
+          runTimeoutMs: 180_000,
+          model: { baseUrl, id: model.id, provider: model.provider },
+        };
+        const idleTimeoutMs = resolveLlmIdleTimeoutMs({
+          ...timeoutOptions,
+          trigger: "cron",
+        });
+        const firstEventTimeoutMs = resolveLlmFirstEventTimeoutMs(timeoutOptions);
+        expect(idleTimeoutMs).toBe(60_000);
+        expect(firstEventTimeoutMs).toBe(120_000);
+        const startedAt = performance.now();
+        const wrapped = wrapStreamFnWithProviderPromptState({
+          state: getProviderPromptState(`cron-proof-${randomUUID()}`),
+          effectiveContextTokenBudget: 128_000,
+          getRunAbortRemainingMs: () => Math.max(0, 180_000 - (performance.now() - startedAt)),
+          streamFn: async (_m, _c, options) => {
+            const payload = await options?.onPayload?.({ input: "cron-silence-loopback" }, model);
+            const response = await fetch(`${baseUrl}/responses`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ...(payload as object), stream: true }),
+            });
+            expect(response.status).toBe(200);
+            await response.text();
+            const stream = createAssistantMessageEventStream();
+            stream.end({
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: createZeroUsageFixture(),
+              stopReason: "stop",
+              timestamp: Date.now(),
+            });
+            return stream;
+          },
+        });
+        const onCronTimeout = vi.fn();
+        const guarded = streamWithIdleTimeout(
+          (m, c, o) => {
+            const response = createAssistantMessageEventStream();
+            const prepared = wrapped(m, c, o);
+            void prepared.then(() => {
+              try {
+                response.end({
+                  role: "assistant",
+                  content: [],
+                  api: model.api,
+                  provider: model.provider,
+                  model: model.id,
+                  usage: createZeroUsageFixture(),
+                  stopReason: "stop",
+                  timestamp: Date.now(),
+                });
+                traceEvent("cron_silence_stream_end", {
+                  elapsedMs: roundedMs(performance.now() - startedAt),
+                });
+              } catch (error) {
+                traceEvent("cron_silence_stream_end_error", {
+                  message: String(error),
+                  elapsedMs: roundedMs(performance.now() - startedAt),
+                });
+              }
+            });
+            return response;
+          },
+          idleTimeoutMs,
+          onCronTimeout,
+          { scope: "creation-and-gaps" },
+        );
+        resetCounters();
+        beginScenario("N", {
+          runTimeoutMs: 180_000,
+          idleTimeoutMs,
+          firstEventTimeoutMs,
+          replyDelayMs: CRON_REPLY_DELAY_MS,
+          recoveryReleaseMs: CRON_RECOVERY_RELEASE_MS,
+        });
+        const blocker = await startBudgetBlocker();
+        try {
+          const stream = await guarded(model, { messages: [] } as Parameters<typeof guarded>[1], {
+            firstEventTimeoutMs,
+          } as unknown as Parameters<typeof guarded>[2]);
+          const iterator = stream[Symbol.asyncIterator]();
+          const next = iterator.next();
+          await vi.waitFor(
+            () => {
+              expect(promptSubmissions.some((entry) => entry.outcome === "failed")).toBe(true);
+            },
+            { timeout: 10_000, interval: 10 },
+          );
+          const refusedAt = performance.now();
+          traceEvent("cron_silence_preparation_refused", {
+            elapsedMs: roundedMs(refusedAt - startedAt),
+            submissions: traceSubmissions(),
+          });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, CRON_RECOVERY_RELEASE_MS);
+          });
+          blocker.release();
+          traceEvent("capacity_wait_released", {
+            elapsedMs: roundedMs(performance.now() - startedAt),
+            waitMs: CRON_RECOVERY_RELEASE_MS,
+          });
+          const result = await next;
+          expect(result.done).toBe(true);
+          const elapsed = performance.now() - startedAt;
+          traceEvent("chat_settled", {
+            elapsedMs: roundedMs(elapsed),
+            idleTimeoutMs,
+            firstEventTimeoutMs,
+            cronSilenceTimeouts: onCronTimeout.mock.calls.length,
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            submissions: traceSubmissions(),
+          });
+          expect(onCronTimeout).not.toHaveBeenCalled();
+          expect(elapsed).toBeLessThan(idleTimeoutMs);
+          expect(counters.providerRequests).toBe(1);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+          expect(promptSubmissions.every((entry) => entry.timeoutMs === undefined)).toBe(true);
+        } finally {
+          blocker.release();
+        }
+      }, 90_000);
+
+      it("O: an early-opening local stream with the creation-only watchdog recovers capacity on the worker", async () => {
+        const config = await fixture.client.request<{
+          config: { models?: { providers?: Record<string, { baseUrl?: string }> } };
+        }>("config.get", {});
+        const baseUrl = config.config?.models?.providers?.["mock-openai"]?.baseUrl;
+        if (!baseUrl) {
+          throw new Error("Expected loopback provider baseUrl in the Gateway fixture");
+        }
+        const model = {
+          ...buildOpenAiResponsesTestModel("prompt-worker-capacity-fixture"),
+          provider: "mock-openai",
+          baseUrl,
+          apiKey: "test",
+        } as unknown as Model;
+        const wrapped = wrapStreamFnWithProviderPromptState({
+          state: getProviderPromptState(`creation-only-proof-${randomUUID()}`),
+          effectiveContextTokenBudget: 128_000,
+          streamFn: async (_m, _c, options) => {
+            const payload = await options?.onPayload?.(
+              { input: "watchdog-budget-loopback" },
+              model,
+            );
+            const response = await fetch(`${baseUrl}/responses`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ...(payload as object), stream: true }),
+            });
+            expect(response.status).toBe(200);
+            await response.text();
+            const stream = createAssistantMessageEventStream();
+            stream.end({
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: createZeroUsageFixture(),
+              stopReason: "stop",
+              timestamp: Date.now(),
+            });
+            return stream;
+          },
+        });
+        const onCreationOnlyTimeout = vi.fn();
+        const guarded = streamWithIdleTimeout(
+          (m, c, o) => {
+            const response = createAssistantMessageEventStream();
+            const prepared = wrapped(m, c, o);
+            void prepared.then(() => {
+              response.end({
+                role: "assistant",
+                content: [],
+                api: model.api,
+                provider: model.provider,
+                model: model.id,
+                usage: createZeroUsageFixture(),
+                stopReason: "stop",
+                timestamp: Date.now(),
+              });
+            });
+            return response;
+          },
+          300_000,
+          onCreationOnlyTimeout,
+          { scope: "creation-only" },
+        );
+        resetCounters();
+        beginScenario("O", { scope: "creation-only", firstEventTimeoutMs: 300_000 });
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          const stream = await guarded(model, { messages: [] } as Parameters<typeof guarded>[1], {
+            firstEventTimeoutMs: 300_000,
+          } as unknown as Parameters<typeof guarded>[2]);
+          const iterator = stream[Symbol.asyncIterator]();
+          const next = iterator.next();
+          await vi.waitFor(
+            () => {
+              expect(promptSubmissions.some((entry) => entry.outcome === "failed")).toBe(true);
+            },
+            { timeout: 10_000, interval: 10 },
+          );
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 900);
+          });
+          blocker.release();
+          const result = await next;
+          expect(result.done).toBe(true);
+          const elapsed = performance.now() - startedAt;
+          traceEvent("chat_settled", {
+            elapsedMs: roundedMs(elapsed),
+            firstEventTimeoutMs: 300_000,
+            recoveryReleaseMs: 900,
+            scope: "creation-only",
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            workerSuccess: counters.workerSuccess,
+            submissions: traceSubmissions(),
+          });
+          expect(onCreationOnlyTimeout).not.toHaveBeenCalled();
+          expect(counters.inlineProvider).toBe(0);
+          expect(counters.workerSuccess).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+          expect(
+            promptSubmissions.some(
+              (entry) => entry.timeoutMs !== undefined && entry.timeoutMs > 0,
+            ),
+          ).toBe(true);
+        } finally {
+          blocker.release();
+        }
+      }, 60_000);
     });
   }
 });

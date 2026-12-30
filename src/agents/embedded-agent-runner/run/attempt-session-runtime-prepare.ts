@@ -788,6 +788,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         ),
       ),
       getRunAbortDeadlineAtMs: () => attempt.getRunAbortDeadlineAtMs?.(),
+      getRunAbortRemainingMs: () => attempt.getRunAbortRemainingMs?.(),
       ...(trajectoryRecorder ? { recordEvent: trajectoryRecorder.recordEvent } : {}),
     },
   });

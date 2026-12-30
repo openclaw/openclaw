@@ -234,6 +234,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   });
   toolBase.bindRunAbortDeadline(attemptTimeout.getRunAbortDeadlineAtMs);
   attempt.getRunAbortDeadlineAtMs = attemptTimeout.getRunAbortDeadlineAtMs;
+  attempt.getRunAbortRemainingMs = attemptTimeout.getRunAbortRemainingMs;
 
   const preparedStreamRuntime = {
     abortable,

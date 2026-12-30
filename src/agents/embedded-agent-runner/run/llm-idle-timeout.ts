@@ -169,7 +169,13 @@ export function streamWithIdleTimeout(
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
-    const capacityWaitMs = firstEventTimeoutMs >= 20_000 ? SESSION_READ_CAPACITY_WAIT_MS : 0;
+    // An earlier idle silence limit (cloud cron 60 s vs 120 s first-event)
+    // consumes the response window on the first read; optional recovery must
+    // not claim time from that shorter bound.
+    const firstEventCapacityWaitMs =
+      firstEventTimeoutMs >= 20_000 && timeoutMs >= firstEventTimeoutMs
+        ? SESSION_READ_CAPACITY_WAIT_MS
+        : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
     let firstEventDeadlineMonotonicMs: number | undefined =
       performance.now() + firstEventTimeoutMs;
@@ -292,7 +298,7 @@ export function streamWithIdleTimeout(
       ) {
         return;
       }
-      const refund = Math.min(ms, capacityWaitMs - refundedCapacityWaitMs);
+      const refund = Math.min(ms, firstEventCapacityWaitMs - refundedCapacityWaitMs);
       if (!(refund > 0)) {
         return;
       }
@@ -322,7 +328,12 @@ export function streamWithIdleTimeout(
               ? undefined
               : Math.max(0, firstEventDeadlineMonotonicMs - performance.now());
           },
-          capacityWaitMs,
+          get capacityWaitMs() {
+            // When the earlier idle silence bound is armed on the first read,
+            // refunds no longer apply and optional recovery must not spend
+            // that shorter response window.
+            return iterationWatchdogActive ? 0 : firstEventCapacityWaitMs;
+          },
           deferDeadlineBy: deferFirstEventDeadline,
         },
         () =>
@@ -390,8 +401,12 @@ export function streamWithIdleTimeout(
           clearTimeout(idleTimer);
           clearTimeout(progressTimer);
           idleTimer = progressTimer = undefined;
-          watchdogDeadlineAtMs = undefined;
-          firstEventDeadlineMonotonicMs = undefined;
+          // Iteration timer cleanup must not erase the deadline owned by a
+          // still-pending first-event timer (creation-only mode).
+          if (!requestDeadline || requestDeadline.accepted) {
+            watchdogDeadlineAtMs = undefined;
+            firstEventDeadlineMonotonicMs = undefined;
+          }
         };
         const rejectTimeout = (error: Error) => {
           clearTimers();

@@ -79,6 +79,7 @@ function observe(
   recordEvent?: Parameters<typeof wrapStreamFnWithProviderPromptState>[0]["recordEvent"],
   effectiveContextTokenBudget = 128_000,
   getRunAbortDeadlineAtMs?: () => number | undefined,
+  getRunAbortRemainingMs?: () => number | undefined,
 ) {
   return wrapStreamFnWithProviderPromptState({
     state: promptState,
@@ -86,6 +87,7 @@ function observe(
     recordEvent,
     effectiveContextTokenBudget,
     ...(getRunAbortDeadlineAtMs ? { getRunAbortDeadlineAtMs } : {}),
+    ...(getRunAbortRemainingMs ? { getRunAbortRemainingMs } : {}),
   });
 }
 
@@ -812,6 +814,7 @@ describe("provider prompt worker capacity handling", () => {
       signal?: AbortSignal;
       firstEventTimeoutMs?: number;
       getRunAbortDeadlineAtMs?: () => number | undefined;
+      getRunAbortRemainingMs?: () => number | undefined;
       capacityWaitMs?: number;
     },
   ) {
@@ -824,6 +827,10 @@ describe("provider prompt worker capacity handling", () => {
       undefined,
       undefined,
       opts?.getRunAbortDeadlineAtMs,
+      opts?.getRunAbortRemainingMs ??
+        (opts?.getRunAbortDeadlineAtMs
+          ? () => Math.max(0, (opts.getRunAbortDeadlineAtMs?.() ?? 0) - Date.now())
+          : undefined),
     );
     const turnDeadlineAtMs = opts?.getRunAbortDeadlineAtMs?.();
     const capacityWaitMs =
@@ -1437,6 +1444,44 @@ describe("provider prompt worker capacity handling", () => {
       expect(worker.mock.calls[1]?.[1]?.timeoutMs).toBeGreaterThan(0);
       expect(vi.mocked(prepareProviderPrompt)).not.toHaveBeenCalled();
       expect(state.lastAttempt?.digest).toBe(expected.digest);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("declines the capacity wait when the effective response window fills the hard attempt budget", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "full response window hard attempt", model: model.id };
+    vi.mocked(prepareProviderPrompt).mockClear();
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      const turnDeadlineAtMs = Date.now() + 30_000;
+      let completedAt: number | undefined;
+      const pending = submitProviderPrompt(payload, {
+        firstEventTimeoutMs: 30_000,
+        getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
+        getRunAbortRemainingMs: () => Math.max(0, turnDeadlineAtMs - Date.now()),
+      }).then((result) => {
+        completedAt = performance.now() - startedAt;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await pending;
+
+      // A 30 s configured model watchdog leaves no spare attempt time for a
+      // 2 s capacity wait; a 29 s reply can complete on main only with prompt
+      // dispatch starting immediately.
+      expect(completedAt).toBe(0);
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
     } finally {
       capacity.resolve();
       worker.mockRestore();

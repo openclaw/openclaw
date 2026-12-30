@@ -18,10 +18,7 @@ import type { Model } from "openclaw/plugin-sdk/llm";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import {
-  runSessionReadWithCapacityWait,
-  SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS,
-} from "../../infra/worker-task-capacity-wait.js";
+import { runSessionReadWithCapacityWait } from "../../infra/worker-task-capacity-wait.js";
 import {
   isWorkerTaskError,
   WorkerTaskError,
@@ -342,6 +339,7 @@ async function recordProviderPrompt(params: {
   payload: unknown;
   signal?: AbortSignal;
   getTurnDeadlineAtMs?: () => number | undefined;
+  getRunAbortRemainingMs?: () => number | undefined;
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
@@ -371,20 +369,17 @@ async function recordProviderPrompt(params: {
     if (remainingMs < allowance + PROVIDER_DISPATCH_RESERVE_MS) {
       return 0;
     }
-    const turnDeadlineAtMs = params.getTurnDeadlineAtMs?.();
-    if (turnDeadlineAtMs === undefined) {
+    const attemptRemainingMs = params.getRunAbortRemainingMs?.();
+    if (attemptRemainingMs === undefined) {
       return allowance;
     }
-    // The hard attempt deadline cannot move. Spend only capacity time the
-    // attempt can spare after preserving the 20 s provider response window
-    // (the minimum watchdog eligible for capacity waiting) and a dispatch
-    // reserve; a longer recovery falls back inline before the original
-    // attempt timer can abort the reply.
+    // The attempt deadline cannot move while the watchdog refunds the recovery
+    // wait. On the base path the provider's effective response window is
+    // min(attemptRemainingMs, watchdogRemainingMs); only spend capacity time
+    // the attempt can spare beyond that window plus a dispatch reserve.
+    const effectiveResponseWindowMs = Math.min(remainingMs, attemptRemainingMs);
     const spendableMs =
-      turnDeadlineAtMs -
-      Date.now() -
-      SESSION_READ_CAPACITY_WAIT_TURN_FLOOR_MS -
-      PROVIDER_DISPATCH_RESERVE_MS;
+      attemptRemainingMs - effectiveResponseWindowMs - PROVIDER_DISPATCH_RESERVE_MS;
     return Math.min(allowance, Math.max(0, spendableMs));
   };
   const deferRecoveryDeadline = (recoveryStartedAt: number | undefined) => {
@@ -558,6 +553,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
   getRunAbortDeadlineAtMs?: () => number | undefined;
+  getRunAbortRemainingMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = checkpointSummaryRequest.getStore();
@@ -623,6 +619,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           preparedRequest,
           signal: options?.signal,
           getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
+          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -690,6 +687,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         preparedRequest,
         signal: options?.signal,
         getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
+          getRunAbortRemainingMs: params.getRunAbortRemainingMs,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,

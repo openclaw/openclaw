@@ -336,6 +336,10 @@ export function installEmbeddedAttemptStreamGuards(
   };
   const idleTimeoutMs = resolveLlmIdleTimeoutMs({ ...timeoutOptions, trigger: attempt.trigger });
   const firstEventTimeoutMs = resolveLlmFirstEventTimeoutMs(timeoutOptions);
+  attempt.effectiveResponseWindowMs = Math.min(
+    idleTimeoutMs > 0 ? idleTimeoutMs : firstEventTimeoutMs,
+    firstEventTimeoutMs,
+  );
   if (idleTimeoutMs > 0 || firstEventTimeoutMs > 0) {
     installStreamWrapper(
       streamWithIdleTimeout,

@@ -342,6 +342,61 @@ describe("streamWithIdleTimeout", () => {
     }
   });
 
+  it("declines capacity recovery whenever the earlier cron silence bound governs", async () => {
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      60_000,
+      vi.fn(),
+    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
+      firstEventTimeoutMs: 120_000,
+    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    const beforeReadCapacityWaitMs = watchdog?.capacityWaitMs;
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    try {
+      expect(beforeReadCapacityWaitMs).toBe(0);
+      expect(watchdog?.capacityWaitMs).toBe(0);
+      source.push(textDelta("cron reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
+  it("keeps the first-event budget readable in creation-only mode on an early-opening stream", async () => {
+    const source = createAssistantMessageEventStream();
+    let watchdog: ReturnType<typeof activeFirstEventWatchdog.getStore>;
+    const guarded = streamWithIdleTimeout(
+      () => {
+        watchdog = activeFirstEventWatchdog.getStore();
+        return source;
+      },
+      300_000,
+      vi.fn(),
+      { scope: "creation-only" },
+    )({} as Parameters<StreamFn>[0], {} as Parameters<StreamFn>[1], {
+      firstEventTimeoutMs: 300_000,
+    } as NonNullable<Parameters<StreamFn>[2]> & FirstStreamEventInternalOptions);
+    const iterator = (await guarded)[Symbol.asyncIterator]();
+    const next = iterator.next().catch((error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(watchdog?.remainingMs).toBeGreaterThan(299_000);
+      expect(watchdog?.capacityWaitMs).toBe(2_000);
+      source.push(textDelta("local reply"));
+      await next;
+    } finally {
+      source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      await iterator.return?.();
+    }
+  });
+
   it.each([
     { label: "forward", clockDeltaMs: 30_000 },
     { label: "backward", clockDeltaMs: -30_000 },

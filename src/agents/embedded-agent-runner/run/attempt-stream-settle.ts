@@ -121,6 +121,7 @@ export async function settleEmbeddedAttemptStream(input: {
   };
   markTimedOutDuringCompaction: () => void;
   getRunAbortDeadlineAtMs: () => number | undefined;
+  getRunAbortRemainingMs?: () => number | undefined;
   onRunAbortDeadlineChanged: (listener: () => void) => () => void;
   runAbortSignal: AbortSignal;
   isProbeSession: boolean;
@@ -395,6 +396,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectiveContextTokenBudget: number;
     recordEvent?: (type: string, data?: Record<string, unknown>) => void;
     getRunAbortDeadlineAtMs?: () => number | undefined;
+    getRunAbortRemainingMs?: () => number | undefined;
   };
 }) {
   const attempt = input.attempt;
