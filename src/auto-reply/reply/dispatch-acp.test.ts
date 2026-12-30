@@ -876,187 +876,185 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it.each(["recorded", "tiny", "forwarded", "reply", "mixed-forward"])(
-    "saves ACP media (%s)",
-    async (kind) => {
-      const record = kind === "recorded";
-      const forwarded = kind === "forwarded";
-      const reply = kind === "reply";
-      await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-        const target = {
-          agentId: "codex-acp",
-          sessionId: "acp-cancel-during-transcript",
-          sessionKey,
-          storePath: path.join(state.sessionsDir("codex-acp"), "sessions.json"),
-        };
-        const cfg = createAcpTestConfig({ session: { store: target.storePath } });
-        setRuntimeConfigSnapshot(cfg);
-        onTestFinished(() => clearRuntimeConfigSnapshot());
-        await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-        managerMocks.resolveSessionAsync.mockResolvedValueOnce({
-          kind: "ready",
-          sessionKey,
-          agentId: target.agentId,
-          entry: { sessionId: target.sessionId, updatedAt: 1 },
-          meta: createAcpSessionMeta(),
-        });
-        const text = "Completed output awaiting transcript persistence.";
-        const canonical = record ? "Transcript:\nCompare the notes\n\nKeep this caption" : "";
-        const rich = record
-          ? "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse"
+  const mediaCases = ["recorded", "tiny", "forwarded", "reply", "mixed-forward"] as const;
+  it.each(mediaCases)("saves ACP media (%s)", async (kind) => {
+    const record = kind === "recorded";
+    const forwarded = kind === "forwarded";
+    const reply = kind === "reply";
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const target = {
+        agentId: "codex-acp",
+        sessionId: "acp-cancel-during-transcript",
+        sessionKey,
+        storePath: path.join(state.sessionsDir("codex-acp"), "sessions.json"),
+      };
+      const cfg = createAcpTestConfig({ session: { store: target.storePath } });
+      setRuntimeConfigSnapshot(cfg);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+      managerMocks.resolveSessionAsync.mockResolvedValueOnce({
+        kind: "ready",
+        sessionKey,
+        agentId: target.agentId,
+        entry: { sessionId: target.sessionId, updatedAt: 1 },
+        meta: createAcpSessionMeta(),
+      });
+      const text = "Completed output awaiting transcript persistence.";
+      const canonical = record ? "Transcript:\nCompare the notes\n\nKeep this caption" : "";
+      const rich = record
+        ? "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse"
+        : reply
+          ? "[Audio]\nTranscript:\nQuoted speech"
+          : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
+      const media =
+        kind === "mixed-forward"
+          ? [
+              { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
+              { path: "/tmp/shared.mp4", contentType: "video/mp4", source: "quote" as const },
+            ]
           : reply
-            ? "[Audio]\nTranscript:\nQuoted speech"
-            : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
-        const media =
-          kind === "mixed-forward"
-            ? [
-                { path: "/tmp/voice.ogg", contentType: "audio/ogg" },
-                { path: "/tmp/shared.mp4", contentType: "video/mp4", source: "quote" as const },
-              ]
-            : reply
-              ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
-              : [
-                  {
-                    path: "/tmp/voice.ogg",
-                    ...(forwarded ? { contentType: "audio/ogg", source: "quote" as const } : {}),
-                    ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
-                  },
-                ];
-        const inbound = reply
-          ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
-          : kind === "mixed-forward"
-            ? [
-                media[0]!,
-                { ...media[1]!, forwardedMedia: true as const },
-                { path: "/tmp/quote.mp4", contentType: "video/mp4", source: "quote" as const },
-              ]
-            : forwarded
-              ? [{ ...media[0], forwardedMedia: true as const }]
-              : media;
-        if (reply) {
-          acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
-        }
-        const controller = new AbortController();
-        const recorder = record
-          ? createUserTurnTranscriptRecorder({
-              target: { ...target, sessionEntry: undefined },
-              resolveInput: async () => ({ text: canonical, media }),
-            })
-          : undefined;
-        managerMocks.runTurn.mockImplementationOnce(
-          async ({
-            onBeforePrompt,
-            onEvent,
-            text: prompt,
-          }: {
-            onBeforePrompt: () => Promise<void>;
-            onEvent: (event: unknown) => Promise<void>;
-            text: string;
-          }) => {
-            await onBeforePrompt();
-            expect(prompt).toBe(rich);
-            if (recorder) {
-              expect(recorder.getPersistedMessage?.()).toMatchObject({
-                content: canonical,
-                __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
-              });
-            }
-            await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
-            await onEvent({ type: "done" });
-          },
-        );
-        const actualTranscript = await vi.importActual<
-          typeof import("./dispatch-acp-transcript.runtime.js")
-        >("./dispatch-acp-transcript.runtime.js");
-        transcriptMocks.persistAcpDispatchTranscript.mockImplementationOnce(async (input) => {
-          expect(managerMocks.runTurn).toHaveBeenCalledOnce();
-          if (!reply) {
-            controller.abort();
-          }
-          await actualTranscript.persistAcpDispatchTranscript(
-            input as Parameters<typeof actualTranscript.persistAcpDispatchTranscript>[0],
-          );
-        });
-        const { emitAcpLifecycleEnd } = await vi.importActual<
-          typeof import("../../agents/command/acp-lifecycle.js")
-        >("../../agents/command/acp-lifecycle.js");
-        auditMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
-        const preparedMessages: unknown[] = [];
-        let dispatchedRun: ReplyDispatchRun | undefined;
-        await runDispatch({
-          bodyForAgent: rich,
-          ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media: inbound },
-          runId: "acp-cancel-during-transcript",
-          cfg,
-          abortSignal: controller.signal,
-          userTurnTranscriptRecorder: recorder,
-          prepareAssistantTranscriptMessage: (message) => {
-            preparedMessages.push(structuredClone(message));
-            return message;
-          },
-          onPreparedAgentRunStart: ({ options, transcriptStart }) => {
-            expect(transcriptStart).toMatchObject(target);
-            dispatchedRun = options;
-            return "reply-dispatch";
-          },
-        });
-        const persistedMessages = (await loadTranscriptEvents(target)).flatMap((event) => {
-          const entry = requireRecord(event, "transcript event");
-          return entry.type === "message" ? [entry.message] : [];
-        });
-        const expectedAssistant = {
-          role: "assistant",
-          content: [{ type: "text", text }],
-          stopReason: "stop",
-        };
-        expect({
-          preparedMessages,
-          persistedMessages,
-          terminalOutcome: dispatchedRun?.getResult().terminalOutcome,
-        }).toMatchObject({
-          preparedMessages: [expectedAssistant],
-          persistedMessages: [
-            {
-              role: "user",
-              content: canonical,
-              __openclaw: {
-                media,
-                modelPromptProjection: { version: 1, text: rich },
-              },
-            },
-            expectedAssistant,
-          ],
-          terminalOutcome: { reason: "completed", status: "ok" },
-        });
-        const { SessionManager } = await import("../../agents/sessions/session-manager.js");
-        const { loadCliSessionPromptContext } =
-          await import("../../agents/cli-runner/session-history.js");
-        const session = await SessionManager.openAsync(target);
-        session[sessionManagerReleaseTranscript]();
-        const reopened = await SessionManager.openAsync(target);
-        try {
-          expect(
-            reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
-          ).toMatchObject([
-            {
+            ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
+            : [
+                {
+                  path: "/tmp/voice.ogg",
+                  ...(forwarded ? { contentType: "audio/ogg", source: "quote" as const } : {}),
+                  ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
+                },
+              ];
+      const inbound = reply
+        ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
+        : kind === "mixed-forward"
+          ? [
+              media[0]!,
+              { ...media[1]!, forwardedMedia: true as const },
+              { path: "/tmp/quote.mp4", contentType: "video/mp4", source: "quote" as const },
+            ]
+          : forwarded
+            ? [{ ...media[0], forwardedMedia: true as const }]
+            : media;
+      if (reply) {
+        acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
+      }
+      const controller = new AbortController();
+      const recorder = record
+        ? createUserTurnTranscriptRecorder({
+            target: { ...target, sessionEntry: undefined },
+            resolveInput: async () => ({ text: canonical, media }),
+          })
+        : undefined;
+      managerMocks.runTurn.mockImplementationOnce(
+        async ({
+          onBeforePrompt,
+          onEvent,
+          text: prompt,
+        }: {
+          onBeforePrompt: () => Promise<void>;
+          onEvent: (event: unknown) => Promise<void>;
+          text: string;
+        }) => {
+          await onBeforePrompt();
+          expect(prompt).toBe(rich);
+          if (recorder) {
+            expect(recorder.getPersistedMessage?.()).toMatchObject({
               content: canonical,
               __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
-            },
-          ]);
-        } finally {
-          reopened[sessionManagerReleaseTranscript]();
+            });
+          }
+          await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+          await onEvent({ type: "done" });
+        },
+      );
+      const actualTranscript = await vi.importActual<
+        typeof import("./dispatch-acp-transcript.runtime.js")
+      >("./dispatch-acp-transcript.runtime.js");
+      transcriptMocks.persistAcpDispatchTranscript.mockImplementationOnce(async (input) => {
+        expect(managerMocks.runTurn).toHaveBeenCalledOnce();
+        if (!reply) {
+          controller.abort();
         }
-        const replay = await loadCliSessionPromptContext({
-          sessionTarget: target,
-          allowRawTranscriptReseed: true,
-          rawTranscriptReseedReason: "missing-transcript",
-        });
-        expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
-          { content: rich },
-        ]);
+        await actualTranscript.persistAcpDispatchTranscript(
+          input as Parameters<typeof actualTranscript.persistAcpDispatchTranscript>[0],
+        );
       });
-    },
-  );
+      const { emitAcpLifecycleEnd } = await vi.importActual<
+        typeof import("../../agents/command/acp-lifecycle.js")
+      >("../../agents/command/acp-lifecycle.js");
+      auditMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
+      const preparedMessages: unknown[] = [];
+      let dispatchedRun: ReplyDispatchRun | undefined;
+      await runDispatch({
+        bodyForAgent: rich,
+        ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media: inbound },
+        runId: "acp-cancel-during-transcript",
+        cfg,
+        abortSignal: controller.signal,
+        userTurnTranscriptRecorder: recorder,
+        prepareAssistantTranscriptMessage: (message) => {
+          preparedMessages.push(structuredClone(message));
+          return message;
+        },
+        onPreparedAgentRunStart: ({ options, transcriptStart }) => {
+          expect(transcriptStart).toMatchObject(target);
+          dispatchedRun = options;
+          return "reply-dispatch";
+        },
+      });
+      const persistedMessages = (await loadTranscriptEvents(target)).flatMap((event) => {
+        const entry = requireRecord(event, "transcript event");
+        return entry.type === "message" ? [entry.message] : [];
+      });
+      const expectedAssistant = {
+        role: "assistant",
+        content: [{ type: "text", text }],
+        stopReason: "stop",
+      };
+      expect({
+        preparedMessages,
+        persistedMessages,
+        terminalOutcome: dispatchedRun?.getResult().terminalOutcome,
+      }).toMatchObject({
+        preparedMessages: [expectedAssistant],
+        persistedMessages: [
+          {
+            role: "user",
+            content: canonical,
+            __openclaw: {
+              media,
+              modelPromptProjection: { version: 1, text: rich },
+            },
+          },
+          expectedAssistant,
+        ],
+        terminalOutcome: { reason: "completed", status: "ok" },
+      });
+      const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+      const { loadCliSessionPromptContext } =
+        await import("../../agents/cli-runner/session-history.js");
+      const session = await SessionManager.openAsync(target);
+      session[sessionManagerReleaseTranscript]();
+      const reopened = await SessionManager.openAsync(target);
+      try {
+        expect(
+          reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+        ).toMatchObject([
+          {
+            content: canonical,
+            __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+          },
+        ]);
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget: target,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+        { content: rich },
+      ]);
+    });
+  });
 
   it("records an ACP error when output finalization fails", async () => {
     mockVisibleTextTurn("visible output");
