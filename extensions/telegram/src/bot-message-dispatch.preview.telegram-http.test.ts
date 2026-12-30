@@ -251,7 +251,13 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         },
       );
       expect(sends()).toHaveLength(1);
-      expect(http.texts()).toEqual(outcome === "final" ? [final] : []);
+      expect([...visibleMessages.keys()]).toEqual([previewId]);
+      if (outcome === "final") {
+        expect(http.texts()).toEqual([final]);
+      } else {
+        expect(visibleMessages.get(previewId)).toContain("next-check");
+        expect(http.texts()).not.toContain(final);
+      }
       expect([...visibleMarkup.values()]).not.toContainEqual(
         expect.objectContaining({
           inline_keyboard: [[expect.objectContaining({ callback_data: "tgstop" })]],
