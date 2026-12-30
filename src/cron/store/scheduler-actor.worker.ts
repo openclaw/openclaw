@@ -664,6 +664,9 @@ export function runCronSchedulerInWorker(
           }).outcome,
         );
       } catch (err) {
+        if (result.launches.length === 0) {
+          throw err;
+        }
         createCronMutationLogger(result.logs).warn(
           { err: String(err) },
           "cron timer maintenance failed after claims committed; retrying on a later tick",

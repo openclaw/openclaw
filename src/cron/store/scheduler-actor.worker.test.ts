@@ -1051,3 +1051,25 @@ it("keeps committed launches when post-claim timer maintenance fails", () => {
   expect(scheduler.receipts()).toHaveLength(1);
   expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
 });
+
+it("still rejects maintenance failures when no launches were committed", () => {
+  const repair = job("repair", now, {
+    schedule: { kind: "cron", expr: "0 7 * * *", tz: "UTC", staggerMs: 0 },
+    state: {},
+  });
+  const scheduler = storedScheduler("maintenance-only-failure", [repair]);
+  expect(jobIds(scheduler.start(now).launches)).toEqual([]);
+  scheduler.save([repair]);
+  maintenanceFailure.enabled = true;
+  try {
+    expect(() => scheduler.tick(now + minute, minute)).toThrow("database is locked");
+    expect(() => scheduler.refresh()).toThrow("database is locked");
+  } finally {
+    maintenanceFailure.enabled = false;
+  }
+  expect(scheduler.receipts()).toHaveLength(0);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
+  const recovered = scheduler.tick(now + 2 * minute, 2 * minute);
+  expect(jobIds(recovered.launches)).toEqual([]);
+  expect(scheduler.job("repair").state.nextRunAtMs).toBe(Date.parse("2026-10-12T07:00:00.000Z"));
+});
