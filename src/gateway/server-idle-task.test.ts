@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   GatewayDrainingError,
@@ -60,12 +60,10 @@ it.each(["ordinary", "draining", "error"] as const)("settles %s idle work", asyn
 });
 
 it("repeats only after completion, defers busy work once, and joins stop", async () => {
-  const released = createDeferred();
-  const started = createDeferred();
+  const gate = createEnteredGate();
   const run = vi.fn(async () => {
     if (run.mock.calls.length === 2) {
-      started.resolve();
-      await released.promise;
+      await gate.hold();
     }
   });
   const isBusy = vi.fn(() => false);
@@ -80,7 +78,7 @@ it("repeats only after completion, defers busy work once, and joins stop", async
     expect(scheduler.nextWakeAtMs).not.toBeNull();
     isBusy.mockReturnValue(false);
     const pendingWake = clock.advanceBy(5);
-    await started.promise;
+    await gate.entered;
     expect(run).toHaveBeenCalledTimes(2);
     await clock.advanceBy(100);
     expect(run).toHaveBeenCalledTimes(2);
@@ -91,38 +89,36 @@ it("repeats only after completion, defers busy work once, and joins stop", async
     });
     await Promise.resolve();
     expect(stopped).toBe(false);
-    released.resolve();
+    gate.release();
     await stopping;
     await pendingWake;
     await clock.advanceBy(100);
     expect(run).toHaveBeenCalledTimes(2);
     expect(scheduler.nextWakeAtMs).toBeNull();
   } finally {
-    released.resolve();
+    gate.release();
     await handle.stop();
   }
 });
 
 it("does not rearm a periodic task when restart drain begins during its run", async () => {
-  const released = createDeferred();
-  const started = createDeferred();
+  const gate = createEnteredGate();
   const run = vi.fn(() => {
-    started.resolve();
-    return released.promise;
+    return gate.hold();
   });
   const handle = schedule({ delayMs: 0, repeatDelayMs: 20, run });
   try {
     const pendingWake = clock.advanceBy(0);
-    await started.promise;
+    await gate.entered;
     expect(run).toHaveBeenCalledOnce();
     markGatewayRestartDraining();
-    released.resolve();
+    gate.release();
     await pendingWake;
     await clock.advanceBy(100);
     expect(run).toHaveBeenCalledOnce();
     expect(scheduler.nextWakeAtMs).toBeNull();
   } finally {
-    released.resolve();
+    gate.release();
     await handle.stop();
   }
 });

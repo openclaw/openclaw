@@ -12,10 +12,12 @@ import {
   lineNumber,
   selectDeterministicTranslation,
 } from "./android-app-i18n.ts";
-import { translateNativeEntries } from "./control-ui-i18n.ts";
+import { usesAppleTranslation } from "./apple-app-i18n.ts";
+import type { translateNativeEntries } from "./control-ui-i18n.ts";
 import { compareAscii as compareCodePoints } from "./lib/canonical-json.mjs";
-import type { GlossaryEntry } from "./lib/control-ui-i18n-sync-plan.ts";
 import {
+  expandNativeTranslations,
+  groupNativeTranslations,
   type NativeI18nInventoryEntry,
   type NativeI18nSite,
   type NativeI18nSurface,
@@ -26,7 +28,6 @@ import { NATIVE_I18N_LOCALES } from "./native-i18n-locales.ts";
 export { NATIVE_I18N_LOCALES };
 
 export type NativeI18nEntry = NativeI18nInventoryEntry & {
-  /** Request-only owner excerpt; never persisted in the source inventory. */
   sourceContext?: string;
 };
 
@@ -48,15 +49,13 @@ type CandidateContext = {
 };
 type NativeTranslationArtifactV1 = {
   entries: Array<{ id: string; source: string; translated: string }>;
-  glossaryHash: string;
   locale: string;
   version: 1;
 };
 type NativeTranslationArtifact = {
-  glossaryHash: string;
   locale: string;
   translations: Record<string, string>;
-  version: 2;
+  version: 2 | 3;
 };
 export type NativeI18nQualityFinding = {
   code:
@@ -72,9 +71,9 @@ export type NativeI18nQualityFinding = {
   words?: string[];
 };
 type NativeLocaleSyncOptions = {
+  outputVersion?: NativeTranslationArtifact["version"];
   force?: boolean;
   refreshIds?: string[];
-  glossary?: GlossaryEntry[];
   translate?: typeof translateNativeEntries;
   translationsDir?: string;
 };
@@ -208,14 +207,11 @@ const APPLE_BUILTIN_UI_CALLS = new Set([
   "searchable",
 ]);
 const APPLE_PLIST_KEYED_STRINGS = /<key>([^<]+)<\/key>\s*<string>([\s\S]*?)<\/string>/gu;
-// macOS uses this legacy privacy key instead of the *UsageDescription suffix.
 const APPLE_LOCALIZABLE_DESCRIPTION_KEYS = new Set(["NSScreenCaptureDescription"]);
 const GENERATED_PATH_RE = /(?:^|[\\/])(?:build|\.gradle|\.build|DerivedData)(?:$|[\\/])/u;
 const EXCLUDED_PATH_RE = /(?:^|[\\/])(?:Tests?|UITests?|test|Preview(?:s)?)(?:$|[\\/])/u;
 const EXCLUDED_FILE_RE = /(?:Tests?|UITests?|Previews?|Testing)\.(?:swift|kt|kts)$/u;
 const GENERATED_FILE_RE = /(?:^|[\\/])NativeStringResources\.kt$/u;
-// These files emit mobile.ui protocol evidence, not UI copy. Keep their text verbatim so
-// developer-screen diagnostics match the agent-facing action results and snapshot refs.
 const ANDROID_NATIVE_I18N_EXCLUDED_FILES = new Set([
   path.join(
     ROOT,
@@ -281,8 +277,6 @@ export function isConditionalBranchIdentifier(source: string): boolean {
     index += 1;
   }
 
-  // Keep this scanner linear: PR-controlled native source passes through CI,
-  // so a backtracking regex here can become a cheap native-i18n DoS trigger.
   if (index === 0 || index >= source.length || !isAsciiUppercaseLetter(source.charAt(index))) {
     return false;
   }
@@ -305,8 +299,6 @@ function isTranslatableCandidate(source: string, kind: string, literalSource: st
     return false;
   }
   const isDirectUiText = kind.startsWith("ui-") || kind.startsWith("resource-");
-  // Interpolation variables are not copy. Require a literal identifier separator
-  // before filtering their surroundings so compact prose such as "\(hours)h" remains.
   const identifierSource = /[.:/_-]/u.test(literalSource) ? literalSource : source;
   if (
     !isDirectUiText &&
@@ -490,8 +482,6 @@ function readAdjacentStringLiterals(
     }
     cursor += separator.length;
     const next = readNativeStringLiteral(surface, source, cursor);
-    // A runtime concatenation is not a compile-time literal. Dropping the whole
-    // candidate prevents the inventory from preserving a misleading prefix.
     if (!next) {
       return null;
     }
@@ -903,7 +893,6 @@ export function extractNativeI18nCandidates(
       const bodyOffset = (collection.index ?? 0) + collection[0].indexOf(body);
       for (const item of body.matchAll(ANDROID_RESOURCE_ITEMS)) {
         const value = item[1]?.trim();
-        // Resource references inherit translatability from their target.
         if (value && !value.startsWith("@")) {
           addCandidate(context, value, "resource-item", bodyOffset + (item.index ?? 0));
         }
@@ -1061,8 +1050,6 @@ export function collectNativeI18nEntriesFromSources(
     surface: NativeI18nSurface;
   }>,
 ): NativeI18nEntry[] {
-  // Learned UI helpers belong to their platform. A Swift View helper named
-  // header must not enroll Kotlin HTTP header names in translation resources.
   const uiCallNames: Record<NativeI18nSurface, Set<string>> = {
     android: new Set([...APPLE_BUILTIN_UI_CALLS, ...ANDROID_BUILTIN_UI_CALLS]),
     apple: new Set([...APPLE_BUILTIN_UI_CALLS, ...ANDROID_BUILTIN_UI_CALLS]),
@@ -1129,23 +1116,6 @@ async function syncNativeI18n(options: {
     `native-app-i18n: entries=${entries.length} changed=${current !== expected}\n`,
   );
   return entries;
-}
-
-async function loadGlossary(locale: string): Promise<GlossaryEntry[]> {
-  try {
-    return JSON.parse(
-      await readFile(
-        path.join(ROOT, "ui", "src", "i18n", ".i18n", `glossary.${locale}.json`),
-        "utf8",
-      ),
-    ) as GlossaryEntry[];
-  } catch {
-    return [];
-  }
-}
-
-function glossaryHash(glossary: readonly GlossaryEntry[]): string {
-  return createHash("sha256").update(JSON.stringify(glossary)).digest("hex");
 }
 
 function adjacentDuplicateWords(value: string, locale: string): string[] {
@@ -1240,11 +1210,14 @@ function collectNativeI18nQualityFindings(
   );
 }
 
+function usesNativeTranslation(entry: NativeI18nEntry): boolean {
+  return entry.surface === "android" || usesAppleTranslation(entry);
+}
+
 export function validateNativeLocaleArtifact(
   locale: string,
-  inventory: readonly NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   artifactValue: unknown,
-  glossary: readonly GlossaryEntry[] = [],
   reportObsolete?: (message: string) => void,
 ): NativeI18nQualityFinding[] {
   const errors: string[] = [];
@@ -1253,23 +1226,20 @@ export function validateNativeLocaleArtifact(
     throw new Error(`invalid native locale artifact ${locale}: expected an object`);
   }
   const artifact = artifactValue;
-  if (artifact.version !== 2) {
-    errors.push(`version must be 2, got ${JSON.stringify(artifact.version)}`);
+  if (artifact.version !== 2 && artifact.version !== 3) {
+    errors.push(`version must be 2 or 3, got ${JSON.stringify(artifact.version)}`);
   }
   if (artifact.locale !== locale) {
     errors.push(`locale must be ${JSON.stringify(locale)}, got ${JSON.stringify(artifact.locale)}`);
-  }
-  const expectedGlossaryHash = glossaryHash(glossary);
-  if (artifact.glossaryHash !== expectedGlossaryHash) {
-    errors.push(
-      `glossaryHash must be ${expectedGlossaryHash}, got ${JSON.stringify(artifact.glossaryHash)}`,
-    );
   }
   if (!isRecord(artifact.translations)) {
     errors.push("translations must be a plain object");
   }
 
-  const translations = isRecord(artifact.translations) ? artifact.translations : {};
+  const translations = isRecord(artifact.translations)
+    ? expandNativeTranslations(locale, artifact.version, artifact.translations)
+    : {};
+  const inventory = sourceInventory.filter(usesNativeTranslation);
   const inventoryById = new Map(inventory.map((entry) => [entry.id, entry]));
   for (const id of Object.keys(translations)) {
     if (!inventoryById.has(id)) {
@@ -1326,15 +1296,7 @@ export async function checkNativeLocaleArtifacts(
     const artifactPath = path.join(translationsDir, `${locale}.json`);
     try {
       const artifact: unknown = JSON.parse(await readFile(artifactPath, "utf8"));
-      findings.push(
-        ...validateNativeLocaleArtifact(
-          locale,
-          inventory,
-          artifact,
-          await loadGlossary(locale),
-          reportObsolete,
-        ),
-      );
+      findings.push(...validateNativeLocaleArtifact(locale, inventory, artifact, reportObsolete));
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
@@ -1363,34 +1325,37 @@ function normalizeNativeRefreshIds(ids: readonly string[], force = false): strin
 
 export async function syncNativeLocale(
   locale: string,
-  entries: NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   options: NativeLocaleSyncOptions = {},
 ) {
+  const entries = sourceInventory.filter(usesNativeTranslation);
+  const version = options.outputVersion ?? 3;
   const refreshIds = new Set(normalizeNativeRefreshIds(options.refreshIds ?? [], options.force));
   const inventoryIds = new Set(entries.map((entry) => entry.id));
   for (const id of refreshIds) {
     if (!inventoryIds.has(id)) {
+      if (sourceInventory.some((entry) => entry.id === id)) {
+        throw new Error(`native refresh ID is unused by app resources: ${id}`);
+      }
       throw new Error(`unknown native refresh ID: ${id}`);
     }
   }
-  // Native runtime resources are owned by the Android and Apple slices; these
-  // artifacts keep the shared translation-memory handoff current between them.
   const artifactPath = path.join(options.translationsDir ?? TRANSLATIONS_DIR, `${locale}.json`);
-  const glossary = options.glossary ?? (await loadGlossary(locale));
-  const currentGlossaryHash = glossaryHash(glossary);
   let previousRaw = "";
   let previous: NativeTranslationArtifact | NativeTranslationArtifactV1 | undefined;
   try {
     previousRaw = await readFile(artifactPath, "utf8");
     previous = JSON.parse(previousRaw) as NativeTranslationArtifact | NativeTranslationArtifactV1;
-  } catch {
-    // The first refresh creates the locale artifact.
-  }
+  } catch {}
   const migratingV1 = previous?.version === 1;
   const reusableById = new Map<string, string>();
-  if (previous?.version === 2 && isRecord(previous.translations)) {
+  const previousTranslations =
+    (previous?.version === 2 || previous?.version === 3) && isRecord(previous.translations)
+      ? expandNativeTranslations(locale, previous.version, previous.translations)
+      : undefined;
+  if (previousTranslations) {
     for (const entry of entries) {
-      const translated = previous.translations[entry.id];
+      const translated = previousTranslations[entry.id];
       if (typeof translated === "string" && translated.trim()) {
         reusableById.set(entry.id, translated);
       }
@@ -1415,29 +1380,31 @@ export async function syncNativeLocale(
       }
     }
   }
-  const glossaryChanged =
-    (previous?.version === 2 || (migratingV1 && refreshIds.size > 0)) &&
-    previous?.glossaryHash !== currentGlossaryHash;
   const pending = entries
-    .filter(
-      (entry) =>
-        options.force || refreshIds.has(entry.id) || glossaryChanged || !reusableById.get(entry.id),
-    )
+    .filter((entry) => options.force || refreshIds.has(entry.id) || !reusableById.get(entry.id))
     .map((entry) => ({
       id: entry.id,
       source: entry.source,
       sourcePath: entry.sites[0]?.path ?? "apps/.i18n/native-source.json",
       sourceContext: entry.sourceContext,
     }));
-  // Default v1 migration is provider-free; an explicit refresh also completes
-  // its ordinary pending work instead of silently carrying selected translations.
+  if (
+    version === 2 &&
+    (previous?.locale !== locale ||
+      !previousTranslations ||
+      pending.length > 0 ||
+      Object.keys(previousTranslations).length !== reusableById.size)
+  ) {
+    throw new Error(
+      `cannot restore ${locale} to v2 without changing stored translations; resolve the inventory or refresh request under v3 first`,
+    );
+  }
   const translatePending = !migratingV1 || options.force || refreshIds.size > 0;
   const translated =
     pending.length && translatePending
-      ? await (options.translate ?? translateNativeEntries)(
+      ? await (options.translate ?? (await import("./control-ui-i18n.ts")).translateNativeEntries)(
           pending,
           locale,
-          glossary,
           validateNativeTranslationStructure,
         )
       : new Map<string, string>();
@@ -1453,12 +1420,11 @@ export async function syncNativeLocale(
       .toSorted(([left], [right]) => compareCodePoints(left, right)),
   );
   const artifact: NativeTranslationArtifact = {
-    version: 2,
+    version,
     locale,
-    glossaryHash: currentGlossaryHash,
-    translations,
+    translations: version === 3 ? groupNativeTranslations(translations) : translations,
   };
-  validateNativeLocaleArtifact(locale, entries, artifact, glossary);
+  validateNativeLocaleArtifact(locale, entries, artifact);
   const rendered = `${JSON.stringify(artifact, null, 2)}\n`;
   const changed = previousRaw !== rendered;
   if (changed) {
@@ -1573,6 +1539,7 @@ async function main() {
   });
   if (parsed.locale) {
     await syncNativeLocale(parsed.locale, entries, {
+      outputVersion: 3,
       force: parsed.force,
       refreshIds: parsed.refreshIds,
     });
@@ -1589,10 +1556,6 @@ async function main() {
     }
   }
   if (parsed.command === "sync" && parsed.write && !parsed.locale) {
-    // The inventory and native/*.json feed the generated Android/Apple app
-    // artifacts. Regenerate them once after a full sync; per-locale workers
-    // only update their independent translation artifact so their patches can
-    // be combined deterministically by the serialized finalizer.
     const [{ syncAndroidAppI18n }, { syncAppleAppI18n }] = await Promise.all([
       import("./android-app-i18n.ts"),
       import("./apple-app-i18n.ts"),

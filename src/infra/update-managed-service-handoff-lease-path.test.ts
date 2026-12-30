@@ -4,16 +4,14 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildServiceEnvironment } from "../daemon/service-env.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as temporaryRoot from "./tmp-openclaw-dir.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "./update-managed-service-handoff-lease.js";
 import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "./update-managed-service-handoff-legacy-store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it.skipIf(process.platform === "win32")(
   "keeps the per-user lease path when another user owns the shared temp directory",
@@ -34,7 +32,7 @@ it.skipIf(process.platform === "win32")(
         lstatSync: (directory) => ({
           isDirectory: () => true,
           isSymbolicLink: () => false,
-          mode: 0o40700,
+          mode: directory === "/tmp" ? 0o40775 : 0o40700,
           uid: directory === "/tmp/openclaw" ? sharedOwner : 501,
         }),
       }),
@@ -59,7 +57,6 @@ function useCallerEnvironment(env: Record<string, string | undefined>) {
 it.runIf(process.platform === "darwin")(
   "shares one macOS lease store across the Gateway service, terminals, and profiles",
   () => {
-    // Observe placement only; the real per-user lease directory stays untouched.
     vi.spyOn(temporaryRoot, "resolvePreferredOpenClawTmpDir").mockImplementation(
       (options) => options?.preferredDir ?? "",
     );
@@ -77,7 +74,6 @@ it.runIf(process.platform === "darwin")(
       OPENCLAW_PROFILE: "work",
       OPENCLAW_STATE_DIR: path.join(home, ".work"),
     };
-    // LaunchAgent environments come from the installer, as `gateway install` writes them.
     const gateway = buildServiceEnvironment({ env: terminal, port: 18789, platform: "darwin" });
     const otherGateway = buildServiceEnvironment({
       env: otherProfile,
@@ -95,12 +91,10 @@ it.runIf(process.platform === "darwin")(
       useCallerEnvironment(caller);
       expect(resolveManagedUpdateLeaseDatabasePath()).toBe(shared);
     }
-    // Repair still finds custody an earlier Gateway left under its own TMPDIR.
     useCallerEnvironment(terminal);
     expect(resolveLegacyGatewayManagedUpdateLeaseDatabasePath()).toBe(
       path.join(gateway.TMPDIR!, `openclaw-${process.getuid!()}`, "managed-update-handoffs.sqlite"),
     );
-    // Any other explicit TMPDIR, such as a test runner's private root, stays private.
     const isolated = dirs.make("handoff-isolated-tmp-");
     useCallerEnvironment({ ...terminal, TMPDIR: isolated });
     expect(resolveManagedUpdateLeaseDatabasePath()).toBe(

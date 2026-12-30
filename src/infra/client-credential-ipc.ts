@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { isValidProfileName } from "../cli/profile-name.js";
 import { resolveStateDir } from "../config/paths.js";
 import type {
   ClientCredentialOperation,
@@ -52,15 +53,10 @@ const responseSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
 
-/** AppProfile's control endpoint follows the OS home, independently of the client root. */
 function controlDirectory(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
-  if (
-    profile &&
-    profile.toLowerCase() !== "default" &&
-    (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) || ["gateway", "mac", "node"].includes(profile))
-  ) {
-    throw new Error("Client credentials require a valid macOS app profile.");
+  if (profile && !isValidProfileName(profile)) {
+    throw new Error("Client credentials require a valid profile name.");
   }
   return path.join(
     resolveRequiredOsHomeDir(env),
@@ -144,7 +140,6 @@ export async function requestClientCredentialsFromApp(
   if (!outcome) {
     return undefined;
   }
-  // Dispatch is terminal: a lost response must never become an offline replay.
   if (outcome.kind === "lost") {
     throw new Error(
       "The client credential owner did not reply; retry through the matching OpenClaw app.",
@@ -152,9 +147,6 @@ export async function requestClientCredentialsFromApp(
   }
   const { response } = outcome;
   if (!response.ok) {
-    // Both refusals occur before the app acquires a root or executes an operation.
-    // Released apps that predate the credential route send the frozen unknown-operation
-    // refusal; they cannot own any root, exactly like an app that is not running.
     const { code, message } = response.error;
     if (
       code === "credential_root_unowned" ||

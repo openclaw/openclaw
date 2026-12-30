@@ -15,6 +15,6 @@ export const { applyConfig: applyRequestyConfig } = createProviderConnectionPres
     api: "openai-completions",
     baseUrl: REQUESTY_BASE_URL,
     catalogModels: getStaticRequestyModelCatalog,
-    aliases: [{ modelRef: REQUESTY_DEFAULT_MODEL_REF, alias: "Requesty" }],
+    aliases: [{ modelRef: REQUESTY_DEFAULT_MODEL_REF, alias: "Requesty Free" }],
   }),
 });

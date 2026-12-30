@@ -2,28 +2,32 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  emitTranscriptResize,
+  transcriptContainer,
+} from "./chat-transcript-fixture.test-support.tsx";
 import { measureTranscriptRow } from "./chat-transcript-geometry.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
-  installTranscriptDomMocks,
   observedElements,
-  resetTranscriptTestDom,
   resizeObservers,
+  transcriptDomState,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
-it("reobserves a retained row after its detached observer receipt retires the cache", async () => {
-  const viewport = document.body.appendChild(document.createElement("div"));
+function singleRow(key: string) {
+  const viewport = transcriptContainer();
   const row = viewport.appendChild(document.createElement("div"));
   row.dataset.index = "0";
-  row.dataset.virtualRowKey = "retained";
+  row.dataset.virtualRowKey = key;
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
     count: 1,
     getScrollElement: () => viewport,
-    getItemKey: () => "retained",
+    getItemKey: () => key,
     estimateSize: () => 100,
     observeElementRect: (_, callback) => callback({ width: 800, height: 300 }),
     observeElementOffset: (_, callback) => callback(0, false),
@@ -32,6 +36,11 @@ it("reobserves a retained row after its detached observer receipt retires the ca
   });
   const { _didMount: mountVirtualizer, _willUpdate: updateVirtualizer } = virtualizer;
   onTestFinished(mountVirtualizer());
+  return { viewport, row, virtualizer, updateVirtualizer };
+}
+
+it("retains row measurements across hidden and detached observer receipts", async () => {
+  const { viewport, row, virtualizer, updateVirtualizer } = singleRow("retained");
   updateVirtualizer();
   virtualizer.getVirtualItems();
   const refs = new TranscriptRowRefs(virtualizer, {
@@ -45,22 +54,24 @@ it("reobserves a retained row after its detached observer receipt retires the ca
   expect(virtualizer.elementsCache.get("retained")).toBe(row);
 
   viewport.remove();
-  for (const observer of resizeObservers) {
-    observer.emitTarget(row, 0, 0);
-  }
+  emitTranscriptResize(row, 0, 0);
   expect(virtualizer.elementsCache.has("retained")).toBe(false);
   expect(observedElements.has(row)).toBe(false);
 
-  // The transcript island returns without remounting its retained Solid rows.
   document.body.append(viewport);
   expect([...refs.elements]).toEqual([row]);
   refs.observeConnected();
   expect(virtualizer.elementsCache.get("retained")).toBe(row);
   expect(observedElements.has(row)).toBe(true);
-  for (const observer of resizeObservers) {
-    observer.emitTarget(row, 800, 160);
-  }
+  emitTranscriptResize(row, 800, 160);
   expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
+
+  Object.defineProperty(viewport, "clientHeight", { value: 300 });
+  emitTranscriptResize(row, 0, 0);
+  expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
+  transcriptDomState.measuredRowHeight = 0;
+  emitTranscriptResize(row, 800, 0);
+  expect(virtualizer.itemSizeCache.get("retained")).toBe(0);
 
   row.remove();
   bind();
@@ -69,6 +80,55 @@ it("reobserves a retained row after its detached observer receipt retires the ca
   expect(virtualizer.elementsCache.has("retained")).toBe(false);
   expect(observedElements.has(row)).toBe(false);
 });
+
+it.each([true, false])(
+  "retains pre-attachment rows without layout reads (ResizeObserver: %s)",
+  async (hasResizeObserver) => {
+    if (!hasResizeObserver) {
+      vi.stubGlobal("ResizeObserver", undefined);
+    }
+    const { viewport, row, virtualizer, updateVirtualizer } = singleRow("initial");
+    virtualizer.getVirtualItems();
+    const readHeight = vi.fn(() => 160);
+    const readViewport = vi.fn(() => 300);
+    const readOffset = vi.fn(() => 0);
+    Object.defineProperty(row, "offsetHeight", { configurable: true, get: readHeight });
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, get: readViewport });
+    Object.defineProperty(viewport, "scrollTop", { configurable: true, get: readOffset });
+    const refs = new TranscriptRowRefs(virtualizer, {
+      isCurrentRow: (element) => viewport.contains(element),
+      beforeMeasure: () => void viewport.scrollTop,
+      onMount: () => {},
+    });
+
+    expect(virtualizer.targetWindow).toBeNull();
+    refs.forKey("initial")(row);
+    await Promise.resolve();
+    const beforeAttachment = [
+      readHeight.mock.calls.length,
+      readViewport.mock.calls.length,
+      readOffset.mock.calls.length,
+    ];
+    expect([...refs.elements]).toEqual([row]);
+
+    updateVirtualizer();
+    refs.observeConnected();
+    expect(virtualizer.targetWindow).toBe(window);
+    expect(virtualizer.elementsCache.get("initial")).toBe(row);
+    if (hasResizeObserver) {
+      expect(observedElements.has(row)).toBe(true);
+      emitTranscriptResize(row, 800, 160.5);
+      expect(virtualizer.itemSizeCache.get("initial")).toBe(160.5);
+    } else {
+      expect(virtualizer.targetWindow?.ResizeObserver).toBeUndefined();
+      expect(virtualizer.itemSizeCache.get("initial")).toBe(160);
+      expect(readHeight).toHaveBeenCalled();
+      expect(readOffset).toHaveBeenCalled();
+    }
+    expect([...refs.elements]).toEqual([row]);
+    expect(beforeAttachment).toEqual([0, 0, 0]);
+  },
+);
 
 it.each([
   { kind: "cached", scrolling: true, indexes: [0, 1, 2] },
@@ -79,7 +139,7 @@ it.each([
   { kind: "later microtask", scrolling: true, indexes: [0, 1], deferred: true },
 ])("defers $kind measurement without layout reads", async (scenario) => {
   const { kind, scrolling, indexes, deferred, restamped } = scenario;
-  const viewport = document.body.appendChild(document.createElement("div"));
+  const viewport = transcriptContainer();
   const rows = Array.from({ length: 12 }, (_, index) => {
     const row = viewport.appendChild(document.createElement("div"));
     row.dataset.index = String(index);
@@ -94,17 +154,25 @@ it.each([
     observeElementRect: (_, callback) => callback({ width: 800, height: 300 }),
     observeElementOffset: (_, callback) => callback(0, scrolling),
     scrollToFn: vi.fn(),
-    measureElement: measureTranscriptRow,
+    measureElement: (element, entry) => presentation.measureElement(element, entry),
   });
+  const presentation = createTranscriptPresentation(
+    () => viewport,
+    virtualizer,
+    () => rows,
+    () => void viewport.scrollTop,
+  );
   const { _didMount: mountVirtualizer, _willUpdate: updateVirtualizer } = virtualizer;
   onTestFinished(mountVirtualizer());
   updateVirtualizer();
   virtualizer.getVirtualItems();
   const readViewport = vi.fn(() => 300);
+  const readOffset = vi.fn(() => 0);
   Object.defineProperty(viewport, "clientHeight", { configurable: true, get: readViewport });
+  Object.defineProperty(viewport, "scrollTop", { configurable: true, get: readOffset });
   const refs = new TranscriptRowRefs(virtualizer, {
     isCurrentRow: (row) => viewport.contains(row),
-    beforeMeasure: () => {},
+    beforeMeasure: () => void viewport.scrollTop,
     onMount: () => {},
   });
   const mounted = indexes.map((index) => expectDefined(rows[index], "mounted row"));
@@ -133,13 +201,24 @@ it.each([
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
-  expect([readHeight.mock.calls, readViewport.mock.calls]).toEqual([[], []]);
+  expect([readHeight.mock.calls, readViewport.mock.calls, readOffset.mock.calls]).toEqual([
+    [],
+    [],
+    [],
+  ]);
   expect(mounted.every((row) => observedElements.has(row))).toBe(true);
   for (const observer of resizeObservers) {
-    for (const row of mounted) {
-      observer.emitTarget(row, 800, height);
-    }
+    observer.emit(800, height);
   }
   expect([...virtualizer.itemSizeCache.values()]).toEqual(indexes.map(() => 80));
   expect(readHeight).not.toHaveBeenCalled();
+  expect(readOffset).toHaveBeenCalledTimes(1);
+
+  await Promise.resolve();
+  readOffset.mockReturnValue(10);
+  for (const observer of resizeObservers) {
+    observer.emit(800, 90);
+  }
+  expect([...virtualizer.itemSizeCache.values()]).toEqual(indexes.map(() => 90));
+  expect(readOffset).toHaveBeenCalledTimes(2);
 });

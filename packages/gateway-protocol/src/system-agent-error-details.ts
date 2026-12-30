@@ -1,6 +1,5 @@
 import { isProtocolRecord } from "./protocol-value-normalization.js";
 
-/** Structured system-agent details carried in gateway error payloads. */
 export const SystemAgentErrorDetailCodes = {
   INFERENCE_UNAVAILABLE: "system_agent_inference_unavailable",
   SESSION_INVALIDATED: "system_agent_session_invalidated",

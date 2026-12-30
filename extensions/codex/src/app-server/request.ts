@@ -74,12 +74,9 @@ function observeControl(
             : "rpc-error"
           : "other";
     observation.failed({ phase, category });
-  } catch {
-    // Diagnostics must not replace the request's result or error.
-  }
+  } catch {}
 }
 
-/** Sends one guarded request over a client lease owned by the caller. */
 export async function requestCodexAppServerClientJson<T = JsonValue | undefined>(
   params: CodexAppServerClientRequestParams,
 ): Promise<T> {
@@ -151,7 +148,6 @@ type CodexAppServerJsonClientOptions = Pick<
   signal?: AbortSignal;
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
-  /** Fresh effect check at each physical request, after client acquisition. */
   assertDispatchCurrentAsync?: () => Promise<void>;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
@@ -171,7 +167,13 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
 export async function requestCodexAppServerJson<T = JsonValue | undefined>(
   params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
 ): Promise<T> {
-  // Fail closed before spawning or leasing a client for a guard-blocked method.
+  return withCodexAppServerJsonRequest<T>(params);
+}
+
+export async function withCodexAppServerJsonRequest<T>(
+  params: CodexAppServerJsonClientOptions & { method: string; requestParams?: unknown },
+  run?: (request: CodexAppServerScopedRequest) => Promise<T>,
+): Promise<T> {
   observeControl(params.controlObservation, "prepare");
   const { prepareCodexAppServerDirectSandboxBypassBlock } = await loadSandboxGuard();
   const sandboxGuard = await prepareCodexAppServerDirectSandboxBypassBlock(params);
@@ -184,8 +186,15 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
         ...params,
         timeoutMessage: `codex app-server ${params.method} timed out`,
       },
-      async (request) =>
-        await request<T>({ method: params.method, requestParams: params.requestParams }),
+      async (request, _client, scope) => {
+        if (!run) {
+          return request<T>({ method: params.method, requestParams: params.requestParams });
+        }
+        const result = await run(request);
+        // A multi-page read can finish decoding after the timer is due or the owner changes.
+        scope.assertCurrent();
+        return result;
+      },
     );
   } finally {
     sandboxGuard.release();
@@ -195,14 +204,11 @@ export async function requestCodexAppServerJson<T = JsonValue | undefined>(
 export type CodexAppServerScopedRequest = <T = JsonValue | undefined>(request: {
   method: string;
   requestParams?: unknown;
-  /** Rechecks caller-owned authority immediately before each physical write. */
   assertCurrent?: () => void;
   assertCurrentAsync?: () => Promise<void>;
 }) => Promise<T>;
 
 function createScopeCleanupError(message: string): CodexAppServerScopedRequestRejectedError {
-  // Every completed scope needs a fresh abort reason, even on success. Skip its
-  // unused stack, restoring capture before abort listeners can create diagnostics.
   const stackTraceLimit = Error.stackTraceLimit;
   try {
     Error.stackTraceLimit = 0;
@@ -212,7 +218,6 @@ function createScopeCleanupError(message: string): CodexAppServerScopedRequestRe
   }
 }
 
-// Preserve pre-write rejection identity so callers do not retire a healthy shared client.
 function assertRequestOwnerCurrent(assertCurrent?: () => void): void {
   try {
     assertCurrent?.();
@@ -232,7 +237,6 @@ const CODEX_USAGE_DEADLINE_RESERVE_MS =
   CODEX_USAGE_ISOLATED_SHUTDOWN.exitTimeoutMs +
   CODEX_ACCOUNT_READ_DEADLINE_MARGIN_MS;
 
-/** Reuses live quota notifications, falling back to an isolated read-only app-server session. */
 export async function readCodexAppServerUsage(
   options: Pick<
     CodexAppServerJsonClientOptions,
@@ -261,8 +265,6 @@ export async function readCodexAppServerUsage(
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
   if (cached) {
-    // The Gateway report starts its own TTL on reuse: idle data can be up to
-    // two TTLs old, while ongoing turns supply newer authoritative notifications.
     return cached;
   }
   const remainingMs = deadline - performance.now();
@@ -282,7 +284,6 @@ export async function readCodexAppServerUsage(
       authRequirement: options.authRequirement,
       assertCurrent: options.assertCurrent,
       isolated: true,
-      // A throwaway read-only child: bound shutdown inside the outer usage deadline.
       isolatedShutdown: CODEX_USAGE_ISOLATED_SHUTDOWN,
     },
     async (request) => {
@@ -311,17 +312,9 @@ async function readCodexAccountEmailBestEffort(
   return await raceWithTimeout(read, boundMs, () => undefined, { ref: false });
 }
 
-/**
- * Runs several guarded requests over one acquired client (shared lease or
- * isolated child) so related reads see the same app-server session. Shared
- * startup has its own budget; the callback shares the caller's request budget.
- */
 export async function withCodexAppServerJsonClient<T>(
   params: CodexAppServerJsonClientOptions & {
     timeoutMessage?: string;
-    // Bounds the isolated-client shutdown. Callers on a tight result deadline
-    // pass a small budget so cleanup cannot breach the outer timeout; defaults
-    // to the conservative graceful/force-kill window used elsewhere.
     isolatedShutdown?: { exitTimeoutMs?: number; forceKillDelayMs?: number };
   },
   run: (
@@ -504,11 +497,6 @@ export async function withCodexAppServerJsonClient<T>(
           errorPhase = scopePhase.current;
           deadlinePhase = undefined;
           if (params.isolated) {
-            // Wait for the child to actually exit (with a SIGKILL fallback) so
-            // the parent process doesn't hang on an orphaned codex app-server.
-            // The stdio bin shim does not always propagate stdin EOF to the
-            // underlying codex binary, so the unref'd close() path can leave
-            // the child running and keep the parent's event loop alive.
             await client.closeAndWait({
               exitTimeoutMs: params.isolatedShutdown?.exitTimeoutMs ?? 2_000,
               forceKillDelayMs: params.isolatedShutdown?.forceKillDelayMs ?? 250,
@@ -516,7 +504,6 @@ export async function withCodexAppServerJsonClient<T>(
           } else {
             releaseLeasedSharedCodexAppServerClient(client);
           }
-          // A thrown cleanup error owns its phase; only successful cleanup restores it.
           errorPhase = requestErrorPhase;
           deadlinePhase = requestDeadlinePhase;
         }
@@ -539,9 +526,7 @@ export async function withCodexAppServerJsonClient<T>(
             elapsedMs: Math.round(performance.now() - startedAt),
           });
         }
-      } catch {
-        // Diagnostic sinks must not replace the timeout or prevent scope cleanup.
-      }
+      } catch {}
     }
     if (
       (errorPhase ?? scopePhase.current) === "acquire-client" &&
@@ -562,8 +547,6 @@ export async function withCodexAppServerJsonClient<T>(
     throw error;
   } finally {
     params.signal?.removeEventListener("abort", abort);
-    // `withTimeout` only stops awaiting. Abort the shared operation before its
-    // timeout becomes observable so no delayed acquire can issue a request or retry.
     timeoutController.abort(createScopeCleanupError(timeoutMessage));
   }
 }

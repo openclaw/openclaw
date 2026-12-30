@@ -1,16 +1,22 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { createSync } from "tar/raw";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   sealInstallSmokeCandidatePayload,
   verifyInstallSmokeCandidatePayload,
 } from "../../scripts/install-smoke-candidate-payload.mts";
+import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
+import { withEnvAsync } from "../../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
+let prebuiltReader: string;
 const IDENTITY = {
   harnessRepository: "openclaw/openclaw",
   harnessSha: "1".repeat(40),
@@ -31,14 +37,15 @@ function sha256(filePath: string): string {
   return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
 
-function createTarball(archivePath: string, sourceDir: string, entries: string[]): void {
-  execFileSync("tar", ["-czf", archivePath, "-C", sourceDir, ...entries], {
-    // The candidate packer runs in Linux; prevent macOS tar from adding AppleDouble files.
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
+function createTarball(root: string) {
+  return packToArchive({
+    pkgDir: path.join(root, "candidate-root"),
+    outDir: root,
+    outName: "candidate.tar.gz",
   });
 }
 
-function createFixture(options: FixtureOptions = {}) {
+async function createFixture(options: FixtureOptions = {}) {
   const root = tempDirs.make("install-smoke-candidate-payload-");
   const scriptsDir = path.join(root, "candidate-root/scripts");
   const packageDir = path.join(root, "package-output");
@@ -54,8 +61,7 @@ function createFixture(options: FixtureOptions = {}) {
     write(scriptsDir, "install.sh", "#!/bin/sh\necho install\n");
   }
   write(scriptsDir, "install-cli.sh", "#!/bin/sh\necho cli\n");
-  const archivePath = path.join(root, "candidate.tar.gz");
-  createTarball(archivePath, root, ["candidate-root"]);
+  const archivePath = await createTarball(root);
 
   const packagePath = path.join(packageDir, "candidate.tgz");
   writeTarball(root, packagePath, "openclaw", PACKAGE_VERSION);
@@ -67,7 +73,7 @@ function createFixture(options: FixtureOptions = {}) {
 }
 
 async function sealFixture() {
-  const fixture = createFixture();
+  const fixture = await createFixture();
   const manifest = await seal(fixture);
   const manifestPath = path.join(fixture.payloadDir, "install-smoke-candidate-payload.json");
   const expectedManifestSha256 = sha256(manifestPath);
@@ -86,22 +92,139 @@ async function sealFixture() {
   };
 }
 
-function seal(fixture: ReturnType<typeof createFixture>) {
+function seal(
+  fixture: Awaited<ReturnType<typeof createFixture>>,
+  reader: { archiveReader?: string } = { archiveReader: prebuiltReader },
+) {
   return sealInstallSmokeCandidatePayload({
     ...IDENTITY,
     archivePath: fixture.archivePath,
+    ...reader,
     outputDir: fixture.payloadDir,
     packageDir: fixture.packageDir,
   });
 }
 
-describe("install smoke candidate payload", () => {
+it("reports how to seal with a missing compiler or missing prebuilt reader", async () => {
+  const fixture = await createFixture();
+  await withEnvAsync({ PATH: fixture.payloadDir }, async () => {
+    await expect(seal(fixture, {})).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
+    await expect(
+      seal(fixture, { archiveReader: path.join(fixture.root, "missing-reader") }),
+    ).rejects.toThrow(/Could not start .*missing-reader.*--archive-reader/);
+  });
+  expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+});
+
+const goProbeError = spawnSync("go", ["version"], {
+  env: { ...process.env, GOTOOLCHAIN: "local" },
+}).error;
+const goMissing =
+  goProbeError !== undefined && "code" in goProbeError && goProbeError.code === "ENOENT";
+
+describe.skipIf(goMissing)("install smoke candidate payload", () => {
+  beforeAll(() => {
+    const dir = suiteDirs.make("install-smoke-reader-");
+    prebuiltReader = path.join(dir, process.platform === "win32" ? "reader.exe" : "reader");
+    execFileSync("go", ["build", "-trimpath", "-o", prebuiltReader, "archive-reader.go"], {
+      cwd: "scripts/docker/install-sh-smoke",
+      env: {
+        ...process.env,
+        CGO_ENABLED: "0",
+        GO111MODULE: "off",
+        GOTOOLCHAIN: "local",
+        GOPROXY: "off",
+      },
+    });
+  });
+
+  it("leaves the payload empty when a package ends before its final long-name member", async () => {
+    const fixture = await createFixture();
+    const dir = path.join(fixture.root, "package");
+    fs.mkdirSync(dir);
+    write(dir, "package.json", JSON.stringify({ name: "openclaw", version: PACKAGE_VERSION }));
+    const longName = "n".repeat(120);
+    const finalData = "final package transfer marker\n";
+    write(dir, longName, finalData);
+    createSync({ cwd: fixture.root, gzip: true, file: fixture.packagePath }, [
+      "package/package.json",
+      `package/${longName}`,
+    ]);
+    const tar = gunzipSync(fs.readFileSync(fixture.packagePath));
+    const dataOffset = tar.indexOf(finalData);
+    expect(dataOffset).toBeGreaterThan(512);
+    expect(dataOffset % 512).toBe(0);
+    fs.writeFileSync(fixture.packagePath, gzipSync(tar.subarray(0, dataOffset - 512)));
+
+    await expect(seal(fixture)).rejects.toThrow(/incomplete final tar member metadata/);
+    expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+  });
+
+  it.runIf(process.platform === "linux")("seals using each configured Go build cache", async () => {
+    const fixture = await createFixture();
+    const cache = execFileSync("go", ["env", "GOCACHE"], {
+      encoding: "utf8",
+      env: { ...process.env, GOTOOLCHAIN: "local", GOPROXY: "off" },
+    }).trim();
+    // Start Node with an unusable home so a missing cache setting also fails as
+    // root. Reuse the runner's Go cache to avoid recompiling the standard library.
+    const run = (dir: string, cacheEnv: NodeJS.ProcessEnv) =>
+      execFileSync(
+        "node",
+        [
+          "scripts/install-smoke-candidate-payload.mts",
+          "seal",
+          "--archive",
+          fixture.archivePath,
+          "--package-dir",
+          fixture.packageDir,
+          "--output-dir",
+          path.join(fixture.root, dir),
+          "--repository",
+          IDENTITY.repository,
+          "--target-sha",
+          IDENTITY.targetSha,
+          "--harness-repository",
+          IDENTITY.harnessRepository,
+          "--harness-sha",
+          IDENTITY.harnessSha,
+          "--run-id",
+          IDENTITY.runId,
+          "--run-attempt",
+          IDENTITY.runAttempt,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fixture.packagePath, ...cacheEnv },
+        },
+      );
+    const direct = run("direct", { GOCACHE: cache, XDG_CACHE_HOME: undefined });
+    const xdg = path.join(fixture.root, "xdg");
+    fs.mkdirSync(xdg);
+    fs.symlinkSync(cache, path.join(xdg, "go-build"));
+    expect(run("via-xdg", { GOCACHE: undefined, XDG_CACHE_HOME: xdg })).toBe(direct);
+  });
+
+  it("embeds the archived launchd probe without importing it", async () => {
+    const fixture = await createFixture();
+    const daemon = path.join(fixture.root, "candidate-root/src/daemon");
+    fs.mkdirSync(daemon, { recursive: true });
+    const probe = 'throw new Error("candidate probe executed");';
+    write(daemon, "launchd-system-probe.mjs", probe);
+    write(fixture.scriptsDir, "install.sh", read("scripts", "install.sh"));
+    write(fixture.scriptsDir, "install-policy.sh", "true");
+    await createTarball(fixture.root);
+    fs.unlinkSync(path.join(daemon, "launchd-system-probe.mjs"));
+    await seal(fixture);
+    expect(read(fixture.payloadDir, "install.sh")).toContain(Buffer.from(probe).toString("base64"));
+  });
+
   it("inlines archived policy without executing candidate code or reading mutable sources", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     const marker = path.join(fixture.root, "executed");
     write(fixture.scriptsDir, "install.sh", `${POLICY_INCLUDE}echo install\n`);
     write(fixture.scriptsDir, "install-policy.sh", `touch '${marker}'\n`);
-    createTarball(fixture.archivePath, fixture.root, ["candidate-root"]);
+    await createTarball(fixture.root);
     write(fixture.scriptsDir, "install-policy.sh", "mutable source must not be used\n");
     await seal(fixture);
     expect(fs.existsSync(marker)).toBe(false);
@@ -137,10 +260,10 @@ describe("install smoke candidate payload", () => {
   });
 
   it("rejects a policy include backed by an archive symlink", async () => {
-    const fixture = createFixture();
+    const fixture = await createFixture();
     write(fixture.scriptsDir, "install.sh", POLICY_INCLUDE);
     fs.symlinkSync("install-target.sh", path.join(fixture.scriptsDir, "install-policy.sh"));
-    createTarball(fixture.archivePath, fixture.root, ["candidate-root"]);
+    await createTarball(fixture.root);
     await expect(seal(fixture)).rejects.toThrow("scripts/install-policy.sh must be a regular file");
   });
 
@@ -165,6 +288,6 @@ describe("install smoke candidate payload", () => {
     [{ symlinkInstaller: true }, "scripts/install.sh must be a regular file"],
     [{ symlinkPackage: true }, "candidate package tarball must be a regular file"],
   ] as const)("rejects symlinked candidate inputs %j before sealing", async (options, error) => {
-    await expect(seal(createFixture(options))).rejects.toThrow(error);
+    await expect(seal(await createFixture(options))).rejects.toThrow(error);
   });
 });

@@ -25,7 +25,6 @@ function parseArgs(argv) {
       "usage: verify-fs-safe-native.mjs --package-root <path> --mode <require|fallback>",
     );
   }
-  // createRequire keeps symlinked bases; pnpm dependencies belong to the physical package.
   return { mode, packageRoot: fs.realpathSync(packageRoot) };
 }
 
@@ -43,8 +42,6 @@ if (fsSafeNativeContract === "not-applicable") {
 
 const { mode, packageRoot } = parseArgs(process.argv.slice(2));
 const requireFromPackage = createRequire(path.join(packageRoot, "package.json"));
-// `package.json` is not a public fs-safe export. Its public root entry is,
-// and the manifest beside that resolved entry declares platform packages.
 const fsSafeEntryPath = requireFromPackage.resolve("@openclaw/fs-safe");
 const fsSafeManifestPath = path.resolve(fsSafeEntryPath, "..", "..", "package.json");
 const fsSafeManifest = JSON.parse(await fsPromises.readFile(fsSafeManifestPath, "utf8"));

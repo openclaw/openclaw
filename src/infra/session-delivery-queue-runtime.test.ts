@@ -13,11 +13,13 @@ import {
 } from "./session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery as enqueueClaimed,
-  enqueueSessionDelivery as enqueue,
   releaseSessionDeliveryClaim as releaseClaim,
 } from "./session-delivery-queue-storage.js";
 import * as storage from "./session-delivery-queue-storage.js";
-import { withSessionDeliveryQueue } from "./session-delivery-queue.test-helpers.js";
+import {
+  enqueueUnclaimedSessionDeliveryFixture as enqueue,
+  withSessionDeliveryQueue,
+} from "./session-delivery-queue.test-helpers.js";
 
 const nativeDrain = recovery.drainPendingSessionDelivery;
 const loadPending = storage.loadPendingSessionDelivery;
@@ -144,7 +146,6 @@ const it = baseIt.extend<{ runtime: ReturnType<typeof runtimeFixture> }>({
       try {
         await use(fixture);
       } finally {
-        // Join admitted work before the queue helper closes its database.
         await fixture.close();
         await fixture.time.scheduler.stop();
         vi.restoreAllMocks();

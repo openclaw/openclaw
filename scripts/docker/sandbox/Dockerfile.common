@@ -25,7 +25,8 @@ ENV PATH=${BUN_INSTALL_DIR}/bin:${BREW_INSTALL_DIR}/bin:${BREW_INSTALL_DIR}/sbin
 
 RUN --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
-  apt-get update \
+  rm -f /usr/lib/openclaw-sandbox/bin/node /etc/profile.d/openclaw-sandbox-node.sh \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ${PACKAGES}
 
 RUN --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
@@ -40,6 +41,15 @@ RUN --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/c
     apt-get install -y --no-install-recommends nodejs; \
     node --version; \
     npm --version; \
+  fi
+
+RUN --mount=type=bind,source=package.json,target=/tmp/openclaw-package.json \
+  --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+  --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
+  --mount=type=cache,id=openclaw-sandbox-common-npm-cache,target=/root/.npm,sharing=locked \
+  if [ "${INSTALL_NODE}" = "1" ]; then \
+    playwright_spec="$(node -p '"playwright-core@" + require("/tmp/openclaw-package.json").dependencies["playwright-core"]')" \
+    && npm exec --yes --package="$playwright_spec" -- playwright-core install-deps chromium; \
   fi
 
 RUN --mount=type=bind,source=package.json,target=/tmp/openclaw-package.json \

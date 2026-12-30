@@ -8,6 +8,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { downloadTextFile } from "../../lib/download.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -66,7 +67,7 @@ function mountPage(initial: TestContext) {
     dispose,
     lines,
     async refresh() {
-      query(".settings-section__actions button")!.click();
+      query(".page-header-actions button")!.click();
       await settle();
     },
   };
@@ -98,10 +99,14 @@ function reconnect(context: TestContext, next = context.gateway.snapshot) {
   context.gateway.publish({ ...context.gateway.snapshot, phase: "reconnecting" });
   context.gateway.publish({ ...next, phase: "connected" });
 }
-function captureFrames() {
-  const frames: FrameRequestCallback[] = [];
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
-  return frames;
+function installFrameClock() {
+  const clock = createFrameClock();
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation(clock.request);
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(clock.cancel);
+  return () => {
+    clock.flush(performance.now());
+    flush();
+  };
 }
 async function settle() {
   await Promise.resolve();
@@ -143,9 +148,7 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   });
   const { page } = await setup(request);
   const expectExport = (expected: string[]) => {
-    page.container
-      .querySelectorAll<HTMLButtonElement>(".settings-section__actions button")[1]!
-      .click();
+    page.container.querySelectorAll<HTMLButtonElement>(".page-header-actions button")[1]!.click();
     expect(downloadTextFile).toHaveBeenLastCalledWith(
       expect.any(String),
       `${expected.join("\n")}\n`,
@@ -163,6 +166,11 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   await poll();
   expectExport(retained);
   expect(page.text()).toContain(TRUNCATION_NOTICE);
+  lines.push(...Array.from({ length: 2000 }, (_, i) => `later ${i}`));
+  for (let i = 0; i < 4; i++) {
+    await poll();
+  }
+  expectExport(lines.slice(-2000));
 });
 
 it.each([false, true])("clears truncation on replacement (server reset: %s)", async (reset) => {
@@ -185,7 +193,7 @@ it("retains one initial request across metadata snapshots with empty logs", asyn
   const { request, replies } = pendingRequests();
   const { client, context, page } = await setup(request, false);
   context.gateway.publish({ client, phase: "connected" } as ApplicationGatewaySnapshot);
-  await waitForSolid(() => expect(page.disabled("Loading…")).toBe(true));
+  await waitForSolid(() => expect(page.disabled("Refresh")).toBe(true));
   context.gateway.publish({ ...context.gateway.snapshot });
   expect(request.mock.calls.map((call) => call[2].signal.aborted)).toEqual([false]);
   await deliver(replies[0]!, tail(100, [], "/tmp/initial.log"));
@@ -230,20 +238,22 @@ it.each(["reconnect", "source replacement", "client replacement", "detach/reatta
 it.each(["same", "changed"])("resumes %s-boot logs and retries failures", async (boot) => {
   const changed = boot === "changed";
   const pending = deferred<ReturnType<typeof tail>>();
-  const frames = captureFrames();
+  const frame = installFrameClock();
   const request = responding(tail(100, ["before"], "/tmp/gateway.log", true))
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(tail(200, ["after"], "/tmp/gateway.log"));
   const { context, page } = await setup(request, true, "original-boot");
   const stream = page.query(".log-stream")!;
   Object.defineProperty(stream, "scrollHeight", { value: 500 });
+  stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
   stream.scrollTop = 0;
+  stream.dispatchEvent(new Event("scroll"));
   // SAFETY: This focused snapshot fixture supplies only the hello boot field read by LogsPage.
   reconnect(context, {
     ...context.gateway.snapshot,
     hello: { server: { bootId: changed ? "replacement-boot" : "original-boot" } },
   } as ApplicationGatewaySnapshot);
-  frames.forEach((frame) => frame(0));
+  frame();
   expect(stream.scrollTop).toBe(0);
   await settle();
   expect(request.mock.calls[1]![1]).toMatchObject({ cursor: changed ? undefined : 100 });
@@ -252,7 +262,7 @@ it.each(["same", "changed"])("resumes %s-boot logs and retries failures", async 
     pending.reject(new Error("replacement boot is not ready"));
     await settle();
     page.expectRows(["before"], true);
-    expect(page.text()).toContain("Showing stale data");
+    expect(page.text()).toContain("Showing last known data");
     expect(page.text()).toContain("replacement boot is not ready");
     await poll();
     expect(request.mock.calls[2]![1]).toMatchObject({ cursor: undefined });
@@ -327,15 +337,15 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
     await page.refresh();
     page.expectRows(["old"], true);
   }
-  expect(page.disabled("Loading…")).toBe(true);
+  expect(page.disabled("Refresh")).toBe(true);
   expectRetainedControls();
   pending.reject(new Error("logs unavailable"));
   await waitForSolid(() => expect(page.disabled("Refresh")).toBe(false));
   if (loaded) {
     page.expectRows(["old"], true);
-    expect(page.query(".logs-refresh-status")?.textContent).toContain("Showing stale data");
+    expect(page.query(".logs-refresh-status")?.textContent).toContain("Showing last known data");
   } else {
-    expect(page.text()).not.toContain("No log entries.");
+    expect(page.text()).not.toContain("No log entries yet.");
     context.gateway.publish({ ...context.gateway.snapshot });
     expect(request).toHaveBeenCalledOnce();
     expect(page.query(".logs-refresh-status button")).toBeNull();
@@ -346,47 +356,93 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
   expect(page.query(".logs-refresh-status")).toBeNull();
   expectRetainedControls();
   if (loaded) {
+    input.value = "recovered";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
     page.expectRows(["recovered"], true);
     await poll();
+    expect(page.disabled("Export filtered")).toBe(true);
     page.expectRows([], false);
-    expect(page.text()).toContain("You don't have permission to view logs.");
+    expect(page.text()).toContain(
+      "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+    );
   }
 });
 
-it("keeps text and level filters active as quiet polls append rows", async () => {
+it("shows the read-access denial without calling logs.tail", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const request = vi.fn();
+  const { gateway, publish } = createApplicationGateway({
+    client: { request } as unknown as GatewayBrowserClient,
+    phase: "connected",
+    hello: { auth: { role: "operator", scopes: ["operator.sessions.read"] } },
+  } as ApplicationGatewaySnapshot);
+  const page = mountPage({ gateway: Object.assign(gateway, { publish }) });
+  await settle();
+  await poll();
+  expect(page.text()).toContain(
+    "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+  );
+  expect(request).not.toHaveBeenCalled();
+});
+
+const logQueries = ["ｶﾞｲﾄ", "caf", "J\u030C", "  CAFE\u0301 οσ  ", "  ＣＡＦＥ\u0301 οσ  "];
+it.each(logQueries)("filters %s across polls", async (query) => {
   const line = (message: string, level: string) =>
     JSON.stringify({ message, _meta: { logLevelName: level } });
   const request = responding(
-    tail(1, [line("alpha info", "INFO"), line("alpha error", "ERROR"), line("beta", "INFO")]),
-    tail(2, [line("alpha next", "ERROR"), line("beta next", "ERROR")]),
+    tail(1, [
+      line("Café ΟΣ info ǰ ｶﾞｲﾄﾞ", "INFO"),
+      line("Café ος error ǰ ｶﾞｲﾄﾞ", "ERROR"),
+      line("beta", "INFO"),
+    ]),
+    tail(2, [line("Café οσ next ǰ ｶﾞｲﾄﾞ", "ERROR"), line("beta next", "ERROR")]),
   );
   const { page } = await setup(request);
   const filter = page.container.querySelector<HTMLInputElement>(".settings-input")!;
-  filter.value = "alpha";
+  filter.value = query;
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  page.expectRows(["alpha info", "alpha error"]);
-  page.query(".log-chip.info input")!.click();
+  page.expectRows(["Café ΟΣ info ǰ ｶﾞｲﾄﾞ", "Café ος error ǰ ｶﾞｲﾄﾞ"]);
+  page.query('[aria-controls="logs-levels:content"]')!.click();
   flush();
-  page.expectRows(["alpha error"]);
+  await vi.waitFor(() => {
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+      (candidate) => candidate.textContent?.trim() === "info",
+    );
+    expect(item).toBeTruthy();
+    item!.click();
+  });
+  flush();
+  page.expectRows(["Café ος error ǰ ｶﾞｲﾄﾞ"]);
   await poll();
-  expect(filter.value).toBe("alpha");
-  page.expectRows(["alpha error", "alpha next"]);
+  expect(filter.value).toBe(query);
+  page.expectRows(["Café ος error ǰ ｶﾞｲﾄﾞ", "Café οσ next ǰ ｶﾞｲﾄﾞ"]);
 });
 
 it("forces a scroll when auto-follow is re-enabled away from the bottom", async () => {
+  const frame = installFrameClock();
   const { page } = await setup(vi.fn().mockResolvedValue(tail(1, ["one"])));
   const stream = page.query(".log-stream")!;
   Object.defineProperties(stream, { scrollHeight: { value: 500 }, clientHeight: { value: 100 } });
-  const toggle = page.query(".settings-toggle input, input.settings-toggle")!;
+  const distance = () => stream.scrollHeight - stream.clientHeight - stream.scrollTop;
+  const toggle = page.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+
+  // Settle the initial jump so it cannot stand in for the toggle's own scroll.
+  frame();
+  expect(distance()).toBe(0);
   toggle.click();
   flush();
+  stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
   stream.scrollTop = 0;
   stream.dispatchEvent(new Event("scroll"));
-  const frames = captureFrames();
+  frame();
+  expect(toggle.checked).toBe(false);
+  expect(distance()).toBe(400);
+
   toggle.click();
   flush();
-  expect(frames).toHaveLength(1);
-  frames[0]!(0);
-  expect(stream.scrollHeight - stream.clientHeight - stream.scrollTop).toBe(0);
+  frame();
+  expect(toggle.checked).toBe(true);
+  expect(distance()).toBe(0);
 });

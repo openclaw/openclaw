@@ -1,4 +1,3 @@
-/** Explicit per-path retirement, never automatic eligibility or suffix-based discovery. */
 import fs from "node:fs";
 import path from "node:path";
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
@@ -8,6 +7,7 @@ import { requireDirectorySync, syncDirectory } from "../infra/directory-durabili
 import { sameFileMutationFingerprint } from "../infra/file-descriptor.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
 import { hasSymbolicLinkInDirectoryPath } from "../infra/session-sqlite-migration-manifest.js";
 import { resolveTargetSqlitePath } from "../infra/session-sqlite-migration-readers.js";
 import { resolveSqliteDatabaseFilePaths, SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
@@ -16,16 +16,15 @@ import { inspectUpdateRecoveries } from "../infra/update-run-recovery.js";
 import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
 import {
   summarizeRecoveryCleanup,
-  type collectUpdateCleanupInventory,
+  type collectUpdateCleanupInventoryAsync,
 } from "./doctor-session-sqlite-recovery-inventory.js";
 import type { RecoveryCleanupArtifact } from "./update-cleanup-types.js";
 
-type Inventory = ReturnType<typeof collectUpdateCleanupInventory>;
-type SelectionIdentity = Map<string, fs.BigIntStats>;
+type Inventory = Awaited<ReturnType<typeof collectUpdateCleanupInventoryAsync>>;
+type SelectionIdentity = Map<string, { stat: fs.BigIntStats; sha256?: string }>;
 export type UnmanifestedSelection = Map<string, SelectionIdentity>;
 
 function overlaps(left: string, right: string): boolean {
-  // Recovery locators may use an older alias even though the selected original may not.
   const canonical = resolvePathViaExistingAncestorSync(right);
   return isPathInside(left, canonical) || isPathInside(canonical, left);
 }
@@ -56,7 +55,6 @@ function pendingRecoveryRoots(env: NodeJS.ProcessEnv): string[] {
     });
 }
 
-/** Configured paths can name an active store even when its filename resembles an original. */
 function absolutePaths(value: unknown, env: NodeJS.ProcessEnv): string[] {
   if (typeof value === "string") {
     return path.isAbsolute(value) || value.startsWith("~/") ? [resolveUserPath(value, env)] : [];
@@ -100,7 +98,6 @@ function assertNotDatabase(file: string, livePaths: readonly string[]): void {
   }
 }
 
-/** Metadata only, but complete: no following links and no recursive rm over uninspected files. */
 function inspectSelection(
   item: RecoveryCleanupArtifact,
   livePaths: readonly string[],
@@ -118,17 +115,15 @@ function inspectSelection(
     const stat = fs.lstatSync(file, { bigint: true });
     assertNotDatabase(file, livePaths);
     if (stat.isDirectory() && item.kind === "update-capture") {
-      identities.set(file, stat);
+      identities.set(file, { stat });
       for (const name of fs.readdirSync(file).toSorted().toReversed()) {
         pending.push(path.join(file, name));
       }
     } else if (stat.isFile() && stat.nlink === 1n) {
-      // A standalone SQLite filename is not a recovery original, even if its name
-      // also contains a repair suffix. Consolidated databases inside captures are payloads.
       if (item.kind !== "update-capture" && /\.(?:sqlite(?:3)?|db)$/iu.test(file)) {
         throw new Error("Live database filename is not an unmanifested recovery original.");
       }
-      identities.set(file, stat);
+      identities.set(file, { stat, sha256: readMigrationArtifactIdentity(file).sha256 });
     } else {
       throw new Error("Recovery selection contains a symlink, hardlink, or nonregular file.");
     }
@@ -136,7 +131,6 @@ function inspectSelection(
   return identities;
 }
 
-/** Selection consumes the inventory owner's known paths; it never discovers new deletion roots. */
 export function selectUnmanifestedRecovery(params: {
   inventory: Inventory;
   paths?: readonly string[];
@@ -149,7 +143,6 @@ export function selectUnmanifestedRecovery(params: {
   }
   const { inventory } = params;
   const requested = [...new Set(params.paths.map((file) => path.resolve(file)))];
-  // Refuse the entire explicit request before other cleanup effects when any path is unsafe.
   withSynchronousArtifactPreservingStateSnapshot(
     () => {
       const pending = pendingRecoveryRoots(params.env);
@@ -159,7 +152,11 @@ export function selectUnmanifestedRecovery(params: {
         if (
           !item ||
           item.outcome !== "protected" ||
-          !["unmanifested-recovery-original", "orphan-update-capture"].includes(item.reason)
+          ![
+            "unmanifested-recovery-original",
+            "orphan-update-capture",
+            "superseded-unsealed-capture",
+          ].includes(item.reason)
         ) {
           throw new Error(
             `Cannot include unmanifested path ${file}: not an eligible known recovery original or orphan capture.`,
@@ -200,11 +197,11 @@ export function selectUnmanifestedRecovery(params: {
   );
   for (const [file, identities] of selected) {
     const item = inventory.report.artifacts.find((artifact) => artifact.path === file)!;
-    const stat = identities.get(file)!;
+    const { stat } = identities.get(file)!;
     item.outcome = "candidate";
     item.reason = "explicit-unmanifested-selection";
     item.bytes = [...identities.values()].reduce(
-      (bytes, entry) => bytes + (entry.isFile() ? Number(entry.size) : 0),
+      (bytes, { stat: entry }) => bytes + (entry.isFile() ? Number(entry.size) : 0),
       0,
     );
     item.modifiedAt = new Date(Number(stat.mtimeMs)).toISOString();
@@ -233,9 +230,9 @@ export function assertUnmanifestedSelectionCurrent(
     if (
       !actual ||
       files.size !== actual.size ||
-      [...files].some(([file, stat]) => {
+      [...files].some(([file, { stat, sha256 }]) => {
         const next = actual.get(file);
-        return !next || !sameFileMutationFingerprint(stat, next);
+        return !next || !sameFileMutationFingerprint(stat, next.stat) || sha256 !== next.sha256;
       })
     ) {
       throw new Error(`Explicit recovery selection changed: ${root}; preview cleanup again.`);
@@ -243,7 +240,6 @@ export function assertUnmanifestedSelectionCurrent(
   }
 }
 
-/** Existing maintenance/owner custody remains held through every synchronous point of effect. */
 export async function retireUnmanifestedRecovery(params: {
   selected: RecoveryCleanupArtifact[];
   identities: UnmanifestedSelection;
@@ -263,8 +259,7 @@ export async function retireUnmanifestedRecovery(params: {
         new Map([[item.path, expected]]),
         new Map([[item.path, current]]),
       );
-      // Reverse traversal removes children first. No awaited I/O between identity and unlink.
-      for (const [file, stat] of [...expected].toReversed()) {
+      for (const [file, { stat, sha256 }] of [...expected].toReversed()) {
         params.assertCurrent();
         if (hasSymbolicLinkInDirectoryPath(path.dirname(file))) {
           throw new Error("Recovery directory changed before removal.");
@@ -279,7 +274,8 @@ export async function retireUnmanifestedRecovery(params: {
           if (
             !actual.isFile() ||
             actual.nlink !== 1n ||
-            !sameFileMutationFingerprint(stat, actual)
+            !sameFileMutationFingerprint(stat, actual) ||
+            readMigrationArtifactIdentity(file).sha256 !== sha256
           ) {
             throw new Error("Recovery original changed before removal.");
           }

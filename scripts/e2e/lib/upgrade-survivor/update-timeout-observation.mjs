@@ -99,7 +99,6 @@ async function copyFiles(pid) {
       filesComplete = false;
       continue;
     }
-    // Observe the old driver's private copy handles without walking its plugin tree.
     if (!/\/openclaw-update-canary-[^/]+\/\.plugin-copy-[^/]+(?:\/|$)/u.test(target)) {
       continue;
     }
@@ -112,7 +111,6 @@ async function copyFiles(pid) {
     const mount = counter(info, "mnt_id");
     const position = counter(info, "pos");
     if (inode !== null && mount !== null && position !== null) {
-      // A descriptor can close or be reused while /proc is read.
       try {
         if ((await fs.readlink(`/proc/${pid}/fd/${fd}`)) !== target) {
           filesComplete = false;
@@ -131,7 +129,6 @@ async function copyFiles(pid) {
   return { files: [...files].map(([id, position]) => ({ id, position })), copying, filesComplete };
 }
 
-/** Read only the timed child's descendants; never emit argv, environment, or file contents. */
 export async function captureUpdateProcesses(rootPid) {
   const at = Date.now();
   const processes = [];
@@ -171,7 +168,6 @@ export async function captureUpdateProcesses(rootPid) {
   return { at, processes, truncated: pending.length > 0 };
 }
 
-/** Format sampled evidence, not an inferred failure cause from empty updater output. */
 export function formatUpdateTimeoutDiagnostics(samples, now = Date.now()) {
   const latest = samples.at(-1);
   const lines = ["Update interruption diagnostics (last observed child tree):"];
@@ -210,7 +206,6 @@ export function formatUpdateTimeoutDiagnostics(samples, now = Date.now()) {
       first.entry.writtenBytes === null || last.entry.writtenBytes === null
         ? null
         : last.entry.writtenBytes - first.entry.writtenBytes;
-    // Missing or clipped handles cannot establish whether a later inode is new.
     const comparableFiles =
       first.entry.filesComplete &&
       last.entry.filesComplete &&
@@ -259,7 +254,6 @@ export function formatUpdateTimeoutDiagnostics(samples, now = Date.now()) {
   }
   let output = "";
   const truncated = "Diagnostic output truncated.\n";
-  // The lane prints log tails; keep progress and its age beside the verdict.
   const suffix = `${[...summary, verdict].join("\n")}\n`;
   for (const line of lines) {
     if (

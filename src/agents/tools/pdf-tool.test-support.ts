@@ -22,7 +22,6 @@ export function stubPdfInput(text = "PDF") {
   vi.spyOn(pdfExtract, "extractPdfContent").mockResolvedValue({ text, images: [] });
 }
 
-// Empty prepared facts leave model resolution to each fixture's registry.
 export function withPreparedRuntimeFacts(snapshot: {
   agentDir: string;
   config: OpenClawConfig;
@@ -70,7 +69,6 @@ export function createPdfToolInfraStub(completeMock: Mock) {
   }
 
   async function stubPdfToolInfra(
-    _agentDir: string,
     params: {
       mockLoad?: boolean;
       provider?: string;
@@ -105,6 +103,7 @@ export function createPdfToolInfraStub(completeMock: Mock) {
             workspaceDir,
             createStores: () => ({ authStorage, modelRegistry }),
           }),
+          run: <T>(run: () => T): T => run(),
           [Symbol.asyncDispose]: async () => {},
         }) as never,
     );

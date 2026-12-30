@@ -1,18 +1,3 @@
-// Run on a benchmark host with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-cache-observation-measure.ts
-// Alternate base/head processes (five each). --envelopes projected uses the real
-// version-4 request boundary and tool-result replay around shared frozen content; append leaves the
-// normalized envelope mutable; sealed preserves the publication-only control.
-// --reuse-view measures repeated observations of a retained model context.
-// Retained/CPU runs are untraced; --measure allocation --output FILE samples
-// allocations separately, including collected objects. --measure promotion with
-// --trace-gc-nvp brackets the warm workload for a separate promotion pass.
-// --replacements also replays owner-recorded truncations. CPU includes request preparation.
-// All fixtures are synthetic; identity probes run separately from measured calls.
-// --hydration retained reprojects the same writable startup history each request.
-// --boundary-owner /absolute/base.ts selects the baseline request-boundary module.
-// --observer-owner /absolute/base.ts selects a baseline request-observer module.
-// Pair it with --observability-owner when that observer imports a different tracker module.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -25,26 +10,24 @@ import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { fingerprintMessage } from "../../src/agents/embedded-agent-runner/prompt-cache-history.js";
-import { applyRuntimeContextCarrierRetention } from "../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   createToolResultPromptProjectionState,
   recordToolResultPromptProjection,
 } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import { bindToolResultPromptProjectionKeys } from "../../src/agents/embedded-agent-runner/tool-result-projection-key.js";
-import { replayToolResultPromptProjections } from "../../src/agents/embedded-agent-runner/tool-result-projection-replay.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
-import {
-  isOwnedTranscriptPayload,
-  normalizeTranscriptJsonValue,
-} from "../../src/config/sessions/transcript-json.js";
+import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
+import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
 import { cloneTranscriptView } from "../../src/config/sessions/transcript-snapshot.js";
 import type { Message } from "../../src/llm/types.js";
 import { isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
     envelopes: { type: "string", default: "sealed" },
     "reuse-view": { type: "boolean", default: false },
+    "allow-eviction": { type: "boolean", default: false },
     hydration: { type: "string", default: "shared" },
     "boundary-owner": { type: "string" },
     "observer-owner": { type: "string" },
@@ -83,14 +66,25 @@ const {
       ? pathToFileURL(values["observer-owner"]).href
       : "../../src/agents/embedded-agent-runner/prompt-cache-request-observer.js"
   );
-const {
-  normalizeMessagesForLlmBoundary,
-}: typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js") =
-  await import(
-    values["boundary-owner"]
-      ? pathToFileURL(values["boundary-owner"]).href
-      : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
-  );
+const boundary:
+  | typeof import("../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js")
+  | undefined =
+  values.envelopes === "projected" || values["boundary-owner"] !== undefined
+    ? await import(
+        values["boundary-owner"]
+          ? pathToFileURL(values["boundary-owner"]).href
+          : "../../src/agents/embedded-agent-runner/run/attempt-llm-boundary.js"
+      )
+    : undefined;
+const projection =
+  values.envelopes === "projected" && boundary
+    ? {
+        normalizeMessagesForLlmBoundary: boundary.normalizeMessagesForLlmBoundary,
+        projectToolResultMessages: (
+          await import("../../src/agents/embedded-agent-runner/tool-result-truncation.js")
+        ).projectToolResultMessages,
+      }
+    : undefined;
 
 function fixture(index: number): AgentMessage {
   const text = `Synthetic transcript ${index}: ${"sample text ".repeat(100)}`;
@@ -147,8 +141,6 @@ function fixture(index: number): AgentMessage {
       };
       break;
   }
-  // Session append normalizes the message's children, then seals its envelope.
-  // The envelope is deeply frozen but is not an ownedTranscriptPayload root.
   normalizeTranscriptJsonValue(message, "");
   return values.envelopes === "append" ? message : Object.freeze(message);
 }
@@ -207,20 +199,19 @@ function hydrate(session: ReturnType<typeof createSession>) {
     session.retainedMessages = messages;
   }
   session.messages = convertToLlm(
-    values.envelopes === "projected"
-      ? normalizeMessagesForLlmBoundary(
-          replayToolResultPromptProjections(
-            bindToolResultPromptProjectionKeys(
+    projection
+      ? projection.normalizeMessagesForLlmBoundary(
+          projection.projectToolResultMessages({
+            messages: bindToolResultPromptProjectionKeys(
               messages,
               createToolResultPromptProjectionState(session.projections),
             ),
-            session.projections,
-          ),
-          { sessionVersion: 4, appendOnlyRuntimeContext: true, includeTimestamp: false },
+            projectionState: createToolResultPromptProjectionState(session.projections),
+          }).messages,
+          { sessionVersion: 4, includeTimestamp: false },
         )
       : messages,
   );
-  applyRuntimeContextCarrierRetention(session.messages, true);
 }
 async function observe(session: ReturnType<typeof createSession>, refresh = true) {
   const cpu = process.cpuUsage();
@@ -245,13 +236,11 @@ async function observe(session: ReturnType<typeof createSession>, refresh = true
   session.observer.onModelUsage({ input: 1000, cacheRead: 9000 });
 }
 async function warm() {
-  // Use the measured history size and all roles before collecting the heap baseline.
   const session = createSession(sessionCount, messageCount);
   for (let round = 0; round < 100; round++) {
     await observe(session);
   }
 }
-// Count reuse separately so fingerprint probes do not warm or distort timed calls.
 {
   const probe = createSession(sessionCount + 1, messageCount);
   hydrate(probe);
@@ -276,14 +265,12 @@ const sessions = Array.from({ length: sessionCount }, (_, index) =>
 );
 await collect();
 const beforeHydration = process.memoryUsage().heapUsed;
-// Include the hydration owner's existing frozen-data proof before measuring observation state.
 for (const session of sessions) {
   hydrate(session);
 }
 const firstViews = sessions.flatMap(({ messages }) =>
   messages.map((message) => new WeakRef(message)),
 );
-// Keep inspected messages out of the module frame during the source-release probe.
 function countShapes(messages: Message[]) {
   const shapes: Record<string, number> = {};
   for (const message of messages) {
@@ -302,12 +289,7 @@ const shapes = countShapes(sessions[0]!.messages);
 await collect();
 const inspector = values.measure === "allocation" ? new Session() : undefined;
 if (inspector) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 512,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 512);
 }
 if (values.measure === "snapshot") {
   assert.ok(values.output);
@@ -390,7 +372,9 @@ if (inspector) {
   await writeFile(values.output, JSON.stringify(profile));
   inspector.disconnect();
 }
-assert.equal(stablePrefixes, calls);
+if (!values["allow-eviction"]) {
+  assert.equal(stablePrefixes, calls);
+}
 const firstViewsAliveAfterReplacement = firstViews.filter((ref) => ref.deref()).length;
 const currentViews = sessions.flatMap(({ messages }) =>
   messages.map((message) => new WeakRef(message)),
@@ -423,8 +407,11 @@ for (const session of sessions) {
   session.entries.length = 0;
   session.retainedMessages = undefined;
 }
+await collect();
+const trackerRetainedBytes = process.memoryUsage().heapUsed;
 clearPromptCacheObservations();
 await collect();
+const trackerReleasedBytes = trackerRetainedBytes - process.memoryUsage().heapUsed;
 const viewsAliveAfterSourceRelease = currentViews.filter((ref) => ref.deref()).length;
 const residentMessages = sessionCount * messageCount;
 console.log(
@@ -433,6 +420,7 @@ console.log(
     hostLoadBefore,
     hostLoadAfter: loadavg(),
     replacements: values.replacements,
+    trackerReleasedBytes,
     sampledBytes,
     fingerprintSampledBytes,
     viewsAliveAfterSourceRelease,
@@ -465,6 +453,7 @@ console.log(
     warmCpuMsPerCall: cpuMicros / 1000 / calls,
     warmMsPerCall: observationMs / calls,
     warmCalls: calls,
+    stablePrefixes,
     gc,
     fixtureDigest,
   }),

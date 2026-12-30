@@ -87,7 +87,7 @@ export async function createBrowserProfileConfig(params: {
       } else {
         const usedPorts = getUsedPorts(latestProfileSource.profiles);
         const rangeSource = useRebasedPortRange ? latestRootResolved : params.resolved;
-        const cdpPort = allocateCdpPort(usedPorts, {
+        const cdpPort = await allocateCdpPort(usedPorts, {
           start: rangeSource.cdpPortRangeStart,
           end: rangeSource.cdpPortRangeEnd,
         });
@@ -113,7 +113,6 @@ export async function createBrowserProfileConfig(params: {
   return mutation.result;
 }
 
-/** Delete the exact persisted browser profile definition captured by the caller. */
 export async function deleteBrowserProfileConfig(params: {
   name: string;
   expected: BrowserProfileConfig;

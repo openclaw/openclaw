@@ -33,8 +33,8 @@ describe("process error handlers", () => {
     rejectionListener = installed;
   });
   beforeEach(() => {
-    originalExitCode = process.exitCode;
-    process.exitCode = undefined;
+    originalExitCode = process.exitCode ?? 0;
+    process.exitCode = 0;
     exitCalls = [];
     vi.spyOn(process, "exit").mockImplementation((code?: string | number | null): never => {
       if (code !== undefined && code !== null) {
@@ -89,7 +89,7 @@ describe("process error handlers", () => {
     try {
       emitUnhandled(Object.assign(new Error("expected failure"), { code }));
       expect(owner).toHaveBeenCalledExactlyOnceWith(1, reason);
-      expect(process.exitCode).toBeUndefined();
+      expect(process.exitCode).toBe(0);
     } finally {
       release();
     }
@@ -152,8 +152,6 @@ describe("process error handlers", () => {
     const error = new Error("registry input");
     const withoutStack = new Error("message fallback");
     delete withoutStack.stack;
-    // Bun can materialize a bare "Error" header during GC that drops the message
-    // from the stack; the reporter must still name the failure.
     const bareHeader = Object.assign(new Error("bare header message"), {
       stack: "Error\n    at handlerThatThrew (source.js:3)",
     });

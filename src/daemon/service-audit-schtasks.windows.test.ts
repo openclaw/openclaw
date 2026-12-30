@@ -9,7 +9,7 @@ import { nativeExit } from "./systemd-exec.test-support.js";
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 function expectOnlyDrift(
   result: Awaited<ReturnType<typeof auditGatewayServiceConfig>>,
-  entry?: { kind?: string; key: string },
+  entry?: { kind?: string; key: string; expected?: string },
 ) {
   expect(result.definitionDrift ?? []).toMatchObject(entry ? [entry] : []);
 }
@@ -31,7 +31,6 @@ async function auditXml(f: Fixture, xml: string, env = f.env) {
   return result;
 }
 
-// Task Scheduler may omit these default-valued fields when exporting a registered task.
 function omitDefaults(xml: string): string {
   return xml.replaceAll(
     /<(Enabled|AllowHardTerminate|AllowStartOnDemand)>true<\/\1>|<(StartWhenAvailable|RunOnlyIfNetworkAvailable|RestartOnIdle|Hidden|RunOnlyIfIdle|WakeToRun)>false<\/\2>|<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>|<RunLevel>LeastPrivilege<\/RunLevel>|<Priority>7<\/Priority>/gu,
@@ -77,6 +76,38 @@ it.each(["omitted", "disabled-task", "disabled-trigger", "native-defaults", "mis
   },
 );
 
+it.each([
+  ["Gateway", "explicit"],
+  ["Gateway", "omitted by Windows"],
+  ["Node host", "explicit"],
+  ["Node host", "omitted by Windows"],
+])("audits a %s task at the released priority 7: %s", async (service, kind) => {
+  const f = await fixture("win32");
+  const node = service === "Node host";
+  const released = taskXml(f, { interactive: node }).replace(
+    "<Priority>4</Priority>",
+    "<Priority>7</Priority>",
+  );
+  const env = node ? { ...f.env, OPENCLAW_SERVICE_KIND: "node" } : f.env;
+  const result = await auditXml(f, kind === "explicit" ? released : omitDefaults(released), env);
+  expectOnlyDrift(
+    result,
+    node ? undefined : { kind: "outdated", key: "Settings.Priority", expected: "4" },
+  );
+});
+
+it("recognizes task autostart suspended for maintenance", async () => {
+  const f = await fixture("win32");
+  f.setTask(taskXml(f).replace(/(<Settings>[\s\S]*?<Enabled>)true/u, "$1false"));
+  expectOnlyDrift(
+    await auditGatewayServiceConfig({
+      ...f,
+      platform: "win32",
+      windowsTaskAutoStartSuspended: true,
+    }),
+  );
+});
+
 it.each(["omitted by Windows", "omitted in backup"])(
   "verifies task defaults %s",
   async (direction) => {
@@ -99,6 +130,34 @@ it.each(["omitted by Windows", "omitted in backup"])(
     }
   },
 );
+
+it("ignores the scheduler engine value while still reporting changed launcher arguments", async () => {
+  const f = await fixture("win32");
+  const xml = taskXml(f).replace(
+    "</Settings>",
+    "<UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>",
+  );
+  expectOnlyDrift(await auditXml(f, xml));
+  expectOnlyDrift(await auditXml(f, xml.replace("</Arguments>", " --verbose</Arguments>")), {
+    kind: "unknown-edit",
+    key: "Actions.Exec.Command",
+  });
+});
+
+it("rejects a scheduler engine change during task publication", async () => {
+  const f = await fixture("win32");
+  const expectedXml = f.task();
+  await f.capture.hooks.taskPrepared(expectedXml);
+  f.setTask(
+    expectedXml.replace(
+      "</Settings>",
+      "<UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>",
+    ),
+  );
+  await expect(f.capture.hooks.taskWritten(expectedXml)).rejects.toThrow(
+    "Settings.UseUnifiedSchedulingEngine",
+  );
+});
 
 it.each([
   { kind: "same SID", account: "WIN-TEST\\operator", sid: "S-1-5-21-1-2-3-1001" },

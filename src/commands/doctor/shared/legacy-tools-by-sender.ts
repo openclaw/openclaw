@@ -1,19 +1,17 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
 import type { LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import type { ConfigValidationIssue } from "../../../config/types.openclaw.js";
 import { parseToolsBySenderTypedKey } from "../../../config/types.tools.js";
 import { visitAgentConfigScopes } from "./legacy-config-record-shared.js";
 
-const migrationMessage =
-  'Untyped toolsBySender keys are retired. Run "openclaw doctor --fix" to migrate them to id: entries.';
+function migrationMessage() {
+  return `Untyped toolsBySender keys are retired. Run "${formatRecoveryCommand("openclaw doctor --fix")}" to migrate them to id: entries.`;
+}
 
 type SenderPolicyScope = { parent: Record<string, unknown>; path: string };
 type LegacySenderMap = SenderPolicyScope & { policies: Record<string, unknown>; keys: string[] };
-
-const channelSchemas = new Map(
-  GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.map(({ channelId, schema }) => [channelId, schema]),
-);
 
 function* channelPolicyScopes(
   value: unknown,
@@ -54,11 +52,11 @@ function* legacySenderMaps(value: unknown): Generator<LegacySenderMap> {
   visitAgentConfigScopes(raw, (entry, path) => {
     scopes.push({ parent: entry.tools, path: `${path}.tools` });
   });
-  // Channel schemas declare policy locations; opaque plugin/model data is not a core policy.
   for (const [channelId, config] of Object.entries(asNullableRecord(raw.channels) ?? {})) {
     for (const scope of channelPolicyScopes(
       config,
-      channelSchemas.get(channelId),
+      GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast((entry) => entry.channelId === channelId)
+        ?.schema,
       `channels.${channelId}`,
     )) {
       scopes.push(scope);
@@ -83,14 +81,20 @@ function* legacySenderMaps(value: unknown): Generator<LegacySenderMap> {
 
 export function collectLegacyToolsBySenderIssues(raw: unknown): ConfigValidationIssue[] {
   return Array.from(legacySenderMaps(raw)).flatMap(({ path, keys }) =>
-    keys.map((key) => ({ path: `${path}.${key}`, message: migrationMessage })),
+    keys.map((key) => ({ path: `${path}.${key}`, message: migrationMessage() })),
   );
 }
 
 export const LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER: LegacyConfigMigrationSpec = {
   id: "toolsBySender.typed-keys",
   legacyRules: [
-    { path: [], match: (raw) => !legacySenderMaps(raw).next().done, message: migrationMessage },
+    {
+      path: [],
+      match: (raw) => !legacySenderMaps(raw).next().done,
+      get message() {
+        return migrationMessage();
+      },
+    },
   ],
   apply(raw, changes) {
     for (const { parent, policies, path, keys } of legacySenderMaps(raw)) {
@@ -110,7 +114,6 @@ export const LEGACY_CONFIG_MIGRATION_TOOLS_BY_SENDER: LegacyConfigMigrationSpec 
             ? `id:${senderId.toLowerCase()}`
             : rawKey;
         const key = !typed && trimmed !== "*" ? `id:${senderId}` : rawKey;
-        // Runtime previously kept the first normalized ID, regardless of prefix.
         if (migrated.has(identity)) {
           collisions++;
         } else {

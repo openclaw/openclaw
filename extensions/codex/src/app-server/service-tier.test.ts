@@ -79,7 +79,6 @@ describe("optional Codex Ultrafast", () => {
     request.mockImplementation(
       async (_method: string, _params: unknown, options?: { timeoutMs?: number }) => {
         capturedTimeoutMs.push(options?.timeoutMs);
-        // Rewinding wall time must not extend the monotonic discovery budget.
         if (capturedTimeoutMs.length === 1) {
           dateNow.mockReturnValue(-120_000);
           monotonicNow += 500;

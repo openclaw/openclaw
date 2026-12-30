@@ -1,5 +1,4 @@
 import * as engineSessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-// Memory Core tests cover cross-agent session search visibility behavior.
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { filterMemorySearchHitsBySessionVisibility } from "./session-search-visibility.js";

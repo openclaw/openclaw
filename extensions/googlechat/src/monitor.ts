@@ -136,6 +136,7 @@ async function processGoogleChatEvent(
       kind: isGroup ? ("group" as const) : ("direct" as const),
       id: spaceId,
     },
+    parentPeer: isGroup ? undefined : { kind: "direct" as const, id: senderId },
   });
 
   const access = await applyGoogleChatInboundAccessPolicy({
@@ -213,8 +214,6 @@ async function processGoogleChatEvent(
       if (!missing && (!(error instanceof MediaFetchError) || error.code !== "max_bytes")) {
         throw error;
       }
-      // Adopt permanent attachment failures after authorizing the original text; retrying
-      // them would block every later durable message in the same conversation.
       const notice = missing
         ? "[Google Chat attachment unavailable: file not found; upload the file directly]"
         : `[Google Chat attachment too large; maximum ${mediaMaxMb} MB]`;
@@ -230,12 +229,17 @@ async function processGoogleChatEvent(
     ? space.displayName || `space:${spaceId}`
     : senderName || `user:${senderId}`;
   const timestampMs = resolveGoogleChatTimestampMs(event.eventTime);
+  const formattedLinks = (
+    message.formattedText?.match(/<(?:https?:\/\/|mailto:)[^<>\s|]+\|[^<>]+>/gi) ?? []
+  ).filter((link) => !rawBody.includes(link));
+  const bodyForAgent =
+    formattedLinks.length > 0 ? `${rawBody}\n\n${formattedLinks.join("\n")}` : rawBody;
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: config, route });
   const body = buildEnvelope({
     channel: "Google Chat",
     from: fromLabel,
     timestamp: timestampMs,
-    body: rawBody,
+    body: bodyForAgent,
   });
 
   const replyThreadName = isGroup ? message.thread?.name : undefined;
@@ -272,7 +276,7 @@ async function processGoogleChatEvent(
     },
     message: {
       body,
-      bodyForAgent: rawBody,
+      bodyForAgent,
       rawBody,
       commandBody: rawBody,
     },
@@ -356,7 +360,6 @@ async function processGoogleChatEvent(
           turnAdoptionLifecycle?.onDeferred();
           deferred = true;
         },
-        // Immediate agent settlement precedes buffered final delivery.
         onSettled: () => (deferred ? cleanupTypingMessage() : undefined),
       }
     : turnAdoptionLifecycle;
@@ -372,7 +375,7 @@ async function processGoogleChatEvent(
           id: message.name ?? spaceId,
           timestamp: timestampMs,
           rawText: rawBody,
-          textForAgent: rawBody,
+          textForAgent: bodyForAgent,
           textForCommands: rawBody,
           raw: message,
         }),
@@ -408,8 +411,6 @@ async function processGoogleChatEvent(
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
               });
-              // Clear this whenever the typing message is deleted or unavailable; otherwise
-              // text delivery can keep retrying a dead message and drop content.
               let deliveryTypingMessage = typingMessage;
               const targetThreadName = normalizedPayload.replyToId?.trim() || undefined;
               const reply = resolveSendableOutboundReplyParts(normalizedPayload);
@@ -434,13 +435,9 @@ async function processGoogleChatEvent(
                     ? targetThreadName === undefined
                     : false;
               if (deliveryTypingMessage && !typingMatchesReply) {
-                // Typing starts before reply directives are resolved. Never edit a placeholder
-                // from one thread into a final reply targeted at another conversation surface.
                 await cleanupTypingMessage();
                 deliveryTypingMessage = undefined;
               } else if (deliveryTypingMessage?.placement === "thread") {
-                // The requested thread decides whether the placeholder still belongs to this reply;
-                // the provider-returned thread owns every later physical send after fallback.
                 deliveryThreadName = deliveryTypingMessage.deliveredThreadName;
               }
 
@@ -470,8 +467,6 @@ async function processGoogleChatEvent(
                   : undefined;
               if (rejection) {
                 await cleanupTypingMessage();
-                // Permanent policy rejection before any recipient-visible send; the typed
-                // contract keeps delivery custody from recording a false ambiguous attempt.
                 throw new PlatformMessageNotDispatchedError(rejection, {
                   cause: undefined,
                   retryable: false,
@@ -506,7 +501,6 @@ async function processGoogleChatEvent(
                   continue;
                 }
                 if (deliveryTypingMessage) {
-                  // PATCH can apply before its response fails. Cleanup must never delete a possible answer.
                   typingMessage = undefined;
                   try {
                     const updated = await updateGoogleChatMessage({
@@ -651,7 +645,6 @@ export async function startGoogleChatMonitor(
   };
 }
 
-// Invalid webhook URLs stay null so status never advertises an unbound default route.
 export function resolveGoogleChatWebhookPath({
   webhookPath,
   webhookUrl,

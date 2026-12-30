@@ -4,7 +4,7 @@ import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { routeLogsToStderr } from "../logging/console.js";
-import { formatConsoleDiagnosticLine } from "../logging/json-console-line.js";
+import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { generateBashCompletion } from "./completion-bash.js";
 import {
   collectShellCompletionCommandTree,
@@ -27,6 +27,7 @@ import { getCoreCliCompletionGroups } from "./program/command-registry-core.js";
 import { getProgramContext } from "./program/program-context.js";
 import { removeCommandGroupNames } from "./program/register-command-groups.js";
 import { getSubCliCompletionGroups } from "./program/register.subclis.js";
+import { quotePowerShellArg } from "./quote-cli-arg.js";
 
 export function getCompletionScript(shell: CompletionShell, program: Command): string {
   return createCompletionScriptGenerator(program)(shell);
@@ -51,7 +52,7 @@ function createCompletionScriptGenerator(program: Command): (shell: CompletionSh
 
 function writeCompletionRegistrationWarning(message: string): void {
   const diagnostic = `[completion] ${message}`;
-  process.stderr.write(`${formatConsoleDiagnosticLine({ level: "warn", message: diagnostic })}\n`);
+  writeConsoleDiagnosticWarning(diagnostic);
 }
 
 export function registerCompletionCli(program: Command) {
@@ -76,12 +77,8 @@ export function registerCompletionCli(program: Command) {
     )
     .option("-y, --yes", "Skip confirmation (non-interactive)", false)
     .action(async (options) => {
-      // Route logs to stderr so plugin loading messages do not corrupt
-      // the completion script written to stdout.
       routeLogsToStderr();
 
-      // Cached installation needs only the existing script; loading the command tree can
-      // introduce unrelated plugin failures before the cache can be checked or installed.
       if (options.install && !options.writeState) {
         const targetShell = options.shell ?? resolveShellFromEnv();
         await installCompletion(targetShell, false, program.name());
@@ -90,8 +87,6 @@ export function registerCompletionCli(program: Command) {
 
       const shell = options.shell ?? resolveShellFromEnv();
 
-      // Completion needs the full Commander command tree (including nested subcommands).
-      // Our CLI defaults to lazy registration for perf; force-register core commands here.
       const ctx = getProgramContext(program);
       if (ctx) {
         for (const entry of getCoreCliCompletionGroups(ctx)) {
@@ -131,11 +126,15 @@ export function registerCompletionCli(program: Command) {
         const generateScript = createCompletionScriptGenerator(program);
         for (const writeShell of writeShells) {
           const script = generateScript(writeShell);
+          const content =
+            writeShell === "powershell" && process.platform === "win32" && /\P{ASCII}/u.test(script)
+              ? `\uFEFF${script}`
+              : script;
           await publishOutputFileAtomically({
             filePath: resolveCompletionCachePath(writeShell, binName),
             tempPrefix: ".openclaw-completion-cache",
             writeTemp: async (tempPath) => {
-              await fs.writeFile(tempPath, script, { encoding: "utf-8", flag: "wx" });
+              await fs.writeFile(tempPath, content, { encoding: "utf-8", flag: "wx" });
             },
           });
         }
@@ -193,7 +192,6 @@ function generateZshArgs(cmd: Command): string {
     .map(({ option: opt, flags }) => {
       const name = flags.find((flag) => flag === opt.long) ?? flags[0] ?? opt.flags;
       const alternate = flags.find((flag) => flag !== name);
-      // `_arguments` hides `!` specs but still skips their values when locating subcommands.
       const visibility = opt.hidden ? "!" : "";
       const desc = escapeZshDoubleQuotedDescription(opt.description);
       const choices = opt.argChoices?.map(escapeZshCompletionChoice).join(" ");
@@ -201,7 +199,6 @@ function generateZshArgs(cmd: Command): string {
         opt.required || opt.optional
           ? `${opt.optional ? "::" : ":"}${opt.attributeName()}:${choices ? `(${choices})` : ""}`
           : "";
-      // `=` permits long-option values both after an equals sign and in the next word.
       const optionSpec = (flag: string) => (argument && flag.startsWith("--") ? `${flag}=` : flag);
       if (alternate) {
         return `"${visibility}(${name} ${alternate})"{${optionSpec(name)},${optionSpec(alternate)}}"[${desc}]${argument}"`;
@@ -212,7 +209,6 @@ function generateZshArgs(cmd: Command): string {
 }
 
 function escapeZshCompletionChoice(choice: string): string {
-  // `_arguments` parses this list after zsh parses the surrounding double-quoted spec.
   return escapeZshDoubleQuotedDescription(choice.replace(/([\\\s:()[\]{}*?!|&;<>"'$`])/g, "\\$1"));
 }
 
@@ -221,7 +217,6 @@ function escapeZshDoubleQuotedDescription(description: string): string {
 }
 
 function zshSubcommandFunctionName(parentFunctionName: string, index: number): string {
-  // Sibling indices preserve node identity across hyphens, underscores, and nested paths.
   return `${parentFunctionName}_${index}`;
 }
 
@@ -278,15 +273,14 @@ function generatePowerShellCompletion(tree: ShellCompletionCommandTree): string 
   const { root, descendants: contexts } = tree;
   const rootCmd = root.command.name();
   const formatPowerShellArray = (entries: string[]) =>
-    entries.length > 0
-      ? `@(${entries.map((entry) => `'${entry.replaceAll("'", "''")}'`).join(",")})`
-      : "@()";
+    `@(${entries.map(quotePowerShellArg).join(",")})`;
   const commandPathCases = contexts
     .flatMap((context) =>
       context.pathVariants.map(
-        (pathSegments) => `            '${pathSegments.join(" ")}' {
+        (pathSegments) => `            ${quotePowerShellArg(pathSegments.join(" "))} {
                 $commandPath = $candidatePath
                 $valueOptions = ${formatPowerShellArray(context.valueOptions)}
+                $requiredValueOptions = ${formatPowerShellArray(context.requiredValueOptions)}
             }`,
       ),
     )
@@ -307,7 +301,7 @@ ${commandPathCases}
         .filter(Boolean)
         .map(
           (fullPath) => `
-            if ($commandPath -eq '${fullPath}') {
+            if ($commandPath -eq ${quotePowerShellArg(fullPath)}) {
                 $completions = ${allCompletions}
                 $completions | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
                     [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
@@ -334,7 +328,7 @@ ${commandPathCases}
                 $choiceValue = if ($_ -match '^[A-Za-z0-9_./:+-]+$') {
                     $_
                 } else {
-                    "'" + $_.Replace("'", "''") + "'"
+                    "'" + [regex]::Replace($_, "['‘-‛]", '$0$0') + "'"
                 }
                 $completionText = "$choiceCompletionPrefix$choiceValue"
                 [System.Management.Automation.CompletionResult]::new($completionText, $_, 'ParameterValue', $_)
@@ -346,9 +340,7 @@ ${commandPathCases}
         )
         .join("\n");
       return pathVariants.map(
-        (
-          pathSegments,
-        ) => `    if ($commandPath -eq '${pathSegments.join(" ").replaceAll("'", "''")}') {
+        (pathSegments) => `    if ($commandPath -eq ${quotePowerShellArg(pathSegments.join(" "))}) {
 ${optionChoiceCases}
     }`,
       );
@@ -363,9 +355,23 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
     $commandElements = @($commandAst.CommandElements.Where({ $_.Extent.StartOffset -lt $cursorPosition }))
     $commandPath = ""
     $valueOptions = ${formatPowerShellArray(root.valueOptions)}
-    $previousElementIndex = if ($wordToComplete -eq '') { $commandElements.Count - 1 } else { $commandElements.Count - 2 }
+    $requiredValueOptions = ${formatPowerShellArray(root.requiredValueOptions)}
+    $pendingRequiredValue = $false
+    $hasCurrentWord = $wordToComplete -ne ''
+    $previousElementIndex = if ($hasCurrentWord) { $commandElements.Count - 2 } else { $commandElements.Count - 1 }
     $previousElement = if ($previousElementIndex -ge 1) { $commandElements[$previousElementIndex].Extent.Text } else { '' }
     $choiceFlag = $previousElement
+    # Native completion includes the suffix after the cursor in both the word and AST.
+    if ($hasCurrentWord -and $commandElements[-1].Extent.EndOffset -gt $cursorPosition) {
+        $wordPrefix = $commandElements[-1].Extent.Text.Substring(0, $cursorPosition - $commandElements[-1].Extent.StartOffset)
+        $prefixAst = [System.Management.Automation.Language.Parser]::ParseInput("openclaw $wordPrefix", [ref]$null, [ref]$null)
+        $commandElements[-1] = $prefixAst.EndBlock.Statements[0].PipelineElements[0].CommandElements[-1]
+        $wordToComplete = if ($commandElements[-1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $commandElements[-1].Value
+        } else {
+            $wordPrefix
+        }
+    }
     $choicePrefix = $wordToComplete
     # PowerShell retains quotes in wordToComplete, even for an unfinished literal.
     if ($wordToComplete -ne '' -and $commandElements[-1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
@@ -384,10 +390,13 @@ Register-ArgumentCompleter -Native -CommandName ${rootCmd} -ScriptBlock {
         } else {
             $commandElements[$i].Extent.Text
         }
-        if ($i -eq $commandElements.Count - 1 -and $wordToComplete -ne "") { break }
+        if ($i -eq $commandElements.Count - 1 -and $hasCurrentWord) { break }
         if ($element -like "-*") {
             $flag = ($element -split '=', 2)[0]
             if ($element -notlike '*=*' -and $valueOptions -contains $flag) {
+                if ($i -eq $previousElementIndex -and $requiredValueOptions -contains $flag) {
+                    $pendingRequiredValue = $true
+                }
                 $i++
             }
             continue
@@ -423,6 +432,7 @@ ${commandPathUpdate}
     }
 
 ${choiceCompletion}
+    if ($pendingRequiredValue) { return }
     
     # Root command
     if ($commandPath -eq "") {
@@ -442,7 +452,6 @@ function escapeFishDescription(value: string): string {
 }
 
 function quoteFishCompletionChoice(value: string): string {
-  // Fish evaluates -a expressions during completion; single quotes keep choices as inert values.
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
@@ -479,8 +488,6 @@ ${pathOptions}
     end
   end`
     : "";
-  // The destination's options cannot describe tokens before a shadowing child.
-  // Advance the active option contract only after consuming each command word.
   return `
 function __${rootCmd}_command_path_matches
   set -l expected $argv
@@ -527,8 +534,6 @@ function generateFishCompletion(tree: ShellCompletionCommandTree): string {
 
   for (const context of [root, ...descendants]) {
     const cmd = context.command;
-    // One condition per alias-expanded parent path so completion keeps working
-    // after the user typed an alias segment.
     const conditions = context.pathVariants.map((parents) =>
       `__${rootCmd}_command_path_matches ${parents.join(" ")}`.trimEnd(),
     );
@@ -560,7 +565,6 @@ function generateFishCompletion(tree: ShellCompletionCommandTree): string {
         }
         line += ` -d '${description}'\n`;
         if (choices && !opt.required) {
-          // Fish only binds separated values to required options; keep Commander optional values optional.
           const pendingOption = `contains -- (commandline -opc)[-1] ${flags.join(" ")}`;
           line += `complete -c ${rootCmd} -n "${condition}; and ${pendingOption}" -f -a "${choices}" -d '${description}'\n`;
         }

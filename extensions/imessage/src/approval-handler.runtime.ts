@@ -44,17 +44,10 @@ const loadIMessageActionsRuntime = createLazyRuntimeNamedExport(
 );
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
-// Messages timestamps text and extension-balloon sends asynchronously. A short
-// gap keeps a poll posted second from sorting above the approval it follows.
 const APPROVAL_POLL_ORDERING_DELAY_MS = 1_100;
 
 type IMessagePendingDelivery = {
-  /** Prompt text carrying the tapback hint; used when no poll will be sent. */
   text: string;
-  /**
-   * Poll-mode prompt: no tapback hint, but keeps `/approve` commands for
-   * recipients whose older Apple clients cannot render the poll balloon.
-   */
   pollText: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 };
@@ -70,9 +63,7 @@ type PendingIMessageApprovalEntry = {
   to: string;
   conversation: IMessageApprovalConversationKey;
   messageId: string;
-  /** Follow-up carrying the tapback hint when an expected poll failed to send. */
   hintMessageId?: string;
-  /** The details message advertised tapbacks even though a poll also exists. */
   reactionFallbackVisible?: boolean;
   poll?: {
     pollGuid?: string;
@@ -114,7 +105,6 @@ function classifyIMessageApprovalTargetTransport(params: {
   return "unknown";
 }
 
-/** Clear both controls together; a stale binding would resolve a dead approval. */
 async function clearIMessageApprovalBindings(entry: PendingIMessageApprovalEntry): Promise<void> {
   const accountId = entry.accountId?.trim();
   if (!accountId) {
@@ -233,7 +223,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       const { reactionPayload } = buildApprovalReactionPendingContent({ request, view, nowMs });
       return {
         text: reactionPayload.text ?? "",
-        // Native polls own the controls; manual commands remain for older recipients.
         pollText: buildApprovalNativeControlsPromptText({ view, nowMs }),
         allowedDecisions: reactionPayload.allowedDecisions,
       };
@@ -268,17 +257,10 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       };
     },
     deliverPending: async ({ cfg, preparedTarget, plannedTarget, pendingPayload, view }) => {
-      // Capability reads are cache-only. Render the context first, then place
-      // native controls below it without imsg's trailing caption echo.
       const canUsePoll = (surface: string): boolean => {
-        // Explicit forwarding is owned by the generic forwarding path, not native
-        // channel delivery. Keep this gate fail-closed if that surface is ever
-        // carried into the native runtime.
         if (surface !== "origin" && surface !== "approver-dm") {
           return false;
         }
-        // Messages requires at least two options; a single-decision approval stays
-        // text-only rather than being padded with a fake choice.
         if (
           buildApprovalPollOptions({ allowedDecisions: pendingPayload.allowedDecisions }).length < 2
         ) {
@@ -326,8 +308,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       const targetTransport = expectPoll
         ? classifyIMessageApprovalTargetTransport({ cfg, target: preparedTarget })
         : "unknown";
-      // Unknown targets include chat_id and auto handles. Keep the reaction
-      // fallback visible until the send receipt confirms the actual transport.
       const reactionFallbackVisible = !expectPoll || targetTransport !== "imessage";
       const promptText = reactionFallbackVisible ? pendingPayload.text : pendingPayload.pollText;
       const approvalPrompt: IMessageApprovalPromptBinding = {
@@ -338,14 +318,10 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       const result = await sendMessageIMessage(preparedTarget.to, promptText, {
         config: cfg,
         ...(reactionFallbackVisible ? { approvalPrompt } : {}),
-        // Authority comes from host-owned approval routing, never model input.
         conversationReadOrigin: "direct-operator",
         ...(preparedTarget.accountId ? { accountId: preparedTarget.accountId } : {}),
       });
       if (!result.guid) {
-        // A numeric ROWID cannot bind inbound reactions or anchor the poll.
-        // The poll-mode details still carry `/approve`, so return without
-        // duplicating the prompt and leave manual commands available.
         return null;
       }
       const confirmedTransport =
@@ -358,8 +334,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       const poll =
         expectPoll && confirmedTransport === "imessage"
           ? await (async () => {
-              // Suppress imsg's duplicate caption. Routing targets are host-owned, so chat lookup
-              // carries direct-operator authority rather than model-delegated authority.
               const { approvalId, approvalKind, expiresAtMs } = view;
               const { pollText: question, allowedDecisions } = pendingPayload;
               const options = buildApprovalPollOptions({ allowedDecisions });
@@ -374,7 +348,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                   timeoutMs: account.config.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
                 };
                 const target = parseIMessageTarget(preparedTarget.to);
-                // Polls require a registered chat; synthesizing a new DM would lose the control.
                 let chatGuid: string | null;
                 if (target.kind === "chat_guid") {
                   chatGuid = target.chatGuid;
@@ -392,8 +365,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                     conversationReadOrigin: "direct-operator",
                   });
                 }
-                // chat_id and unprefixed identifiers do not carry their transport. Resolve
-                // them before sending controls, then fail back to text for an SMS chat.
                 if (!chatGuid || /^SMS;/i.test(chatGuid)) {
                   return null;
                 }
@@ -401,9 +372,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                 const runtime = await loadIMessageActionsRuntime();
                 const sent = await runtime.sendPoll({
                   chatGuid,
-                  // `imsg poll send --question` has no attributed-body channel, so the
-                  // question keeps the marker-free rendering of the same prompt copy the
-                  // details message delivers with typed formatting ranges.
                   question: extractMarkdownFormatRuns(question).text,
                   choices: options.map((option) => option.text),
                   suppressComment: true,
@@ -415,10 +383,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                   sent: sent.pollOptions,
                 });
                 if (optionDecisions.length !== options.length) {
-                  // The companion imsg contract creates and returns every option UUID in
-                  // the same operation. Do not guess or retract its racy messageGuid when
-                  // that contract is violated. Leave the unbound poll inert and restore the
-                  // complete text fallback so delivery is not retried and duplicated.
                   log.error(
                     "imessage approvals: imsg poll response did not return a complete option mapping",
                   );
@@ -451,9 +415,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                   log.error("imessage approvals: poll target could not be registered");
                   return null;
                 }
-                // imsg 0.13.1 can report the previously sent message while the poll row is
-                // still being inserted. Option UUIDs come from the poll payload itself and
-                // are therefore the stable vote correlation identity.
                 return {
                   ...(pollGuid ? { pollGuid } : {}),
                   chatGuid,
@@ -504,15 +465,9 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
         approvalKind: view.approvalKind,
         allowedDecisions: pendingPayload.allowedDecisions,
         expiresAtMs: view.expiresAtMs,
-        // Poll delivery registers before returning so an immediate vote can
-        // overtake the blocked chat lane. Never recreate that target here:
-        // the vote may already have resolved and removed it at this await.
         pollTargetWasRegisteredDuringDelivery: Boolean(entry.poll),
       });
       if (bound) {
-        // Generic bindPending runs after delivery. Mark this exact entry so
-        // it acknowledges the eager bind without recreating a target that an
-        // inbound control may already have resolved and removed.
         eagerlyBoundApprovalEntries.add(entry);
       }
       return entry;
@@ -520,8 +475,6 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
     updateEntry: async ({ cfg, entry, payload }) => {
       await sendMessageIMessage(entry.to, payload.text, {
         config: cfg,
-        // The entry and reply target were created by this host-owned approval
-        // delivery. Preserve that authority when cache/database proof is gone.
         conversationReadOrigin: "direct-operator",
         ...(entry.accountId ? { accountId: entry.accountId } : {}),
         ...(shouldThreadApprovalUpdate(entry.to) ? { replyToId: entry.messageId } : {}),

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   mountRoster,
@@ -30,16 +31,21 @@ it("keeps a catalog's active animation across unread changes and shows later sta
   ]).catalogs;
   sidebar.sessionData.requestSessionDataUpdate();
   await settleRoster(sidebar);
+  sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["catalog:codex"]));
+  await settleRoster(sidebar);
   const header = sidebar.querySelector<HTMLElement>(
     '[data-session-section="catalog:codex"] .sidebar-session-group-toggle',
   )!;
   expect(header).not.toBeNull();
   const spinner = header.querySelector<HTMLElement>(".session-run-spinner")!;
   expect(spinner).not.toBeNull();
+  await userEvent.hover(header);
+  expect(getComputedStyle(spinner).opacity).toBe("0");
+  expect(spinner.getAnimations()).toHaveLength(0);
+  await userEvent.unhover(header);
   const animation = spinner.getAnimations()[0]!;
   expect(animation).toBeDefined();
   expect(animation.playState).toBe("running");
-  // Freeze the browser timeline so a recreated animation deterministically reads zero.
   animation.pause();
   animation.currentTime = 500;
 

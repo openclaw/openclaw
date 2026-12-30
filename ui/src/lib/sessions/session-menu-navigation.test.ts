@@ -4,16 +4,19 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { UI_COMMAND_EVENT } from "../../components/panel-toggle-contract.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatHistoryResult } from "../../pages/chat/chat-history-snapshot.ts";
-import { copyToClipboard } from "../clipboard.ts";
+import { beginClipboardCopy, copyToClipboard } from "../clipboard.ts";
 import { showToast } from "../toast.ts";
 import {
   canSplitSessionView,
-  registerSessionSplitHost,
   runSessionNavigationAction,
   type SessionNavigationTarget,
 } from "./session-menu-navigation.ts";
+import { registerSessionSplitHost } from "./session-split-host.ts";
 
-vi.mock("../clipboard.ts", () => ({ copyToClipboard: vi.fn(async () => true) }));
+vi.mock("../clipboard.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../clipboard.ts")>()),
+  copyToClipboard: vi.fn(async () => true),
+}));
 vi.mock("../toast.ts", () => ({ showToast: vi.fn() }));
 
 const session = {
@@ -52,7 +55,7 @@ const copy = () => run("copy-markdown");
 async function rejectCopy(errorMessage = t("sessionsView.copyTranscriptChanged")) {
   await copy();
   expect(copyToClipboard).not.toHaveBeenCalled();
-  expect(showToast).toHaveBeenCalledWith({ message: errorMessage });
+  expect(showToast).toHaveBeenCalledWith({ severity: "error", message: errorMessage });
 }
 
 function page(messages: unknown[], extra: Partial<ChatHistoryResult> = {}): ChatHistoryResult {
@@ -80,6 +83,17 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("does not write a transcript over a newer copy waiting for its original text", async () => {
+  request.mockImplementationOnce(async () => {
+    beginClipboardCopy();
+    return page([message(1, "First")], { totalMessages: 1 });
+  });
+  await copy();
+  expect(request).toHaveBeenCalledOnce();
+  expect(copyToClipboard).not.toHaveBeenCalled();
+  expect(showToast).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("copies credential-free session links (preview=%s)", async (preview) => {
   params.context.gateway.connection.gatewayUrl = "wss://gateway.example.test/remote?token=secret";
   await run(preview ? "copy-session-preview-link" : "copy-session-link");
@@ -87,6 +101,22 @@ it.each([false, true])("copies credential-free session links (preview=%s)", asyn
     `https://gateway.example.test/remote${preview ? "/share" : ""}${sessionPath}`,
   );
 });
+it.each([false, true])(
+  "copies claw-address links for claw members (preview=%s)",
+  async (preview) => {
+    Object.assign(params.context.gateway.snapshot.hello!, {
+      controlUiUrl: "https://gateway.example.test/remote",
+      controlUiClawUrl: "https://studio-k7x2q.claws.example.test/remote",
+    });
+
+    await run(preview ? "copy-session-preview-link" : "copy-session-link");
+
+    const href = vi.mocked(copyToClipboard).mock.calls.at(-1)?.[0];
+    expect(new URL(href ?? "").origin).toBe(
+      preview ? "https://gateway.example.test" : "https://studio-k7x2q.claws.example.test",
+    );
+  },
+);
 it("keeps catalog preview targets without connection credentials", async () => {
   params.session = {
     key: "agent:research:catalog:codex:dev%3Amac:thread%2F123",
@@ -104,8 +134,10 @@ it("keeps catalog preview targets without connection credentials", async () => {
 });
 
 it.each(["open-new-tab", "open-new-window"] as const)(
-  "opens %s with a detached opener",
+  "opens an off-page Dashboard in %s with a detached opener",
   async (kind) => {
+    params.session = { ...session, boardFace: "dashboard" };
+    params.context.sessions.state.result!.sessions = [];
     const opened = { opener: window, location: { replace: vi.fn() } };
     opened.location.replace.mockImplementation(() => expect(opened.opener).toBeNull());
     vi.spyOn(window, "open").mockReturnValue(opened as unknown as Window);
@@ -119,7 +151,10 @@ it.each(["open-new-tab", "open-new-window"] as const)(
 it("reports popup blocking", async () => {
   vi.spyOn(window, "open").mockReturnValue(null);
   await run("open-new-window");
-  expect(showToast).toHaveBeenCalledWith({ message: t("sessionsView.openWindowBlocked") });
+  expect(showToast).toHaveBeenCalledWith({
+    severity: "error",
+    message: t("sessionsView.openWindowBlocked"),
+  });
 });
 
 it.each([null, "leaf-3"])(
@@ -152,7 +187,7 @@ it.each([null, "leaf-3"])(
     expect(copied.match(/Middle response/g)).toHaveLength(1);
     expect(copied.indexOf("First response")).toBeLessThan(copied.indexOf("Middle response"));
     expect(copied.indexOf("Middle response")).toBeLessThan(copied.indexOf("Last response"));
-    expect(showToast).toHaveBeenCalledWith({ message: t("common.copied") });
+    expect(showToast).toHaveBeenCalledWith({ severity: "success", message: t("common.copied") });
   },
 );
 
@@ -219,13 +254,16 @@ it.each(["view", "connection", "pending"])(
       expect(request).not.toHaveBeenCalled();
     }
     expect(copyToClipboard).not.toHaveBeenCalled();
-    expect(showToast).toHaveBeenCalledWith({ message: t("sessionsView.copyTranscriptChanged") });
+    expect(showToast).toHaveBeenCalledWith({
+      severity: "error",
+      message: t("sessionsView.copyTranscriptChanged"),
+    });
   },
 );
 
 it("denies transcript reads without a compatible read scope", async () => {
   params.context.gateway.snapshot.hello!.auth!.scopes = [];
-  await rejectCopy(t("sessionsView.actionRequiresScope", { scope: "operator.sessions.read" }));
+  await rejectCopy(t("sessionsView.actionPermissionDenied"));
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -251,5 +289,8 @@ it("uses the mounted chat owner's split capability and requires its handling rec
   expect(showToast).not.toHaveBeenCalled();
   window.removeEventListener(UI_COMMAND_EVENT, received);
   await run("split-right");
-  expect(showToast).toHaveBeenCalledWith({ message: t("sessionsView.splitUnavailable") });
+  expect(showToast).toHaveBeenCalledWith({
+    severity: "error",
+    message: t("sessionsView.splitUnavailable"),
+  });
 });

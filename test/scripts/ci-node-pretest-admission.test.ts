@@ -14,14 +14,12 @@ vi.mock("../../scripts/lib/ci-test-timings.mts", async (importOriginal) => ({
 }));
 import { createNodeTestShardBundles } from "../../scripts/lib/ci-node-test-plan.mts";
 
-type Mode = "runtime" | "private-qa" | undefined;
+type Mode = "runtime" | undefined;
 function setGroups(groups: Array<[string, Mode, number]>) {
   const config = (mode: Mode) =>
-    mode === "private-qa"
-      ? "test/vitest/vitest.extension-qa.config.ts"
-      : mode === "runtime"
-        ? "test/vitest/vitest.gateway-server.config.ts"
-        : "test/vitest/vitest.unit-support.config.ts";
+    mode === "runtime"
+      ? "test/vitest/vitest.gateway-server.config.ts"
+      : "test/vitest/vitest.unit-support.config.ts";
   fixture.shards.splice(
     0,
     fixture.shards.length,

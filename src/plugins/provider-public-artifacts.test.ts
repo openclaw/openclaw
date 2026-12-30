@@ -1,11 +1,12 @@
-// Verifies provider public artifacts extracted from plugin metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import { prepareThinkingPolicy } from "../auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { captureEnv } from "../test-utils/env.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
@@ -20,9 +21,10 @@ import {
 import { listTrustedExternalProviderPolicyOwners } from "./provider-policy-owners.js";
 import { resolveDirectBundledProviderPolicySurface } from "./provider-policy-surface.js";
 import {
-  loadProviderPolicyArtifacts,
+  loadProviderPolicyArtifactsAsync,
   resolveBundledProviderPolicySurface,
   resolveProviderPolicySurface,
+  resolveProviderPolicySurfaceForOwner,
 } from "./provider-public-artifacts.js";
 import {
   prepareModelCatalogThinkingPolicies,
@@ -36,8 +38,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function writeExternalPolicyFixture(): string {
   const pluginRoot = tempDirs.make("openclaw-provider-policy-external-");
-  // Shipped policy artifacts are ESM in a "type": "module" package; an ambiguous
-  // .js file would depend on the host loader's syntax detection instead.
   fs.writeFileSync(path.join(pluginRoot, "package.json"), '{ "type": "module" }\n', "utf8");
   fs.writeFileSync(
     path.join(pluginRoot, "provider-policy-api.js"),
@@ -181,6 +181,134 @@ describe("provider public artifacts", () => {
         ?.resolveThinkingProfile?.({ provider: "openai", modelId: "gpt-5.5" })
         ?.levels.map((level) => level.id),
     ).toContain("xhigh");
+  });
+
+  it.each<{
+    scenario: string;
+    level: "high" | "xhigh" | "max";
+    expected: "medium" | "high" | "xhigh" | "max";
+    offered: boolean;
+    api?: ModelCatalogEntry["api"];
+    thinkingFormat?: NonNullable<ModelCatalogEntry["compat"]>["thinkingFormat"];
+    effortMap?: Record<string, string>;
+    levelMap?: ModelCatalogEntry["thinkingLevelMap"];
+    wireModelId?: string;
+  }>([
+    { scenario: "a native level", level: "high", expected: "high", offered: true },
+    {
+      scenario: "mapped xhigh",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      expected: "xhigh",
+      offered: true,
+    },
+    {
+      scenario: "mapped max",
+      level: "max",
+      effortMap: { max: "high" },
+      expected: "max",
+      offered: true,
+    },
+    {
+      scenario: "an explicitly excluded alias",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      levelMap: { xhigh: null },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "an unsupported none mapping",
+      level: "xhigh",
+      effortMap: { xhigh: "none" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a non-OpenAI API",
+      level: "xhigh",
+      api: "anthropic-messages",
+      effortMap: { xhigh: "high" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a binary Completions presentation",
+      level: "xhigh",
+      api: "openai-completions",
+      thinkingFormat: "qwen-chat-template",
+      effortMap: { xhigh: "high" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a different profile wire model",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      wireModelId: "other-openai-alias",
+      expected: "medium",
+      offered: true,
+    },
+  ])("resolves $scenario from a prepared default through the cold OpenAI catalog", (test) => {
+    const provider = "openai";
+    const modelId = "configured-openai-alias";
+    const catalog: ModelCatalogSnapshot = {
+      entries: [
+        {
+          provider,
+          id: modelId,
+          name: "Configured OpenAI alias",
+          api: test.api ?? "openai-responses",
+          reasoning: true,
+          compat: {
+            supportedReasoningEfforts: ["low", "medium", "high"],
+            reasoningEffortMap: test.effortMap,
+            thinkingFormat: test.thinkingFormat,
+          },
+          thinkingLevelMap: test.levelMap,
+        },
+      ],
+      routeVariants: [],
+    };
+    const registry = createEmptyPluginRegistry();
+    withPluginRuntimeRegistryScope(registry, () => {
+      prepareModelCatalogThinkingPolicies({
+        catalog,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        pluginRegistry: registry,
+      });
+      const policy = prepareThinkingPolicy({
+        provider,
+        model: modelId,
+        catalog: catalog.entries,
+        agentRuntime: "openclaw",
+        preparedModelProfile: prepareThinkingProfileFixture({
+          provider,
+          modelId,
+          wireModelId: test.wireModelId ?? modelId,
+          level: test.level,
+        }),
+      });
+      expect(policy.select("low")).toEqual({
+        requestedLevel: "low",
+        level: "low",
+        supported: true,
+      });
+      expect(policy.supports(test.level)).toBe(test.offered);
+      if (test.offered) {
+        expect(policy.select(test.level)).toEqual({
+          requestedLevel: test.level,
+          level: test.level,
+          supported: true,
+        });
+      }
+      expect(policy.select()).toEqual({
+        requestedLevel: test.expected,
+        level: test.expected,
+        supported: true,
+        ...(test.expected === test.level ? { requestedProfileDefault: true } : {}),
+      });
+    });
   });
 
   it("loads Kimi Code K3 thinking policy before runtime registration", () => {
@@ -370,7 +498,7 @@ describe("provider public artifacts", () => {
         }
         const resolve = () =>
           withPluginRuntimeRegistryScope(registry, () =>
-            withPluginCache(cache, () => loadProviderPolicyArtifacts([metadata])?.surface),
+            withPluginCache(cache, () => resolveProviderPolicySurfaceForOwner(metadata)),
           );
         if (scenario === "catalog") {
           const catalog: ModelCatalogSnapshot = {
@@ -438,7 +566,86 @@ describe("provider public artifacts", () => {
     },
   );
 
-  it("retains a trusted installed provider owner without a policy artifact", () => {
+  it("prepares independent cold policy callbacks without activating the runtime", async () => {
+    const rootDir = writeExternalPolicyFixture();
+    const source = path.join(rootDir, "index.cjs");
+    const activation = path.join(rootDir, "runtime-activated");
+    fs.writeFileSync(
+      source,
+      `require('node:fs').writeFileSync(${JSON.stringify(activation)}, 'bad');`,
+    );
+    fs.writeFileSync(
+      path.join(rootDir, "provider-policy-api.js"),
+      "let calls = 0; export function resolveThinkingProfile() { return { defaultLevel: String(++calls), levels: [{ id: 'off' }] }; }",
+    );
+    const owner = createPluginManifestRecordFixture({
+      ...externalPolicyOwner(rootDir),
+      source,
+    });
+    const first = createPluginCache();
+    const second = createPluginCache();
+    try {
+      const read = (cache: typeof first) =>
+        withPluginCache(cache, () => loadProviderPolicyArtifactsAsync([owner]));
+      const a = (await read(first))?.surface?.resolveThinkingProfile;
+      const b = (await read(second))?.surface?.resolveThinkingProfile;
+      expect(a).toBeTypeOf("function");
+      expect(b).toBeTypeOf("function");
+      const context = { provider: owner.id, modelId: "fixture" };
+      expect(a?.(context)?.defaultLevel).toBe("1");
+      expect(a?.(context)?.defaultLevel).toBe("2");
+      expect(b?.(context)?.defaultLevel).toBe("1");
+      expect(fs.existsSync(activation)).toBe(false);
+      await retirePluginCache(first);
+      expect(() => a?.(context)).toThrow();
+      expect(b?.(context)?.defaultLevel).toBe("2");
+    } finally {
+      await retirePluginCache(first);
+      await retirePluginCache(second);
+    }
+  });
+
+  it("does not try another policy owner after cold evaluation failure", async () => {
+    const broken = writeExternalPolicyFixture();
+    const fallback = writeExternalPolicyFixture();
+    fs.writeFileSync(
+      path.join(broken, "provider-policy-api.js"),
+      "throw new Error('policy failed');",
+    );
+    const cache = createPluginCache();
+    try {
+      await expect(
+        withPluginCache(cache, () =>
+          loadProviderPolicyArtifactsAsync([
+            externalPolicyOwner(broken),
+            externalPolicyOwner(fallback),
+          ]),
+        ),
+      ).rejects.toThrow("policy failed");
+      expect(cache.setupModules.size).toBe(0);
+    } finally {
+      await retirePluginCache(cache);
+    }
+  });
+
+  it("does not bind a cold policy after preparation loses its authority", async () => {
+    const { AsyncWorkScope } = await import("../shared/async-work-scope.js");
+    const rootDir = writeExternalPolicyFixture();
+    const owner = externalPolicyOwner(rootDir);
+    const cache = createPluginCache();
+    const work = new AsyncWorkScope();
+    const operation = withPluginCache(cache, () =>
+      work.track(() => loadProviderPolicyArtifactsAsync([owner])),
+    );
+    const rejected = expect(operation).rejects.toThrow();
+    work.beginClose();
+    await rejected;
+    expect(cache.setupModules.size).toBe(0);
+    await work.drain();
+    await retirePluginCache(cache);
+  });
+
+  it("retains a trusted installed provider owner without a policy artifact", async () => {
     const pluginRoot = tempDirs.make("openclaw-provider-owner-");
     const plugin = {
       id: "llama-cpp",
@@ -452,14 +659,14 @@ describe("provider public artifacts", () => {
     const manifestRegistry = { plugins: [plugin] };
 
     const owners = listTrustedExternalProviderPolicyOwners("local", manifestRegistry);
-    expect(loadProviderPolicyArtifacts(owners)).toEqual({
+    expect(await loadProviderPolicyArtifactsAsync(owners)).toEqual({
       owner: plugin,
       surface: null,
     });
     expect(resolveProviderPolicySurface("local", { manifestRegistry })).toBeNull();
   });
 
-  it("continues to a usable policy when the first trusted owner lacks its artifact", () => {
+  it("continues to a usable policy when the first trusted owner lacks its artifact", async () => {
     const missingPolicyRoot = tempDirs.make("openclaw-provider-owner-missing-");
     const policyRoot = writeExternalPolicyFixture();
     const owner = (id: string, rootDir: string) =>
@@ -477,7 +684,7 @@ describe("provider public artifacts", () => {
     };
 
     const owners = listTrustedExternalProviderPolicyOwners("fixture-embedding", manifestRegistry);
-    const artifacts = loadProviderPolicyArtifacts(owners);
+    const artifacts = await loadProviderPolicyArtifactsAsync(owners);
 
     expect(artifacts?.owner.id).toBe("b-policy");
     expect(artifacts?.surface?.inspectEmbeddingProviderSetup).toBeTypeOf("function");

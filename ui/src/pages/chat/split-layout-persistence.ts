@@ -1,6 +1,9 @@
-import { expectDefined, isRecord } from "@openclaw/normalization-core";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import type { ChatSplitColumn, ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
+
+export const CHAT_SPLIT_NARROW_QUERY = "(max-width: 1099px)";
 
 export function normalizeSplitLayoutWeights(weights: number[]): number[] {
   const total = weights.reduce((sum, weight) => sum + weight, 0);

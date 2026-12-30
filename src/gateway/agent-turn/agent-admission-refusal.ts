@@ -1,7 +1,7 @@
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readPreparedRuntimeSelfHold } from "../../agents/prepared-model-runtime-admission.js";
 
-export type AgentAdmissionStage =
+type AgentAdmissionStage =
   | "runtime-preparation"
   | "subagent-preparation"
   | "input-preparation"
@@ -11,19 +11,16 @@ type AgentAdmissionRefusal = Readonly<{
   stage: AgentAdmissionStage;
 }>;
 const refusals = new WeakMap<object, AgentAdmissionRefusal>();
-/** The dispatch ports refusal uses; agent-tool readers import this module, so it stays a leaf. */
 type AgentPreacceptRefusalPorts = {
   releaseUnacceptedReservation: () => boolean;
   io: { emitAcceptance: (acceptance: readonly [false, undefined, ErrorShape]) => void };
 };
-/** Admission advances `stage` as it passes each preparation boundary. */
 type AgentPreacceptRefusal = {
   (error: ErrorShape): Promise<undefined>;
   stage: AgentAdmissionStage;
 };
 
-/** Admission alone stamps the original guard cause after joining its cleanup. */
-export function recordAgentAdmissionRefusal(
+function recordAgentAdmissionRefusal(
   error: unknown,
   stage: AgentAdmissionStage,
   released: boolean,
@@ -37,7 +34,6 @@ export function recordAgentAdmissionRefusal(
   }
 }
 
-/** Read the paired host facts; an error flag or plugin-authored JSON never supplies proof. */
 export function readAgentSelfHeldRefusal(error: unknown) {
   const held = readPreparedRuntimeSelfHold(error);
   if (!held) {

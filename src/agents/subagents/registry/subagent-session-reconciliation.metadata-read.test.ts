@@ -25,7 +25,7 @@ it("reads subagent lifecycle and policy metadata without decoding unrelated sess
     const storePath = state.statePath("agents/main/sessions/sessions.json");
     const childSessionKey = "agent:main:subagent:target";
     const options = { cfg: { session: { store: storePath } } };
-    const params = { childSessionKey, ...options, fallbackEndedAt: 3000 };
+    const params = { runId: "target-run", childSessionKey, ...options, fallbackEndedAt: 3000 };
     const policy = () =>
       withPreparedSessionCapabilityRead(() => readPolicy(childSessionKey, options));
     const writeTarget = (entry: Parameters<typeof replaceSessionEntrySync>[1]) =>
@@ -75,7 +75,7 @@ it("reads subagent lifecycle and policy metadata without decoding unrelated sess
     let completion;
     try {
       completion = await readCompletion(params);
-      expect(await readStartedAt({ childSessionKey, ...options })).toBe(1000);
+      expect(await readStartedAt(params)).toBe(1000);
       const transferred = messages.mock.calls
         .filter(([event]) => event === "message")
         .map(([, message]) => JSON.stringify(message));

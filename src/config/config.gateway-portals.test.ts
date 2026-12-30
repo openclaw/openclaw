@@ -34,3 +34,29 @@ describe("private portal ingress config", () => {
     },
   );
 });
+
+describe("permanent portal config", () => {
+  const parse = (gateway: Record<string, unknown>) => GatewayConfigSchema.safeParse(gateway);
+
+  it("accepts named loopback apps", () => {
+    expect(
+      parse({
+        portals: {
+          ingress,
+          permanent: { app: { port: 8770, title: "App", description: "Notes", path: "/home" } },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    ["an uppercase name", { App: { port: 8770 } }],
+    ["a relative path", { app: { port: 8770, path: "home" } }],
+    ["an unknown field", { app: { port: 8770, host: "0.0.0.0" } }],
+    ["the Gateway port", { app: { port: 18789 } }],
+    ["the ingress port", { app: { port: ingress.port } }],
+    ["a duplicate port", { app: { port: 8770 }, other: { port: 8770 } }],
+  ])("rejects %s", (_case, permanent) => {
+    expect(parse({ portals: { ingress, permanent } }).success).toBe(false);
+  });
+});

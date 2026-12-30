@@ -1,21 +1,3 @@
-/**
- * Audit identity persistence CPU/allocation microbenchmark; not a Gateway load test.
- * Run from each revision, alternating base/candidate, with a new isolated directory:
- * mkdir -p .local/audit-measure
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/audit-context-write-measure.ts \
- *   --state-dir .local/audit-measure/base-1 --iterations 3000
- * Repeat with --allocation for separate sampled-allocation passes. Setup and verification
- * are untimed. The real storage owner validates, HMAC-projects and independently commits
- * 3,000 contexts spanning 40 synthetic agents and 3,000 session correlations. Eight
- * grants and eight assurance entries exercise bounded metadata, never message content.
- * Accept identical canonical rows with fewer encodings and lower CPU or allocation;
- * report host load and raw paired results. Run pairs on the same UTC day for equal rows.
- * --worker-mix instead submits waves of four concurrent eight-context audit batches,
- * interleaved with synthetic machineState.write requests through the shared worker.
- * It reports transport service time, worker execution time, and queue wait by class;
- * machineState.write has the existing metric label "execute". This is an owner write
- * mix, not Team/Gateway load. --allocation applies only to the synchronous owner mode.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -23,6 +5,7 @@ import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -101,7 +84,6 @@ const options = {
   database: state.openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } }),
   now,
 };
-// Public synthetic fixture key makes canonical bytes comparable across isolated installations.
 state.runOpenClawStateWriteTransaction(({ db }) => {
   db.prepare(
     "INSERT INTO audit_identity_keys (id, key_id, key, created_at) VALUES (1, ?, ?, ?)",
@@ -194,12 +176,7 @@ try {
   }
   globalThis.gc?.();
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoad = loadavg();
   const cpu = process.threadCpuUsage();

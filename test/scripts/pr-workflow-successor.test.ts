@@ -1,14 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { createBaselineFixture } from "./pr-baseline-native.test-support.js";
-
-const temps = useAutoCleanupTempDirTracker(afterEach);
-const describePosix = process.platform === "win32" ? describe.skip : describe;
-const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
-const lockRef = "refs/openclaw/pr-operation-locks/42";
+import { expect, it } from "vitest";
+import { createBaselineFixture, reuseBaselineFixture } from "./pr-baseline-native.test-support.js";
+import {
+  advanceSuccessorMain,
+  bindingRef,
+  describePosix,
+  expectExit,
+  gitFault,
+  lockRef,
+  verifyPublishedMerge,
+} from "./pr-workflow-successor.test-support.js";
 const retained = [
   "prep-context.env",
   "pr-meta.json",
@@ -19,16 +31,14 @@ const retained = [
   "prep.env",
 ];
 
-function fixture(baseline = false) {
-  const f = createBaselineFixture(temps.make("pr-workflow-successor-"), 1);
+function createFixture(root: string, baseline = false) {
+  const f = createBaselineFixture(root, 1);
   if (baseline) {
     f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("baseline")));
     f.approve();
   }
   const head = f.prepGit("rev-parse", "HEAD");
   const tree = f.prepGit("rev-parse", "HEAD^{tree}");
-  // Only this completed prep.env retains the GraphQL alias. There is no
-  // push/sync result from which a successor could reconstruct its authority.
   const hosted = f.prepGit("commit-tree", "-S", tree, "-p", f.incoming, "-m", "Hosted alias");
   f.git(f.repo, "update-ref", "refs/heads/topic", hosted);
   f.preparePublication();
@@ -62,8 +72,6 @@ complete_prepare_push "$2" "$3" "$4" "$4" "$2"
   f.git(f.repo, "add", "workflow-version");
   f.git(f.repo, "commit", "-qm", "fix: workflow successor fixture");
   const current = f.git(f.repo, "rev-parse", "HEAD");
-  // Authenticate the official source spelling while keeping every transport
-  // inside the fixture's real local Git repository.
   f.git(
     f.repo,
     "config",
@@ -114,100 +122,734 @@ complete_prepare_push "$2" "$3" "$4" "$4" "$2"
   };
 }
 
-function expectExit(result: ReturnType<typeof spawnSync>, status: number) {
-  expect(result.status, `${String(result.stdout)}${String(result.stderr)}`).toBe(status);
-}
+const ordinaryFixture = reuseBaselineFixture(createFixture);
+const baselineFixture = reuseBaselineFixture((root) => createFixture(root, true));
+const fixture = (baseline = false) => (baseline ? baselineFixture : ordinaryFixture)();
 
-function verifyPublishedMerge(f: ReturnType<typeof fixture>) {
-  const observation = {
-    ...JSON.parse(f.readLocal("pr-meta.json").toString()),
-    headRefOid: f.hosted,
-    isDraft: false,
-  };
-  return spawnSync(
-    process.platform === "darwin" ? "/bin/bash" : "bash",
-    [
-      "-c",
-      `set -euo pipefail
-script_parent_dir="$1/scripts"
-for owner in worktree common gates push review prepare-core merge; do
-  source "$script_parent_dir/pr-lib/$owner.sh"
-done
-PR_MAIN_SHA="$2"
-# Reuse the already entered native checkout. Only external observations are
-# fixture responses; merge's review, alias, gate and source guards stay real.
-enter_worktree() { :; }
-mark_pr_operation_side_effects_started() { :; }
-refresh_main_snapshot() { :; }
-fetch_pr_head() {
-  test "$2" = "$(git -C "$FIXTURE_REPO" rev-parse topic)" || return 1
-  git update-ref "$3" "$2"
-  PR_HEAD_OBSERVATION="$4"
-}
-merge_read() {
-  test "$1" = checks && test "$PREP_HEAD_SHA" = "$(git -C "$FIXTURE_REPO" rev-parse topic)" || return 1
-  printf '%s\\n' "$PREP_HEAD_SHA" >.local/merge-check-target
-  printf '%s\\n' '{"transport":"graphql","payload":[{"name":"openclaw/ci-gate","bucket":"pass","state":"SUCCESS"}]}'
-}
-merge_verify 42 "$3"
-`,
-      "fixture-merge-admission",
+describePosix("workflow successor selection handoff", () => {
+  it.each(["initial", "tracking", "handoff", "qualification"] as const)(
+    "retains the selected workflow when unrelated main advances during %s",
+    (phase) => {
+      const f = fixture();
+      const changed = phase === "initial" || phase === "qualification";
+      const selectedTree = f.git(f.repo, "rev-parse", `${f.current}^{tree}`);
+      let tree = selectedTree;
+      if (changed) {
+        const path = "unrelated-change.md";
+        const inventory = f.git(
+          f.repo,
+          "show",
+          `${f.current}:scripts/pr-lib/wrapper-components.txt`,
+        );
+        expect(inventory.split("\n")).not.toContain(path);
+        writeFileSync(join(f.repo, path), "Unrelated documentation\n");
+        f.git(f.repo, "add", "--", path);
+        tree = f.git(f.repo, "write-tree");
+        expect(tree).not.toBe(selectedTree);
+      }
+      const advanced = f.git(
+        f.repo,
+        "commit-tree",
+        "-S",
+        tree,
+        "-p",
+        f.current,
+        "-m",
+        "Unrelated main advance",
+      );
+      if (changed) {
+        f.git(f.repo, "reset", "--hard", f.current);
+      }
+      const { fetched, handoff, extra } = advanceSuccessorMain(f, advanced, phase);
+      const initial = phase === "initial" ? advanced : f.current;
+      expect(
+        f.git(f.repo, "rev-parse", "refs/heads/main", "refs/remotes/origin/main").split("\n"),
+      ).toEqual([initial, initial]);
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+      expectExit(f.transition(extra), 0);
+      if (phase === "tracking" || phase === "handoff") {
+        expect(readFileSync(handoff, "utf8").trim().split("\n")).toEqual([
+          phase === "tracking" ? f.current : advanced,
+          advanced,
+        ]);
+      }
+      expect(readFileSync(fetched, "utf8").trim()).toBe(
+        phase === "tracking" ? f.current : advanced,
+      );
+      expect(JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`))).toMatchObject({
+        predecessor: f.binding,
+        source: f.current,
+        continuation: { head: f.head, tree: f.tree, hostedHead: f.hosted, review: f.review },
+      });
+      f.expectAbsent("gates.env");
+      const archives = readdirSync(join(f.worktree, ".local")).filter(
+        (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+      );
+      expect(archives).toHaveLength(1);
+      expect(readFileSync(f.local(`${archives[0]}/gates.env`))).toEqual(f.originalGate);
+      expect(f.prepGit("branch", "--show-current")).toBe("pr-42-prep");
+      expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.hosted);
+      f.unchanged();
+    },
+  );
+
+  it.each(
+    (["initial", "qualification"] as const).flatMap((phase) =>
+      [
+        "content",
+        "mode",
+        "inventory addition",
+        "inventory removal",
+        "missing inventory",
+        "nonancestor",
+      ].map((fault) => ({ phase, fault })),
+    ),
+  )("refuses $fault during $phase without retiring qualification", ({ phase, fault }) => {
+    const f = fixture();
+    const component = "scripts/lib/record-shared.mjs";
+    const inventory = "scripts/pr-lib/wrapper-components.txt";
+    if (fault === "content") {
+      writeFileSync(join(f.repo, component), readFileSync(join(f.repo, component), "utf8") + "\n");
+    } else if (fault === "inventory addition") {
+      writeFileSync(join(f.repo, "docs/new-component.md"), "new wrapper input\n");
+      writeFileSync(
+        join(f.repo, inventory),
+        readFileSync(join(f.repo, inventory), "utf8") + "docs/new-component.md\n",
+      );
+    } else if (fault === "inventory removal") {
+      const before = readFileSync(join(f.repo, inventory), "utf8");
+      expect(before.split("\n")).toContain(component);
+      writeFileSync(
+        join(f.repo, inventory),
+        before
+          .split("\n")
+          .filter((path) => path !== component)
+          .join("\n"),
+      );
+    } else if (fault === "missing inventory") {
+      f.git(f.repo, "rm", inventory);
+    }
+    f.git(f.repo, "add", "--all");
+    if (fault === "mode") {
+      f.git(f.repo, "update-index", "--chmod=+x", component);
+    }
+    const advanced = f.git(
       f.repo,
-      f.incoming,
-      JSON.stringify({
-        replacementHead: "",
-        autoMergeRequested: true,
-        qualifiedRefusal: false,
-        observation,
-      }),
-    ],
-    { cwd: f.worktree, env: f.env, encoding: "utf8" },
-  );
+      "commit-tree",
+      "-S",
+      f.git(f.repo, "write-tree"),
+      "-p",
+      fault === "nonancestor" ? f.source : f.current,
+      "-m",
+      "Changed qualification source",
+    );
+    f.git(f.repo, "reset", "--hard", f.current);
+    const previousArchives = readdirSync(join(f.worktree, ".local")).filter((name) =>
+      name.startsWith("prep-evidence."),
+    );
+    const { fetched, extra } = advanceSuccessorMain(f, advanced, phase);
+    const result = f.transition(extra);
+    if (phase === "qualification") {
+      expect(readFileSync(fetched, "utf8").trim()).toBe(advanced);
+    } else {
+      expect(existsSync(fetched)).toBe(false);
+    }
+    expectExit(result, 1);
+    expect(result.stdout + result.stderr).toContain(
+      fault === "nonancestor" || (phase === "initial" && fault === "missing inventory")
+        ? "Git read failed"
+        : phase === "initial" || fault === "mode"
+          ? "Workflow successor differs from authenticated current main"
+          : "Current main workflow changed",
+    );
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+    expect(f.readLocal("gates.env")).toEqual(f.originalGate);
+    expect(
+      readdirSync(join(f.worktree, ".local")).filter((name) => name.startsWith("prep-evidence.")),
+    ).toEqual(previousArchives);
+    f.unchanged();
+  });
+
+  it("refuses a selected workflow that does not descend from the bound source", () => {
+    const f = fixture();
+    const tree = f.git(f.repo, "rev-parse", `${f.current}^{tree}`);
+    const selected = f.git(f.repo, "commit-tree", "-S", tree, "-m", "Unrelated workflow root");
+    const advanced = f.git(
+      f.repo,
+      "commit-tree",
+      "-S",
+      tree,
+      "-p",
+      f.current,
+      "-p",
+      selected,
+      "-m",
+      "Main includes both workflow histories",
+    );
+    f.git(f.repo, "merge-base", "--is-ancestor", f.source, advanced);
+    f.git(f.repo, "merge-base", "--is-ancestor", selected, advanced);
+    const previousArchives = readdirSync(join(f.worktree, ".local")).filter((name) =>
+      name.startsWith("prep-evidence."),
+    );
+    const { fetched, extra } = advanceSuccessorMain(f, advanced, "initial");
+    const result = f.run(
+      "prepare-workflow-successor",
+      f.args({ "--to-workflow": selected }),
+      extra,
+    );
+    expectExit(result, 1);
+    expect(result.stdout + result.stderr).toContain("Git read failed");
+    expect(existsSync(fetched)).toBe(false);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+    expect(f.readLocal("gates.env")).toEqual(f.originalGate);
+    expect(
+      readdirSync(join(f.worktree, ".local")).filter((name) => name.startsWith("prep-evidence.")),
+    ).toEqual(previousArchives);
+    f.unchanged();
+  });
+});
+
+function reviewBase(f: ReturnType<typeof createBaselineFixture>, head: string) {
+  const tree = f.prepGit("rev-parse", "HEAD^{tree}");
+  const binding = f.git(f.repo, "rev-parse", bindingRef);
+  const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
+  return { head, tree, binding, source };
 }
 
-function gitFault(
-  f: ReturnType<typeof fixture>,
-  phase: "before CAS" | "after CAS" | "race" | "lock race",
+function reviewSuccessor(
+  f: ReturnType<typeof createBaselineFixture>,
+  { head, tree, binding, source }: ReturnType<typeof reviewBase>,
+  selector: "--ready-review" | "--incoming-review",
 ) {
-  const realGit = spawnSync("sh", ["-c", "command -v git"], {
-    env: f.env,
-    encoding: "utf8",
-  }).stdout.trim();
-  const probe = join(f.root, "git-fault");
-  writeFileSync(
-    probe,
-    `#!/usr/bin/env python3
-import json,os,subprocess,sys,uuid
-args=sys.argv[1:]
-if args[-3:] == ['update-ref','--no-deref','--stdin']:
- data=sys.stdin.buffer.read()
- if ${JSON.stringify("update " + bindingRef + " ")}.encode() in data:
-  if ${JSON.stringify(phase)} == 'lock race':
-   git=[${JSON.stringify(realGit)},'-C',${JSON.stringify(f.repo)}]
-   lock=${JSON.stringify(lockRef)}
-   admitted=next(line.split()[2] for line in data.decode().splitlines() if line.startswith('verify '+lock+' '))
-   assert subprocess.check_output([*git,'rev-parse',lock]).decode().strip() == admitted
-   payload=subprocess.check_output([*git,'cat-file','blob',admitted]).decode()
-   rows=payload.splitlines()
-   assert len(rows) == 6 and rows[:2] == ['version=3','state=active']
-   assert rows[-1].startswith('token=')
-   rows[-1]='token='+str(uuid.uuid4())
-   replacement=subprocess.check_output([*git,'hash-object','-w','--stdin'],input=('\\n'.join(rows)+'\\n').encode()).decode().strip()
-   subprocess.check_call([*git,'update-ref','--no-deref',lock,replacement,admitted])
-   result=subprocess.run([${JSON.stringify(realGit)},*args],input=data)
-   open(${JSON.stringify(join(f.root, "fault-reached"))},'w').write(json.dumps({'admitted':admitted,'replacement':replacement,'transactionExit':result.returncode}))
-   sys.exit(result.returncode)
-  open(${JSON.stringify(join(f.root, "fault-reached"))},'w').write(${JSON.stringify(phase)})
-  ${phase === "race" ? `subprocess.check_call([${JSON.stringify(realGit)},'-C',${JSON.stringify(f.repo)},'update-ref',${JSON.stringify(bindingRef)},${JSON.stringify(f.head)}])` : "pass"}
-  ${phase === "after CAS" || phase === "race" ? `result=subprocess.run([${JSON.stringify(realGit)},*args],input=data); ${phase === "race" ? "sys.exit(result.returncode)" : "result.check_returncode()"}` : "pass"}
-  sys.stderr.write('fixture ${phase} interruption\\n'); sys.exit(74)
- sys.exit(subprocess.run([${JSON.stringify(realGit)},*args],input=data).returncode)
-os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
-`,
-    { mode: 0o700 },
-  );
-  return { OPENCLAW_PR_GIT: probe };
+  const current = f.git(f.repo, "rev-parse", "HEAD");
+  f.git(f.repo, "config", `url.${f.repo}.insteadOf`, "https://github.com/openclaw/openclaw.git");
+  f.git(f.repo, "remote", "set-url", "origin", "https://github.com/openclaw/openclaw.git");
+  f.git(f.repo, "fetch", "-q", "origin", "main");
+  const review = f.prepGit("hash-object", "--no-filters", f.local("review.json"));
+  const args = [
+    "--expected-binding",
+    binding,
+    "--from-workflow",
+    source,
+    "--to-workflow",
+    current,
+    "--expected-head",
+    head,
+    "--expected-tree",
+    tree,
+    "--expected-review",
+    review,
+    "--expected-hosted-head",
+    head,
+    selector,
+  ];
+  return { current, review, args };
 }
+
+const readyFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "ready");
+  const base = reviewBase(f, f.publish());
+  writeFileSync(join(f.repo, "workflow-version"), "READY successor fixture\n");
+  f.git(f.repo, "add", "workflow-version");
+  f.git(f.repo, "commit", "-qm", "fix: READY workflow fixture");
+  const successor = reviewSuccessor(f, base, "--ready-review");
+  const files = f.snapshot([
+    "prep-context.env",
+    "pr-meta.json",
+    "pr-meta.env",
+    "review-mode.env",
+    "review.json",
+    "prep.env",
+    "prepare-push-result.env",
+  ]);
+  return { ...f, ...base, ...successor, files };
+});
+
+const incomingFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "incoming");
+  f.prepGit("checkout", "--detach", f.incoming);
+  const base = reviewBase(f, f.incoming);
+  const cache = join(f.repo, "scripts/pr-lib/cache-lifetime.mjs");
+  writeFileSync(cache, readFileSync(cache, "utf8") + "\n// Selected incoming workflow fixture.\n");
+  const cacheHash = createHash("sha256").update(readFileSync(cache)).digest("hex");
+  f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
+  f.git(f.repo, "commit", "-qm", "fix: incoming workflow fixture");
+  const successor = reviewSuccessor(f, base, "--incoming-review");
+  const files = f.snapshot([
+    "pr-meta.json",
+    "pr-meta.env",
+    "review-mode.env",
+    "review-context.env",
+    "review.json",
+  ]);
+  return { ...f, ...base, ...successor, files, cache, cacheHash };
+});
+
+describePosix("incoming READY workflow succession", () => {
+  it("upgrades the reviewed workflow and enters ordinary preparation without fabricating preparation", () => {
+    const f = incomingFixture();
+    f.expectAbsent("prep-context.env", "prep.env", "gates.env", "correction-review.json");
+    expectExit(f.run("prepare-workflow-successor", f.args), 0);
+    f.expectSnapshot(f.files);
+    f.expectAbsent("prep-context.env", "prep.env", "gates.env", "correction-review.json");
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    expect(f.prepGit("branch", "--show-current")).toBe("");
+    expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
+    const record = JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`));
+    expect(record).toMatchObject({
+      version: 3,
+      predecessor: f.binding,
+      source: f.current,
+      continuation: {
+        reviewKind: "incoming",
+        head: f.head,
+        tree: f.tree,
+        hostedHead: f.head,
+        review: f.review,
+      },
+    });
+    const reachable = new Set(
+      f
+        .git(f.repo, "rev-list", "--objects", bindingRef)
+        .split("\n")
+        .map((line) => line.split(" ")[0]),
+    );
+    for (const name of Object.keys(f.files)) {
+      expect(reachable, name).toContain(f.prepGit("hash-object", "--no-filters", f.local(name)));
+    }
+    writeFileSync(
+      f.cache,
+      readFileSync(f.cache, "utf8") + "\n// Later canonical workflow fixture.\n",
+    );
+    f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
+    f.git(f.repo, "commit", "-qm", "fix: later canonical workflow fixture");
+    f.git(f.repo, "fetch", "-q", "origin", "main");
+    const bootstrapRevision = f.git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    expect(bootstrapRevision).not.toBe(f.current);
+    const bootstrapCache = f.git(
+      f.repo,
+      "rev-parse",
+      `${bootstrapRevision}:scripts/pr-lib/cache-lifetime.mjs`,
+    );
+    const observed = join(f.root, "materializer-observations");
+    writeFileSync(
+      join(f.root, "bin/node"),
+      `#!/bin/sh
+if [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+  case "$3" in
+    */materialize-dependencies.mjs)
+    bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit
+    '${process.execPath}' -e '
+      const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+      const [materializer, revision, bootstrapCache, bootstrapRevision]=process.argv.slice(1);
+      const cache=path.join(path.dirname(materializer),"cache-lifetime.mjs");
+      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,bootstrapCache,bootstrapRevision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
+    ' -- "$3" "$6" "$bootstrap_cache" "$8" || exit ;;
+  esac
+fi
+exec '${process.execPath}' "$@"
+`,
+      { mode: 0o700 },
+    );
+    expectExit(f.run("prepare-init"), 0);
+    const materializers = readFileSync(observed, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(new Set(materializers.map((entry) => entry.bootstrapCache))).toEqual(
+      new Set([bootstrapCache]),
+    );
+    expect(
+      materializers.some(
+        (entry) =>
+          entry.materializer.includes("openclaw-pr-anchor-v3.") &&
+          entry.cacheHash === f.cacheHash &&
+          entry.revision === f.current &&
+          entry.bootstrapRevision === bootstrapRevision,
+      ),
+    ).toBe(true);
+    f.expectSnapshot(f.files);
+    expect(f.readLocal("prep-context.env").toString()).toContain("PREP_REVIEW_MODE=ready");
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    f.expectAbsent("prep.env", "gates.env", "correction-review.json");
+  });
+
+  it.each([
+    "prep-context.env",
+    "prep.env",
+    "gates.env",
+    "prepare-push-result.env",
+    "correction-review.json",
+    "pending-proof-acceptance.json",
+    "review-transition.json",
+    "merge-output.log",
+  ])("preserves incompatible retained %s before any recovery", (name) => {
+    const f = incomingFixture();
+    const bytes = "retained state must not be consumed\n";
+    f.writeLocal(name, bytes);
+    const result = f.run("prepare-workflow-successor", f.args);
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(f.readLocal(name).toString()).toBe(bytes);
+    f.expectSnapshot(f.files);
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+  });
+
+  it.each(["review mode", "review head", "symlink", "hosted head"])(
+    "refuses changed incoming %s authority",
+    (fault) => {
+      const f = incomingFixture();
+      if (fault === "review mode") {
+        f.writeLocal("review-mode.env", "REVIEW_MODE=main\n");
+      }
+      if (fault === "review head") {
+        f.writeLocal(
+          "pr-meta.env",
+          f.readLocal("pr-meta.env").toString().replace(f.head, f.source),
+        );
+      }
+      if (fault === "symlink") {
+        unlinkSync(f.local("review-context.env"));
+        symlinkSync(f.local("review-mode.env"), f.local("review-context.env"));
+      }
+      if (fault === "hosted head") {
+        f.git(f.repo, "update-ref", "refs/heads/topic", f.source);
+      }
+      const result = f.run("prepare-workflow-successor", f.args);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+      expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+      f.expectAbsent("prep-context.env", "prep.env", "gates.env");
+    },
+  );
+
+  it.each(["before CAS", "after CAS", "lock race"] as const)(
+    "preserves incoming review through %s interruption",
+    (phase) => {
+      const f = incomingFixture();
+      const result = f.run("prepare-workflow-successor", f.args, gitFault(f, phase));
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      expect(existsSync(join(f.root, "fault-reached"))).toBe(true);
+      f.expectSnapshot(f.files);
+      f.expectAbsent("prep-context.env", "prep.env", "gates.env");
+      expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+      expect(f.git(f.repo, "rev-parse", bindingRef) === f.binding).toBe(phase !== "after CAS");
+    },
+  );
+});
+
+describePosix("ordinary READY workflow succession", () => {
+  it("upgrades the READY workflow across an owner profile-name change without rewriting evidence", () => {
+    const f = readyFixture();
+    mkdirSync(join(f.repo, ".local"), { recursive: true });
+    writeFileSync(
+      join(f.repo, ".local", "live.json"),
+      JSON.stringify({
+        head: {
+          ref: "topic",
+          sha: f.head,
+          repo: {
+            id: 1,
+            node_id: "R_fixture",
+            full_name: "fixture/repo",
+            name: "repo",
+            html_url: "https://github.com/fixture/repo",
+            owner: { login: "fixture", name: "Profile Name" },
+          },
+        },
+      }),
+    );
+    const result = f.run("prepare-workflow-successor", f.args);
+    expectExit(result, 0);
+    f.expectSnapshot(f.files);
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
+    f.prepGit("verify-commit", f.head);
+    f.expectAbsent("gates.env", "correction-review.json");
+    const archive = readdirSync(join(f.worktree, ".local")).find(
+      (name) =>
+        name.startsWith("prep-evidence.") && existsSync(f.local(`${name}/ready-review-snapshot`)),
+    )!;
+    for (const [name, bytes] of Object.entries(f.files)) {
+      expect(readFileSync(f.local(`${archive}/${name}`))).toEqual(bytes);
+    }
+    expect(readFileSync(f.local(`${archive}/ready-review-snapshot`), "utf8")).toContain(
+      ".local/correction-review.json absent",
+    );
+    const record = JSON.parse(f.git(f.repo, "show", `${bindingRef}:binding.json`));
+    expect(record).toMatchObject({
+      version: 3,
+      predecessor: f.binding,
+      source: f.current,
+      continuation: {
+        reviewKind: "ready",
+        head: f.head,
+        tree: f.tree,
+        hostedHead: f.head,
+        review: f.review,
+      },
+    });
+    const reachable = new Set(
+      f
+        .git(f.repo, "rev-list", "--objects", bindingRef)
+        .split("\n")
+        .map((line) => line.split(" ")[0]),
+    );
+    for (const name of Object.keys(f.files)) {
+      expect(reachable, name).toContain(f.prepGit("hash-object", "--no-filters", f.local(name)));
+    }
+    expectExit(f.run("prepare-gates"), 0);
+    f.expectSnapshot(f.files);
+    expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+    expect(f.readLocal("gates.env").toString()).toContain("GATES_MODE=github_pending");
+    expect(f.readLocal("gates.env").toString()).not.toMatch(
+      /VERIFIED|PASSED|FULL_GATES|REMOTE_GATES/u,
+    );
+  });
+
+  it.each(["implicit", "proof", "duplicate", "admin"])(
+    "refuses the %s selector without effects",
+    (fault) => {
+      const f = readyFixture();
+      const args =
+        fault === "implicit"
+          ? f.args.slice(0, -1)
+          : [
+              ...f.args,
+              fault === "proof"
+                ? "--for-proof"
+                : fault === "admin"
+                  ? "--current-workflow"
+                  : "--ready-review",
+            ];
+      const gate = f.readLocal("gates.env");
+      expect(f.run("prepare-workflow-successor", args).status).not.toBe(0);
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+      f.expectSnapshot(f.files);
+      expect(f.readLocal("gates.env")).toEqual(gate);
+    },
+  );
+
+  it.each([
+    "preparation head",
+    "metadata head",
+    "review head",
+    "review verdict",
+    "review mode",
+    "correction",
+    "pending proof",
+    "symlink",
+    "unsigned",
+    "hosted alias",
+    "completed alias",
+  ])("refuses changed READY %s authority", (fault) => {
+    const f = readyFixture();
+    const args = [...f.args];
+    if (fault === "preparation head") {
+      f.writeLocal(
+        "prep-context.env",
+        f.readLocal("prep-context.env").toString().replace(f.head, f.source),
+      );
+    }
+    if (fault === "metadata head") {
+      f.writeLocal("pr-meta.env", f.readLocal("pr-meta.env").toString().replace(f.head, f.source));
+    }
+    if (fault === "review head" || fault === "review verdict") {
+      const review = JSON.parse(f.readLocal("review.json").toString());
+      if (fault === "review head") {
+        review.pr.headSha = f.source;
+      } else {
+        review.recommendation = "NEEDS WORK";
+      }
+      f.writeLocal("review.json", JSON.stringify(review));
+      args[args.indexOf("--expected-review") + 1] = f.prepGit(
+        "hash-object",
+        "--no-filters",
+        f.local("review.json"),
+      );
+    }
+    if (fault === "review mode") {
+      f.writeLocal("review-mode.env", "REVIEW_MODE=main\n");
+    }
+    if (fault === "correction") {
+      f.writeLocal("correction-review.json", "{}\n");
+    }
+    if (fault === "pending proof") {
+      f.writeLocal("pending-proof-acceptance.json", "{}\n");
+    }
+    if (fault === "symlink") {
+      unlinkSync(f.local("review.json"));
+      symlinkSync(f.local("pr-meta.json"), f.local("review.json"));
+    }
+    if (fault === "unsigned") {
+      f.prepGit("-c", "commit.gpgsign=false", "commit", "--amend", "--no-edit");
+      const unsigned = f.prepGit("rev-parse", "HEAD");
+      f.git(f.repo, "update-ref", "refs/heads/topic", unsigned);
+      for (const name of Object.keys(f.files)) {
+        f.writeLocal(name, f.readLocal(name).toString().replaceAll(f.head, unsigned));
+      }
+      args[args.indexOf("--expected-head") + 1] = unsigned;
+      args[args.indexOf("--expected-hosted-head") + 1] = unsigned;
+      args[args.indexOf("--expected-review") + 1] = f.prepGit(
+        "hash-object",
+        "--no-filters",
+        f.local("review.json"),
+      );
+    }
+    if (fault === "hosted alias") {
+      args[args.indexOf("--expected-hosted-head") + 1] = f.source;
+    }
+    if (fault === "completed alias") {
+      const alias = f.prepGit(
+        "commit-tree",
+        "-S",
+        f.tree,
+        "-p",
+        f.head,
+        "-m",
+        "Same-tree completed alias",
+      );
+      f.writeLocal(
+        "prep.env",
+        f
+          .readLocal("prep.env")
+          .toString()
+          .replace(`LOCAL_PREP_HEAD_SHA=${f.head}`, `LOCAL_PREP_HEAD_SHA=${alias}`),
+      );
+    }
+    const gate = f.readLocal("gates.env");
+    const result = f.run("prepare-workflow-successor", args);
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+    expect(f.readLocal("gates.env")).toEqual(gate);
+    expect(f.git(f.repo, "rev-parse", "topic")).toBe(
+      fault === "unsigned" ? f.prepGit("rev-parse", "HEAD") : f.head,
+    );
+  });
+
+  it.each(["auto", "queue", "unknown", "closed", "changed head"])(
+    "refuses a live %s observation without treating missing authority as absence",
+    (fault) => {
+      const f = readyFixture();
+      const live: Record<string, unknown> = {
+        id: "PR_fixture",
+        number: 42,
+        url: "https://github.com/fixture/repo/pull/42",
+        state: "OPEN",
+        headRefOid: f.head,
+        baseRefName: "main",
+        isDraft: false,
+        mergeCommit: null,
+        autoMergeRequest: null,
+        isInMergeQueue: false,
+        isMergeQueueEnabled: false,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+      };
+      if (fault === "auto") {
+        live.autoMergeRequest = { mergeMethod: "SQUASH" };
+      }
+      if (fault === "queue") {
+        live.isInMergeQueue = true;
+      }
+      if (fault === "unknown") {
+        delete live.isInMergeQueue;
+      }
+      if (fault === "closed") {
+        live.state = "CLOSED";
+      }
+      if (fault === "changed head") {
+        live.headRefOid = f.source;
+      }
+      mkdirSync(join(f.repo, ".local"), { recursive: true });
+      writeFileSync(join(f.repo, ".local/merge-live.json"), JSON.stringify(live));
+      const gate = f.readLocal("gates.env");
+      const result = f.run("prepare-workflow-successor", f.args);
+      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
+      expect(f.readLocal("gates.env")).toEqual(gate);
+      f.expectSnapshot(f.files);
+    },
+  );
+
+  it.each(["archive", "before CAS", "after CAS", "lock race"] as const)(
+    "retains source and fails closed on %s interruption",
+    (phase) => {
+      const f = readyFixture();
+      const gate = f.readLocal("gates.env");
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+      if (phase === "archive") {
+        writeFileSync(
+          join(f.root, "bin/cp"),
+          `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = -p ] && [ "$2" = .local/pr-meta.json ]; then
+  case "$3" in
+    .local/prep-evidence.*/)
+      echo 'fixture READY metadata archive interruption' >&2
+      exit 74 ;;
+  esac
+fi
+command -p cp "$@"
+`,
+          { mode: 0o700 },
+        );
+      }
+      const extra = phase === "archive" ? {} : gitFault(f, phase);
+      const result = f.run("prepare-workflow-successor", f.args, extra);
+      expectExit(result, 1);
+      if (phase === "archive") {
+        expect(result.stderr).toContain("fixture READY metadata archive interruption");
+        expect(f.readLocal("gates.env")).toEqual(gate);
+      } else {
+        const reached = readFileSync(join(f.root, "fault-reached"), "utf8");
+        if (phase === "lock race") {
+          const trace = JSON.parse(reached);
+          expect(trace.transactionExit).toBeGreaterThan(0);
+          expect(trace.replacement).not.toBe(trace.admitted);
+          expect(f.git(f.repo, "rev-parse", lockRef)).toBe(trace.replacement);
+        } else {
+          expect(reached).toBe(phase);
+        }
+        f.expectAbsent("gates.env");
+      }
+      const archives = readdirSync(join(f.worktree, ".local")).filter(
+        (name) => name.startsWith("prep-evidence.") && !previousArchives.has(name),
+      );
+      expect(archives).toHaveLength(1);
+      expect(f.readLocal(`${archives[0]}/gates.env`)).toEqual(gate);
+      const expectRetained = () => {
+        f.expectSnapshot(f.files);
+        expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+        expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.head);
+      };
+      expectRetained();
+      const next = f.git(f.repo, "rev-parse", bindingRef);
+      if (phase !== "after CAS") {
+        expect(next).toBe(f.binding);
+        return;
+      }
+      expect(next).not.toBe(f.binding);
+      expect(JSON.parse(f.git(f.repo, "show", `${next}:binding.json`))).toMatchObject({
+        version: 3,
+        predecessor: f.binding,
+        source: f.current,
+        continuation: {
+          reviewKind: "ready",
+          head: f.head,
+          tree: f.tree,
+          hostedHead: f.head,
+          review: f.review,
+        },
+      });
+      const retry = f.run("prepare-workflow-successor", f.args);
+      expectExit(retry, 1);
+      expect(retry.stderr).toContain("Workflow successor identity changed");
+      expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(next);
+      f.expectAbsent("gates.env");
+      expectRetained();
+    },
+  );
+});
 
 describePosix("correction-only workflow succession", () => {
   it.each([false, true])(
@@ -246,7 +888,6 @@ describePosix("correction-only workflow succession", () => {
       expect(readFileSync(f.local(`${archive}/prep.env`)).equals(f.readLocal("prep.env"))).toBe(
         true,
       );
-      // These are the normal command owners, not a substitute gate checker.
       for (const command of ["prepare-push", "prepare-sync-head", "merge-verify"]) {
         const denied = f.run(command);
         expect(denied.status, denied.stdout + denied.stderr).not.toBe(0);
@@ -268,7 +909,7 @@ describePosix("correction-only workflow succession", () => {
       expect(f.readLocal("prep.env").toString()).toContain(`LOCAL_PREP_HEAD_SHA=${f.head}\n`);
       expect(f.readLocal("prep.env").toString()).toContain(`PREP_HEAD_SHA=${f.hosted}\n`);
       expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(next);
-      expectExit(verifyPublishedMerge(f), 0);
+      expectExit(verifyPublishedMerge(f, f.hosted), 0);
       expect(f.readLocal("merge-check-target").toString()).toBe(`${f.hosted}\n`);
       console.info("successor authority proof", {
         outcome: "allowed",

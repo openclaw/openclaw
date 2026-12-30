@@ -1,6 +1,5 @@
-import { setImmediate } from "node:timers/promises";
-import { queryObjects } from "node:v8";
 import { onTestFinished, assert, expect, test, vi } from "vitest";
+import { expectCollected } from "../../test-utils/retention.js";
 import {
   createChatMetadataHarness,
   createChatMetadataOwner,
@@ -14,7 +13,6 @@ test("rejects a retired owner instead of retrying compact metadata indefinitely"
   harness.setOwner({ ...createChatMetadataOwner(config, "retired"), isCurrent });
   await harness.refresh();
   await harness.read({ includeModels: false });
-  // Bound the regression's microtask loop without a real timer.
   isCurrent
     .mockClear()
     .mockReturnValueOnce(false)
@@ -85,10 +83,14 @@ test.each(["neutral", "profile"] as const)(
     const harness = createChatMetadataHarness();
     onTestFinished(() => harness.runtime.stop());
     await harness.refresh();
-    const metadata = await harness.read({ sessionEntry: new SessionInput() });
-    await setImmediate();
-    expect(queryObjects(SessionInput)).toBe(0);
-    expect(control.deref()).toBeUndefined();
+    const { metadata, sessionEntry } = await (async () => {
+      const entry = new SessionInput();
+      return {
+        metadata: await harness.read({ sessionEntry: entry }),
+        sessionEntry: new WeakRef(entry),
+      };
+    })();
+    await expectCollected(sessionEntry, control);
     expect(await harness.read()).toMatchObject({ models: metadata.models });
     expect(metadata.models).toEqual([expect.objectContaining({ id: "first" })]);
   },

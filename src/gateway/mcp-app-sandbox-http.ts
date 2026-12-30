@@ -16,6 +16,8 @@ import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
 } from "./ingress-attribution.js";
+import type { GatewayClient } from "./server-methods/types.js";
+import { handleSessionFilePreviewHttpRequest } from "./session-file-preview-http.js";
 
 function handleMcpAppSandboxHttpRequest(req: IncomingMessage, res: ServerResponse): boolean {
   const url = URL.parse(req.url ?? "/", "http://localhost");
@@ -45,34 +47,36 @@ function handleMcpAppSandboxHttpRequest(req: IncomingMessage, res: ServerRespons
   for (const [name, value] of Object.entries(headers)) {
     res.setHeader(name, value);
   }
-  // A mismatched URL can come from another Gateway version sharing this host.
-  // Serve the current shell, but never retain it under a different content hash.
   res.setHeader(
     "Cache-Control",
     url.searchParams.get("v") === version ? "public, max-age=31536000, immutable" : "no-store",
   );
-  // Keep GET and HEAD representation metadata aligned while suppressing the HEAD body.
   res.setHeader("Content-Length", String(Buffer.byteLength(html)));
   res.end(req.method === "HEAD" ? undefined : html);
   return true;
 }
 
-/** Dedicated listener for the sandbox proxy, never Gateway data. */
-export function createSandboxHostHttpServer(tlsOptions?: TlsOptions): HttpServer {
-  const handler = createSandboxHostHttpRequestHandler();
+type SandboxHostOptions = { clients: ReadonlySet<GatewayClient> };
+
+export function createSandboxHostHttpServer(
+  tlsOptions?: TlsOptions,
+  options?: SandboxHostOptions,
+): HttpServer {
+  const handler = createSandboxHostHttpRequestHandler(options);
   const listener = (req: IncomingMessage, res: ServerResponse) => {
     void handler(req, res);
   };
   return tlsOptions ? createHttpsServer(tlsOptions, listener) : createHttpServer(listener);
 }
 
-/** Shared dedicated-surface owner for listener and virtual ingress transports. */
-export function createSandboxHostHttpRequestHandler(): (
-  req: IncomingMessage,
-  res: ServerResponse,
-) => Promise<void> {
+export function createSandboxHostHttpRequestHandler(
+  options?: SandboxHostOptions,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req: IncomingMessage, res: ServerResponse) => {
     assertRemoteControlUiIngressCurrent(getRemoteControlUiIngressContext(req));
+    if (options && (await handleSessionFilePreviewHttpRequest(req, res, options.clients))) {
+      return;
+    }
     if (!handleMcpAppSandboxHttpRequest(req, res)) {
       respondPlainText(res, 404, "Not Found");
     }

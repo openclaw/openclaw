@@ -8,17 +8,19 @@
 # build layer is not invalidated by unrelated source changes.
 #
 # Build stages use full trixie; the runtime image is always trixie-slim.
+ARG OPENCLAW_RUNTIME_ASSETS=runtime-assets
+ARG OPENCLAW_INSTALLED_RUNTIME_INPUT=installed-runtime-directory-input
 ARG OPENCLAW_EXTENSIONS=""
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR=extensions
 ARG OPENCLAW_DOCKER_BUILD_NODE_OPTIONS="--max-old-space-size=8192"
 ARG OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=""
 ARG OPENCLAW_DOCKER_BUILD_SKIP_DTS=1
-ARG OPENCLAW_NODE_TRIXIE_IMAGE="docker.io/library/node:24.22.1-trixie@sha256:e8bc2eedd0e82fb45a4d9a68aff03d1fbe478fc5794a67d7dc06b72a2caaa2ec"
-ARG OPENCLAW_NODE_TRIXIE_SLIM_IMAGE="docker.io/library/node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea"
-ARG OPENCLAW_NODE_TRIXIE_SLIM_DIGEST="sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea"
+ARG OPENCLAW_NODE_TRIXIE_IMAGE="docker.io/library/node:24.24.0-trixie@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d"
+ARG OPENCLAW_NODE_TRIXIE_SLIM_IMAGE="docker.io/library/node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7"
+ARG OPENCLAW_NODE_TRIXIE_SLIM_DIGEST="sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7"
 # Keep in sync with .github/actions/setup-node-env/action.yml and seed-bun-from-image.mjs.
 # To update: docker buildx imagetools inspect docker.io/oven/bun:<version> and use the manifest-list digest.
-ARG OPENCLAW_BUN_IMAGE="docker.io/oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d"
+ARG OPENCLAW_BUN_IMAGE="docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8"
 
 # Base images are pinned to SHA256 digests for reproducible builds.
 # Dependabot refreshes these reviewed base snapshots; runtime stages apply
@@ -54,6 +56,8 @@ RUN mkdir -p /out/packages /out/examples "/out/${OPENCLAW_BUNDLED_PLUGIN_DIR}" &
     node /tmp/docker-plugin-selection.mjs "/tmp/${OPENCLAW_BUNDLED_PLUGIN_DIR}" "$OPENCLAW_EXTENSIONS" \
       --required-platform-packages > /out/openclaw-required-platform-packages && \
     node /tmp/docker-plugin-selection.mjs "/tmp/${OPENCLAW_BUNDLED_PLUGIN_DIR}" "$OPENCLAW_EXTENSIONS" \
+      --build-workspaces /tmp/package.json > /out/openclaw-build-plugin-dirs && \
+    node /tmp/docker-plugin-selection.mjs "/tmp/${OPENCLAW_BUNDLED_PLUGIN_DIR}" "$OPENCLAW_EXTENSIONS" \
       --required-bundled /tmp/package.json > /out/openclaw-workspace-plugin-dirs
 
 # Shared manifest-only inputs. Both installs start without node_modules so pnpm
@@ -80,7 +84,7 @@ COPY cli-root-options.mjs gateway-run-argv.mjs gateway-shutdown-budget.mjs ./
 COPY node-host-launcher.mjs ./
 COPY node-compile-cache.mjs ./
 COPY docker-entrypoint.mjs ./
-COPY openclaw.mjs ./
+COPY openclaw.mjs release-launcher-forward.mjs ./
 COPY ui/package.json ./ui/package.json
 COPY tools/solid-lint/package.json ./tools/solid-lint/package.json
 COPY patches ./patches
@@ -98,11 +102,13 @@ COPY --from=workspace-deps /out/packages/ ./packages/
 COPY --from=workspace-deps /out/examples/ ./examples/
 COPY --from=workspace-deps /out/${OPENCLAW_BUNDLED_PLUGIN_DIR}/ ./${OPENCLAW_BUNDLED_PLUGIN_DIR}/
 COPY --from=workspace-deps /out/openclaw-workspace-plugin-dirs /tmp/openclaw-workspace-plugin-dirs
+COPY --from=workspace-deps /out/openclaw-build-plugin-dirs /tmp/openclaw-build-plugin-dirs
 COPY --from=workspace-deps /out/openclaw-selected-plugin-dirs /tmp/openclaw-selected-plugin-dirs
 COPY --from=workspace-deps /out/openclaw-required-platform-packages /tmp/openclaw-required-platform-packages
 
 # ── Production dependencies ────────────────────────────────────
 FROM dependency-inputs AS production-deps
+ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 RUN --mount=type=cache,id=openclaw-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
     set -eu; set -- --filter . --filter ./ui --filter './packages/*'; \
     while IFS= read -r ext; do \
@@ -117,6 +123,7 @@ RUN sh scripts/docker/verify-native-addons.sh
 # ── Build ──────────────────────────────────────────────────────
 FROM ${OPENCLAW_BUN_IMAGE} AS bun-binary
 FROM dependency-inputs AS build
+ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 ARG OPENCLAW_DOCKER_BUILD_NODE_OPTIONS
 ARG OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB
 ARG OPENCLAW_DOCKER_BUILD_SKIP_DTS
@@ -128,10 +135,16 @@ COPY --from=bun-binary /usr/local/bin/bun /usr/local/bin/bun
 
 # Reduce OOM risk on low-memory hosts during dependency installation.
 # Docker builds on small VMs may otherwise fail with "Killed" (exit 137).
-# Source asset preparation builds external plugins before runtime pruning.
-# Its build dependencies stay in this disposable stage; production remains filtered.
 RUN --mount=type=cache,id=openclaw-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
-    NODE_OPTIONS=--max-old-space-size=2048 pnpm install --frozen-lockfile \
+    set -eu; set --; \
+    if [ "$OPENCLAW_BUNDLED_PLUGIN_DIR" = extensions ] && [ -s /tmp/openclaw-build-plugin-dirs ]; then \
+      set -- --filter '{.}...' --filter '{./ui}...' --filter '{./packages/*}...' \
+        --filter '{./examples/*}...' --filter '{./tools/*}...'; \
+      while IFS= read -r ext; do \
+        set -- "$@" --filter "{./${OPENCLAW_BUNDLED_PLUGIN_DIR}/$ext}..."; \
+      done < /tmp/openclaw-build-plugin-dirs; \
+    fi; \
+    NODE_OPTIONS=--max-old-space-size=2048 pnpm install --frozen-lockfile "$@" \
       --config.supportedArchitectures.os=linux \
       --config.supportedArchitectures.cpu="$(node -p 'process.arch')" \
       --config.supportedArchitectures.libc=glibc
@@ -177,8 +190,8 @@ RUN set -eu; \
     if grep -qx 'qa-lab' /tmp/openclaw-selected-plugin-dirs; then \
       export OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_ENABLE_PRIVATE_QA_CLI=1; \
     fi; \
-    OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$selected_plugin_dirs" OPENCLAW_RUN_NODE_SKIP_DTS_BUILD="$OPENCLAW_DOCKER_BUILD_SKIP_DTS" OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="$OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB" NODE_OPTIONS="$OPENCLAW_DOCKER_BUILD_NODE_OPTIONS" pnpm_config_verify_deps_before_run=false pnpm build:docker; \
-    pnpm_config_verify_deps_before_run=false pnpm ui:build
+    OPENCLAW_INTERNAL_DOCKER_BUILD=1 OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$selected_plugin_dirs" OPENCLAW_RUN_NODE_SKIP_DTS_BUILD="$OPENCLAW_DOCKER_BUILD_SKIP_DTS" OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="$OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB" NODE_OPTIONS="$OPENCLAW_DOCKER_BUILD_NODE_OPTIONS" pnpm_config_verify_deps_before_run=false pnpm build:docker; \
+    OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS="$selected_plugin_dirs" pnpm_config_verify_deps_before_run=false pnpm ui:build
 RUN if grep -qx 'qa-lab' /tmp/openclaw-selected-plugin-dirs; then \
       pnpm_config_verify_deps_before_run=false pnpm qa:lab:build && \
       mkdir -p dist/extensions/qa-lab/web && \
@@ -192,6 +205,11 @@ FROM build AS runtime-build-output
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 RUN rm -rf node_modules ui/node_modules && \
     find packages "${OPENCLAW_BUNDLED_PLUGIN_DIR}" -name node_modules -prune -exec rm -rf {} +
+# Private QA scenarios execute plugin test sources; normal runtime images do not.
+# Prune only this runtime overlay so the build stage remains usable for tests.
+RUN if ! grep -qx 'qa-lab' /tmp/openclaw-selected-plugin-dirs; then \
+      find "${OPENCLAW_BUNDLED_PLUGIN_DIR}" -type f -name '*.test.ts' -delete; \
+    fi
 
 # Inherit production dependencies instead of copying their full tree again.
 # The build overlay also carries the stamped release package.json.
@@ -224,16 +242,43 @@ RUN node scripts/postinstall-bundled-plugins.mjs && \
     fi && \
     node --input-type=module -e 'await import("grammy")' && \
     node scripts/check-package-dist-imports.mjs /app && \
-    node scripts/docker/copy-bootstrap-scripts.mjs /app/.runtime-bootstrap
+    node scripts/docker/copy-bootstrap-scripts.mjs /app/.runtime-bootstrap && \
+    mkdir -p /app/.runtime-bootstrap/scripts/docker && \
+    cp scripts/docker/verify-fs-safe-native.mjs /app/.runtime-bootstrap/scripts/docker/ && \
+    cp scripts/lib/guard-inventory-utils.mjs /app/.runtime-bootstrap/scripts/lib/
+
+# Only installed assets and pinned helpers feed this route, never source builds.
+FROM ${OPENCLAW_NODE_TRIXIE_IMAGE} AS installed-runtime-directory-input
+WORKDIR /app
+COPY --from=openclaw_installed_runtime /app/ /app/
+
+# Archive recipes admit the exact artifact here, after Docker snapshots the context.
+FROM ${OPENCLAW_NODE_TRIXIE_IMAGE} AS installed-runtime-archive-input
+ARG OPENCLAW_INSTALLED_RUNTIME_SHA256
+WORKDIR /app
+COPY --from=openclaw_installed_runtime /installed-runtime.tgz /tmp/installed-runtime.tgz
+RUN --network=none test "${#OPENCLAW_INSTALLED_RUNTIME_SHA256}" -eq 64 && \
+    case "$OPENCLAW_INSTALLED_RUNTIME_SHA256" in *[!0-9a-f]*) exit 1;; esac && \
+    printf "%s  /tmp/installed-runtime.tgz\n" "$OPENCLAW_INSTALLED_RUNTIME_SHA256" | sha256sum -c - && \
+    tar -xzf /tmp/installed-runtime.tgz -C / && rm /tmp/installed-runtime.tgz
+
+FROM ${OPENCLAW_INSTALLED_RUNTIME_INPUT} AS installed-runtime-assets
+ARG OPENCLAW_EXTENSIONS
+COPY pnpm-lock.yaml docker-entrypoint.mjs /app/
+RUN --network=none cp -R .runtime-bootstrap/scripts/. scripts/ && \
+    mkdir -p qa && \
+    node .runtime-bootstrap/scripts/finalize-installed-runtime.mjs /app
+
+FROM ${OPENCLAW_RUNTIME_ASSETS} AS selected-runtime-assets
 
 # ── Runtime base image ──────────────────────────────────────────
 FROM ${OPENCLAW_NODE_TRIXIE_SLIM_IMAGE} AS base-runtime
 ARG OPENCLAW_NODE_TRIXIE_SLIM_DIGEST
-LABEL org.opencontainers.image.base.name="docker.io/library/node:24.22.1-trixie-slim" \
+LABEL org.opencontainers.image.base.name="docker.io/library/node:24.24.0-trixie-slim" \
   org.opencontainers.image.base.digest="${OPENCLAW_NODE_TRIXIE_SLIM_DIGEST}"
 
 # ── Stage 3: Runtime ────────────────────────────────────────────
-FROM base-runtime
+FROM base-runtime AS openclaw-runtime
 ARG OPENCLAW_BUNDLED_PLUGIN_DIR
 
 # OCI base-image metadata for downstream image consumers.
@@ -278,36 +323,38 @@ RUN npm install --global npm@latest && \
     npm cache clean --force
 
 RUN chown node:node /app
+# The image owns this installation: `openclaw update` names the image update instead of
+# replacing code in a container layer that recreation discards.
+RUN printf '%s\n' '{"schemaVersion":1,"owner":"container-image","displayName":"the OpenClaw container image","updateHint":"Pull the new image and recreate the container to update this Gateway."}' > /app/openclaw-install-owner.json && \
+    chown node:node /app/openclaw-install-owner.json
 
-COPY --from=runtime-assets --chown=node:node /app/dist ./dist
-COPY --from=runtime-assets --chown=node:node /app/node_modules ./node_modules
-COPY --from=runtime-assets --chown=node:node /app/package.json .
-COPY --from=runtime-assets --chown=node:node /app/pnpm-lock.yaml .
-COPY --from=runtime-assets --chown=node:node /app/pnpm-workspace.yaml .
-COPY --from=runtime-assets --chown=node:node /app/patches ./patches
-COPY --from=runtime-assets --chown=node:node /app/node-version.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-sqlite.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-sqlite-capabilities.mjs .
-COPY --from=runtime-assets --chown=node:node /app/runtime-process-bootstrap.generated.mjs .
-COPY --from=runtime-assets --chown=node:node /app/runtime-process-scripts.generated.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-runtime-update.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-runtime-recovery.mjs .
-COPY --from=runtime-assets --chown=node:node /app/cli-parent-lifetime.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-runtime-env.mjs .
-COPY --from=runtime-assets --chown=node:node /app/cli-invocation.mjs .
-COPY --from=runtime-assets --chown=node:node /app/cli-root-options.mjs /app/gateway-run-argv.mjs /app/gateway-shutdown-budget.mjs ./
-COPY --from=runtime-assets --chown=node:node /app/node-host-launcher.mjs .
-COPY --from=runtime-assets --chown=node:node /app/node-compile-cache.mjs .
-COPY --from=runtime-assets --chown=node:node /app/docker-entrypoint.mjs .
-COPY --from=runtime-assets --chown=node:node /app/openclaw.mjs .
-COPY --from=runtime-assets --chown=node:node /app/.runtime-bootstrap/scripts ./scripts
-COPY --from=runtime-assets --chown=node:node /app/scripts/lib/guard-inventory-utils.mjs ./scripts/lib/
-COPY --from=runtime-assets --chown=node:node /app/${OPENCLAW_BUNDLED_PLUGIN_DIR} ./${OPENCLAW_BUNDLED_PLUGIN_DIR}
-COPY --from=runtime-assets --chown=node:node /app/skills ./skills
-COPY --from=runtime-assets --chown=node:node /app/docs ./docs
-COPY --from=runtime-assets --chown=node:node /app/qa ./qa
-RUN --mount=from=dependency-inputs,source=/app/scripts/docker/verify-fs-safe-native.mjs,target=/tmp/verify-fs-safe-native.mjs \
-    node /tmp/verify-fs-safe-native.mjs --package-root /app --mode require
+COPY --from=selected-runtime-assets --chown=node:node /app/dist ./dist
+COPY --from=selected-runtime-assets --chown=node:node /app/node_modules ./node_modules
+COPY --from=selected-runtime-assets --chown=node:node /app/package.json .
+COPY --from=selected-runtime-assets --chown=node:node /app/pnpm-lock.yaml .
+COPY --from=selected-runtime-assets --chown=node:node /app/pnpm-workspace.yaml .
+COPY --from=selected-runtime-assets --chown=node:node /app/patches ./patches
+COPY --from=selected-runtime-assets --chown=node:node /app/node-version.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-sqlite.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-sqlite-capabilities.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/runtime-process-bootstrap.generated.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/runtime-process-scripts.generated.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-update.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-recovery.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/cli-parent-lifetime.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-env.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/cli-invocation.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/cli-root-options.mjs /app/gateway-run-argv.mjs /app/gateway-shutdown-budget.mjs ./
+COPY --from=selected-runtime-assets --chown=node:node /app/node-host-launcher.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/node-compile-cache.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/docker-entrypoint.mjs .
+COPY --from=selected-runtime-assets --chown=node:node /app/openclaw.mjs /app/release-launcher-forward.mjs ./
+COPY --from=selected-runtime-assets --chown=node:node /app/.runtime-bootstrap/scripts ./scripts
+COPY --from=selected-runtime-assets --chown=node:node /app/${OPENCLAW_BUNDLED_PLUGIN_DIR} ./${OPENCLAW_BUNDLED_PLUGIN_DIR}
+COPY --from=selected-runtime-assets --chown=node:node /app/skills ./skills
+COPY --from=selected-runtime-assets --chown=node:node /app/docs ./docs
+COPY --from=selected-runtime-assets --chown=node:node /app/qa ./qa
+RUN node /app/scripts/docker/verify-fs-safe-native.mjs --package-root /app --mode require
 
 # Validate the three version surfaces in every release-built runtime variant.
 ARG OPENCLAW_DOCKER_BUILD_VERSION
@@ -435,7 +482,8 @@ RUN ln -sf /app/openclaw.mjs /usr/local/bin/openclaw \
 # node ownership from the image instead of starting as root-owned directories.
 # NOTE: /home/node/.config must be created with node ownership first so that
 # the leaf /home/node/.config/openclaw inherits the correct parent permissions.
-# Without this, install -d leaves /home/node/.config as root:root (issue #85968).
+# Without this, install -d leaves /home/node/.config as root:root.
+RUN chmod 0755 /home/node
 RUN install -d -m 0755 -o node -g node /home/node/.config && \
     install -d -m 0700 -o node -g node \
       /home/node/.openclaw \
@@ -447,6 +495,8 @@ RUN install -d -m 0755 -o node -g node /home/node/.config && \
     stat -c '%U:%G %a' /home/node/.config/openclaw | grep -qx 'node:node 700'
 
 ENV NODE_ENV=production
+# Limit glibc arena fragmentation; container environment overrides remain authoritative.
+ENV MALLOC_ARENA_MAX=2
 
 # Security hardening: Run as non-root user
 # The node:24-trixie image includes a 'node' user (uid 1000)

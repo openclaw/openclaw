@@ -57,7 +57,6 @@ function normalizeWarningArgs(args: unknown[]): ProcessWarning {
   return { name, code, message };
 }
 
-/** Installs the global process warning filter once for the current JS realm. */
 export function installProcessWarningFilter(): void {
   const state = resolveGlobalSingleton<ProcessWarningInstallState>(warningFilterKey, () => ({
     installed: false,
@@ -71,8 +70,6 @@ export function installProcessWarningFilter(): void {
     if (shouldIgnoreWarning(normalizeWarningArgs(args))) {
       return;
     }
-    // Node does not emit Error + options warnings through the same path after wrapping; preserve
-    // visibility by re-emitting a normalized warning object for unsuppressed cases.
     if (args[0] instanceof Error && isRecord(args[1])) {
       const warning = args[0];
       const emitted = Object.assign(new Error(warning.message), {

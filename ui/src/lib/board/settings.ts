@@ -5,7 +5,7 @@ import type { BoardTab } from "./types.ts";
 export type BoardFace = SessionBoardFace;
 type BoardVisibleChatDock = Exclude<BoardTab["chatDock"], "hidden">;
 
-export type BoardSessionView = {
+type BoardSessionView = {
   activeTabId?: string;
   reopenDockByTab?: Record<string, BoardVisibleChatDock>;
 };

@@ -1,4 +1,3 @@
-// Doctor contract closure guard tests keep enumeration paths dependency-light.
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -14,7 +13,6 @@ afterAll(() => parser.close());
 const SOURCE_MODULE_EXTENSIONS = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"] as const;
 const FORBIDDEN_SPECIFIER = "openclaw/plugin-sdk/agent-runtime";
 type ClosureKind = "doctor-contract" | "legacy-setup";
-// Doctor enumeration must stay dependency-light. Legacy setup also forbids the second group.
 const FORBIDDEN_SPECIFIER_RULES = new Map([
   ...[
     "matrix-js-sdk/lib/matrix.js",
@@ -173,9 +171,6 @@ function collectClosureEntries(): ClosureEntry[] {
       rootDir: pluginRoot,
       sourcePreferred: true,
     })?.modulePath;
-    // A declaration listing no surface gates the artifact off every enumeration
-    // path, exactly as `resolvePluginDoctorContracts` does, so its closure cost
-    // is never paid. Absent declarations still load eagerly and are enforced.
     const declaresAnyDoctorSurface =
       !record.doctorContract ||
       Object.values(record.doctorContract).some((value) => value ?? false);
@@ -275,10 +270,6 @@ function isKyselySpecifier(specifier: string): boolean {
   return specifier === "kysely" || specifier.startsWith("kysely/");
 }
 
-// The transitive walk follows relative imports (plugin-local, core src, and the
-// deep-relative package bridges) plus openclaw/plugin-sdk/* subpaths. Other bare
-// specifiers are node builtins or npm/workspace packages; only the repo root
-// depends on kysely, so every kysely edge is reachable through this resolution.
 function resolveTraversalModule(filePath: string, specifier: string): string | null {
   if (specifier.startsWith(".")) {
     return resolveRelativeSourceModule(filePath, specifier);
@@ -293,8 +284,6 @@ function resolveTraversalModule(filePath: string, specifier: string): string | n
   return null;
 }
 
-// Cached per file: null = kysely unreachable; otherwise the first found import
-// chain from this file to a kysely value import (repo-relative, entry first).
 const kyselyReachabilityByFile = new Map<string, string[] | null>();
 
 function findKyselyChain(filePath: string, inProgress: Set<string>): string[] | null {
@@ -303,8 +292,6 @@ function findKyselyChain(filePath: string, inProgress: Set<string>): string[] | 
     return cached;
   }
   if (inProgress.has(filePath)) {
-    // Cycle back-edge: the ancestor still explores its remaining children, so
-    // skipping here cannot hide a kysely edge.
     return null;
   }
   inProgress.add(filePath);
@@ -367,9 +354,6 @@ describe("doctor contract import closures", () => {
     expect(collectHeavyRuntimeDoctorMigrationImports()).toStrictEqual([]);
   });
 
-  // The exhaustive backstop: no doctor-contract or legacy-setup closure may reach
-  // the kysely package through any static value import chain, regardless of which
-  // barrel introduces the edge. Type-only and dynamic imports stay allowed.
   it("keeps kysely statically unreachable from every plugin closure", () => {
     const violations = collectClosureEntries()
       .flatMap((entry) => {

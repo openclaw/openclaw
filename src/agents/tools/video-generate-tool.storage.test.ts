@@ -5,7 +5,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import type { VideoGenerationProvider } from "../../video-generation/types.js";
+import type { VideoGenerationProvider } from "../../video-generation/provider-types.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import { createVideoGenerateTool } from "./video-generate-tool.js";
 
@@ -106,7 +106,7 @@ describe("video generation invocation QA", () => {
         provider: "qa-limited-video",
         model: "limited-v1",
         error: expect.stringContaining(
-          "does not support reference image inputs; skipping to avoid silent reference drop",
+          "does not support reference images. Remove the image or choose a video model that supports images.",
         ),
       },
     ]);

@@ -83,7 +83,6 @@ function selectFixture(fixture: InstallFixture = {}) {
   };
   const property = (name: "platform" | "execPath" | "argv", value: unknown) => {
     const descriptor = Object.getOwnPropertyDescriptor(process, name)!;
-    // A data override must not retain an accessor's get/set fields.
     Object.defineProperty(process, name, {
       configurable: descriptor.configurable,
       enumerable: descriptor.enumerable,
@@ -119,7 +118,7 @@ function selectFixture(fixture: InstallFixture = {}) {
     restores.push(() => setEnv(key, previous));
   }
   if (fixture.now) {
-    const now = vi.spyOn(Date, "now").mockImplementation(fixture.now);
+    const now = vi.spyOn(performance, "now").mockImplementation(fixture.now);
     restores.push(() => now.mockRestore());
   }
   if (fixture.sleep) {
@@ -179,7 +178,6 @@ async function inFixture<T>(
   run: () => Promise<T>,
   pluginRoot?: string,
 ) {
-  // Resolve the real fixture entry through the same package lookup used by install.
   if (pluginRoot && fixture?.nativeHostPath) {
     const entry = path.join(pluginRoot, "native-host-entry.js");
     if (entry !== fixture.nativeHostPath) {
@@ -285,7 +283,6 @@ export const validateWindowsNativeContext = (
   fixture?: InstallFixture,
 ) => inFixture(fixture, () => windows.validateWindowsNativeContext(params));
 
-/** Shared filesystem fixture with operations bound to its selected install context. */
 export function useInstallFixture() {
   const create = useExtensionInstallFixture();
   return async (platform?: NodeJS.Platform) => {

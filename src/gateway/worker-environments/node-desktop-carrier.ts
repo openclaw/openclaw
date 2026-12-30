@@ -86,7 +86,6 @@ function requireLaunchReady(
   }
 }
 
-/** Carries one durable worker environment's desktop over its private node connection. */
 export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrierOptions) {
   let runtime: WorkerNodeCarrierRuntime | undefined;
   const ownedEnvironmentIds = new Set<string>();
@@ -98,8 +97,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
     capturedRuntime: WorkerNodeCarrierRuntime,
     node: NodeWorkerSupervisorNodeProof,
   ): boolean =>
-    // A broker ticket proves the node connection only. The durable environment row remains
-    // the authority for whether that connection may still act for this desktop owner.
     runtime === capturedRuntime &&
     isBindingCurrent(options.store, binding) &&
     capturedRuntime.transport.isCurrent(node, false);
@@ -193,7 +190,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
       }
     };
     assertRequesterCurrent();
-    // Publish ownership before discovery can yield so drain/destroy can abort this attempt.
     activeStreams.add(active);
     ownedEnvironmentIds.add(binding.environmentId);
     try {
@@ -346,7 +342,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
       controller,
       operation,
     };
-    // Stateful launch is visible to teardown before node discovery or dispatch begins.
     activeLaunches.set(key, entry);
     ownedEnvironmentIds.add(binding.environmentId);
     void operation

@@ -1,11 +1,3 @@
-// Real auth-file owner + directory observer, replaying unrelated native rename callbacks.
-// Native fs.watch handles are mocked; the production callback composition stays intact.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/auth-file-watch-events-measure.ts
-//   --state-dir <new-directory> [--owner <frozen-file-state.ts>] [--allocations] [--output <json>]
-// Run CPU/GC untraced; allocation sampling is a separate pass. This does not measure
-// filesystem throughput or native onchange allocations. macOS uses the Linux adapter
-// during setup only. --max-owner-bytes-per-event optionally gates a sampled pass.
-// --identities defaults to one database per agent; use four for multi-database sensitivity.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -17,6 +9,7 @@ import { constants, monitorEventLoopDelay, PerformanceObserver } from "node:perf
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -57,7 +50,7 @@ const ownerUrl = values.owner
   ? pathToFileURL(path.resolve(values.owner)).href
   : new URL("../../src/agents/auth-profiles/file-state.ts", import.meta.url).href;
 const {
-  captureAuthProfileFileIdentity,
+  captureAuthProfileFileIdentityAsync,
   authProfileFileChanges,
 }: typeof import("../../src/agents/auth-profiles/file-state.js") = await import(ownerUrl);
 const { closeOpenClawStateDatabaseAsync } =
@@ -94,7 +87,7 @@ try {
     for (let identity = 0; identity < identities; identity++) {
       const databasePath = path.join(directory, `database-${identity}.sqlite`);
       fs.writeFileSync(databasePath, "synthetic identity fixture");
-      captureAuthProfileFileIdentity(databasePath).assertCurrent();
+      (await captureAuthProfileFileIdentityAsync(databasePath)).assertCurrent();
     }
   }
 } finally {
@@ -120,16 +113,9 @@ const loop = monitorEventLoopDelay({ resolution: 1 });
 const collections: Array<{ kind: number; ms: number }> = [];
 let start = Infinity;
 let end = Infinity;
-const observer = new PerformanceObserver((list) => {
-  for (const entry of list.getEntries()) {
-    if (entry.startTime >= start && entry.startTime < end) {
-      collections.push({
-        kind: (entry as typeof entry & { detail: { kind: number } }).detail.kind,
-        ms: entry.duration,
-      });
-    }
-  }
-});
+const observer = new PerformanceObserver((list) =>
+  recordGcCollections(list.getEntries(), collections, start, end),
+);
 try {
   global.gc();
   await nextTurn();

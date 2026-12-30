@@ -132,5 +132,5 @@ If a PR skips the capability layer and hardcodes vendor behavior into a channel/
 - [Plugin internals](/plugins/architecture) — capability model, ownership, load pipeline, runtime helpers.
 - [Building plugins](/plugins/building-plugins) — first-plugin tutorial.
 - [SDK overview](/plugins/sdk-overview) — import map and registration API reference.
-- [Creating skills](/tools/creating-skills) — companion contributor surface.
+- [Creating skills](/tools/skills#create-a-skill) — companion contributor surface.
 - [Plugin architecture internals](/plugins/architecture-internals) — load pipeline, registry model, and the guide to adding a capability.

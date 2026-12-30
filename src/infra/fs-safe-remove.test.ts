@@ -12,10 +12,24 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { captureEnv } from "../test-utils/env.js";
 import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
-import { removePathWithinRoot } from "./fs-safe-remove.js";
+import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { expectRejectCode } from "./fs-safe.test-support.js";
 
 const tempDirs = createTrackedTempDirs();
+
+async function makeSiblingTree(root: string, contents: string | null, name = "b.txt") {
+  const tree = path.join(root, "tree");
+  const first = path.join(tree, "a.txt");
+  const second = path.join(tree, name);
+  await fs.mkdir(tree);
+  await fs.writeFile(first, "first");
+  if (contents === null) {
+    await fs.mkdir(second);
+  } else {
+    await fs.writeFile(second, contents);
+  }
+  return { tree, first, second };
+}
 
 afterEach(async () => {
   __setFsSafeTestHooksForTest(undefined);
@@ -24,6 +38,30 @@ afterEach(async () => {
 });
 
 describe("removePathWithinRoot", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves traversal permission errors as ordinary cleanup I/O failures",
+    async () => {
+      const rootDir = await tempDirs.make("openclaw-remove-permission-");
+      const blocked = path.join(rootDir, "blocked");
+      const leaf = path.join(blocked, "child", "leaf.txt");
+      await fs.mkdir(path.dirname(leaf), { recursive: true });
+      await fs.writeFile(leaf, "retained");
+      const root = await fsSafeRoot(rootDir);
+      await fs.chmod(blocked, 0);
+      try {
+        const denied = await root.resolve("blocked/child").catch((error: unknown) => error);
+        expect(denied).toHaveProperty("code", "permission-denied");
+        expect(isRemovalIoError(denied)).toBe(true);
+        await expect(
+          removePathWithinRoot({ rootDir, relativePath: "blocked/child/leaf.txt", force: false }),
+        ).rejects.toHaveProperty("code", "EACCES");
+      } finally {
+        await fs.chmod(blocked, 0o700);
+      }
+      expect(await fs.readFile(leaf, "utf8")).toBe("retained");
+    },
+  );
+
   it.each([
     { kind: "file", input: "relative" },
     { kind: "tree", input: "absolute" },
@@ -196,17 +234,12 @@ describe("removePathWithinRoot", () => {
     { kind: "directory", force: false },
   ])("handles a captured $kind disappearing with force=$force", async ({ kind, force }) => {
     const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-missing-leaf-"));
-    const tree = path.join(root, "tree");
-    const first = path.join(tree, "a.txt");
-    const vanished = path.join(tree, "b");
+    const {
+      tree,
+      first,
+      second: vanished,
+    } = await makeSiblingTree(root, kind === "directory" ? null : "second", "b");
     const last = path.join(tree, "c.txt");
-    await fs.mkdir(tree);
-    await fs.writeFile(first, "first");
-    if (kind === "directory") {
-      await fs.mkdir(vanished);
-    } else {
-      await fs.writeFile(vanished, "second");
-    }
     await fs.writeFile(last, "last");
     const unlink = fs.unlink.bind(fs);
     const rmdir = fs.rmdir.bind(fs);
@@ -215,7 +248,6 @@ describe("removePathWithinRoot", () => {
       await unlink(...args);
       if (String(args[0]) === first) {
         injections += 1;
-        // All children were captured before the first real unlink completed.
         if (kind === "directory") {
           await rmdir(vanished);
         } else {
@@ -250,13 +282,8 @@ describe("removePathWithinRoot", () => {
 
   it("rejects an equal-byte replacement of a captured sibling instead of treating it as absent", async () => {
     const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-replaced-leaf-"));
-    const tree = path.join(root, "tree");
-    const first = path.join(tree, "a.txt");
-    const replaced = path.join(tree, "b.txt");
+    const { tree, first, second: replaced } = await makeSiblingTree(root, "same bytes");
     const retained = path.join(root, "retained.txt");
-    await fs.mkdir(tree);
-    await fs.writeFile(first, "first");
-    await fs.writeFile(replaced, "same bytes");
     await fs.writeFile(path.join(tree, "c.txt"), "last");
     const original = await fs.lstat(replaced, { bigint: true });
     const unlink = fs.unlink.bind(fs);
@@ -295,12 +322,7 @@ describe("removePathWithinRoot", () => {
     "preserves a $name authority refusal when a captured sibling also disappears",
     async ({ refusal }) => {
       const root = await fs.realpath(await tempDirs.make("openclaw-fs-safe-missing-owner-"));
-      const tree = path.join(root, "tree");
-      const first = path.join(tree, "a.txt");
-      const vanished = path.join(tree, "b.txt");
-      await fs.mkdir(tree);
-      await fs.writeFile(first, "first");
-      await fs.writeFile(vanished, "second");
+      const { tree, first, second: vanished } = await makeSiblingTree(root, "second");
       await fs.writeFile(path.join(tree, "c.txt"), "last");
       const unlink = fs.unlink.bind(fs);
       let injections = 0;
@@ -321,7 +343,6 @@ describe("removePathWithinRoot", () => {
         assertBeforeMutation() {
           if (injections === 1 && refusals === 0) {
             refusals += 1;
-            // Intentional non-Error refusal to prove exact pass-through semantics.
             // oxlint-disable-next-line typescript/only-throw-error
             throw refusal;
           }
@@ -347,12 +368,10 @@ describe("removePathWithinRoot", () => {
   );
 
   it.each([
-    // Deliberately thenable assertions must be refused before filesystem effects.
     // oxlint-disable-next-line unicorn/no-thenable
     { name: "object thenable", returned: () => ({ then: (resolve: () => void) => resolve() }) },
     {
       name: "function thenable",
-      // Function thenables must be refused just like object thenables.
       // oxlint-disable-next-line unicorn/no-thenable
       returned: () => Object.assign(() => undefined, { then: (resolve: () => void) => resolve() }),
     },
@@ -386,7 +405,6 @@ describe("removePathWithinRoot", () => {
     await fs.writeFile(target, "original");
     const assertion = createDeferred();
     let assertionCalls = 0;
-    // Keep this callback unmocked: spies consume returned Promise rejections.
     const assertBeforeMutation: () => unknown = () => {
       assertionCalls += 1;
       return assertion.promise;
@@ -402,7 +420,6 @@ describe("removePathWithinRoot", () => {
       expect(rmdir).not.toHaveBeenCalled();
       expect(await fs.readFile(target, "utf8")).toBe("original");
     } finally {
-      // No test-side catch: Vitest's unhandled-rejection capture must stay clean.
       assertion.reject(new Error("delayed owner refusal"));
       await setImmediate();
     }
@@ -524,10 +541,7 @@ describe("removePathWithinRoot", () => {
     { name: "ENOENT", refusal: Object.assign(new Error("owner missing"), { code: "ENOENT" }) },
   ])("retains a one-shot $name refusal before a recursive leaf mutation", async ({ refusal }) => {
     const root = await tempDirs.make("openclaw-fs-safe-root-");
-    const tree = path.join(root, "tree");
-    await fs.mkdir(tree);
-    await fs.writeFile(path.join(tree, "a.txt"), "first");
-    await fs.writeFile(path.join(tree, "b.txt"), "second");
+    const { tree } = await makeSiblingTree(root, "second");
     let armed = false;
     let refusals = 0;
     const mutations: string[] = [];
@@ -548,7 +562,6 @@ describe("removePathWithinRoot", () => {
       assertBeforeMutation: () => {
         if (armed && refusals === 0) {
           refusals += 1;
-          // Intentional non-Error refusal to prove exact pass-through semantics.
           // oxlint-disable-next-line typescript/only-throw-error
           throw refusal;
         }
@@ -571,11 +584,8 @@ describe("removePathWithinRoot", () => {
 
   it("does not adopt a replaced parent between recursive leaf operations", async () => {
     const root = await tempDirs.make("openclaw-fs-safe-root-");
-    const tree = path.join(root, "tree");
+    const { tree } = await makeSiblingTree(root, "original");
     const retained = path.join(root, "retained");
-    await fs.mkdir(tree);
-    await fs.writeFile(path.join(tree, "a.txt"), "first");
-    await fs.writeFile(path.join(tree, "b.txt"), "original");
     const prototype = Object.getPrototypeOf(await fsSafeRoot(root)) as Root;
     // oxlint-disable-next-line typescript/unbound-method -- Called below with the intercepted Root receiver to preserve its path and mutation authority.
     const remove = prototype.remove;
@@ -774,7 +784,6 @@ describe("removePathWithinRoot", () => {
         });
         expect(await fs.readFile(target, "utf8")).toBe("read-only contents");
 
-        // Current libuv may clear the attribute itself; exercise real cleanup without forcing EPERM.
         await removePathWithinRoot({
           rootDir: root,
           relativePath: "tree",
@@ -795,7 +804,6 @@ describe("removePathWithinRoot", () => {
           throw error;
         });
         if (remaining) {
-          // Restore only this unchanged fixture before the shared temp-directory cleanup.
           expect(remaining.isFile()).toBe(true);
           expect(remaining).toMatchObject({ dev: identity.dev, ino: identity.ino });
           expect(await fs.readFile(target, "utf8")).toBe("read-only contents");
@@ -842,7 +850,6 @@ describe("removePathWithinRoot", () => {
         force: true,
       }).catch((error: unknown) => error);
 
-      // The guarded remove may abort on the rebind or safely unlink only the raced junction.
       if (removalError === undefined) {
         await expectRejectCode(fs.stat(path.join(root, "tree")), "ENOENT");
       } else {

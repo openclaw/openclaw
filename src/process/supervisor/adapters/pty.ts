@@ -1,3 +1,6 @@
+import { isUtf8 } from "node:buffer";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
@@ -7,7 +10,58 @@ import type { ManagedRunStdin, ProcessAdapterConstruction, SpawnProcessAdapter }
 import { toStringEnv } from "./env.js";
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
+const LINUX_CANONICAL_LINE_BYTES = 4095;
+const UNIX98_PTY_SLAVE_MAJOR = 136;
 declare const WORKER_DEPLOY_BUILD: boolean;
+
+function isLinuxCanonicalPty(pid: number) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const tty = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ", 5)[4]);
+    if (((tty >>> 8) & 0xfff) !== UNIX98_PTY_SLAVE_MAJOR) {
+      return false;
+    }
+    const minor = (tty & 0xff) | ((tty >>> 12) & 0xfff00);
+    const result = spawnSync("stty", ["-F", `/dev/pts/${minor}`, "-a"], {
+      env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+      encoding: "utf8",
+      timeout: 500,
+    });
+    return result.status === 0 && result.stdout.split(/\s+/).includes("icanon");
+  } catch {
+    return false;
+  }
+}
+
+function linuxPtyLineBytes(pid: number, pending: number, data: string | Buffer) {
+  if (data.length === 0) {
+    return pending;
+  }
+  if (typeof data !== "string" && !isUtf8(data)) {
+    return 0;
+  }
+  let lineBytes = pending;
+  let overflow = false;
+  for (const byte of typeof data === "string" ? Buffer.from(data) : data) {
+    if (byte === 0x0a || byte === 0x0d) {
+      lineBytes = 0;
+    } else if (byte < 0x20 || byte === 0x7f) {
+      return 0;
+    } else {
+      lineBytes += 1;
+      overflow ||= lineBytes > LINUX_CANONICAL_LINE_BYTES;
+    }
+  }
+  if ((!overflow && !lineBytes) || !isLinuxCanonicalPty(pid)) {
+    return 0;
+  }
+  if (overflow) {
+    throw new Error(
+      `OpenClaw rejected this entire write because Linux truncates lines over ${LINUX_CANONICAL_LINE_BYTES} bytes in canonical mode. Use a file for longer lines.`,
+    );
+  }
+  return lineBytes;
+}
 
 export async function createPtyAdapter(
   params: ProcessAdapterConstruction & {
@@ -20,8 +74,6 @@ export async function createPtyAdapter(
     name?: string;
   },
 ): Promise<SpawnProcessAdapter> {
-  // Worker deploys are portable JavaScript artifacts; exec falls back to the child adapter
-  // instead of binding the Gateway host's native PTY binary into the bundle.
   if (typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) {
     throw new Error("PTY is unavailable in the portable worker runtime");
   }
@@ -38,12 +90,13 @@ export async function createPtyAdapter(
     : process.platform === "win32"
       ? toStringEnv(process.env)
       : undefined;
-  // Unix node-pty rewrites child TERM from name; Windows forwards env unchanged.
   if (spawnEnv) {
     setPtyTerminalName({ env: spawnEnv, name: terminalName, platform: process.platform });
   }
   const pty = await spawnTerminalPty(
     {
+      executionIntent: params.executionIntent,
+      executionScopeKey: params.executionScopeKey,
       file: preparedSpawn.command,
       args: preparedSpawn.args,
       cwd: params.cwd,
@@ -69,9 +122,7 @@ export async function createPtyAdapter(
   } catch (error) {
     try {
       pty.kill();
-    } catch {
-      // The stale PTY may already have exited while the ownership check ran.
-    }
+    } catch {}
     throw error;
   }
   const cleanup = createDeferredCore();
@@ -109,8 +160,6 @@ export async function createPtyAdapter(
 
   const scheduleForceKillWaitFallback = (signal: NodeJS.Signals) => {
     clearForceKillWaitFallback();
-    // Some PTY hosts fail to emit onExit after kill; use a delayed fallback
-    // so callers can still unblock without marking termination immediately.
     forceKillWaitFallbackTimer = setTimeout(() => {
       cleanup.reject(new Error("PTY cleanup could not be confirmed before the kill deadline"));
       settleWait({ code: null, signal });
@@ -125,7 +174,10 @@ export async function createPtyAdapter(
       settleWait({ code: event.exitCode ?? null, signal });
     }) ?? null;
 
+  let partialLine = false;
+  let pendingLineBytes = 0;
   const stdin: ManagedRunStdin = {
+    terminalName,
     get destroyed() {
       return stdinDestroyed;
     },
@@ -140,7 +192,14 @@ export async function createPtyAdapter(
     },
     write: (data, cb) => {
       try {
+        const nextLineBytes =
+          process.platform === "linux" ? linuxPtyLineBytes(pty.pid, pendingLineBytes, data) : 0;
         pty.write(data);
+        pendingLineBytes = nextLineBytes;
+        if (data.length > 0) {
+          const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
+          partialLine = last !== 0x0a && last !== 0x0d;
+        }
         cb?.(null);
       } catch (err) {
         cb?.(err as Error);
@@ -148,7 +207,7 @@ export async function createPtyAdapter(
     },
     end: () => {
       stdinEnded = true;
-      const eof = process.platform === "win32" ? "\x1a" : "\x04";
+      const eof = process.platform === "win32" ? "\x1a" : partialLine ? "\x04\x04" : "\x04";
       pty.write(eof);
     },
     destroy: () => {
@@ -165,7 +224,7 @@ export async function createPtyAdapter(
     onStdout: (listener) => {
       dataListener = pty.onData(listener) ?? null;
     },
-    onStderr: () => {}, // PTY output is unified.
+    onStderr: () => {},
     wait: () => completion.promise,
     kill: (signal = "SIGKILL") => {
       signalTerminalPtyTree(pty.pid, signal, (directSignal) => pty.kill(directSignal));
@@ -180,9 +239,7 @@ export async function createPtyAdapter(
       for (const listener of [dataListener, exitListener]) {
         try {
           listener?.dispose();
-        } catch {
-          // Both subscriptions must be released even if one disposal fails.
-        }
+        } catch {}
       }
       clearForceKillWaitFallback();
       dataListener = null;

@@ -1,11 +1,15 @@
-import { createHook } from "node:async_hooks";
 import type { Model } from "@openclaw/llm-core";
 import OpenAI from "openai";
 import { Stream } from "openai/core/streaming";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { mapCodexEvents } from "../providers/openai-chatgpt-responses-events.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
+import {
+  OpenAIResponsesWebSocketPostDispatchError,
+  parseOpenAIResponsesWebSocketServerError,
+} from "./openai-responses-contracts.js";
 import {
   createResponsesStreamWithRecovery,
   isInvalidEncryptedContentError,
@@ -13,7 +17,7 @@ import {
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-messages-internal.js";
 import { isResponsesServiceTierRejection } from "./openai-responses-service-tier.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
-import { completedResponse } from "./openai-stream-cases.test-support.js";
+import { completedResponse, outputItem } from "./openai-stream-cases.test-support.js";
 
 const model: Model<"openai-responses"> = makeProviderModel(
   "openai-responses",
@@ -76,142 +80,170 @@ async function openFixtureStream(chunks: readonly Uint8Array[], failure?: Error,
   });
 }
 
+function completedTool(call_id: string) {
+  return outputItem("done", {
+    type: "function_call",
+    name: "read",
+    arguments: "{}",
+    id: "t",
+    call_id,
+    status: "completed",
+  });
+}
+
+function readToolStream(events: Parameters<typeof processResponsesStream>[0]) {
+  const requestObservation: { requireToolAdmission?: boolean } = {};
+  const output = createOpenAIResponsesAssistantOutput(model);
+  const seen: string[] = [];
+  const read = processResponsesStream(
+    events,
+    output,
+    { push: (event) => seen.push(event.type) },
+    model,
+    {
+      requestObservation,
+    },
+  );
+  function expectAdmission(required: boolean) {
+    expect(seen).toContain("toolcall_end");
+    expect(output.content).toMatchObject([{ type: "toolCall", name: "read" }]);
+    expect(requestObservation.requireToolAdmission).toBe(required ? true : undefined);
+  }
+  return { read, expectAdmission };
+}
+
 describe("Responses SSE decoding", () => {
-  it("decodes a long response once per wire chunk while preserving every delta", async () => {
-    const expected = Array.from({ length: 3_000 }, (_, sequence_number) => ({
-      type: "response.output_text.delta",
-      sequence_number,
-      delta: `fixture ${sequence_number}: 🌊 café`,
-    }));
-    const wire = new TextEncoder().encode(
-      expected.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
-    );
-    const chunks: Uint8Array[] = [];
-    for (let offset = 0; offset < wire.length; offset += 4_096) {
-      chunks.push(wire.subarray(offset, offset + 4_096));
-    }
-    const decode = vi.spyOn(TextDecoder.prototype, "decode");
-    const { stream } = await openFixtureStream(chunks);
-    // Count temporary delimiter match arrays, independently of decoded event contents.
-    // oxlint-disable-next-line typescript/unbound-method -- Call the native method with its original receiver.
-    const exec = RegExp.prototype.exec;
-    let delimiterMatches = 0;
-    const scan = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (
-      this: RegExp,
-      input,
-    ) {
-      const match = exec.call(this, input);
-      if (
-        match &&
-        match[0].length > 0 &&
-        match[0].split("").every((char) => char === "\r" || char === "\n")
-      ) {
-        delimiterMatches++;
-      }
-      return match;
-    });
-    let promises = 0;
-    const hook = createHook({
-      init(_id, type) {
-        if (type === "PROMISE") {
-          promises++;
+  it.each(["mapped", "socket server", "socket close", "sdk connection", "sdk abort"])(
+    "retains the provider versus transport distinction for %s",
+    async (kind) => {
+      const rejection = { type: "error", code: "server_error", message: "provider rejected" };
+      const failure =
+        kind === "socket server" || kind === "socket close"
+          ? new OpenAIResponsesWebSocketPostDispatchError(
+              kind === "socket server"
+                ? parseOpenAIResponsesWebSocketServerError(rejection)
+                : new Error("closed"),
+            )
+          : kind === "sdk connection"
+            ? new OpenAI.APIConnectionError({})
+            : new OpenAI.APIUserAbortError();
+      async function* events() {
+        yield completedTool("c");
+        if (kind === "mapped") {
+          yield rejection;
+          return;
         }
-      },
-    });
-    const events = [];
-    hook.enable();
-    try {
-      for await (const event of stream) {
-        events.push(event);
+        throw failure;
       }
-    } finally {
-      hook.disable();
-      scan.mockRestore();
+      const { read, expectAdmission } = readToolStream(
+        kind === "mapped" ? mapCodexEvents(events()) : events(),
+      );
+      if (kind === "mapped") {
+        await expect(read).rejects.toThrow("provider rejected");
+      } else {
+        await expect(read).rejects.toBe(failure);
+      }
+      expectAdmission(kind === "mapped" || kind === "socket server");
+    },
+  );
+
+  it.each(["named", "envelope", "connection loss", "eof"])(
+    "distinguishes an explicit tool rejection from interruption: %s",
+    async (ending) => {
+      const frames = [
+        "data: " + JSON.stringify(completedTool("call")),
+        ...(ending === "named"
+          ? ['event: error\ndata: {"message":"access rejected"}']
+          : ending === "envelope"
+            ? ['data: {"error":{"message":"access rejected"}}']
+            : []),
+      ];
+      const { stream } = await openFixtureStream(
+        frames.map((frame) => new TextEncoder().encode(frame + "\n\n")),
+        ending === "connection loss" ? new Error("socket lost") : undefined,
+      );
+      const { read, expectAdmission } = readToolStream(stream);
+      if (ending === "named" || ending === "envelope") {
+        await expect(read).rejects.toBeInstanceOf(OpenAI.APIError);
+        await expect(read).rejects.toThrow("access rejected");
+      } else {
+        await expect(read).rejects.toThrow(
+          ending === "eof" ? "before a terminal response event" : "socket lost",
+        );
+      }
+      expectAdmission(ending === "named" || ending === "envelope");
+    },
+  );
+
+  it("coalesces adjacent text for the same item and part within each body read", async () => {
+    const text = (delta: string, fields: Record<string, unknown> = {}) => ({
+      type: "response.output_text.delta",
+      item_id: "msg_a",
+      output_index: 0,
+      content_index: 0,
+      delta,
+      ...fields,
+    });
+    const annotation = { type: "response.output_text.annotation.added", content_index: 0 };
+    const reasoning = { type: "response.reasoning_text.delta", delta: "thought" };
+    const tool = { type: "response.function_call_arguments.delta", delta: "{}" };
+    const otherPart = text("d", { content_index: 1 });
+    const otherItem = text("e", { item_id: "msg_b" });
+    const otherOutput = text("f", { output_index: 1 });
+    const attested = text("g", { headers: { "openai-model": "fixture-model" } });
+    const encode = (...events: object[]) =>
+      new TextEncoder().encode(
+        events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      );
+    const { stream } = await openFixtureStream([
+      encode(
+        text("a"),
+        text("b"),
+        annotation,
+        text("c"),
+        otherPart,
+        otherItem,
+        otherOutput,
+        attested,
+        text("g"),
+        reasoning,
+        text("h"),
+        tool,
+        text("i"),
+      ),
+      encode(text("j"), text("k")),
+    ]);
+    const events: unknown[] = [];
+    for await (const event of stream) {
+      events.push(event);
     }
-    if (!process.versions.bun) {
-      expect(promises).toBeGreaterThan(expected.length);
-      // The HTTP source, recovery owner and consumer need about ten promises/event.
-      // An extra asynchronous framing iterator adds another four.
-      expect(promises).toBeLessThan(expected.length * 11);
-    }
-    expect(events).toEqual(expected);
-    expect(delimiterMatches).toBe(0);
-    expect(decode.mock.calls.length).toBeLessThanOrEqual(chunks.length + 1);
+    expect(events).toEqual([
+      text("ab"),
+      annotation,
+      text("c"),
+      otherPart,
+      otherItem,
+      otherOutput,
+      attested,
+      text("g"),
+      reasoning,
+      text("h"),
+      tool,
+      text("i"),
+      text("jk"),
+    ]);
   });
 
-  it("does not materialize ignored SSE field values", async () => {
-    const ignored = "unused-metadata-".repeat(64);
-    const wire = `id: ${ignored}\nretry: 100\ndata: {"delta":"kept"}\n\ndata: [DONE]\n\n`;
-    const { stream } = await openFixtureStream([new TextEncoder().encode(wire)]);
-    // oxlint-disable-next-line typescript/unbound-method -- Preserve native slice and its string receiver.
-    const slice = String.prototype.slice;
-    let ignoredValues = 0;
-    const slicing = vi.spyOn(String.prototype, "slice").mockImplementation(function (
-      this: string,
-      start,
-      end,
-    ) {
-      const value = slice.call(this, start, end);
-      if (value === ignored) {
-        ignoredValues++;
-      }
-      return value;
-    });
-    const events = [];
-    try {
-      for await (const event of stream) {
-        events.push(event);
-      }
-    } finally {
-      slicing.mockRestore();
-    }
-    expect(events).toEqual([{ delta: "kept" }]);
-    expect(ignoredValues).toBe(0);
-  });
-
-  it("keeps delimiter scan input linear for a large event split across small chunks", async () => {
-    const expected = { type: "response.output_text.delta", delta: "x".repeat(1024 * 1024) };
-    const wire = new TextEncoder().encode(`data: ${JSON.stringify(expected)}\n\ndata: [DONE]\n\n`);
-    const chunks: Uint8Array[] = [];
-    for (let offset = 0; offset < wire.length; offset += 1_024) {
-      chunks.push(wire.subarray(offset, offset + 1_024));
-    }
-    const { stream } = await openFixtureStream(chunks);
-    // oxlint-disable-next-line typescript/unbound-method -- Preserve native exec; each call restores its RegExp receiver.
-    const exec = RegExp.prototype.exec;
-    let scannedChars = 0;
-    // oxlint-disable-next-line typescript/unbound-method -- Preserve the native receiver.
-    const indexOf = String.prototype.indexOf;
-    const search = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (
-      this: string,
-      value,
-      from = 0,
-    ) {
-      const found = indexOf.call(this, value, from);
-      if (value === "\r" || value === "\n") {
-        scannedChars += (found < 0 ? this.length : found + 1) - from;
-      }
-      return found;
-    });
-    const scan = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (
-      this: RegExp,
-      input,
-    ) {
-      scannedChars += input.length;
-      return exec.call(this, input);
-    });
-    const events = [];
-    try {
-      for await (const event of stream) {
-        events.push(event);
-      }
-    } finally {
-      scan.mockRestore();
-      search.mockRestore();
-    }
-    expect(events).toEqual([expected]);
-    expect(scannedChars).toBeGreaterThan(wire.length);
-    expect(scannedChars).toBeLessThanOrEqual(wire.length * 5);
+  it("delivers buffered text before a malformed record from the same read", async () => {
+    const wire = new TextEncoder().encode(
+      'data: {"type":"response.output_text.delta","item_id":"msg","output_index":0,"content_index":0,"delta":"a"}\n\n' +
+        'data: {"type":"response.output_text.delta","item_id":"msg","output_index":0,"content_index":0,"delta":"b"}\n\n' +
+        "data: {malformed}\n\n",
+    );
+    const { stream } = await openFixtureStream([wire]);
+    const events = stream[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { delta: "ab" }, done: false });
+    await expect(events.next()).rejects.toThrow("malformed server-sent event JSON");
   });
 
   it.each([

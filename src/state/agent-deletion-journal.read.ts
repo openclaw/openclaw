@@ -28,6 +28,7 @@ import type {
   AgentDeletionJournalDisposition,
   AgentDeletionJournalPurpose,
   AgentDeletionJournalStatus,
+  HeldAgentDatabase,
   RetainedAgentDeletion,
 } from "./agent-deletion-journal.types.js";
 import {
@@ -53,7 +54,6 @@ class AgentDatabaseDeletionSnapshotChangedError extends Error {
   }
 }
 
-/** These owners require a fresh read, never replay of an already-entered consumer. */
 export function isAgentDatabaseDeletionSnapshotChangedError(error: unknown): boolean {
   return (
     error instanceof AgentDatabaseDeletionSnapshotChangedError ||
@@ -85,7 +85,6 @@ export async function readAgentDeletionJournalForCreation(
   return reply?.journal;
 }
 
-/** Completed cleanup still retains a deletion tombstone. */
 export function readAgentDeletionJournalStatusInDatabase(
   database: EngineConnection,
   agentId: string,
@@ -131,7 +130,6 @@ export function parseAgentDeletionDatabasePaths(value: string): string[] {
   throw new Error("Invalid agent deletion database path journal.");
 }
 
-/** Read existing deletion history without initializing or repairing the journal. */
 export function readRetainedAgentDeletionsFromDatabase(
   database: EngineConnection,
   statePath: string,
@@ -146,7 +144,6 @@ export function readRetainedAgentDeletionsFromDatabase(
     if (!missing) {
       const eb = expressionBuilder<Pick<DB, "agent_deletion_journal">, "agent_deletion_journal">();
       const retained = eb.and([eb("cleanup_completed", "=", 1), eb("delete_files", "=", 0)]);
-      // Pending stores leave runtime discovery as soon as deletion commits.
       const included =
         purpose !== "runtime" ? eb.or([retained, eb("cleanup_completed", "=", 0)]) : retained;
       entries = executeSqliteQuerySync(
@@ -154,13 +151,11 @@ export function readRetainedAgentDeletionsFromDatabase(
         getNodeSqliteKysely<Pick<DB, "agent_deletion_journal">>(database)
           .selectFrom("agent_deletion_journal")
           .select(["agent_id", "cleanup_completed"])
-          // Read-only upgrade inspection can precede the additive phase migration.
           .select(
             tableHasColumn(database, "agent_deletion_journal", "phase")
               ? "phase"
               : eb.lit(null).as("phase"),
           )
-          // Status-only tombstones must not transfer their retained path payloads.
           .select([
             eb.case().when(included).then(eb.ref("agent_dir")).else(null).end().as("agent_dir"),
             eb
@@ -188,7 +183,6 @@ export function readRetainedAgentDeletionsFromDatabase(
           if (purpose === "maintenance") {
             unreadableReason ??= formatErrorMessage(error);
           }
-          // Unreadable path details cannot erase this row's known deleted identity.
         }
         const entry: RetainedAgentDeletion = {
           agentId: row.agent_id,
@@ -212,10 +206,16 @@ export function readRetainedAgentDeletionsFromDatabase(
     }
     unreadableReason = formatErrorMessage(error);
   }
-  const held =
-    purpose === "maintenance" && tableExists(database, "migration_sources")
-      ? readAgentDeletionRecoveryHolds({ db: database, path: statePath })
-      : [];
+  let held: HeldAgentDatabase[] = [];
+  try {
+    if (tableExists(database, "migration_sources")) {
+      held = readAgentDeletionRecoveryHolds({ db: database, path: statePath });
+    }
+  } catch (error) {
+    if (purpose === "maintenance" || isSqliteCorruptionError(error)) {
+      throw error;
+    }
+  }
   if (missing && held.length === 0 && hasPreJournalStateSchema(database)) {
     return { status: "empty" };
   }
@@ -232,7 +232,6 @@ export function readRetainedAgentDeletionsFromDatabase(
   return entries.length || held.length ? { status: "present", entries, held } : { status: "empty" };
 }
 
-/** Read journal and registered-owner facts from one shared-state generation. */
 export function readAgentDatabaseDeletionSnapshot(
   env: NodeJS.ProcessEnv,
   purpose: AgentDeletionJournalPurpose = "maintenance",
@@ -256,10 +255,10 @@ type PreparedAgentDatabaseDeletionSnapshot = {
   assertCurrent: () => void;
 };
 
-/** Repeated discovery reads keep their original source custody and observe current committed facts. */
 export function prepareAgentDatabaseDeletionSnapshotRead(
   inputOptions: OpenClawStateDatabaseOptions = {},
   purpose: AgentDeletionJournalPurpose = "maintenance",
+  signal?: AbortSignal,
 ): {
   read(): Promise<PreparedAgentDatabaseDeletionSnapshot>;
   readWithCurrentAdmission(): Promise<PreparedAgentDatabaseDeletionSnapshot>;
@@ -280,6 +279,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
   const context = source.workerContext();
   const readSnapshot = async (readContext: typeof context) => {
     const assertReadCurrent = () => {
+      signal?.throwIfAborted();
       readContext.maintenanceScope?.assertAdmission();
       readContext.admission.assertCurrent();
     };
@@ -287,7 +287,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
     const reply = await executeExistingOpenClawStateRead(
       options,
       { type: "agentDatabaseDeletion.snapshot", purpose },
-      { context: readContext, current: true },
+      { context: readContext, current: true, signal },
     );
     assertReadCurrent();
     if (purpose === "runtime-discovery" && reply) {
@@ -320,7 +320,6 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
           if (changed) {
             continue;
           }
-          // Writer promotion can renew an existing registration without changing discovery facts.
           const registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead(
             options,
             (mutation) =>
@@ -335,8 +334,6 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
               ),
           );
           assertRegistryCurrent = registry.assertCurrent;
-          // Host commits publish before worker replies; consume before yielding again.
-          // Once invoked, the operation is never replayed, including its later failures.
           return await consume(snapshot, () => {
             assertCurrent();
             if (changed) {

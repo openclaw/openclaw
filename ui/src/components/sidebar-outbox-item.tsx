@@ -12,7 +12,11 @@ import {
   sharedSessionsRevision,
 } from "../lib/reactive/shared-application-projections.ts";
 import { findUiSessionRow, sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
-import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import {
+  sidebarInboxEntryDismissals,
+  sidebarInboxEntryMembers,
+  type SidebarInboxEntry,
+} from "./sidebar-attention-entries.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import "./tooltip.ts";
 import "../styles/sidebar-outbox-item.css";
@@ -27,7 +31,6 @@ export function renderSidebarOutboxItem(
   },
   context: ApplicationContext = useApplication(),
 ) {
-  // Keep the mounted row and Gateway authority for retained click handlers.
   const initialEntry = untrack(() => params.entry);
   const connectionRevision = context.gateway.connectionRevision;
   const recoveryScope = context.gateway.snapshot.client?.recoveryScope;
@@ -40,27 +43,40 @@ export function renderSidebarOutboxItem(
     sessions.revision();
     const entry = params.entry;
     const row = findUiSessionRow(context, entry.sessionKey, entry.agentId);
-    // Global previews omit the old tab/Gateway queue's private message and attachment text.
-    const conversation = clampText(
-      row?.displayName?.trim() || row?.label?.trim() || t("attention.outbox.conversation"),
-      100,
-    );
+    const title =
+      row &&
+      [row.label, row.displayName, row.derivedTitle]
+        .map((name) => name?.trim())
+        .find((name) => name && name !== row.key && name !== entry.sessionKey);
+    const conversation = clampText(title ?? t("attention.outbox.conversation"), 100);
     const agent = context.agents.state.agentsList?.agents.find((item) => item.id === entry.agentId);
     const scope = agent
       ? `${clampText(normalizeAgentLabel(agent), 60)} · ${conversation}`
       : conversation;
-    const label = t(
-      entry.held
-        ? "attention.outbox.held"
-        : entry.command
-          ? "attention.outbox.commandFailed"
-          : "attention.outbox.failed",
-    );
+    const count = entry.members?.length ?? 1;
+    const label =
+      count > 1
+        ? t(
+            entry.held
+              ? "attention.outbox.heldGroup"
+              : entry.command
+                ? "attention.outbox.commandFailedGroup"
+                : "attention.outbox.failedGroup",
+            { count: String(count) },
+          )
+        : t(
+            entry.held
+              ? "attention.outbox.held"
+              : entry.command
+                ? "attention.outbox.commandFailed"
+                : "attention.outbox.failed",
+          );
     const target = sessionNavigationTarget({
       context,
       face: "chat",
       sessionKey: entry.sessionKey,
       agentId: entry.agentId,
+      row: row ?? null,
       exactKey: true,
       focusComposer: true,
     });
@@ -81,14 +97,7 @@ export function renderSidebarOutboxItem(
       data-outbox-id={params.entry.id}
     >
       <div class="sidebar-issues-panel__summary sidebar-outbox-row">
-        <span
-          class={[
-            "sidebar-issues-panel__icon",
-            "sidebar-outbox-row__icon",
-            `sidebar-outbox-row__icon--${params.entry.severity}`,
-          ]}
-          aria-hidden="true"
-        >
+        <span class="sidebar-issues-panel__icon" aria-hidden="true">
           <Icon name="alertTriangle" />
         </span>
         <div class="sidebar-issues-panel__content">
@@ -113,24 +122,27 @@ export function renderSidebarOutboxItem(
             data-issue-row-focus
             onClick={(event) =>
               handleNavigationClick(event, () => {
-                // A retained DOM handler cannot navigate a retired Gateway or delivery row.
                 if (
                   context.gateway.connectionRevision !== connectionRevision ||
                   context.gateway.snapshot.client?.recoveryScope !== recoveryScope ||
-                  !context.sidebarAttention.entries.some(
-                    (current) =>
-                      current.type === "outbox" &&
-                      current.id === initialEntry.id &&
-                      current.sessionKey === initialEntry.sessionKey &&
-                      current.agentId === initialEntry.agentId,
-                  )
+                  !context.sidebarAttention.entries
+                    .flatMap(sidebarInboxEntryMembers)
+                    .some(
+                      (current) =>
+                        current.type === "outbox" &&
+                        current.sessionKey === initialEntry.sessionKey &&
+                        current.agentId === initialEntry.agentId &&
+                        sidebarInboxEntryMembers(view().entry).some(
+                          (member) => member.type === "outbox" && member.id === current.id,
+                        ),
+                    )
                 ) {
                   return;
                 }
                 const intent = view();
                 params.onNavigate("chat", intent.target.options);
-                if (intent.entry.dismissal) {
-                  context.sidebarAttention.dismiss(intent.entry.dismissal);
+                for (const dismissal of sidebarInboxEntryDismissals(intent.entry)) {
+                  context.sidebarAttention.dismiss(dismissal);
                 }
               })
             }

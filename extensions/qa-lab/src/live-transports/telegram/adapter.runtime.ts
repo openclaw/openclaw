@@ -9,11 +9,13 @@ import {
   acquireQaCredentialLease,
   startQaCredentialLeaseHeartbeat,
 } from "../shared/credential-lease.runtime.js";
+import { createTelegramNativeMessageLedger } from "./native-message-ledger.js";
 import {
   readTelegramPrivateProductionDescriptor,
   requestTelegramPrivateAppTurn,
   resolveTelegramPrivateProductionBot,
 } from "./private-production.runtime.js";
+import { usesOnlyPrimaryTelegramFixture } from "./scenario-selection.js";
 import { buildTelegramQaConfig, waitForTelegramChannelRunning } from "./telegram-api.runtime.js";
 import { TelegramUserbotDriver, type TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 import {
@@ -49,12 +51,16 @@ type TelegramRuntimeParticipant = {
 
 const TELEGRAM_QA_DIAGNOSTIC_COUNT_LIMIT = 9_999;
 
-type TelegramQaObserverState = {
-  filteredCount: number;
-  matchedCount: number;
-  relevantUpdateKinds: Set<"edit" | "message">;
-  updateCount: number;
-};
+function createTelegramQaObserverState(writeOffset: number | undefined) {
+  return {
+    ownUpdates: 0,
+    otherSenderUpdates: 0,
+    offRouteBotUpdates: 0,
+    matchedCount: 0,
+    relevantUpdateKinds: new Set<TelegramUserbotUpdate["kind"]>(),
+    writeOffset,
+  };
+}
 
 function renderTelegramQaDiagnosticCount(value: number) {
   return value > TELEGRAM_QA_DIAGNOSTIC_COUNT_LIMIT
@@ -62,14 +68,26 @@ function renderTelegramQaDiagnosticCount(value: number) {
     : String(value);
 }
 
-function describeTelegramQaObserverState(state: TelegramQaObserverState) {
+function describeTelegramQaObserverState(
+  state: ReturnType<typeof createTelegramQaObserverState>,
+  writes: string[] | undefined,
+) {
+  const filtered = state.ownUpdates + state.otherSenderUpdates + state.offRouteBotUpdates;
+  const recentWrites =
+    writes && state.writeOffset !== undefined && state.writeOffset <= writes.length
+      ? writes.slice(Math.max(state.writeOffset, writes.length - 4)).join(", ") || "none"
+      : "unavailable";
   const updateKinds =
     state.relevantUpdateKinds.size > 0 ? [...state.relevantUpdateKinds] : ["none"];
   return [
-    `telegram userbot updates=${renderTelegramQaDiagnosticCount(state.updateCount)}`,
-    `filtered=${renderTelegramQaDiagnosticCount(state.filteredCount)}`,
+    `telegram userbot updates=${renderTelegramQaDiagnosticCount(filtered + state.matchedCount)}`,
+    `filtered=${renderTelegramQaDiagnosticCount(filtered)}`,
     `matched=${renderTelegramQaDiagnosticCount(state.matchedCount)}`,
     `update kinds=[${updateKinds.join(",")}]`,
+    `own updates=${renderTelegramQaDiagnosticCount(state.ownUpdates)}`,
+    `other sender updates=${renderTelegramQaDiagnosticCount(state.otherSenderUpdates)}`,
+    `off-route bot updates=${renderTelegramQaDiagnosticCount(state.offRouteBotUpdates)}`,
+    `recent Bot API write statuses in proxy log=[${recentWrites}]`,
   ].join("; ");
 }
 
@@ -98,6 +116,8 @@ export async function createTelegramQaTransportAdapter(
   const leasedRuntime = privateProduction
     ? undefined
     : await (async () => {
+        const primaryOnly =
+          options.scenarioIds?.length && options.scenarioIds.every(usesOnlyPrimaryTelegramFixture);
         const credentialLease = await acquireQaCredentialLease<TelegramRuntimeCredential>({
           kind: "telegram-test-userbot",
           source: options.credentialSource || "convex",
@@ -114,7 +134,14 @@ export async function createTelegramQaTransportAdapter(
           throw error;
         }
         return {
-          credential: credentialLease.payload,
+          credential: primaryOnly
+            ? {
+                ...credentialLease.payload,
+                participants: undefined,
+                forumGroupId: undefined,
+                forumTopicId: undefined,
+              }
+            : credentialLease.payload,
           credentialLease,
           heartbeat: startQaCredentialLeaseHeartbeat(credentialLease),
         };
@@ -169,12 +196,7 @@ export async function createTelegramQaTransportAdapter(
     participantCleanupUncertain ||= errors.length > 0;
     return errors;
   };
-  const observerState: TelegramQaObserverState = {
-    filteredCount: 0,
-    matchedCount: 0,
-    relevantUpdateKinds: new Set(),
-    updateCount: 0,
-  };
+  let observerState = createTelegramQaObserverState(0);
   const accountId = options.sutAccountId?.trim() || "sut";
   const directMessageOnly = options.transportPolicy?.directMessageOnly === true;
   type Route = {
@@ -184,8 +206,6 @@ export async function createTelegramQaTransportAdapter(
     bound?: true;
   };
   const routes = new Map<string, Route>();
-  const nativeKey = (observer: number, chatId: number, messageId: number) =>
-    `${observer}:${chatId}:${messageId}`;
   const routeKey = (observer: number, chatId: number, topic?: number) =>
     `${observer}:${chatId}:${topic ?? ""}`;
   const resetRoutes = () => {
@@ -196,18 +216,18 @@ export async function createTelegramQaTransportAdapter(
       kind: directMessageOnly ? "direct" : "channel",
     });
   };
-  const nativeMessageIds = new Map<
-    string,
-    { observer: number; chatId: number; messageId: number }
-  >();
-  const busMessages = new Map<string, { id: string; update?: TelegramUserbotUpdate }>();
+  const ledger = createTelegramNativeMessageLedger();
+  const pendingUpdates = new Set<Promise<void>>();
+  let resetting = false;
   let sendsInFlight = 0;
   let deferredReplies: Array<{ update: TelegramUserbotUpdate; observer: number }> = [];
   let localMessageId = 1;
 
   const publishUpdate = async (update: TelegramUserbotUpdate, observer: number) => {
-    const key = nativeKey(observer, update.chatId, update.messageId);
-    const existing = busMessages.get(key);
+    if (ledger.isRetired(update, observer)) {
+      return;
+    }
+    const existing = ledger.bus(observer, update.chatId, update.messageId);
     if (update.kind === "edit" && existing) {
       await context.messages.editMessage({
         accountId,
@@ -215,7 +235,7 @@ export async function createTelegramQaTransportAdapter(
         text: update.text,
         timestamp: update.timestamp,
       });
-      existing.update = update;
+      ledger.edit(existing, update);
       return;
     }
     const route = routes.get(routeKey(observer, update.chatId, update.forumTopicId));
@@ -234,37 +254,53 @@ export async function createTelegramQaTransportAdapter(
       text: update.text,
       timestamp: update.timestamp,
       replyToId: update.replyToMessageId
-        ? busMessages.get(nativeKey(observer, update.chatId, update.replyToMessageId))?.id
+        ? ledger.bus(observer, update.chatId, update.replyToMessageId)?.id
         : undefined,
     });
-    nativeMessageIds.set(outbound.id, {
-      observer,
-      chatId: update.chatId,
-      messageId: update.messageId,
-    });
-    busMessages.set(key, { id: outbound.id, update });
+    ledger.record(
+      outbound.id,
+      { observer, chatId: update.chatId, messageId: update.messageId },
+      update,
+    );
   };
 
-  const observeUpdate = async (update: TelegramUserbotUpdate, observer: number) => {
-    observerState.updateCount += 1;
+  const processUpdate = async (update: TelegramUserbotUpdate, observer: number) => {
+    if (resetting) {
+      ledger.retire(observer, update.chatId, update.messageId);
+      return;
+    }
     observerState.relevantUpdateKinds.add(update.kind);
-    if (
-      !routes.has(routeKey(observer, update.chatId, update.forumTopicId)) ||
-      update.senderId !== Number(credential.sutBotId)
-    ) {
-      observerState.filteredCount += 1;
+    if (update.senderId !== Number(credential.sutBotId)) {
+      if (String(update.senderId) === participants[observer]?.testerUserId) {
+        observerState.ownUpdates += 1;
+      } else {
+        observerState.otherSenderUpdates += 1;
+      }
+      return;
+    }
+    if (!routes.has(routeKey(observer, update.chatId, update.forumTopicId))) {
+      observerState.offRouteBotUpdates += 1;
       return;
     }
     observerState.matchedCount += 1;
     if (
       sendsInFlight > 0 &&
       update.replyToMessageId &&
-      !busMessages.has(nativeKey(observer, update.chatId, update.replyToMessageId))
+      !ledger.bus(observer, update.chatId, update.replyToMessageId)
     ) {
       deferredReplies.push({ update, observer });
       return;
     }
     await publishUpdate(update, observer);
+  };
+  const observeUpdate = async (update: TelegramUserbotUpdate, observer: number) => {
+    const pending = processUpdate(update, observer);
+    pendingUpdates.add(pending);
+    try {
+      await pending;
+    } finally {
+      pendingUpdates.delete(pending);
+    }
   };
 
   try {
@@ -299,6 +335,7 @@ export async function createTelegramQaTransportAdapter(
       apiProxy = await skillRuntime!.startApiProxy(leaseHealth);
       await apiProxy.drainUpdates(credential.sutToken);
       userbot = await TelegramUserbotDriver.start({
+        role: "primary",
         chatId: directMessageOnly ? `@${credential.sutUsername}` : restored.groupId,
         ...(credential.forumGroupId ? { observeChatIds: [credential.forumGroupId] } : {}),
         expectedUserId: credential.testerUserId,
@@ -321,6 +358,7 @@ export async function createTelegramQaTransportAdapter(
         );
         drivers.push(
           await TelegramUserbotDriver.start({
+            role: "participant",
             chatId: directMessageOnly ? `@${credential.sutUsername}` : restored.groupId,
             expectedUserId: participant.testerUserId,
             driverEnv: restoredParticipant.driverEnv,
@@ -372,6 +410,37 @@ export async function createTelegramQaTransportAdapter(
     throw new Error("Telegram userbot runtime did not start.");
   }
   const activeApiProxy = apiProxy;
+  const diagnosticWrites = () => {
+    try {
+      return activeApiProxy?.messageWriteStatuses();
+    } catch {
+      return undefined;
+    }
+  };
+  const diagnosticPolls = () => {
+    try {
+      return activeApiProxy?.pollingCounts();
+    } catch {
+      return undefined;
+    }
+  };
+  let pollBaseline = diagnosticPolls();
+  const describePolls = () => {
+    const baseline = pollBaseline;
+    const current = diagnosticPolls();
+    if (!baseline || !current) {
+      return "unavailable";
+    }
+    const fields = [];
+    for (const [key, start] of Object.entries(baseline)) {
+      const end = current[key];
+      if (end === undefined || end < start) {
+        return "unavailable";
+      }
+      fields.push(`${key}=${renderTelegramQaDiagnosticCount(end - start)}`);
+    }
+    return fields.join(", ");
+  };
   const activeStateRoot = stateRoot;
   let observerStopped = false;
   let apiProxyClosed = false;
@@ -382,7 +451,8 @@ export async function createTelegramQaTransportAdapter(
     requiredPluginIds: ["telegram"],
     supportedActions: [],
     assertTransportHealthy,
-    describeTransportState: () => describeTelegramQaObserverState(observerState),
+    describeTransportState: () =>
+      `${describeTelegramQaObserverState(observerState, diagnosticWrites())}; proxy getUpdates=[${describePolls()}]`,
     async sendInbound(input) {
       leasedRuntime?.heartbeat.throwIfFailed();
       let observer = participants.findIndex(
@@ -427,7 +497,6 @@ export async function createTelegramQaTransportAdapter(
           : Number(
               forumTopicId ? (credential.forumGroupId ?? credential.groupId) : credential.groupId,
             );
-      // Shared rooms use one observer. TDLib IDs and local-app attestations share that route.
       const routeObserver = input.conversation.kind === "direct" ? observer : 0;
       const routeId = routeKey(routeObserver, chatId, forumTopicId);
       const previous = routes.get(routeId);
@@ -440,7 +509,7 @@ export async function createTelegramQaTransportAdapter(
         );
       }
       routes.set(routeId, { ...input.conversation, threadId: input.threadId, bound: true });
-      const reply = input.replyToId ? nativeMessageIds.get(input.replyToId) : undefined;
+      const reply = input.replyToId ? ledger.native(input.replyToId) : undefined;
       if (input.replyToId && (!reply || reply.observer !== observer || reply.chatId !== chatId)) {
         throw new Error(
           "Telegram QA reply requires a message observed by this participant in this chat.",
@@ -508,12 +577,7 @@ export async function createTelegramQaTransportAdapter(
           accountId,
           senderId: participant.testerUserId,
         });
-        nativeMessageIds.set(message.id, {
-          observer: messageObserver,
-          chatId,
-          messageId: sent.messageId,
-        });
-        busMessages.set(nativeKey(messageObserver, chatId, sent.messageId), { id: message.id });
+        ledger.record(message.id, { observer: messageObserver, chatId, messageId: sent.messageId });
         if (appProofReply !== undefined) {
           await observeUpdate(
             {
@@ -531,8 +595,6 @@ export async function createTelegramQaTransportAdapter(
             messageObserver,
           );
         }
-        // A shared-room reply can quote an ID in another user's private TDLib sequence.
-        // Preserve the reply without claiming a cross-account quote relationship.
         const readyReplies = deferredReplies;
         deferredReplies = [];
         for (const entry of readyReplies) {
@@ -543,16 +605,19 @@ export async function createTelegramQaTransportAdapter(
         sendsInFlight -= 1;
       }
     },
-    resetTransport: () => {
-      resetRoutes();
-      primaryAlias = undefined;
-      nativeMessageIds.clear();
-      busMessages.clear();
-      deferredReplies = [];
-      observerState.updateCount = 0;
-      observerState.filteredCount = 0;
-      observerState.matchedCount = 0;
-      observerState.relevantUpdateKinds.clear();
+    resetTransport: async () => {
+      resetting = true;
+      try {
+        await Promise.all(pendingUpdates);
+        ledger.reset();
+        resetRoutes();
+        primaryAlias = undefined;
+        deferredReplies = [];
+        observerState = createTelegramQaObserverState(diagnosticWrites()?.length);
+        pollBaseline = diagnosticPolls();
+      } finally {
+        resetting = false;
+      }
     },
     async prepareFlow({ config }) {
       if (
@@ -568,12 +633,10 @@ export async function createTelegramQaTransportAdapter(
           participantAliases: participants.map((participant) => participant.alias),
           forumTopicId: credential.forumTopicId,
         },
-        readTelegramMessages: () => {
+        readTelegramBotApiMessageWrites: () => activeApiProxy?.messageWriteStatuses(),
+        readTelegramMessages: (replyToId?: string) => {
           assertTransportHealthy();
-          // Share the existing message lifetime; readers cannot mutate a later snapshot.
-          return [...busMessages.values()].flatMap(({ update }) =>
-            update ? [structuredClone(update)] : [],
-          );
+          return ledger.readUpdates(replyToId);
         },
       };
     },

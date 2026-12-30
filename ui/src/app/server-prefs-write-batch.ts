@@ -1,5 +1,4 @@
 import { prefIntentMatches, pendingUiPrefKeys } from "./server-prefs-intent.ts";
-// Write-only algorithms load with the existing async preference drain, not the boot mirror.
 import { extractServerUiPrefs } from "./server-prefs-reconcile.ts";
 import {
   isProfilePref,
@@ -9,7 +8,6 @@ import {
   type ServerUiPrefs,
 } from "./server-prefs-state.ts";
 
-/** Rebase only authored membership/order changes, preserving unseen remote pins and removals. */
 export function rebaseSidebarEntries(
   base: readonly string[],
   desired: readonly string[],
@@ -18,8 +16,6 @@ export function rebaseSidebarEntries(
 ): string[] {
   const wanted = new Set(desired);
   const original = new Set(base);
-  // Composed ordering also observes pins added by an earlier unacknowledged edit.
-  // Their absence from the membership base must not freeze their old remote slots.
   const ordered = reordered ? wanted : original;
   const remoteSet = new Set(remote);
   const removed = new Set(base.filter((entry) => !wanted.has(entry)));
@@ -27,26 +23,54 @@ export function rebaseSidebarEntries(
   const survivors = desired.filter((entry) => ordered.has(entry) && remoteSet.has(entry));
   const previousOrder = base.filter((entry) => wanted.has(entry) && remoteSet.has(entry));
   if (reordered || !prefValuesEqual(survivors, previousOrder)) {
-    // Reorder only the entries this action actually observed. Remote-only slots stay put.
     let index = 0;
     result = result.map((entry) => (ordered.has(entry) ? (survivors[index++] ?? entry) : entry));
   }
-  for (let index = 0; index < desired.length; index += 1) {
-    const entry = desired[index]!;
-    if (original.has(entry) || result.includes(entry)) {
+  const existing = new Set(result);
+  const following = new Map<string, string | undefined>();
+  let leading: string | undefined;
+  let predecessor: string | undefined;
+  for (const entry of desired) {
+    if (existing.has(entry) || following.has(entry)) {
+      predecessor = entry;
       continue;
     }
-    const predecessor = desired.slice(0, index).findLast((candidate) => result.includes(candidate));
-    const successor = desired.slice(index + 1).find((candidate) => result.includes(candidate));
-    const position =
-      predecessor !== undefined
-        ? result.indexOf(predecessor) + 1
-        : successor !== undefined
-          ? result.indexOf(successor)
-          : result.length;
-    result.splice(position, 0, entry);
+    if (original.has(entry)) {
+      continue;
+    }
+    if (predecessor === undefined) {
+      leading = entry;
+      following.set(entry, undefined);
+    } else {
+      following.set(entry, following.get(predecessor));
+      following.set(predecessor, entry);
+    }
+    predecessor = entry;
   }
-  return result;
+  if (following.size === 0) {
+    return result;
+  }
+  const successor =
+    leading === undefined ? undefined : desired.find((entry) => existing.has(entry));
+  const merged: string[] = [];
+  function appendChain(first: string | undefined) {
+    let entry = first;
+    while (entry !== undefined) {
+      merged.push(entry);
+      const next = following.get(entry);
+      following.delete(entry);
+      entry = next;
+    }
+  }
+  for (const entry of result) {
+    if (entry === successor) {
+      appendChain(leading);
+      leading = undefined;
+    }
+    appendChain(entry);
+  }
+  appendChain(leading);
+  return merged;
 }
 
 export function selectProfileUiPrefs(pending: ServerUiPrefs): ServerUiPrefs {

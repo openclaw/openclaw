@@ -1,11 +1,4 @@
-/* Tide palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="tide"] {
-  /*
-   * Accent — steel cyan on deep slate
-   *
-   * The first cool-primary theme in the set; every other palette accents warm.
-   */
   --ring: #5ab6d8;
   --accent: #5ab6d8;
   --accent-hover: #7ac8e4;
@@ -17,7 +10,6 @@
   --primary-foreground: #0b1116;
   --accent-foreground: #0b1116;
 
-  /* Deepen only the text-bearing destructive fill; keep danger accents vivid. */
   --destructive: #d32f2f;
   --destructive-hover: #bc2a2a;
 
@@ -31,8 +23,6 @@
   --card-highlight: rgba(210, 232, 255, 0.04);
   --popover-foreground: #eef3f8;
 
-  /* 12:1 on slate: the old #dce3ea sat at 14.2:1 and read glary on the cold
-     canvas; --text-strong keeps the bright step for emphasis. */
   --text: #c9d2da;
   --text-strong: #f2f6fa;
   --chat-text: #c9d2da;
@@ -49,15 +39,12 @@
   --shadow-lg: 0 12px 32px rgba(2, 6, 12, 0.6);
 
   --grid-line: rgba(210, 232, 255, 0.03);
-  /* Typography — IBM Plex Sans (fonts/ibm-plex-sans.css): an engineered humanist sans
-     for the steel-cyan identity. Fallbacks keep text painting on failure. */
   --font-body: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --link: var(--accent);
+  --link-on-tint: #61bcde;
 }
 
 :root[data-theme="tide-light"] {
-  /*
-   * Accent — deep teal-blue on cool paper
-   */
   --ring: #1f6f8f;
   --accent: #1f6f8f;
   --accent-hover: #175a75;
@@ -74,7 +61,6 @@
   --card-foreground: #1b232b;
   --card-highlight: rgba(20, 40, 60, 0.02);
   --popover-foreground: #1b232b;
-  --session-hovercard-surface: var(--card);
 
   --text: #333c45;
   --text-strong: #1b232b;
@@ -92,6 +78,7 @@
   --shadow-lg: 0 12px 28px rgba(20, 40, 60, 0.09);
 
   --grid-line: rgba(20, 40, 60, 0.04);
-  /* Typography — IBM Plex Sans (fonts/ibm-plex-sans.css); see the dark block. */
   --font-body: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --link: #0f6585;
+  --link-on-tint: #005c7b;
 }
