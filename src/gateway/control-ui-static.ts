@@ -308,9 +308,20 @@ export type ControlUiHtmlEncodingResult =
   | { kind: "not-acceptable" }
   | { kind: "encoded"; encoding: ControlUiRepresentationEncoding; body: string | Buffer };
 
+export function setControlUiHtmlEncodingHeaders(
+  res: ServerResponse,
+  encoding: ControlUiRepresentationEncoding,
+) {
+  res.setHeader("Vary", "Accept-Encoding");
+  if (encoding === "identity") {
+    res.removeHeader("Content-Encoding");
+  } else {
+    res.setHeader("Content-Encoding", encoding);
+  }
+}
+
 export async function encodeControlUiHtmlBody(
   req: IncomingMessage,
-  res: ServerResponse,
   body: string,
   options?: { allowIdentityFallback?: boolean },
 ): Promise<ControlUiHtmlEncodingResult> {
@@ -321,7 +332,6 @@ export async function encodeControlUiHtmlBody(
     }
     return { kind: "encoded", encoding: "identity", body };
   }
-  setControlUiEncodingHeaders(res, "index.html", encoding);
   if (encoding === "identity") {
     return { kind: "encoded", encoding, body };
   }
@@ -329,7 +339,6 @@ export async function encodeControlUiHtmlBody(
     const encoded = await cachedCompressedControlUiHtml(body, encoding);
     return { kind: "encoded", encoding, body: encoded };
   } catch {
-    res.removeHeader("Content-Encoding");
     return { kind: "encoded", encoding: "identity", body };
   }
 }
@@ -340,7 +349,7 @@ export async function sendControlUiHtmlBody(
   body: string,
   isCurrent?: () => boolean,
 ) {
-  const result = await encodeControlUiHtmlBody(req, res, body);
+  const result = await encodeControlUiHtmlBody(req, body);
   if (result.kind === "not-acceptable") {
     respondControlUiNotAcceptable(res);
     return;
@@ -357,5 +366,6 @@ export async function sendControlUiHtmlBody(
     respondPlainText(res, 403, "Session access changed. Reload the conversation or log in again.");
     return;
   }
+  setControlUiHtmlEncodingHeaders(res, result.encoding);
   res.end(result.body);
 }

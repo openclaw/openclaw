@@ -10,6 +10,7 @@ import {
   buildPublicSessionMediaBaseUrl,
   buildPublicSessionWidgetUrl,
 } from "./control-ui-public-session-attachments.js";
+import { weakEtag } from "./control-ui-public-session-cache.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
 import {
   getPublicSessionCardMedia,
@@ -37,8 +38,11 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
-import { weakEtag } from "./control-ui-public-session-cache.js";
-import { encodeControlUiHtmlBody } from "./control-ui-static.js";
+import {
+  encodeControlUiHtmlBody,
+  setControlUiHtmlEncodingHeaders,
+  type ControlUiHtmlEncodingResult,
+} from "./control-ui-static.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
@@ -147,7 +151,8 @@ export async function servePublicSessionRepresentation(params: {
       const matchesIfNoneMatch = matchesHttpIfNoneMatch(req.headers["if-none-match"], htmlEtag);
       const encoded = matchesIfNoneMatch
         ? undefined
-        : await encodeControlUiHtmlBody(req, res, body, { allowIdentityFallback: true });
+        : await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
+      const encoding = encoded?.kind === "encoded" ? encoded.encoding : "identity";
       return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
@@ -158,28 +163,21 @@ export async function servePublicSessionRepresentation(params: {
           if (!isPublicSessionShareActive(config, locator, projection)) {
             return 404 as const;
           }
+          res.setHeader("ETag", htmlEtag);
+          setControlUiHtmlEncodingHeaders(res, encoding);
+          if (matchesIfNoneMatch) {
+            res.statusCode = 304;
+            res.end();
+          } else {
+            const payload = encoded?.kind === "encoded" ? encoded.body : body;
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.setHeader("Content-Length", Buffer.byteLength(payload));
+            res.end(payload);
+          }
           return undefined;
         },
-      ).then((outcome) => {
-        if (outcome !== undefined) {
-          return outcome;
-        }
-        if (!representation.isCurrent()) {
-          return false as const;
-        }
-        res.setHeader("ETag", htmlEtag);
-        if (matchesIfNoneMatch) {
-          res.statusCode = 304;
-          res.end();
-        } else {
-          const payload = encoded?.kind === "encoded" ? encoded.body : body;
-          res.statusCode = 200;
-          res.setHeader("Content-Type", "text/html; charset=utf-8");
-          res.setHeader("Content-Length", Buffer.byteLength(payload));
-          res.end(payload);
-        }
-        return undefined;
-      });
+      );
     },
   });
   if (result.kind !== "ok") {
@@ -193,6 +191,22 @@ export async function servePublicSessionRepresentation(params: {
     await unavailable(result.value);
   }
   return true;
+}
+
+export async function sendControlUiPublicText(params: {
+  req: IncomingMessage;
+  res: ServerResponse;
+  body: string;
+}): Promise<void> {
+  const { req, res, body } = params;
+  const encoded: ControlUiHtmlEncodingResult = await encodeControlUiHtmlBody(req, body, {
+    allowIdentityFallback: true,
+  });
+  const payload = encoded.kind === "encoded" ? encoded.body : body;
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Content-Length", Buffer.byteLength(payload));
+  setControlUiHtmlEncodingHeaders(res, encoded.kind === "encoded" ? encoded.encoding : "identity");
+  res.end(req.method === "HEAD" ? undefined : payload);
 }
 
 export async function serveControlUiPublicChat(params: {
@@ -234,11 +248,15 @@ export async function serveControlUiPublicChat(params: {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
   res.setHeader("Content-Security-Policy", PUBLIC_SESSION_CONTENT_SECURITY_POLICY);
   const end = async (status: number, body: string) => {
-    const encoded = await encodeControlUiHtmlBody(req, res, body, { allowIdentityFallback: true });
+    const encoded = await encodeControlUiHtmlBody(req, body, { allowIdentityFallback: true });
     const payload = encoded.kind === "encoded" ? encoded.body : body;
     res.statusCode = status;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Content-Length", Buffer.byteLength(payload));
+    setControlUiHtmlEncodingHeaders(
+      res,
+      encoded.kind === "encoded" ? encoded.encoding : "identity",
+    );
     res.end(req.method === "HEAD" ? undefined : payload);
     return true as const;
   };

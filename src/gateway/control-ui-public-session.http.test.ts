@@ -620,6 +620,7 @@ describe("anonymous public session HTTP boundary", () => {
     for (const validator of [etag!, `"stale", ${etag}`, "*"]) {
       const unchanged = await send(server, { headers: { "if-none-match": validator } });
       expect([unchanged.res.statusCode, unchanged.getBody()]).toEqual([304, ""]);
+      expect(responseHeader(unchanged, "Vary")).toBe("Accept-Encoding");
     }
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);
@@ -643,6 +644,7 @@ describe("anonymous public session HTTP boundary", () => {
     const plain = await send(server, { headers: { "accept-encoding": "identity" } });
     expect(plain.res.statusCode).toBe(200);
     expect(responseHeader(plain, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(plain, "Vary")).toBe("Accept-Encoding");
     expect(responseHeader(plain, "ETag")).toBe(compressedEtag);
     expect(plain.getBody()).toBe(compressedHtml);
     const gzip = await send(server, { headers: { "accept-encoding": "gzip" } });
@@ -651,6 +653,7 @@ describe("anonymous public session HTTP boundary", () => {
     const rejected = await send(server, { headers: { "accept-encoding": "identity;q=0, *;q=0" } });
     expect(rejected.res.statusCode).toBe(200);
     expect(responseHeader(rejected, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(rejected, "Vary")).toBe("Accept-Encoding");
     expect(rejected.getBody()).toBe(compressedHtml);
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);
@@ -660,6 +663,8 @@ describe("anonymous public session HTTP boundary", () => {
     expect(revoked.res.statusCode).toBe(404);
     expect(revoked.getBody()).toBe("This public session is unavailable.");
     expect(revoked.getBody()).not.toContain("The public viewer is ready");
+    expect(responseHeader(revoked, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(revoked, "Vary")).toBe("Accept-Encoding");
   });
 
   it("serves a public transcript when its subagent completes during the read", async () => {
