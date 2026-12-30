@@ -527,7 +527,9 @@ export function wrapToolWithBeforeToolCallHook(
                 return skillUseScope.run(() => {
                   attempt?.start();
                   const run = () => (execute as ForwardedToolExecution)(...args);
-                  return trace && diagnosticIdentity.toolSource === "mcp"
+                  return trace &&
+                    (diagnosticIdentity.toolSource === "mcp" ||
+                      (diagnosticIdentity.toolSource === "core" && normalizedToolName === "exec"))
                     ? runWithDiagnosticTraceContext(trace, run)
                     : run();
                 });

@@ -86,7 +86,7 @@ export async function promptRemoteGatewayConfig(
         options: [
           ...beacons.map((beacon, index) => ({
             value: String(index),
-            label: buildGatewayDiscoveryLabel(beacon),
+            label: terminalText`${buildGatewayDiscoveryLabel(beacon)}`,
           })),
           { value: "manual", label: t("wizard.remote.enterUrlManually") },
         ],

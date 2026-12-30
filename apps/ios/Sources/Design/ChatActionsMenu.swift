@@ -25,7 +25,7 @@ struct ChatActionsMenu: View {
         isSaved: Bool,
         hasInfoPage: Bool,
         hasContextUsage: Bool,
-        canArchive: Bool,
+        offersArchive: Bool,
         canShare: Bool = false,
         canSideChat: Bool = false) -> [[Item]]
     {
@@ -34,7 +34,7 @@ struct ChatActionsMenu: View {
                 (isSaved && canShare ? [.share] : []),
             isSaved ? [.pin] + (isMainChat || !hasInfoPage ? [.rename] : []) + [.moveToGroup, .hiddenPullRequests] : [],
             !hasInfoPage && hasContextUsage ? [.contextUsage] : [],
-            isSaved && canArchive ? [.archive] : [],
+            isSaved && offersArchive ? [.archive] : [],
         ]
         return sections.filter { !$0.isEmpty }
     }
@@ -50,7 +50,7 @@ struct ChatActionsMenu: View {
         return (buttons, menu.filter { !$0.isEmpty })
     }
 
-    private static let sideChatSymbol = "inset.filled.trailinghalf.rectangle"
+    private static let sideChatSymbol = "bubble.left.and.text.bubble.right"
     private static let shareSymbol = "person.badge.plus"
 
     private enum Editor {
@@ -81,6 +81,11 @@ struct ChatActionsMenu: View {
         return self.appModel.displayedSidebarPins?.project(row) ?? row
     }
 
+    private var canArchive: Bool {
+        guard let session else { return false }
+        return ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: self.appModel.mainSessionKey)
+    }
+
     private var sections: [[Item]] {
         let mainKey = self.appModel.mainSessionKey
         let session = self.session
@@ -89,7 +94,7 @@ struct ChatActionsMenu: View {
             isSaved: session != nil,
             hasInfoPage: self.hasInfoPage,
             hasContextUsage: self.viewModel?.contextUsage != nil,
-            canArchive: session.map { ChatSessionSidebarModel.canArchiveSession($0, mainSessionKey: mainKey) }
+            offersArchive: session.map { ChatSessionSidebarModel.offersArchive($0, mainSessionKey: mainKey) }
                 ?? false,
             canShare: self.share != nil,
             canSideChat: self.sideChat != nil)
@@ -229,7 +234,7 @@ struct ChatActionsMenu: View {
                 Menu {
                     OpenClawChatContextUsageMenuItems(
                         usage: usage,
-                        canCompact: viewModel.canRequestSessionCompact,
+                        canCompact: !self.isDisabled && viewModel.canRequestSessionCompact,
                         onCompact: viewModel.requestSessionCompact)
                 } label: {
                     Label("Context usage", systemImage: "gauge.with.dots.needle.33percent")
@@ -244,7 +249,7 @@ struct ChatActionsMenu: View {
             } label: {
                 Label("Archive", systemImage: "archivebox")
             }
-            .disabled(self.isDisabled)
+            .disabled(self.isDisabled || !self.canArchive)
         }
     }
 
