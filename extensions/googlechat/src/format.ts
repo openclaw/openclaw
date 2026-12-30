@@ -194,10 +194,12 @@ export function formatGoogleChatTextChunks(
       if (span.style !== "blockquote") {
         return span;
       }
-      const quotedCodeEnds = codeBlocks
-        .filter((code) => code.start >= span.start && code.start < span.end)
-        .map((code) => code.end);
-      return { ...span, end: Math.max(span.end, quotedCodeEnds.at(-1) ?? 0) };
+      const lastCode = codeBlocks.findLast((code) => code.start < span.end);
+      const cutsCodeEnding =
+        ir.text.startsWith("\n\n", span.end) || span.end + 1 === ir.text.length;
+      return lastCode && lastCode.end > span.end && cutsCodeEnding
+        ? { ...span, end: Math.min(lastCode.end, span.end + 2) }
+        : span;
     });
     ir = codeBlocks.length > 0 ? { ...ir, styles } : ir;
   }
@@ -222,6 +224,7 @@ export function formatGoogleChatTextChunks(
     list: nextMarker(),
     blockquoteOpen: nextMarker(),
     blockquoteClose: nextMarker(),
+    codeBlockOpen: nextMarker(),
     codeBlockClose: nextMarker(),
   };
   {
@@ -259,7 +262,7 @@ export function formatGoogleChatTextChunks(
             italic: { open: "_", close: "_" },
             strikethrough: { open: "~", close: "~" },
             code: { open: "`", close: "`" },
-            code_block: { open: "```\n", close: markers.codeBlockClose },
+            code_block: { open: markers.codeBlockOpen, close: markers.codeBlockClose },
             blockquote: { open: markers.blockquoteOpen, close: markers.blockquoteClose },
           },
           escapeText: (value) => value,
@@ -287,32 +290,55 @@ export function formatGoogleChatTextChunks(
       );
       let depth = 0;
       let lineStart = true;
+      let inCodeBlock = false;
+      let fenceOpen = false;
       let afterCodeBlock = false;
       let blockquoteText = "";
+      const closeFence = () => {
+        if (!fenceOpen) {
+          return;
+        }
+        blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\``;
+        fenceOpen = false;
+        lineStart = false;
+        afterCodeBlock = true;
+      };
       for (let index = 0; index < rendered.length; index += 1) {
         if (rendered.startsWith(markers.blockquoteOpen, index)) {
+          closeFence();
           depth += 1;
           index += markers.blockquoteOpen.length - 1;
           continue;
         }
         if (rendered.startsWith(markers.blockquoteClose, index)) {
+          closeFence();
           depth = Math.max(0, depth - 1);
           index += markers.blockquoteClose.length - 1;
           continue;
         }
+        if (rendered.startsWith(markers.codeBlockOpen, index)) {
+          inCodeBlock = true;
+          index += markers.codeBlockOpen.length - 1;
+          continue;
+        }
         if (rendered.startsWith(markers.codeBlockClose, index)) {
-          blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\``;
-          lineStart = false;
-          afterCodeBlock = true;
+          closeFence();
+          inCodeBlock = false;
           index += markers.codeBlockClose.length - 1;
           continue;
         }
         const character = rendered[index] ?? "";
-        if (afterCodeBlock && character !== "\n") {
+        const opensFence = inCodeBlock && !fenceOpen;
+        if (afterCodeBlock && (opensFence || character !== "\n")) {
           blockquoteText += "\n";
           lineStart = true;
         }
         afterCodeBlock = false;
+        if (opensFence) {
+          blockquoteText += `${lineStart ? "> ".repeat(depth) : ""}\`\`\`\n`;
+          fenceOpen = true;
+          lineStart = true;
+        }
         if (lineStart && depth > 0) {
           blockquoteText += "> ".repeat(depth);
         }

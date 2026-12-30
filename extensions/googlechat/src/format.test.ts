@@ -70,6 +70,17 @@ describe("formatGoogleChatText", () => {
       input: "> - Install:\n>   ```\n>   npm i\n>   ```\n\nDone",
       expected: "> * Install:\n> ```\n> npm i\n> ```\nDone",
     },
+    {
+      name: "in a quote before an unquoted code block",
+      input: "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\necho outside\n```\n* Done",
+    },
+    {
+      name: "with a trailing blank line in a quote before an unquoted code block",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  >\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> \n> ```\n```\necho outside\n```\n* Done",
+    },
   ])("closes a list code block $name", ({ input, expected }) => {
     expect(formatGoogleChatText(input)).toBe(expected);
   });
@@ -161,7 +172,13 @@ describe("formatGoogleChatText", () => {
     const everyCharacter = Array.from({ length: 0x1900 }, (_, index) =>
       String.fromCharCode(0xe000 + index),
     );
-    const firstMarkers = ["\uE000\uEC80", "\uE000\uEC81", "\uE000\uEC82", "\uE000\uEC83"];
+    const firstMarkers = [
+      "\uE000\uEC80",
+      "\uE000\uEC81",
+      "\uE000\uEC82",
+      "\uE000\uEC83",
+      "\uE000\uEC84",
+    ];
     const privateUse = [...everyCharacter, ...firstMarkers].join("");
     expect(formatGoogleChatText(`${privateUse}\n- item`)).toBe(`${privateUse}\n\n* item`);
   });
