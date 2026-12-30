@@ -139,6 +139,7 @@ export type BackupCreateResult = {
     kind: string;
     sourcePath: string;
     displayPath: string;
+    filenameHex?: string;
     reason: string;
     coveredBy?: string;
   }>;
@@ -527,7 +528,22 @@ async function createBackupArchiveAttempt(
 
     const tar = await loadTarRuntime();
     const gatewayLockDir = resolveGatewayLockDir(plan.stateDir);
-    const skippedEntries = new Map<string, "volatile" | "vanished">();
+    const skippedEntries = new Map<string, BackupCreateResult["skipped"][number]>();
+    const recordSkipped = (
+      sourcePath: string,
+      reason: "volatile" | "vanished",
+      raw?: RawBackupEntry,
+    ) => {
+      // Different filenames can decode to the same absolute path. Keep the bytes in the key.
+      const key = raw ? raw.path.toString("hex") : sourcePath;
+      skippedEntries.set(key, {
+        kind: "entry",
+        sourcePath,
+        displayPath: raw ? `[filename hex: ${raw.hex}] ${sourcePath}` : sourcePath,
+        ...(raw ? { filenameHex: raw.hex } : {}),
+        reason,
+      });
+    };
     const opaqueSqliteSourcePaths = new Map<string, "archived" | "skipped">();
     const deferredContentChecks = stateSqliteBackup.deferredContentChecks;
     const archivedContentChecks = new Map(
@@ -637,9 +653,9 @@ async function createBackupArchiveAttempt(
       log: opts.log,
       runTar: async (attemptTempArchivePath) => {
         const visitedClientDirectories = new Set<string>();
-        for (const [sourcePath, reason] of skippedEntries) {
-          if (reason === "volatile") {
-            skippedEntries.delete(sourcePath);
+        for (const [key, entry] of skippedEntries) {
+          if (entry.reason === "volatile") {
+            skippedEntries.delete(key);
           }
         }
         externalSymbolicLinks.length = 0;
@@ -665,7 +681,7 @@ async function createBackupArchiveAttempt(
                     (raw || !requiredSourcePaths.has(sourcePath)) &&
                     inventory.isVolatile(sourcePath, raw?.parent)
                   ) {
-                    skippedEntries.set(raw?.receipt ?? sourcePath, "volatile");
+                    recordSkipped(sourcePath, "volatile", raw);
                     return true;
                   }
                   if (raw) {
@@ -679,12 +695,14 @@ async function createBackupArchiveAttempt(
                 filter: tarFilter,
                 contentChecks: archivedContentChecks,
                 onContentVerified: (source) => verifiedContentPaths.add(source),
-                onVanished: (sourcePath) => {
-                  if (requiredSourcePaths.has(sourcePath)) {
-                    throw new Error(`Required backup source disappeared: ${sourcePath}`);
+                onVanished: (sourcePath, raw) => {
+                  if (!raw) {
+                    if (requiredSourcePaths.has(sourcePath)) {
+                      throw new Error(`Required backup source disappeared: ${sourcePath}`);
+                    }
+                    opaqueSqliteSourcePaths.delete(sourcePath);
                   }
-                  opaqueSqliteSourcePaths.delete(sourcePath);
-                  skippedEntries.set(sourcePath, "vanished");
+                  recordSkipped(sourcePath, "vanished", raw);
                 },
                 onProgress: (entryPath, bytes) =>
                   reportProgress({
@@ -719,15 +737,7 @@ async function createBackupArchiveAttempt(
                 },
               }),
               () => {
-                result.skipped = [
-                  ...plan.skipped,
-                  ...[...skippedEntries].map(([sourcePath, reason]) => ({
-                    kind: "entry",
-                    sourcePath,
-                    displayPath: sourcePath,
-                    reason,
-                  })),
-                ];
+                result.skipped = [...plan.skipped, ...skippedEntries.values()];
                 const manifest = buildManifest({ ...result, skipped: plan.skipped }, plan);
                 if (stateSqliteBackup.sharedDatabaseSourcePath !== undefined) {
                   manifest.paths = {
@@ -776,7 +786,7 @@ async function createBackupArchiveAttempt(
       throw formatBackupOutputFailure(error, outputPath, "write", publication.stagingDir);
     });
     result.skippedVolatileCount = [...skippedEntries.values()].filter(
-      (reason) => reason === "volatile",
+      (entry) => entry.reason === "volatile",
     ).length;
     const archiveWarnings = [
       ...[...opaqueSqliteSourcePaths]
@@ -786,9 +796,9 @@ async function createBackupArchiveAttempt(
             ? `Skipped unresolvable opaque SQLite link: ${sourcePath}`
             : `SQLite file archived as opaque bytes without a live snapshot or integrity checks: ${sourcePath}`,
         ),
-      ...[...skippedEntries]
-        .filter(([, reason]) => reason === "vanished")
-        .map(([sourcePath]) => `Skipped vanished entry (ENOENT): ${sourcePath}`),
+      ...[...skippedEntries.values()]
+        .filter((entry) => entry.reason === "vanished")
+        .map((entry) => `Skipped vanished entry (ENOENT): ${entry.displayPath}`),
     ];
     if (archiveWarnings.length) {
       result.warnings = [...(result.warnings ?? []), ...archiveWarnings];

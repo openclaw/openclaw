@@ -209,7 +209,9 @@ describe("backup traversal", () => {
         expect(result.verified).toBe(true);
         expect(result.skipped).toContainEqual(
           expect.objectContaining({
-            sourcePath: expect.stringContaining("636166e92e746d702e313233"),
+            sourcePath: config,
+            filenameHex: "636166e92e746d702e313233",
+            displayPath: `[filename hex: 636166e92e746d702e313233] ${config}`,
             reason: "volatile",
           }),
         );
@@ -270,11 +272,53 @@ describe("backup traversal", () => {
           return lstat(...args);
         });
         const result = await createVerifiedBackup(state);
+        expect(result.skipped).toContainEqual(
+          expect.objectContaining({
+            sourcePath: file.toString(),
+            filenameHex: "636166e92e747874",
+            reason: "vanished",
+          }),
+        );
         expect(result.warnings).toContainEqual(
           expect.stringMatching(/Skipped vanished entry.*636166e92e747874/u),
         );
         const entries = await listArchiveEntryDetails(result.archivePath);
         expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD.txt"))).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "backs up the config despite an unrelated dangling capture link with a non-UTF-8 target",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        await state.writeConfig({});
+        await fs.symlink(rawName(state.root), `${state.stateDir}.update-captures`);
+        const result = await createVerifiedBackup(state, { onlyConfig: true });
+        expect(result.verified).toBe(true);
+        expect(result.onlyConfig).toBe(true);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "excludes a link to a marked non-UTF-8 directory without excluding its UTF-8 sibling",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const target = rawName(state.root);
+        await fs.mkdir(target);
+        await fs.writeFile(
+          rawName(state.root, "/" + UPDATE_CAPTURE_PRIVACY_MARKER),
+          UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
+        );
+        await fs.mkdir(target.toString());
+        await fs.symlink(target, state.statePath("private-link"));
+        await fs.symlink(target.toString(), state.statePath("ordinary-link"));
+
+        const result = await createVerifiedBackup(state);
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/private-link"))).toBe(false);
+        expect(entries.some((entry) => entry.path.endsWith("/ordinary-link"))).toBe(true);
       });
     },
   );

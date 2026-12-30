@@ -1,4 +1,3 @@
-import { isUtf8 } from "node:buffer";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { openRootFileSync } from "@openclaw/fs-safe/advanced";
@@ -23,15 +22,6 @@ export function sameFileMutationFingerprint(
     left.mtimeNs === right.mtimeNs &&
     left.size === right.size
   );
-}
-
-export function decodeSymlinkTarget(sourcePath: string, target: Buffer): string {
-  if (!isUtf8(target)) {
-    throw new Error(
-      `Symbolic link ${sourcePath} has a target with invalid UTF-8. Recreate the link with a UTF-8 target and retry.`,
-    );
-  }
-  return target.toString();
 }
 
 export function matchesDecodedDirent(filePath: string, entry: fs.Dirent): boolean {

@@ -77,7 +77,7 @@ Preview again after cleanup. If a batch stops, keep the report. Retry only `not-
 - Existing files are never overwritten. You cannot write the archive inside a directory it backs up.
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
-- If an entry to archive has an invalid UTF-8 name or symbolic link target, the backup stops. For an invalid name, the error includes the parent directory and filename bytes in hexadecimal. Rename the entry or recreate the link with a UTF-8 target and retry.
+- If invalid UTF-8 in an included filename or symlink target stops the backup, rename the entry or recreate the link. For skipped non-UTF-8 names, `--json` includes an absolute `sourcePath` and the original filename bytes in `filenameHex`.
 
 ### Verify an archive
 

@@ -1,12 +1,9 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { hasErrnoCode } from "./errno.js";
-import {
-  decodeSymlinkTarget,
-  openRawFileSnapshotSync,
-  sameFileMutationFingerprint,
-} from "./file-descriptor.js";
+import { openRawFileSnapshotSync, sameFileMutationFingerprint } from "./file-descriptor.js";
 import {
   UPDATE_CAPTURE_PRIVACY_MARKER,
   UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
@@ -81,6 +78,25 @@ export function resolveUpdateCaptureRoot(stateDir: string): string {
   return `${path.resolve(stateDir)}${CAPTURE_SUFFIX}`;
 }
 
+// POSIX link targets are bytes. Use one code unit per byte for path operations so
+// separators and ".." still work, without mistaking a malformed name for U+FFFD.
+const linkEncoding = process.platform === "win32" ? "utf8" : "latin1";
+const nonAscii = /[^\p{ASCII}]/u;
+
+function capturePathKey(value: string): string {
+  return linkEncoding === "latin1" && nonAscii.test(value)
+    ? Buffer.from(value).toString("latin1")
+    : value;
+}
+
+function captureDiskPath(key: string): string | Buffer {
+  if (linkEncoding === "utf8" || !nonAscii.test(key)) {
+    return key;
+  }
+  const bytes = Buffer.from(key, "latin1");
+  return isUtf8(bytes) ? bytes.toString() : bytes;
+}
+
 type CapturePath = { path: string; directory: boolean };
 
 function resolveCapturePath(
@@ -102,9 +118,10 @@ function resolveCapturePath(
         return undefined;
       }
       const entry = path.resolve(current.path, component);
+      const diskPath = captureDiskPath(entry);
       let stat: fs.Stats | undefined;
       try {
-        stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+        stat = fs.lstatSync(diskPath, { throwIfNoEntry: false });
         if (!stat) {
           return undefined;
         }
@@ -122,7 +139,7 @@ function resolveCapturePath(
           return undefined;
         }
         activeLinks.add(entry);
-        const link = decodeSymlinkTarget(entry, fs.readlinkSync(entry, { encoding: "buffer" }));
+        const link = fs.readlinkSync(diskPath, { encoding: linkEncoding });
         const targetEntries = new Map<string, boolean>();
         const target = resolve(
           path.isAbsolute(link) ? link : current.path + path.sep + link,
@@ -145,7 +162,9 @@ function resolveCapturePath(
     return current;
   }
   return resolve(
-    path.isAbsolute(sourcePath) ? sourcePath : process.cwd() + path.sep + sourcePath,
+    path.isAbsolute(sourcePath)
+      ? sourcePath
+      : capturePathKey(process.cwd()) + path.sep + sourcePath,
     entries,
     0,
   );
@@ -162,13 +181,13 @@ function isPairedCapturePath(directory: string): boolean {
 
 export function isUpdateCapturePath(sourcePath: string, stateDir: string): boolean {
   const entries = new Map<string, boolean>();
-  resolveCapturePath(sourcePath, entries);
-  const captureRoot = resolveUpdateCaptureRoot(stateDir);
+  resolveCapturePath(capturePathKey(sourcePath), entries);
+  const captureRoot = capturePathKey(resolveUpdateCaptureRoot(stateDir));
   const resolvedRoot = resolveCapturePath(captureRoot)?.path;
   let captured = false;
   for (const [entryPath, realDirectory] of entries) {
     if (realDirectory) {
-      captured = hasUpdateCapturePrivacyMarker(entryPath) || captured;
+      captured = hasUpdateCapturePrivacyMarker(captureDiskPath(entryPath)) || captured;
     }
     captured =
       entryPath === captureRoot ||
