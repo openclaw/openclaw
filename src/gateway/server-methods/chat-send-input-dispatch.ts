@@ -453,7 +453,7 @@ export async function handleChatSendWithStorage(
           reason: "send",
           ...(request.p.inputEchoId ? { inputIds: [request.p.inputEchoId] } : {}),
         },
-        { accessChanged: false },
+        { accessChanged: false, inputOwner: { sessionId: admittedSessionId, storePath } },
       );
     }
     if (commitFreshInput) {

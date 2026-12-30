@@ -482,6 +482,7 @@ export function emitSessionsChanged(
     rowAlreadyPublished?: boolean;
     preparedPublication?: boolean;
     sessionRows?: SessionRowReadView;
+    inputOwner?: { sessionId: string; storePath: string };
     catalogOnly?: boolean;
   } = {},
 ): void {
@@ -534,10 +535,23 @@ export function emitSessionsChanged(
   const query = snapshotTarget(payload, scope);
   const projection = query ? getSessionRowProjection(context) : undefined;
   const incognito = query ? captureIncognitoEventOwner(cfg, projection, query) : undefined;
-  const inputGeneration =
+  const captured =
     inputs?.inputIds && query
-      ? (incognito ? incognito.record : projection?.capture(query))?.generation
+      ? incognito
+        ? incognito.record
+        : projection?.capture(query)
       : undefined;
+  const inputOwner = options.inputOwner;
+  const sameInputOwner =
+    !inputOwner ||
+    (captured?.entry?.sessionId === inputOwner.sessionId &&
+      (captured.storeTarget.storePath === inputOwner.storePath ||
+        projection
+          ?.physicalPaths(inputOwner.storePath, scope?.[1])
+          .some((path) =>
+            projection.physicalPaths(captured.storeTarget.storePath, scope?.[1]).includes(path),
+          )));
+  const inputGeneration = sameInputOwner ? captured?.generation : undefined;
   if (inputs && inputGeneration === undefined) {
     inputs = { inputIdsIncomplete: true };
   }

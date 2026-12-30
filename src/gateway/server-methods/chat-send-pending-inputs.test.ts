@@ -38,6 +38,8 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { refusePendingInputCommit } from "../pending-input-commit.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -103,6 +105,49 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it.for(["session", "store"] as const)(
+    "omits staged echo evidence when the accepted %s is replaced before publication",
+    async (replacement) => {
+      await using fixture = await createBrowserFollowupFixture();
+      fixture.params.inputEchoId = "f7c3dc7a-20f2-46ef-a767-20014e82455a";
+      fixture.context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
+      const rows = createSessionRowProjectionFixture({
+        cfg: fixture.context.getRuntimeConfig(),
+        storePath:
+          replacement === "store" ? "/synthetic/replacement.sqlite" : fixture.scope.storePath,
+        store: {
+          [fixture.scope.sessionKey]: {
+            sessionId: replacement === "session" ? "replacement" : fixture.scope.sessionId,
+            updatedAt: 1,
+          },
+        },
+      });
+      const stage = pendingInputs.stageSessionPendingInput;
+      const staging = vi
+        .spyOn(pendingInputs, "stageSessionPendingInput")
+        .mockImplementationOnce(async (...args) => {
+          const receipt = await stage(...args);
+          bindSessionRowProjection(fixture.context, () => rows);
+          return receipt;
+        });
+      try {
+        await fixture.send();
+        expect(staging).toHaveBeenCalledOnce();
+        await flushPendingSessionsChangedEvents(fixture.context);
+        const notices = vi
+          .mocked(fixture.context.broadcastToConnIds)
+          .mock.calls.map(([, payload]) => payload)
+          .filter((payload) => isRecord(payload) && payload.reason === "send");
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
+        expect(notices[0]).not.toHaveProperty("inputIds");
+      } finally {
+        staging.mockRestore();
+        rows.dispose();
+      }
+    },
+  );
+
   it("records the admitted Memory sources independently of editable chat text", async () => {
     await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
     fixture.client.connect.client = {
