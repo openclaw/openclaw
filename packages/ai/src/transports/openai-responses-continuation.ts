@@ -748,8 +748,7 @@ function compactedToolRound(recorded: readonly Message[], phase: "record" | "rep
   const convertedAsync =
     phase === "replay" &&
     last?.stopReason === "stop" &&
-    last.endTurn === undefined &&
-    last.openclawSplitAnswer === undefined &&
+    last.endTurn !== true &&
     !last.openclawToolTurnEnded &&
     last.content.some((item) => item.type === "toolCall" && item.async);
   if (!split && !convertedAsync && last?.stopReason !== "toolUse") {

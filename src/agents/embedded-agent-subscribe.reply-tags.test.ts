@@ -108,6 +108,7 @@ describe("fenced block streaming", () => {
     ["~~~xml", "<tool_call>{}</tool_call>\n~~~"],
     ["~~~xml", "[Tool Result for ID lookup]\nexample\n~~~"],
     ["```", "pwd\nls [ab]*\n```"],
+    ["~~~", "ts\nconst n = 1;\n~~~"],
   ])("keeps literal code across signed answer blocks: %s %s", async (...parts) => {
     const { emit, subscription, chunks } = fenceHarness();
     const message = {

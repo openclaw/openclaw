@@ -133,7 +133,7 @@ function prepareEmbeddedAssistantTextForPhase(
   msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
-  prepareBlocks?: (blocks: readonly string[]) => readonly string[],
+  prepareBlocks?: Parameters<typeof prepareAssistantVisibleText>[2],
 ): () => string {
   const nativeToolMarkerBlocks =
     requestedPhase === "final_answer" && !prepareText
@@ -192,7 +192,13 @@ function prepareEmbeddedAssistantTextForPhase(
     (hasExplicitPhasedTextBlocks || messagePhase !== "final_answer")
       ? undefined
       : requestedPhase;
-  const parts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
+  const parts: {
+    text: string;
+    phase?: AssistantPhase;
+    contentIndex: number;
+    itemBoundary: boolean;
+  }[] = [];
+  let previousItemId: string | undefined;
   for (const [contentIndex, block] of msg.content.entries()) {
     if (!block || typeof block !== "object") {
       continue;
@@ -204,19 +210,20 @@ function prepareEmbeddedAssistantTextForPhase(
     if (splitBlocks && !splitBlocks.has(block)) {
       continue;
     }
+    const signature = parseAssistantTextSignature(record);
     const resolvedPhase = splitBlocks
       ? requestedPhase
-      : (parseAssistantTextSignature(record)?.phase ??
-        (hasExplicitPhasedTextBlocks ? undefined : messagePhase));
+      : (signature?.phase ?? (hasExplicitPhasedTextBlocks ? undefined : messagePhase));
     if (resolvedPhase !== selectedPhase) {
       continue;
     }
     const sanitizerPhase =
       resolvedPhase ??
-      (requestedPhase === "final_answer" && parseAssistantTextSignature(record)?.id
-        ? "final_answer"
-        : undefined);
-    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex });
+      (requestedPhase === "final_answer" && signature?.id ? "final_answer" : undefined);
+    const itemId = splitBlocks ? undefined : signature?.id;
+    const itemBoundary = Boolean(previousItemId && itemId && itemId !== previousItemId);
+    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex, itemBoundary });
+    previousItemId = itemId;
   }
   if (prepareText) {
     let sources: readonly string[] | undefined;
@@ -232,7 +239,11 @@ function prepareEmbeddedAssistantTextForPhase(
         ) {
           end++;
         }
-        sources = prepareBlocks(parts.slice(start, end).map((item) => item.text));
+        const group = parts.slice(start, end);
+        sources = prepareBlocks(
+          group.map((item) => item.text),
+          (at) => Boolean(group[at]?.itemBoundary),
+        );
       }
       part.text = prepareText(
         sources?.[index - start] ?? part.text,
@@ -241,6 +252,7 @@ function prepareEmbeddedAssistantTextForPhase(
         part.contentIndex,
         () => joinFenceLookahead(parts.slice(index).map((item) => item.text)),
         part.text,
+        part.itemBoundary,
       );
     }
   }
@@ -281,8 +293,12 @@ export function prepareAssistantVisibleText(
     contentIndex?: number,
     remaining?: () => string,
     original?: string,
+    itemBoundary?: boolean,
   ) => string,
-  prepareBlocks?: (blocks: readonly string[]) => readonly string[],
+  prepareBlocks?: (
+    blocks: readonly string[],
+    startsItem: (index: number) => boolean,
+  ) => readonly string[],
 ): () => string {
   return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText, prepareBlocks);
 }

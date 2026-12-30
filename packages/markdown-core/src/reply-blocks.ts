@@ -101,11 +101,11 @@ export function replyBlockSeparator(
   const open = state.fence?.open;
   const line = next.split("\n", 1)[0] ?? "";
   if (!open) {
-    if (!isMarkdownFenceOpener(state.pendingFenceFragment)) {
+    if (!isMarkdownFenceOpener(state.pendingFenceFragment) || !line.trim()) {
       return "";
     }
-    if (!line.trim() || line.startsWith(state.pendingFenceFragment.trimStart().charAt(0))) {
-      return "";
+    if (line.startsWith(state.pendingFenceFragment.trimStart().charAt(0))) {
+      return startsCompleteFence(state.pendingFenceFragment + (remaining?.() ?? next)) ? "" : "\n";
     }
     const body = next.split("\n", 2)[1];
     return SPLIT_FENCE_LABEL.test(line.trimEnd()) && body?.trim() && !isMarkdownFenceOpener(body)
@@ -145,6 +145,7 @@ export function joinFenceLookahead(blocks: readonly string[], activeWidth?: numb
 function replyBlockSeparators(
   source: readonly string[],
   remainingFromLast?: () => string,
+  startsItem?: (index: number) => boolean,
 ): readonly string[] {
   const separators: string[] = [];
   let pendingTagFragment: string | undefined;
@@ -157,13 +158,15 @@ function replyBlockSeparators(
       fence: code?.fenceState,
     };
     const separator =
-      index > 0
-        ? replyBlockSeparator(state, block, (width) =>
-            remainingFromLast
-              ? joinFenceLookahead([...source.slice(index, -1), remainingFromLast()], width)
-              : joinFenceLookahead(source.slice(index), width),
-          )
-        : "";
+      pendingFenceFragment && startsItem?.(index)
+        ? "\n"
+        : index > 0
+          ? replyBlockSeparator(state, block, (width) =>
+              remainingFromLast
+                ? joinFenceLookahead([...source.slice(index, -1), remainingFromLast()], width)
+                : joinFenceLookahead(source.slice(index), width),
+            )
+          : "";
     separators.push(separator);
     if (index === source.length - 1) {
       break;
@@ -304,26 +307,30 @@ function separateFinalFence(
 export function assembleReplyBlocks(
   parts: readonly string[],
   remainingFromLast?: () => string,
+  startsItem?: (index: number) => boolean,
 ): readonly string[] {
-  let separators = replyBlockSeparators(parts, remainingFromLast);
+  let separators = replyBlockSeparators(parts, remainingFromLast, startsItem);
   const source = separateFinalFence(parts, separators);
   if (source !== parts) {
-    separators = replyBlockSeparators(source, remainingFromLast);
+    separators = replyBlockSeparators(source, remainingFromLast, startsItem);
   }
   const blocks = source.some((part) => part.includes("["))
     ? stripBlockToolResults(source, separators)
     : source;
   if (blocks !== source) {
-    separators = replyBlockSeparators(blocks, remainingFromLast);
+    separators = replyBlockSeparators(blocks, remainingFromLast, startsItem);
   }
   return mergeReplyFragments(blocks, separators);
 }
 
-export function assembleReplyFences(parts: readonly string[]): readonly string[] {
+export function assembleReplyFences(
+  parts: readonly string[],
+  startsItem?: (index: number) => boolean,
+): readonly string[] {
   if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
     return parts;
   }
-  const separators = replyBlockSeparators(parts).map((separator, index) =>
+  const separators = replyBlockSeparators(parts, undefined, startsItem).map((separator, index) =>
     /[`~]$/.test(parts[index - 1] ?? "") ? separator : "\n",
   );
   return mergeReplyFragments(parts, separators);

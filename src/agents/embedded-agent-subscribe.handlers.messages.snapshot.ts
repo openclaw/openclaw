@@ -71,18 +71,19 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(
     observedMessage,
-    (part, final, phase, index, remaining, original) => {
+    (part, final, phase, index, remaining, original, itemBoundary) => {
       const previousIndex = parts.at(-1)?.index;
       const contiguous =
         previousIndex === undefined || index === undefined || index === previousIndex + 1;
       if (!contiguous && ctx.params.enforceFinalTag) {
         state.pendingTagFragment = undefined;
       }
-      const separator = !contiguous
-        ? "\n"
-        : protocol.sourceText
-          ? replyBlockSeparator(state, part, remaining)
-          : "";
+      const separator =
+        !contiguous || itemBoundary
+          ? "\n"
+          : protocol.sourceText
+            ? replyBlockSeparator(state, part, remaining)
+            : "";
       parts.push({ separator, index });
       rawText += original ?? part;
       const preparedStart = protocol.sourceText.length;

@@ -633,6 +633,8 @@ describe("chat.history cursor catch-up", () => {
   test.each([
     ["~~~", "ts\nconst n = 1;\n~~~", "~~~ts\nconst n = 1;\n~~~"],
     ["~~~", "hello\n~~~", "~~~\nhello\n~~~"],
+    ["~~~", "~/bin/check\n~~~", "~~~\n~/bin/check\n~~~"],
+    ["```", "`value`\n```", "```\n`value`\n```"],
     ["~~~", "bash\n~~~", "~~~\nbash\n~~~"],
     ["```", "hello\nworld\n```", "```\nhello\nworld\n```"],
     ["```", "python\n>>> 2 + 2\n4\n```", "```\npython\n>>> 2 + 2\n4\n```"],

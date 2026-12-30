@@ -1824,15 +1824,23 @@ describe("native OpenAI Responses SSE continuation", () => {
 
   it.each(
     [false, true].flatMap((changed) =>
-      ["direct", "agent", "adapter", "async adapter", "async direct"].map((pathway) => ({
+      [
+        { pathway: "direct", asyncLookup: false },
+        { pathway: "agent", asyncLookup: false },
+        { pathway: "adapter", asyncLookup: false },
+        { pathway: "direct", asyncLookup: true },
+        { pathway: "adapter", asyncLookup: true },
+        { pathway: "adapter", asyncLookup: true, keepEndTurn: true },
+      ].map(({ pathway, asyncLookup, keepEndTurn = false }) => ({
         changed,
         pathway,
+        asyncLookup,
+        keepEndTurn,
       })),
     ),
   )(
-    "continues a compacted split tool round only with the original draft (changed=$changed, pathway=$pathway)",
-    async ({ changed, pathway }) => {
-      const asyncLookup = pathway.startsWith("async");
+    "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, changed=$changed)",
+    async ({ changed, pathway, asyncLookup, keepEndTurn }) => {
       const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
@@ -1912,6 +1920,7 @@ describe("native OpenAI Responses SSE continuation", () => {
           content: row.content,
           responseId: row.responseId,
           stopReason: row.stopReason,
+          ...(keepEndTurn ? { endTurn: row.endTurn } : {}),
           api: row.api,
           provider: row.provider,
           model: row.model,
@@ -1920,10 +1929,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         };
       };
       const resume = async () => {
-        if (pathway.endsWith("direct")) {
+        if (pathway === "direct") {
           return send(messages);
         }
-        if (pathway.endsWith("adapter")) {
+        if (pathway === "adapter") {
           return send(restoreSplitResponses(messages).map(standardFields));
         }
         const agent = new Agent({

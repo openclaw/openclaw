@@ -79,9 +79,14 @@ function prepareDeliveryText(source: string): string {
   return stripTraceLinesBeforeDelivery(text);
 }
 
-export function prepareDeliveryBlocks(blocks: readonly string[]): readonly string[] {
+export function prepareDeliveryBlocks(
+  blocks: readonly string[],
+  startsItem?: (index: number) => boolean,
+): readonly string[] {
   const markup = blocks.some((block) => block.includes("<") || block.includes("["));
-  const assembled = markup ? assembleReplyBlocks(blocks) : assembleReplyFences(blocks);
+  const assembled = markup
+    ? assembleReplyBlocks(blocks, undefined, startsItem)
+    : assembleReplyFences(blocks, startsItem);
   if (!markup && assembled === blocks) {
     return blocks;
   }
