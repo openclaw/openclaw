@@ -120,8 +120,6 @@ export function drainUntrackedPipe(
   pipe: { id: number; fd: number },
   transmit: (message: BrokerRequest) => Promise<void>,
 ): Promise<void> {
-  // The broker forgets an owned command only after every transferred fd is
-  // drained, and a retired request has no caller left to drain this one.
   return Promise.all([
     transmit({ type: "pipe-received", id: pipe.id, fd: pipe.fd }),
     transmit({

@@ -400,13 +400,11 @@ it("drains a pipe that arrives after a lost command retired its request", async 
   worker.emit("message", { type: "prepared", id: child.requestId });
   await fixture.sent("launch");
 
-  // The relay loses the command after granting launch, before the ownership receipt.
   child.fail(new Error("synthetic cleanup identity lost"));
   await child.waitForClose();
   worker.emit("message", { type: "owned", id: child.requestId, pid: 41002 });
   expect(native.childCleanup).toHaveBeenCalledOnce();
 
-  // The broker forgets an owned command only after every transferred fd is drained.
   let drained: unknown;
   void fixture.sent("output-drained").then((message) => {
     drained = message;
