@@ -220,6 +220,13 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "an existing standalone announce alert keeps the report route after a webhook-default upgrade",
+    initial: { delivery: primary, failureAlert: { mode: "announce" } },
+    config: { failureAlert: { mode: "webhook", channel: "telegram", to: c } },
+    patch: {},
+    expected: primary,
+  },
+  {
     name: "switch a nested failure destination from a webhook to the report chat",
     initial: {
       delivery: {
@@ -251,6 +258,69 @@ const cases: TopicCase[] = [
       },
     },
     config: { failureAlert: { mode: "webhook", channel: "telegram", to: c } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: c },
+  },
+  {
+    name: "making announce explicit under an agent-scoped announce default keeps the nested chat",
+    initial: {
+      agentId: "worker",
+      delivery: { ...primary, failureDestination: { to: c } },
+    },
+    config: {
+      failureAlert: { mode: "webhook" },
+      agents: { worker: { failureAlert: { mode: "announce", channel: "telegram", to: b } } },
+    },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: c },
+  },
+  {
+    name: "making announce explicit under an agent-scoped webhook default clears the stored URL",
+    initial: {
+      agentId: "worker",
+      delivery: {
+        ...primary,
+        failureDestination: { to: "https://example.invalid/notify" },
+      },
+    },
+    config: { agents: { worker: { failureAlert: { mode: "webhook" } } } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
+    name: "clearing a nested webhook mode back to the default drops the stored URL",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { mode: "webhook", to: "https://example.invalid/notify" },
+      },
+    },
+    patch: { delivery: { failureDestination: { mode: null } } },
+    expected: primary,
+  },
+  {
+    name: "an encoded configured failure topic is cleared on an inherited nested webhook switch",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { to: "https://example.invalid/notify" },
+      },
+    },
+    config: { failureAlert: { mode: "webhook", channel: "telegram", to: `${c}:topic:41` } },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: { to: c },
+  },
+  {
+    name: "a separate configured failure topic is cleared on an inherited nested webhook switch",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { to: "https://example.invalid/notify" },
+      },
+    },
+    config: {
+      failureAlert: { mode: "webhook", channel: "telegram", to: c, threadId: 41 },
+    },
     patch: { delivery: { failureDestination: { mode: "announce" } } },
     expected: { to: c },
   },

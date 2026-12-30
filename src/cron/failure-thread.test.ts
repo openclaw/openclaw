@@ -81,6 +81,48 @@ describe("failure destination threads", () => {
     expect(alert({ failureAlert: encoded })).toMatchObject({ ...encoded, threadId: undefined });
   });
 
+  it("keeps a standalone announce override on the report route after a webhook default", () => {
+    const config: CronConfig = {
+      failureAlert: { mode: "webhook", channel: "telegram", to: "-1002222222222" },
+    };
+    const job = makeCronJob({
+      delivery: { ...primary, to: "-1001111111111", threadId: 33 },
+      failureAlert: { mode: "announce" },
+    });
+    expect(resolveFailureDestination(job, config.failureAlert, { mode: "announce" })).toBeNull();
+    expect(alert(config, job)).toMatchObject({
+      mode: "announce",
+      to: "-1001111111111",
+      threadId: 33,
+    });
+  });
+
+  it.each([
+    [
+      "encoded",
+      { mode: "webhook", channel: "telegram", to: "-1002222222222:topic:41" },
+      { to: "-1002222222222", threadId: undefined },
+    ],
+    [
+      "separate",
+      { mode: "webhook", channel: "telegram", to: "-1002222222222", threadId: 41 },
+      { to: "-1002222222222", threadId: undefined },
+    ],
+  ])(
+    "clears a carried %s failure topic on a nested webhook-to-announce switch",
+    (_name, config, expected) => {
+      const job = makeCronJob({
+        delivery: {
+          ...primary,
+          failureDestination: { mode: "announce" },
+        },
+      });
+      const resolved = resolveFailureDestination(job, config);
+      expect(resolved?.to).toBe(expected.to);
+      expect(resolved?.threadId).toBeUndefined();
+    },
+  );
+
   it("normalizes, merges and persists explicit threads and clears", () => {
     const patch = normalizeCronJobPatch({ delivery: { failureDestination: { threadId: " 41 " } } });
     assert(patch);

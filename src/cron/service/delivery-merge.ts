@@ -37,6 +37,11 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
+export function stripTelegramCarriedTopic(raw: string): string {
+  // The host may not have loaded the Telegram session adapter yet.
+  return stripPrefixes(raw, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
+}
+
 function canKeepRecipientThread(
   before: string,
   after: string,
@@ -48,10 +53,7 @@ function canKeepRecipientThread(
   const to = stripPrefixes(after, prefixes);
   if (channel === "telegram" || from !== before || to !== after) {
     if (independentThread) {
-      // The host may not have loaded the Telegram session adapter yet.
-      const chat = (id: string) =>
-        stripPrefixes(id, ["group"]).replace(/:(?:(?:direct-)?topic:)?\d+$/i, "");
-      return chat(from) === chat(to);
+      return stripTelegramCarriedTopic(from) === stripTelegramCarriedTopic(to);
     }
     const conversation = (rawId: string) =>
       resolveSessionConversation({
@@ -194,8 +196,12 @@ export function mergeCronDelivery(
           }
         }
         const previousMode = existingFd?.mode ?? inheritedFailureMode;
-        if (!("to" in patchFd) && previousMode && nextFd.mode && previousMode !== nextFd.mode) {
+        const nextMode = nextFd.mode ?? inheritedFailureMode;
+        if (!("to" in patchFd) && previousMode && nextMode && previousMode !== nextMode) {
           delete nextFd.to;
+          if (!("threadId" in patchFd)) {
+            delete nextFd.threadId;
+          }
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);

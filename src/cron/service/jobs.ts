@@ -5,7 +5,11 @@ import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
+import {
+  resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryMode,
+  resolveCronFailureAlertDefaults,
+} from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
@@ -458,12 +462,11 @@ export function applyJobPatch(
   });
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
-    job.delivery = mergeCronDelivery(
-      job.delivery,
-      patch.delivery,
-      implicitMode,
-      opts?.cronConfig?.failureAlert?.mode,
-    );
+    const scopedFailureMode =
+      resolveCronFailureAlertDefaults(
+        resolveCronDeliveryDefaultsScope(opts?.cronConfig, job, opts?.defaultAgentId),
+      )?.mode ?? "announce";
+    job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode, scopedFailureMode);
   }
   if ("failureAlert" in patch) {
     job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
