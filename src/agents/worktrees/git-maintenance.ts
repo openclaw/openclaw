@@ -667,7 +667,6 @@ export function createWorktreeGitMaintenance(
         };
         await params.checkpoint?.(progress.result);
         assertCurrent();
-        // A checkpoint can fail after setting the public stage.
         if (stage === "completed" || stage === "throttled" || stage === "suspended") {
           finalStage = stage;
         }
@@ -855,7 +854,6 @@ export function createWorktreeGitMaintenance(
               ? "Git maintenance finished. The state database was busy while finalizing the lease. Maintenance will retry automatically."
               : "The state database was busy while finalizing the Git maintenance lease.";
           log.warn(`worktree Git maintenance deferred for ${repoRoot}: ${reason}`);
-          // Keep an existing deferral and its reason, including a commit-graph lock.
           if (finalStage === "completed") {
             progress.record("git-maintenance", "deferred", reason, repoRoot);
             await report("throttled");
