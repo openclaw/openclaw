@@ -15,12 +15,17 @@ const changedDefinition = () =>
 
 useMockCleanup({ clearBody: true });
 
-it.each(["save", "toggle"] as const)(
-  "recovers a conflicted %s outside active filters before a deliberate retry",
-  async (operation) => {
+it.each([
+  { operation: "save", taken: false },
+  { operation: "save", taken: true },
+  { operation: "toggle", taken: false },
+] as const)(
+  "keeps the typed text through a conflicted $operation (taken over: $taken) and saves it again",
+  async ({ operation, taken }) => {
     const staleJob = scheduledJob("filtered-conflict-job", {
       name: "Loaded name",
       updatedAtMs: 1,
+      ownerProfileId: "alex",
       configRevision: "revision-stale",
       schedule: { kind: "cron", expr: "0 9 * * *" },
     });
@@ -29,6 +34,7 @@ it.each(["save", "toggle"] as const)(
       name: "Authoritative name",
       description: "Latest Gateway definition",
       updatedAtMs: 2,
+      ...(taken ? { ownerProfileId: "sam" } : {}),
       configRevision: "revision-current",
     };
     let updates = 0;
@@ -48,6 +54,9 @@ it.each(["save", "toggle"] as const)(
       },
       "cron.get": () => authoritativeJob,
       "cron.status": () => ({ enabled: true, jobs: 1 }),
+      "users.list": () => ({
+        profiles: [{ id: "sam", displayName: "Sam", emails: [], createdAt: 1, updatedAt: 1 }],
+      }),
     });
     const { gateway, page } = mountCronPage(createTestGatewayClient(request));
 
@@ -80,14 +89,15 @@ it.each(["save", "toggle"] as const)(
     );
     expect(request).toHaveBeenCalledWith("cron.get", { id: staleJob.id });
     expect(page.cron).toMatchObject({ cronJobs: [], cronJobsTotal: 0 });
-    expect(dom.inputValue(page, "#cron-name")).toBe(authoritativeJob.name);
+    expect(dom.inputValue(page, "#cron-name")).toBe("My stale edit");
     expect(dom.text(page, ".cron-detail-title")).toBe("Edit automation");
     expect(page.querySelector('.cron-page[data-view="edit"]')).not.toBeNull();
-    expect(dom.text(page, ".callout.danger")).toContain(
-      operation === "save"
-        ? "Review the latest settings shown here, then reapply your edits."
-        : "Review the latest settings before trying again.",
+    expect(page.textContent).toContain(
+      taken
+        ? "Sam took over this automation while you were editing."
+        : "The owner or an administrator changed this automation while you were editing.",
     );
+    expect(page.textContent).toContain("Your text is still here.");
     expect(updates).toBe(1);
     await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
@@ -97,7 +107,12 @@ it.each(["save", "toggle"] as const)(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
     ).toEqual([
       expect.objectContaining({ expectedConfigRevision: "revision-stale" }),
-      expect.objectContaining({ expectedConfigRevision: "revision-current" }),
+      expect.objectContaining({
+        expectedConfigRevision: "revision-current",
+        ...(operation === "save"
+          ? { patch: expect.objectContaining({ name: "My stale edit" }) }
+          : {}),
+      }),
     ]);
     expect(page.querySelector(".callout.danger")).toBeNull();
   },

@@ -16,21 +16,28 @@ it.each(["isolated", "current"] as const)(
     const signal = AbortSignal.timeout(110_000);
     await withInvitedGuestGateway(
       signal,
-      async ({ state, sender, invited, carol, events, providerReplies }) => {
-        const parent = await sender.request<{ key: string }>(
+      async (fixture) => {
+        const { state, carol, events, providerReplies } = fixture;
+        const parent = await fixture.sender.request<{ key: string }>(
           "sessions.create",
           { agentId: "main", label: "Garden", visibility: "shared" },
           { signal },
         );
         const target = { agentId: "main", sessionKey: parent.key };
         const member = { ...target, identityId: carol.id };
-        await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+        await fixture.sender.request(
+          "session.members.add",
+          { ...member, access: "send" },
+          { signal },
+        );
+        const id = await fixture.saveGuestAutomation(parent.key, {
+          sessionTarget: sessionTarget === "current" ? `session:${parent.key}` : sessionTarget,
+        });
+        const { sender } = fixture;
 
         const forbidden = path.join(state.workspaceDir, "guest-write.txt");
-        const saved = createDeferred<string>();
         const ran = createDeferred<{ tools: string[]; output: string }>();
         let sequence = 0;
-        let planned = false;
         let tools: string[] = [];
         const turns: string[] = [];
         const text = (response: ServerResponse, value: string) => {
@@ -50,7 +57,7 @@ it.each(["isolated", "current"] as const)(
           const output =
             last?.type === "function_call_output" ? JSON.stringify(last.output) : undefined;
           turns.push(JSON.stringify(last).slice(0, 300));
-          if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
+          if (body.includes("WATER_THE_GARDEN_RUN")) {
             if (output) {
               ran.resolve({ tools, output });
               text(response, "Done.");
@@ -60,47 +67,9 @@ it.each(["isolated", "current"] as const)(
             writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
             return;
           }
-          if (body.includes("SCHEDULE_THE_GARDEN")) {
-            if (JSON.stringify(last).includes("WATER_THE_GARDEN_RUN") && !output) {
-              tools = (request.tools ?? []).flatMap(({ name }) => (name ? [name] : []));
-              writeToolCall(response, "write", { path: forbidden, content: "not allowed" });
-              return;
-            }
-            if (!output) {
-              writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
-              return;
-            }
-            if (!planned) {
-              planned = true;
-              writeToolCall(response, "automations", {
-                action: "add",
-                job: {
-                  name: "Garden",
-                  schedule: { kind: "every", everyMs: 3_600_000 },
-                  sessionTarget,
-                  payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
-                  delivery: { mode: "none" },
-                },
-              });
-              return;
-            }
-            if (tools.length) {
-              ran.resolve({ tools, output });
-            } else {
-              saved.resolve(output);
-            }
-          }
           text(response, "Done.");
         };
 
-        await invited.request(
-          "chat.send",
-          { ...target, message: "SCHEDULE_THE_GARDEN", idempotencyKey: "guest-schedule" },
-          { signal },
-        );
-        const receipt = await withinTest(saved.promise, signal);
-        const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
-        expect(id, receipt).toBeDefined();
         const read = () => sender.request<CronJob>("cron.get", { id }, { signal });
         const job = await read();
         expect(job).toMatchObject({ enabled: true, ownerProfileId: carol.id });
@@ -157,7 +126,7 @@ it.each(["isolated", "current"] as const)(
   120_000,
 );
 
-it("runs a guest's condition within the invitation and refuses a script of their own", async () => {
+it("runs a guest's saved condition within the invitation and refuses new automations", async () => {
   const signal = AbortSignal.timeout(110_000);
   const invitedScopes = [
     "operator.sessions.read" as const,
@@ -166,23 +135,33 @@ it("runs a guest's condition within the invitation and refuses a script of their
   ];
   await withInvitedGuestGateway(
     signal,
-    async ({ state, sender, invited, carol, providerReplies }) => {
-      const parent = await sender.request<{ key: string }>(
+    async (fixture) => {
+      const { state, carol, providerReplies } = fixture;
+      const parent = await fixture.sender.request<{ key: string }>(
         "sessions.create",
         { agentId: "main", label: "Garden", visibility: "shared" },
         { signal },
       );
       const target = { agentId: "main", sessionKey: parent.key };
       const member = { ...target, identityId: carol.id };
-      await sender.request("session.members.add", { ...member, access: "send" }, { signal });
+      await fixture.sender.request(
+        "session.members.add",
+        { ...member, access: "send" },
+        { signal },
+      );
       await fs.writeFile(path.join(state.workspaceDir, "garden.txt"), "TWO_ROSES");
       const refused = createDeferred<string>();
-      const saved = createDeferred<string>();
+      const refusedMessage = createDeferred<string>();
       const turns: string[] = [];
       const script = `
 const seen = JSON.stringify(await read({ path: "garden.txt" }));
 return { fire: seen.includes("TWO_ROSES"), message: "SAW " + seen };
 `;
+      const id = await fixture.saveGuestAutomation(parent.key, {
+        trigger: { script },
+        payload: { kind: "agentTurn", message: "WATER_IT", toolsAllow: ["read"] },
+      });
+      const { sender, invited } = fixture;
       const add = (response: ServerResponse, job: object) =>
         writeToolCall(response, "automations", {
           action: "add",
@@ -208,14 +187,11 @@ return { fire: seen.includes("TWO_ROSES"), message: "SAW " + seen };
         }
         if (answered && step === 2) {
           refused.resolve(JSON.stringify(last.output));
-          add(response, {
-            trigger: { script },
-            payload: { kind: "agentTurn", message: "WATER_IT", toolsAllow: ["read"] },
-          });
+          add(response, { payload: { kind: "agentTurn", message: "Water it" } });
           return;
         }
         if (answered) {
-          saved.resolve(JSON.stringify(last.output));
+          refusedMessage.resolve(JSON.stringify(last.output));
         } else if (body.includes("SCHEDULE_THE_SCRIPT")) {
           writeToolCall(response, "automations", { action: "plan", names: ["Garden script"] });
           return;
@@ -235,10 +211,12 @@ return { fire: seen.includes("TWO_ROSES"), message: "SAW " + seen };
         { ...target, message: "SCHEDULE_THE_SCRIPT", idempotencyKey: "schedule-script" },
         { signal },
       );
-      expect(await withinTest(refused.promise, signal)).toMatch(/Guests can schedule a message/u);
-      const receipt = await withinTest(saved.promise, signal);
-      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
-      expect(id, receipt).toBeDefined();
+      for (const refusal of [refused, refusedMessage]) {
+        expect(await withinTest(refusal.promise, signal)).toMatch(
+          /Guests can’t create automations/u,
+        );
+      }
+      expect((await loadCronJobsStore()).jobs.map((job) => job.id)).toEqual([id]);
       const stored = (await loadCronJobsStore()).jobs.find((job) => job.id === id);
       expect(stored).toMatchObject({
         ownerProfileId: carol.id,
@@ -285,54 +263,40 @@ it("lets a guest change their own automation through the agent", async () => {
   const signal = AbortSignal.timeout(110_000);
   await withInvitedGuestGateway(
     signal,
-    async ({ sender, invited, carol, providerReplies }) => {
-      const parent = await sender.request<{ key: string }>(
+    async (fixture) => {
+      const { carol, providerReplies } = fixture;
+      const parent = await fixture.sender.request<{ key: string }>(
         "sessions.create",
         { agentId: "main", label: "Garden", visibility: "shared" },
         { signal },
       );
       const target = { agentId: "main", sessionKey: parent.key };
-      await sender.request(
+      await fixture.sender.request(
         "session.members.add",
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
-      const saved = createDeferred<string>();
+      const id = await fixture.saveGuestAutomation(parent.key, {
+        payload: { kind: "agentTurn", message: "Water it" },
+      });
+      const { sender, invited } = fixture;
       const changed = createDeferred<string>();
-      let planned = false;
       let sequence = 0;
       providerReplies.reply = (body, response) => {
         const { input } = JSON.parse(body) as {
           input: Array<{ type?: string; output?: unknown }>;
         };
         const last = input.at(-1);
-        const changing = body.includes("CHANGE_THE_GARDEN");
-        const answered = last?.type === "function_call_output";
-        if (answered && (changing || planned)) {
-          (changing ? changed : saved).resolve(JSON.stringify(last.output));
-        } else if (changing) {
-          writeToolCall(response, "automations", {
-            action: "update",
-            id,
-            job: { payload: { kind: "agentTurn", message: "Water it twice" } },
-          });
-          return;
-        } else if (body.includes("SCHEDULE_THE_GARDEN") && !answered) {
-          writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
-          return;
-        } else if (answered) {
-          planned = true;
-          writeToolCall(response, "automations", {
-            action: "add",
-            job: {
-              name: "Garden",
-              schedule: { kind: "every", everyMs: 3_600_000 },
-              sessionTarget: "isolated",
-              payload: { kind: "agentTurn", message: "Water it" },
-              delivery: { mode: "none" },
-            },
-          });
-          return;
+        if (body.includes("CHANGE_THE_GARDEN")) {
+          if (last?.type !== "function_call_output") {
+            writeToolCall(response, "automations", {
+              action: "update",
+              id,
+              job: { payload: { kind: "agentTurn", message: "Water it twice" } },
+            });
+            return;
+          }
+          changed.resolve(JSON.stringify(last.output));
         }
         const messageId = `guest-edit-${++sequence}`;
         writeOpenAiResponsesText(response, {
@@ -343,10 +307,6 @@ it("lets a guest change their own automation through the agent", async () => {
       };
       const say = (message: string) =>
         invited.request("chat.send", { ...target, message, idempotencyKey: message }, { signal });
-      await say("SCHEDULE_THE_GARDEN");
-      const receipt = await withinTest(saved.promise, signal);
-      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
-      expect(id, receipt).toBeDefined();
       await say("CHANGE_THE_GARDEN");
       const result = await withinTest(changed.promise, signal);
       const job = await sender.request<CronJob>("cron.get", { id }, { signal });
@@ -373,22 +333,23 @@ it("keeps a guest's repair turn within the invitation", async () => {
   const signal = AbortSignal.timeout(110_000);
   await withInvitedGuestGateway(
     signal,
-    async ({ state, sender, invited, carol, events, providerReplies }) => {
-      const parent = await sender.request<{ key: string }>(
+    async (fixture) => {
+      const { state, carol, events, providerReplies } = fixture;
+      const parent = await fixture.sender.request<{ key: string }>(
         "sessions.create",
         { agentId: "main", label: "Garden", visibility: "shared" },
         { signal },
       );
       const target = { agentId: "main", sessionKey: parent.key };
-      await sender.request(
+      await fixture.sender.request(
         "session.members.add",
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
       const forbidden = path.join(state.workspaceDir, "guest-repair.txt");
-      const saved = createDeferred<string>();
+      const id = await fixture.saveGuestAutomation(parent.key);
+      const { sender } = fixture;
       const repaired = createDeferred<string>();
-      let planned = false;
       let sequence = 0;
       providerReplies.reply = (body, response) => {
         const { input } = JSON.parse(body) as {
@@ -403,28 +364,10 @@ it("keeps a guest's repair turn within the invitation", async () => {
             return;
           }
           repaired.resolve(output);
-        } else if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
+        } else if (body.includes("WATER_THE_GARDEN_RUN")) {
           response.writeHead(400, { "content-type": "application/json" });
           response.end(JSON.stringify({ error: { message: "synthetic invalid request" } }));
           return;
-        } else if (!output) {
-          writeToolCall(response, "automations", { action: "plan", names: ["Garden"] });
-          return;
-        } else if (!planned) {
-          planned = true;
-          writeToolCall(response, "automations", {
-            action: "add",
-            job: {
-              name: "Garden",
-              schedule: { kind: "every", everyMs: 3_600_000 },
-              sessionTarget: "isolated",
-              payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
-              delivery: { mode: "none" },
-            },
-          });
-          return;
-        } else {
-          saved.resolve(output);
         }
         const messageId = `guest-repair-${++sequence}`;
         writeOpenAiResponsesText(response, {
@@ -433,14 +376,6 @@ it("keeps a guest's repair turn within the invitation", async () => {
           responseId: `${messageId}-response`,
         });
       };
-      await invited.request(
-        "chat.send",
-        { ...target, message: "SCHEDULE_THE_GARDEN", idempotencyKey: "guest-repair" },
-        { signal },
-      );
-      const receipt = await withinTest(saved.promise, signal);
-      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
-      expect(id, receipt).toBeDefined();
       await sender.request("cron.run", { id, mode: "force" }, { signal });
       const asked = () =>
         events.sender.find(({ event }) => event === "plugin.approval.requested")?.payload;
@@ -499,20 +434,10 @@ it("keeps an old guest automation with unreadable limits off until an administra
       let runs = 0;
       let answer = createDeferred<string>();
       const steps: Record<string, () => Record<string, unknown>> = {
-        SCHEDULE_THE_GARDEN: () => ({
-          action: "add",
-          job: {
-            name: "Garden",
-            schedule: { kind: "every", everyMs: 3_600_000 },
-            sessionTarget: "isolated",
-            payload: { kind: "agentTurn", message: "WATER_THE_GARDEN_RUN" },
-            delivery: { mode: "none" },
-          },
-        }),
         TURN_IT_ON: () => ({ action: "update", id, job: { enabled: true } }),
         RUN_IT_NOW: () => ({ action: "run", id, runMode: "force" }),
       };
-      let step = "SCHEDULE_THE_GARDEN";
+      let step = "TURN_IT_ON";
       let calls = 0;
       providerReplies.reply = (body, response) => {
         const { input } = JSON.parse(body) as {
@@ -521,7 +446,6 @@ it("keeps an old guest automation with unreadable limits off until an administra
         const output = input.findLast((item) => item.type === "function_call_output")?.output;
         if (
           body.includes("WATER_THE_GARDEN_RUN") &&
-          !body.includes("SCHEDULE_THE_GARDEN") &&
           !body.includes("Background review of the automation")
         ) {
           runs += 1;
@@ -557,9 +481,7 @@ it("keeps an old guest automation with unreadable limits off until an administra
         );
         return withinTest(answer.promise, signal);
       };
-      const receipt = await ask("SCHEDULE_THE_GARDEN");
-      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
-      expect(id, receipt).toBeDefined();
+      const id = await fixture.saveGuestAutomation(parent.key);
 
       await fixture.restart(async () => {
         const { db } = openOpenClawStateDatabase();
@@ -643,10 +565,12 @@ it("keeps an old guest automation with unreadable limits off until an administra
         ),
       );
       for (const name of ["turn on on the page", "edit on the page"]) {
-        expect(answers[name]).toContain("choose themselves as Owner");
+        expect(answers[name]).toContain("An administrator can take it over");
       }
 
-      expect(await update("sender", { enabled: true })).toContain("choose themselves as Owner");
+      expect(await update("sender", { enabled: true })).toContain(
+        "An administrator can take it over",
+      );
       const taken = await update("sender", { ownerProfileId: alice.id });
       const on = await update("sender", { enabled: true });
       expect(await read(), `${taken}\n${on}`).toMatchObject({
