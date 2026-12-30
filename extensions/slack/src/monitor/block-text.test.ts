@@ -168,13 +168,89 @@ describe("resolveSlackBlocksText data visualizations", () => {
   });
 });
 
-it("keeps the numbers of a native list when a thread is read back", () => {
-  const [sent] = markdownToSlackMessages(
-    "Runbook https://example.com/releases/rollout\n\n7. Stage\n   - Check\n8. Deploy",
-    4000,
-  );
-  expect(sent?.blocks).toHaveLength(2);
-  const readBack = resolveSlackMessageText({ text: sent?.text, blocks: sent?.blocks });
-  expect(readBack).toContain("7. Stage");
-  expect(readBack).toContain("8. Deploy");
+describe("reads lists back no worse than before native lists", () => {
+  const lists = {
+    bullets: "- Stage\n  - Check\n- Deploy",
+    "three levels": "- Stage\n  - Check\n    - Logs\n- Deploy",
+    numbers: "1. Stage\n2. Deploy",
+    "numbers with bullets": "1. Stage\n   - Check\n2. Deploy",
+    "numbers from 7": "7. Stage\n   - Check\n8. Deploy",
+    "styled items": "1. **Stage** `prod` :eyes: <@U123>\n2. [Deploy](https://example.com/deploy)",
+    "numbers under a bullet": "- Stage\n  1. Check\n  2. Logs",
+  };
+  const surroundings = {
+    "without a link": (list: string) => `Plan\n\n${list}\n\nDone`,
+    "with a bare link": (list: string) =>
+      `Runbook https://example.com/releases/rollout\n\n${list}\n\nAsk ops@example.com`,
+    "with a labelled link": (list: string) => `See [runbook](https://example.com/a)\n\n${list}`,
+    alone: (list: string) => list,
+  };
+  const linkedBySlack = (text = "") => text.replace(/(^|\s)(https:\/\/[^\s<>|]+)/gu, "$1<$2>");
+
+  it.each(
+    Object.entries(lists).flatMap(([list, markdown]) =>
+      Object.entries(surroundings).map(([place, surround]) => ({
+        name: `${list} ${place}`,
+        markdown: surround(markdown),
+      })),
+    ),
+  )("keeps the complete text of a sent message: $name", ({ markdown }) => {
+    const [sent] = markdownToSlackMessages(markdown, 4000);
+    for (const text of [sent?.text, linkedBySlack(sent?.text)]) {
+      expect(resolveSlackMessageText({ text, blocks: sent?.blocks })).toBe(text);
+    }
+  });
+
+  const text = (value: string) => ({ type: "text", text: value });
+  const list = (style: string, indent: number, items: string[], offset?: number) => ({
+    type: "rich_text_list",
+    style,
+    indent,
+    ...(offset ? { offset } : {}),
+    elements: items.map((item) => ({ type: "rich_text_section", elements: [text(item)] })),
+  });
+  const typed = (...elements: unknown[]) => [{ type: "rich_text", elements }];
+  const link = { type: "link", url: "https://example.com/a" };
+
+  it.each([
+    {
+      name: "bullets",
+      message: "• a\n    ◦ b\n• c",
+      blocks: typed(list("bullet", 0, ["a"]), list("bullet", 1, ["b"]), list("bullet", 0, ["c"])),
+      main: "• a\n    ◦ b\n• c",
+    },
+    {
+      name: "nested numbers",
+      message: "1. a\n    a. b\n2. c",
+      blocks: typed(
+        list("ordered", 0, ["a"]),
+        list("ordered", 1, ["b"]),
+        list("ordered", 0, ["c"], 1),
+      ),
+      main: "1. a\n    a. b\n2. c",
+    },
+    {
+      name: "numbers from 7 after a link",
+      message: "See <https://example.com/a>\n7. a\n8. b",
+      blocks: typed(
+        { type: "rich_text_section", elements: [text("See "), link, text("\n")] },
+        list("ordered", 0, ["a", "b"], 6),
+      ),
+      main: "See <https://example.com/a>\n7. a\n8. b",
+    },
+    {
+      name: "blocks without message text",
+      message: "",
+      blocks: typed(list("ordered", 0, ["a"]), list("ordered", 1, ["b"])),
+      main: "a\nb",
+    },
+    {
+      name: "a shortened message text",
+      message: "1. a",
+      blocks: typed(list("ordered", 0, ["a", "a longer second item"])),
+      main: "a\na longer second item",
+    },
+  ])("reads typed lists as main does: $name", ({ message, blocks, main }) => {
+    expect(resolveSlackMessageText({ text: message, blocks })).toBe(main);
+  });
 });

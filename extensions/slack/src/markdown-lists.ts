@@ -18,7 +18,12 @@ export type SlackNativeListProjection = {
   excludedRanges: Array<{ start: number; end: number }>;
 };
 
-type SlackProseRenderer = (source: MarkdownIR, start: number, end: number) => string;
+type SlackProseRenderer = (
+  source: MarkdownIR,
+  start: number,
+  end: number,
+  bareLinks: readonly MarkdownLinkSpan[],
+) => string;
 
 export function isSlackRichTextUrl(url: string): boolean {
   return /^(?:https?:\/\/|slack:\/\/|mailto:|tel:)/iu.test(url);
@@ -372,8 +377,7 @@ function renderSlackProse(
   if (!bareLinks) {
     return undefined;
   }
-  const links = [...ir.links, ...bareLinks].toSorted((a, b) => a.start - b.start);
-  return renderMrkdwn({ ...ir, links }, start, end).trim();
+  return renderMrkdwn(ir, start, end, bareLinks).trim();
 }
 
 export function renderSlackMarkdownTextBlock(

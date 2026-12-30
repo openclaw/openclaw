@@ -578,10 +578,20 @@ function slackNativeListsNeedRoleProtection(text: string, blocks: readonly Known
   );
 }
 
-function renderSlackProseMrkdwn(ir: MarkdownIR, start: number, end: number): string {
+function renderSlackProseMrkdwn(
+  ir: MarkdownIR,
+  start: number,
+  end: number,
+  bareLinks: readonly MarkdownLinkSpan[],
+): string {
+  const prose = sliceMarkdownIR(ir, start, end);
+  prose.links = [
+    ...prose.links,
+    ...bareLinks.map((link) => ({ ...link, start: link.start - start, end: link.end - start })),
+  ].toSorted((a, b) => a.start - b.start);
   return protectSlackAssistantTranscriptRoleHeaders(
     renderMarkdownWithMarkers(
-      sliceMarkdownIR(ir, start, end),
+      prose,
       {
         ...buildSlackRenderOptions(),
         buildLink: (link, content) => buildSlackLink(link, content, true),

@@ -744,6 +744,7 @@ describe("Slack Markdown message lists", () => {
     ["numbered steps with bullets", "1. A\n   - s\n2. B", "native", "native"],
     ["three bullet levels", "- A\n  - s\n    - t\n- B", "native", "markdown"],
     ["prose around a list", "Intro\n\n- a\n  - b\n\nAfter", "native", "markdown"],
+    ["nested quotes before a list", "> > Quote\n>\n> Less\n\n- a", "native", "markdown"],
     ["two lists", "- a\n\nText\n\n1. b\n2. c", "native", "markdown"],
     ["numbering from 7", "7. a\n8. b", "native", "markdown"],
     ["blank lines between items", "- a\n\n- b", "native", "markdown"],

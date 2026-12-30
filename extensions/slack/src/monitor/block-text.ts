@@ -120,6 +120,7 @@ export function resolveSlackMessageText(
   let resolved = chooseSlackPrimaryText({
     messageText,
     blocksText: resolveSlackBlocksText(message.blocks),
+    hasList: hasSlackListBlock(message.blocks),
   });
   for (const tableText of resolveSlackAttachmentTableTexts(message.attachments)) {
     resolved = appendDistinctSlackText(resolved, tableText);
@@ -127,9 +128,42 @@ export function resolveSlackMessageText(
   return resolved;
 }
 
+function hasSlackListBlock(blocks: unknown[] | undefined): boolean {
+  return (
+    blocks?.some((block) => {
+      const record = asOptionalRecord(block);
+      return (
+        record?.type === "rich_text" &&
+        Array.isArray(record.elements) &&
+        record.elements.some((element) => asOptionalRecord(element)?.type === "rich_text_list")
+      );
+    }) ?? false
+  );
+}
+
+function readSlackWords(text: string): string[] {
+  return text
+    .replace(/<([@#!][^|>\n]*)\|[^>\n]*>/gu, "<$1>")
+    .replace(/<(?![@#!])(?:[^|>\n]*\|)?([^>\n]*)>/gu, "$1")
+    .replace(/[*_~`]/gu, "")
+    .split(/\s+/u)
+    .filter(Boolean);
+}
+
+function containsWordsInOrder(text: string, expected: string): boolean {
+  const words = readSlackWords(text);
+  let cursor = 0;
+  return readSlackWords(expected).every((word) => {
+    const found = words.indexOf(word, cursor);
+    cursor = found + 1;
+    return found >= 0;
+  });
+}
+
 function chooseSlackPrimaryText(params: {
   messageText: string | undefined;
   blocksText: SlackBlocksText | undefined;
+  hasList: boolean;
 }): string | undefined {
   const { messageText, blocksText } = params;
   if (!blocksText) {
@@ -147,6 +181,9 @@ function chooseSlackPrimaryText(params: {
     return comparableBlocksText.startsWith(comparableMessageText)
       ? blocksText.text
       : `${messageText}\n${blocksText.text}`;
+  }
+  if (params.hasList && containsWordsInOrder(messageText, blocksText.text)) {
+    return messageText;
   }
   const preview = messageText.trim();
   return blocksText.text.length > preview.length &&
