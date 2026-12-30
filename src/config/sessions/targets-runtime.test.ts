@@ -24,7 +24,10 @@ import {
   resolveAllAgentSessionStoreTargetsAsync as allTargets,
   resolveExistingAgentSessionStoreTargetsAsync as existingTargets,
 } from "./targets-runtime.js";
-import { createFormerSessionDatabaseLookup } from "./targets.js";
+import {
+  createFormerSessionDatabaseLookup,
+  createStartupSessionDatabaseExclusion,
+} from "./targets.js";
 
 type Entries = NonNullable<OpenClawConfig["agents"]>["entries"];
 const config = (entries: Entries, store?: string): OpenClawConfig => ({
@@ -113,6 +116,82 @@ it("keeps a former session database under its owner without adopting sibling JSO
       "Legacy session store requires migration",
     );
     expect(fs.readFileSync(legacy, "utf8")).toBe(history);
+  });
+});
+
+it.each(["ELOOP", "ENOTDIR"])("defers unverified startup targets on %s", async (code) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const loop = state.path("loop");
+    if (code === "ELOOP") {
+      fs.symlinkSync(loop, loop);
+    } else {
+      fs.writeFileSync(loop, "");
+    }
+    const warn = vi.fn();
+    const exclude = createStartupSessionDatabaseExclusion(
+      config({ scribe: {} }),
+      state.env,
+      [{ agentId: "retired", path: state.path("loop", "openclaw-agent.sqlite") }],
+      warn,
+    );
+    const target = (agentId: string) => ({
+      agentId,
+      storePath: state.statePath("agents", agentId, "sessions", "sessions.json"),
+    });
+    expect(exclude(target("former"))).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(code));
+    expect(exclude(target("scribe"))).toBe(false);
+  });
+});
+
+it("reuses registry path identities across former-store owner checks", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const { env } = state;
+    const probe = state.path("unrelated.sqlite");
+    registerOpenClawAgentDatabase({ env, agentId: "other", path: probe, schemaVersion: 1 });
+    const counts: number[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const path = state.statePath("agents", "former-" + i, "agent", "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", env, path });
+      registerOpenClawAgentDatabase({ env, agentId: "scribe", path, schemaVersion: 1 });
+      if (i !== 1 && i !== 4) {
+        continue;
+      }
+      const realpath = vi.spyOn(fs.realpathSync, "native");
+      try {
+        expect(listExistingAgentDatabaseTargets(cfg, env)).toHaveLength(i);
+        counts.push(realpath.mock.calls.filter(([file]) => file === probe).length);
+      } finally {
+        realpath.mockRestore();
+      }
+    }
+    expect(counts[0]).toBeGreaterThan(0);
+    expect(counts[1]).toBe(counts[0]);
+  });
+});
+
+it("keeps explicit database claims through a hard link to a former folder", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentDir = state.path("custom-agent");
+    const formerDir = state.statePath("agents", "former", "agent");
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.mkdirSync(formerDir, { recursive: true });
+    const custom = state.path("custom-agent", "openclaw-agent.sqlite");
+    const former = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    fs.writeFileSync(custom, "");
+    fs.linkSync(custom, former);
+    const lookup = createFormerSessionDatabaseLookup(
+      config({ ops: { agentDir }, scribe: {} }),
+      state.env,
+      [{ agentId: "scribe", path: former }],
+    );
+    expect(
+      lookup({
+        agentId: "former",
+        storePath: state.statePath("agents", "former", "sessions", "sessions.json"),
+      }),
+    ).toBeUndefined();
   });
 });
 

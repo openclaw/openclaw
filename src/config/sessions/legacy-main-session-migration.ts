@@ -3,6 +3,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds, tryResolveSoleAgentId } from "../../agents/agent-scope-config.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
+import { isTruthyEnvValue } from "../../infra/env.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { groupPluginRecords as groupRecords } from "../../plugins/record-groups.js";
 import { normalizeAgentId, normalizeMainKey } from "../../routing/session-key.js";
@@ -68,7 +69,7 @@ type LedgerReport = {
   ownerAgentId: string;
   outcomes: LegacyMainSessionMigrationOutcome[];
   sourceLayout: string[];
-  status: "complete";
+  status: "complete" | "pending";
 };
 
 function resolveArmingDecision(cfg: OpenClawConfig, legacyAgentId: string): ArmingDecision {
@@ -92,6 +93,7 @@ function resolveArmingDecision(cfg: OpenClawConfig, legacyAgentId: string): Armi
 
 type ResolvedPhysicalStores = {
   jsonPaths: string[];
+  formerStores: PhysicalStore[];
   stores: PhysicalStore[];
   unreadable: LegacyMainSessionMigrationOutcome[];
   warnings: string[];
@@ -126,6 +128,7 @@ function resolvePhysicalStores(params: {
   }
   const defaultAgentId = params.ownerAgentId ?? resolveSessionStoreCompatibilityAgentId(params.cfg);
   const stores = new Map<string, PhysicalStore>();
+  const formerStores = new Map<string, PhysicalStore>();
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const physicalStoreKey = isSameDatabasePath.createIndex();
   const jsonPaths = new Set<string>();
@@ -176,7 +179,14 @@ function resolvePhysicalStores(params: {
         jsonPaths.add(path.resolve(target.storePath));
       }
       const historical = former(target);
-      if (historical) {
+      if (historical && historical.storePath === resolved.path) {
+        if (inspectSessionStorePath(resolved.path) === "present") {
+          formerStores.set(physicalStoreKey(resolved.path), {
+            databaseAgentId: historical.agentId,
+            ownerStorePath: historical.storePath,
+            path: resolved.path,
+          });
+        }
         warnings.push(
           `session: leaving historical database ${resolved.path} for ${historical.agentId} in place; inspect it separately before recovering old chats.`,
         );
@@ -198,6 +208,7 @@ function resolvePhysicalStores(params: {
   }
   return {
     jsonPaths: [...jsonPaths],
+    formerStores: [...formerStores.values()],
     stores: [...stores.values()],
     unreadable,
     warnings: [...new Set(warnings)],
@@ -257,6 +268,7 @@ function ledgerMatches(
 }
 
 function writeLedger(params: {
+  complete: boolean;
   beforePersistentApply?: () => void;
   env: NodeJS.ProcessEnv;
   identity: Omit<LedgerReport, "outcomes" | "status" | "version">;
@@ -268,7 +280,7 @@ function writeLedger(params: {
     version: REPORT_VERSION,
     ...params.identity,
     outcomes: params.outcomes,
-    status: "complete",
+    status: params.complete ? "complete" : "pending",
   };
   const reportJson = JSON.stringify(report);
   const identityHash = sha256Hex(JSON.stringify(params.identity));
@@ -279,7 +291,7 @@ function writeLedger(params: {
       const kysely = getNodeSqliteKysely<LedgerDatabase>(db);
       const completion = {
         finished_at: params.now,
-        status: "completed",
+        status: params.complete ? "completed" : "pending",
         report_json: reportJson,
       };
       executeSqliteQuerySync(
@@ -298,9 +310,9 @@ function writeLedger(params: {
         source_sha256: identityHash,
         source_record_count: params.outcomes.length,
         last_run_id: runId,
-        status: "completed",
+        status: completion.status,
         imported_at: params.now,
-        removed_source: 1,
+        removed_source: params.complete ? 1 : 0,
         report_json: reportJson,
       };
       executeSqliteQuerySync(
@@ -367,6 +379,7 @@ function describeDivergentClaims(
 function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean {
   return (
     outcome.kind === "legacy-json-store" ||
+    outcome.kind === "historical-store-pending" ||
     outcome.kind === "store-unreadable" ||
     ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
       outcome.resolved !== true)
@@ -381,6 +394,9 @@ async function migrateLegacyMainSessionKeysInternal(
   const legacyAgentId = normalizeAgentId(params.legacyAgentId ?? "main");
   const mainKey = normalizeMainKey(params.cfg.session?.mainKey);
   const arming = resolveArmingDecision(params.cfg, legacyAgentId);
+  const inspectHistory =
+    (params.forceScan || mode === "doctor-fix") &&
+    !isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS);
   const base = {
     changes: [] as string[],
     legacyAgentId,
@@ -409,7 +425,12 @@ async function migrateLegacyMainSessionKeysInternal(
         rowsMayExist =
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
-          (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
+          (!inspectHistory && resolved.formerStores.length > 0) ||
+          (await storesHaveLegacyAgentSessionKey({
+            env,
+            legacyAgentId,
+            stores: [...resolved.stores, ...resolved.formerStores],
+          }));
       } catch {
         rowsMayExist = true;
       }
@@ -481,7 +502,11 @@ async function migrateLegacyMainSessionKeysInternal(
   const comparisonScan =
     params.mode === "detect" ? prepareComparisonClaimsFromStores(scanParams) : undefined;
   const identityBase = { legacyAgentId, mainKey, ownerAgentId };
-  const identity = { ...identityBase, sourceLayout: resolveSourceLayout(resolved) };
+  const sources = {
+    stores: [...resolved.stores, ...resolved.formerStores],
+    jsonPaths: resolved.jsonPaths,
+  };
+  const identity = { ...identityBase, sourceLayout: resolveSourceLayout(sources) };
   let matchingCompletedLedger = false;
   if (params.mode !== "doctor-fix" && outcomes.length === 0) {
     try {
@@ -516,6 +541,22 @@ async function migrateLegacyMainSessionKeysInternal(
     }
   }
 
+  for (const store of resolved.formerStores) {
+    let detail = "retired key inspection deferred";
+    if (inspectHistory) {
+      try {
+        if (!(await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: [store] }))) {
+          continue;
+        }
+        detail = `contains retired ${legacyAgentId} keys; resolve them before reusing the agent ID`;
+      } catch (error) {
+        detail = `could not inspect retired keys: ${String(error)}`;
+      }
+    }
+    outcomes.push({ kind: "historical-store-pending", paths: [store.path], detail });
+    warnings.push(`session: historical database ${store.path}: ${detail}`);
+  }
+  comparisonScan?.assertCurrent();
   const destinationLogical = resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: ownerAgentId,
     env,
@@ -666,11 +707,14 @@ async function migrateLegacyMainSessionKeysInternal(
                 ]
               : [],
         );
-  if (complete && params.mode === "doctor-fix") {
+  const pendingHistory =
+    inspectHistory && outcomes.some((outcome) => outcome.kind === "historical-store-pending");
+  if ((complete || pendingHistory) && params.mode === "doctor-fix") {
     writeLedger({
+      complete,
       beforePersistentApply: params.beforePersistentApply,
       env,
-      identity: { ...identityBase, sourceLayout: resolveSourceLayout(resolved) },
+      identity: { ...identityBase, sourceLayout: resolveSourceLayout(sources) },
       now: params.now?.() ?? Date.now(),
       outcomes,
       stateDir: resolveStateDir(env),

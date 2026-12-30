@@ -13,7 +13,7 @@ import {
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
 import {
-  listExistingAgentDatabaseTargets,
+  listSessionRepairInventory,
   resolveTargetSqliteOptions,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -90,16 +90,18 @@ export async function repairReservedIncognitoSessionKeys(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   targets?: readonly ExistingAgentDatabaseTarget[];
+  deferredFormer?: boolean;
   integrityCheck?: "quick" | "full";
 }): Promise<ReservedIncognitoKeyRepairReport> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
-  const targets = (params.targets ?? listExistingAgentDatabaseTargets(params.cfg, params.env)).map(
-    (target) => ({
-      target,
-      databaseOptions: resolveTargetSqliteOptions(target, params.env),
-    }),
-  );
+  const inventory = params.targets
+    ? { targets: params.targets, deferredFormer: params.deferredFormer }
+    : listSessionRepairInventory(params.cfg, params.env);
+  const targets = inventory.targets.map((target) => ({
+    target,
+    databaseOptions: resolveTargetSqliteOptions(target, params.env),
+  }));
   const sharedState = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     (database) => readReservedIncognitoKeyRepairState(database.db),
     { env: params.env },
@@ -114,7 +116,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
   const journalRenames = sharedState?.renames ?? [];
   const occupiedKeys = sharedState?.occupiedKeys ?? new Set<string>();
   let hasPostgresAgent = agentEngineInput() !== undefined;
-  let inspectionFailed = false;
+  let inspectionFailed = inventory.deferredFormer ?? false;
   for (const { target, databaseOptions } of targets) {
     const operation = await runDoctorAgentDatabaseOperationAsync({
       agentId: target.agentId,

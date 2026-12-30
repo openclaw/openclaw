@@ -16,6 +16,7 @@ type LegacyMainSessionMigrationOutcomeKind =
   | "divergent-canonical"
   | "divergent-aliases"
   | "legacy-json-store"
+  | "historical-store-pending"
   | "store-unreadable";
 
 export type LegacyMainSessionMigrationOutcome = {

@@ -6,6 +6,7 @@ import {
   readSessionProgressCard,
   writeSessionProgressCard,
 } from "../../session-cards/progress-card-store.js";
+import { registerOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -55,6 +56,39 @@ function storeFixture(store: string) {
 }
 
 describe("legacy main session migration", () => {
+  it("checks former stores for retired keys even after a clean ledger without moving their rows", async () => {
+    const fixture = createFixture({ agents: { ownership: "explicit", entries: { scribe: {} } } });
+    const { stateDir, env } = fixture;
+    const former = databasePath(stateDir, "former");
+    const current = databasePath(stateDir, "scribe");
+    seedClaim(claim("scribe", former));
+    seedClaim(claim("scribe", current, "agent:main:active"));
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    registerOpenClawAgentDatabase({ env, agentId: "scribe", path: former, schemaVersion: 1 });
+    const update = { ...fixture, env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } };
+    expect(await migrate(update, "doctor-fix")).toMatchObject({ ledgerComplete: false });
+    expect(readClaim(claim("scribe", current, "agent:scribe:active"))).toBeDefined();
+    expect(await migrate(fixture, "doctor-fix")).toMatchObject({ ledgerComplete: true });
+    const reads = recordRetirementReads();
+    expect(await migrate(fixture)).toMatchObject({ ledgerComplete: true });
+    expect(reads).toEqual([]);
+    expect(await migrate(fixture, "detect", true)).toMatchObject({ ledgerComplete: true });
+    expect(reads).toContainEqual({ operation: "keys" });
+    const retired = claim("scribe", former, "agent:main:main");
+    const entry = seedClaim(retired);
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    expect(await migrate(fixture, "detect", true)).toMatchObject({
+      complete: false,
+      ledgerComplete: false,
+    });
+    expect(await migrate(fixture, "doctor-fix")).toMatchObject({
+      complete: false,
+      ledgerComplete: false,
+    });
+    expect(readClaim(retired)?.entry).toMatchObject(entry);
+    expect(await migrate(fixture)).toMatchObject({ complete: false, ledgerComplete: false });
+  });
+
   it("scales legacy store path inspection linearly with the fleet", async () => {
     const inspectionCounts: number[] = [];
     for (const size of [16, 32]) {

@@ -17,7 +17,7 @@ import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.j
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isHistoricalSessionSqliteMigrationIssue } from "../infra/session-sqlite-migration-issues.js";
-import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
+import { listSessionRepairInventory } from "../infra/session-sqlite-migration-readers.js";
 import { createLegacyStateMigrationStepReceipt } from "../infra/state-migrations.messages.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../infra/state-migrations.plugin-doctor.js";
 import type {
@@ -213,7 +213,7 @@ export async function noteSessionTranscriptHealth(options?: {
     return postSessionPluginReceipt;
   };
   const repairSessionRows = async (
-    previewTargets: ReturnType<typeof listExistingAgentDatabaseTargets> | undefined,
+    previewInventory: ReturnType<typeof listSessionRepairInventory> | undefined,
     maintenanceAuthority?: DoctorSqliteMaintenanceAuthority,
   ) => {
     const { migrateLegacyMainSessionKeys } =
@@ -232,7 +232,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const canonicalKeyReport = await repairCanonicalSessionKeys(repairParams);
     const rowRepairParams = {
       ...repairParams,
-      targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),
+      ...(previewInventory ?? listSessionRepairInventory(repairParams.cfg, params.env)),
     };
     const resolvedSkillsReport = await repairCanonicalSessionResolvedSkills(rowRepairParams);
     const reservedKeyReport = await repairReservedIncognitoSessionKeys(rowRepairParams);
@@ -352,15 +352,15 @@ export async function noteSessionTranscriptHealth(options?: {
     }
   };
   const runSessionSqlite = async (maintenanceAuthority?: DoctorSqliteMaintenanceAuthority) => {
-    const previewTargets = params.shouldRepair
+    const previewInventory = params.shouldRepair
       ? undefined
-      : listExistingAgentDatabaseTargets(params.cfg ?? {}, params.env);
+      : listSessionRepairInventory(params.cfg ?? {}, params.env);
     if (!params.shouldRepair) {
       const entryStateReport = await repairLegacySessionEntryStates({
         apply: false,
         cfg: params.cfg ?? {},
         env: params.env,
-        targets: previewTargets,
+        targets: previewInventory?.targets,
       });
       if (entryStateReport.found > 0) {
         return { entryStateReport };
@@ -381,7 +381,7 @@ export async function noteSessionTranscriptHealth(options?: {
     const repairs =
       params.invocationPurpose === "startup"
         ? undefined
-        : await repairSessionRows(previewTargets, maintenanceAuthority);
+        : await repairSessionRows(previewInventory, maintenanceAuthority);
     await settlePlugins([report], maintenanceAuthority);
     return { entryStateReport: undefined, report, repairs };
   };

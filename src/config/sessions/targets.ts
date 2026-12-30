@@ -14,9 +14,13 @@ import {
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
-import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
+import {
+  AmbiguousAgentDatabaseOwnerError,
+  createAgentDatabaseOwnerLookup,
+} from "../../state/agent-database-path-discovery.js";
 import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import {
+  createOpenClawAgentDatabasePathMatcher,
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "../../state/openclaw-agent-db.paths.js";
@@ -110,7 +114,8 @@ export function createFormerSessionDatabaseLookup(
   registeredDatabases?: SessionStoreRegistryRead,
 ) {
   const configured = new Set(listConfiguredSessionStoreAgentIds(cfg));
-  let claims: ReturnType<typeof resolveConfiguredAgentDatabaseOwners> | undefined;
+  const physicalKey = createOpenClawAgentDatabasePathMatcher().createIndex();
+  let claims: Set<string> | undefined;
   let lookup: ReturnType<typeof createAgentDatabaseOwnerLookup> | undefined;
   return (target: SessionStoreTarget) => {
     if (
@@ -124,8 +129,10 @@ export function createFormerSessionDatabaseLookup(
     if (native.agentId !== target.agentId) {
       return;
     }
-    claims ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
-    if (claims.has(native.path)) {
+    claims ??= new Set(
+      Array.from(resolveConfiguredAgentDatabaseOwners(cfg, env, false).keys(), physicalKey),
+    );
+    if (claims.has(physicalKey(native.path))) {
       return;
     }
     lookup ??= createAgentDatabaseOwnerLookup(
@@ -138,6 +145,31 @@ export function createFormerSessionDatabaseLookup(
       return { agentId: owner, storePath: native.path };
     }
     return undefined;
+  };
+}
+
+export function createStartupSessionDatabaseExclusion(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registeredDatabases?: SessionStoreRegistryRead,
+  warn?: (message: string) => void,
+) {
+  const former = createFormerSessionDatabaseLookup(cfg, env, registeredDatabases);
+  return (target: SessionStoreTarget) => {
+    try {
+      return Boolean(former(target));
+    } catch (error) {
+      if (
+        !(error instanceof AmbiguousAgentDatabaseOwnerError) &&
+        !shouldSkipDiscoveryError(error)
+      ) {
+        throw error;
+      }
+      warn?.(
+        `session: ${String(error)}. Skipping this database; verify the registered owners before running Doctor.`,
+      );
+      return true;
+    }
   };
 }
 

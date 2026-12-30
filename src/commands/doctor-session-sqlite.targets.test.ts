@@ -11,6 +11,7 @@ import { assertSessionStoreMigrationComplete as assertMigrated } from "../config
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveTargetSqlitePath } from "../infra/session-sqlite-migration-readers.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesForTest as closeDatabases,
   openOpenClawAgentDatabase,
@@ -20,8 +21,10 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_V25_SQL } from "../state/openclaw-agent-schema-v25.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
+import { prepareDoctorSessionSqliteTargets } from "./doctor-session-sqlite-targets.js";
 import {
   writeJson,
   writePrivateFile,
@@ -45,6 +48,52 @@ import {
 } from "./doctor-session-sqlite.test-support.js";
 
 const { autoCleanupTempDirs, createLegacyStore } = useDoctorSessionSqliteTestFixture();
+
+it("keeps sibling JSON visible without scanning former SQLite entries on startup import", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const { env } = state;
+    const former = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    const legacy = state.statePath("agents", "former", "sessions", "sessions.json");
+    openOpenClawAgentDatabase({ agentId: "scribe", env, path: former });
+    registerOpenClawAgentDatabase({ agentId: "scribe", path: former, env, schemaVersion: 1 });
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(
+      legacy,
+      JSON.stringify({ "agent:former:main": { sessionId: "old", updatedAt: 1 } }),
+    );
+    const prepared = await prepareDoctorSessionSqliteTargets({
+      cfg,
+      env,
+      mode: "import",
+      invocationPurpose: "startup",
+      allAgents: true,
+    });
+    const siblings = (prepared.knownTargets ?? []).filter((target) => target.storePath === legacy);
+    expect(siblings).toHaveLength(1);
+    expect(await prepared.repairEntryStates(siblings)).toMatchObject({ scannedStores: 0 });
+    const original = fs.readFileSync(legacy, "utf8");
+    const report = await runDoctorSessionSqlite({
+      cfg,
+      env,
+      mode: "import",
+      invocationPurpose: "startup",
+      allAgents: true,
+    });
+    expect(report.targets.map((target) => target.storePath)).not.toContain(legacy);
+    const updating = await runDoctorSessionSqlite({
+      cfg,
+      env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+      mode: "import",
+      allAgents: true,
+    });
+    expect(updating.targets.map((target) => target.storePath)).not.toContain(legacy);
+    expect(fs.readFileSync(legacy, "utf8")).toBe(original);
+    expect(() => assertMigrated({ cfg, env, targets: siblings })).toThrow(
+      "Legacy session store requires migration",
+    );
+  });
+});
 
 function databasePath(store: TestStore, agentId = "main") {
   return resolveTargetSqlitePath({ agentId, storePath: store.storePath }, store.env);

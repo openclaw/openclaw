@@ -7,6 +7,7 @@ import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
 import {
+  createStartupSessionDatabaseExclusion,
   resolveAgentSessionStoreTargetsSync,
   resolveAllAgentSessionStoreCandidateTargetsSync,
   resolveAllAgentSessionStoreTargetsSync,
@@ -14,6 +15,7 @@ import {
   type SessionStoreTarget as ResolvedSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   canonicalMigrationFilePath,
@@ -62,6 +64,14 @@ export async function prepareDoctorSessionSqliteTargets(
     }
   }
   const resolved = resolveDoctorSessionSqliteTargets(params);
+  if (
+    params.mode === "import" &&
+    (params.invocationPurpose === "startup" ||
+      isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS))
+  ) {
+    const excludeDatabase = createStartupSessionDatabaseExclusion(params.cfg, params.env);
+    resolved.targets = resolved.targets.filter((target) => !excludeDatabase(target));
+  }
   if (isDestructiveDoctorSessionSqliteMode(params.mode)) {
     assertDoctorSessionSqliteTargetsNotAliased({ ...params, ...resolved });
   }
@@ -75,7 +85,10 @@ export async function prepareDoctorSessionSqliteTargets(
       authority: params.authority,
       targets: projectExistingAgentDatabaseTargets(targets, params.env, params.cfg, {
         excludeFormer:
-          !params.allAgents || params.agent !== undefined || params.store !== undefined,
+          params.invocationPurpose === "startup" ||
+          !params.allAgents ||
+          params.agent !== undefined ||
+          params.store !== undefined,
       }),
       deferSchemaRepair: params.mode === "import",
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",

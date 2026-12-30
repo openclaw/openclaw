@@ -10,6 +10,7 @@ import { deriveSessionPredicateColumns } from "../config/sessions/session-predic
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync as closeAgentDatabases,
   closeOpenClawAgentDatabasesForTest as closeAgentHandles,
@@ -48,6 +49,32 @@ vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
 }));
 
 describe("doctor reserved incognito session key repair", () => {
+  it("defers a global rename until the former store's child can follow it", async () => {
+    const { stateDir, env } = createState("openclaw-doctor-former-child-");
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const former = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
+    const scope = { agentId: "scribe", env };
+    const oldKey = "agent:scribe:dashboard:incognito-parent";
+    const newKey = "agent:scribe:dashboard:legacy-incognito-parent";
+    const childKey = "agent:scribe:child";
+    const active = sessionSqlFixture(openAgentDatabase(scope).db);
+    const child = sessionSqlFixture(openAgentDatabase({ ...scope, path: former }).db);
+    active`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, entry_valid) VALUES (${oldKey}, 'parent', ${JSON.stringify({ sessionId: "parent", updatedAt: 1 })}, 1, 1)`.run();
+    child`INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at, entry_valid, parent_session_key, has_optional_references) VALUES (${childKey}, 'child', ${JSON.stringify({ sessionId: "child", updatedAt: 1, parentSessionKey: oldKey })}, 1, 1, ${oldKey}, 1)`.run();
+    registerOpenClawAgentDatabase({ ...scope, path: former, schemaVersion: 1 });
+    writeConfigMachineState("tui.lastSession.scribe", oldKey, { env });
+    await expect(
+      repairKeys({ apply: true, cfg, env: { ...env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } }),
+    ).rejects.toThrow("could not inspect every agent database");
+    expect(readEntry(active, oldKey)).toMatchObject({ sessionId: "parent" });
+    expect(readEntry(child, childKey)).toMatchObject({ parentSessionKey: oldKey });
+    expect(readConfigMachineState("tui.lastSession.scribe", { env })).toBe(oldKey);
+    expect(await repairKeys({ apply: true, cfg, env })).toEqual({ found: 1, repaired: 1 });
+    expect(readEntry(active, newKey)).toMatchObject({ sessionId: "parent" });
+    expect(readEntry(child, childKey)).toMatchObject({ parentSessionKey: newKey });
+    expect(readConfigMachineState("tui.lastSession.scribe", { env })).toBe(newKey);
+  });
+
   it("renames durable collisions and every key-bearing linkage idempotently", async () => {
     const { stateDir, env } = createState("openclaw-doctor-incognito-key-");
     const database = openAgentDatabase({ agentId: "main", env });

@@ -38,6 +38,7 @@ import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../state/agent-d
 import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
+import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -592,16 +593,22 @@ export function resolveTargetSqlitePath(
   return resolveOpenClawAgentSqlitePath(resolveTargetSqliteOptions(target, env));
 }
 
+type DatabaseProjectionOptions = {
+  excludeFormer?: boolean;
+  onDeferredFormer?: () => void;
+};
+
 export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
-  options: { excludeFormer?: boolean } = {},
+  options: DatabaseProjectionOptions = {},
 ): ExistingAgentDatabaseTarget[] {
   const seenPaths = new Set<string>();
   const snapshot = readAgentDatabaseDeletionSnapshot(env);
   const registeredDatabases = snapshot?.registeredAgentDatabases ?? [];
   const former = createFormerSessionDatabaseLookup(cfg, env, registeredDatabases);
+  const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
   const isRetained = createRetainedAgentDatabaseMatcherFromSnapshot(
     env,
     () => resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases }),
@@ -630,9 +637,11 @@ export function projectExistingAgentDatabaseTargets(
         isRetained(sqlitePath, historical.agentId) ||
         readAgentDatabaseAdmissionRefusal(historical.agentId, { env })
       ) {
+        options.onDeferredFormer?.();
         return [];
       }
       const verified = resolveSqliteTargetFromSessionStorePath(sqlitePath, {
+        isSameDatabasePath,
         agentId: historical.agentId,
         registeredDatabases,
         env,
@@ -653,7 +662,7 @@ export function projectExistingAgentDatabaseTargets(
 export function listExistingAgentDatabaseTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options?: { excludeFormer?: boolean },
+  options?: DatabaseProjectionOptions,
 ): ExistingAgentDatabaseTarget[] {
   return projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
@@ -661,6 +670,16 @@ export function listExistingAgentDatabaseTargets(
     cfg,
     options,
   );
+}
+
+export function listSessionRepairInventory(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  let deferredFormer = false;
+  const targets = listExistingAgentDatabaseTargets(cfg, env, {
+    onDeferredFormer: () => {
+      deferredFormer = true;
+    },
+  });
+  return { targets, deferredFormer };
 }
 
 export function* iterateJsonlLinesSync(filePath: string): Generator<string> {

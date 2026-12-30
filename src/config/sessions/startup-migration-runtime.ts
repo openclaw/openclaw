@@ -5,7 +5,6 @@ import { withEngineStoreAdmission } from "../../infra/database-engine/admission-
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { settleCurrentReadPreparations } from "../../shared/current-read-authority.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import { AmbiguousAgentDatabaseOwnerError } from "../../state/agent-database-path-discovery.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../../state/agent-deletion-journal.read.js";
 import { AGENT_DATABASE_PREFLIGHT_CONCURRENCY } from "../../state/openclaw-agent-db-contract.js";
 import { agentEngineInput } from "../../state/openclaw-agent-db-engine.js";
@@ -26,7 +25,7 @@ import { isCanonicalSqliteSessionMainKeyCurrent } from "./session-canonical-key-
 import { setCanonicalSqliteSessionMainKey } from "./session-canonical-key.js";
 import { assertSessionStoreMigrationComplete } from "./startup-migration.js";
 import {
-  createFormerSessionDatabaseLookup,
+  createStartupSessionDatabaseExclusion,
   isConfiguredAgentDatabaseTarget,
   resolveAllAgentSessionStoreTargetsSync,
   type SessionStoreTarget,
@@ -52,10 +51,11 @@ export async function runSessionStartupMigration(params: {
   params.assertCurrent?.();
   const discovery = gatewayDiscoveryReadOptions(params.cfg, { env, snapshot });
   const registeredDatabaseRows = discovery.registeredDatabases ?? [];
-  const former = createFormerSessionDatabaseLookup(
+  const excludeDatabase = createStartupSessionDatabaseExclusion(
     params.cfg,
     env,
     snapshot?.registeredAgentDatabases ?? [],
+    (message) => params.log.warn(message),
   );
   const legacyOnly: SessionStoreTarget[] = [];
   const targets = resolveAllAgentSessionStoreTargetsSync(params.cfg, {
@@ -72,17 +72,8 @@ export async function runSessionStartupMigration(params: {
       return Boolean(readAgentDatabaseAdmissionRefusal(target.agentId, { env }));
     },
   }).filter((target) => {
-    try {
-      if (!former(target)) {
-        return true;
-      }
-    } catch (error) {
-      if (!(error instanceof AmbiguousAgentDatabaseOwnerError)) {
-        throw error;
-      }
-      params.log.warn(
-        `session: ${error.message}. Skipping this database; verify the registered owners before running Doctor.`,
-      );
+    if (!excludeDatabase(target)) {
+      return true;
     }
     legacyOnly.push(target);
     return false;
