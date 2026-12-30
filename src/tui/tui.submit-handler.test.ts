@@ -210,6 +210,12 @@ describe("createEditorSubmitHandler", () => {
     ["![ ! -f a -o x = 'm[0](1)' ]", true],
     ["![ diagram][ref] flags: -f ]", false],
     ["![ diagram][ref] -f flag ]", false],
+    ["![ \"${test_op:--f}\" 'notes](draft).txt' ]", true],
+    ["![ ${test_op:--f} 'notes](draft).txt' ]", true],
+    ["![ `printf -- -f` 'notes](draft).txt' ]", true],
+    ["![ -q flag][ref] ]", false],
+    ["![ '$5' off][ref] ]", false],
+    ["![\u00a0diagram][ref] see ]", false],
   ])("routes %j to the local shell: %s", (input, shell) => {
     const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
       createRealEditorSubmitHarness(vi.fn(() => ({ status: "allowed" as const })));

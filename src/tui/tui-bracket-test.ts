@@ -40,7 +40,7 @@ function closingGroup(body: string, open: number): number {
   return -1;
 }
 
-const UNARY_OPERATOR = /^-[A-Za-z]$/;
+const UNARY_OPERATOR = /^-[abcdefghknoprstuvwxzGLNORS]$/;
 const BINARY_OPERATOR = /^(?:-(?:eq|ne|lt|le|gt|ge|nt|ot|ef|a|o)|!?==?|<|>)$/;
 const JOIN_OPERATOR = /^(?:-a|-o|&&|\|\|)$/;
 
@@ -71,13 +71,14 @@ function isTestExpression(operands: readonly string[]): boolean {
 }
 
 export function isShellBracketTest(body: string): boolean {
-  const opener = /^\[\[?(?=[\s<>]|$)/.exec(body)?.[0];
+  const opener = /^\[\[?(?=[ \t<>]|$)/.exec(body)?.[0];
   if (!opener) {
     return false;
   }
   const words: string[] = [];
   let word: string | undefined;
   let quoted = false;
+  let expanded = false;
   let redirectTarget = false;
   const finishWord = () => {
     if (word !== undefined && !redirectTarget) {
@@ -130,6 +131,7 @@ export function isShellBracketTest(body: string): boolean {
         return false;
       }
       const inner = body.slice(index + 1, end);
+      expanded ||= char === '"' && /[$`]/.test(inner);
       word = (word ?? "") + (char === "'" ? inner : inner.replace(/\\([\\"$`])/g, "$1"));
       quoted = true;
       index = end;
@@ -139,8 +141,10 @@ export function isShellBracketTest(body: string): boolean {
         return false;
       }
       word = (word ?? "") + body.slice(index, end + 1);
+      expanded = true;
       index = end;
     } else {
+      expanded ||= char === "$";
       word = (word ?? "") + char;
     }
   }
@@ -148,7 +152,8 @@ export function isShellBracketTest(body: string): boolean {
   const operands = words.slice(1, -1);
   return (
     words.length > 1 &&
+    words[0] === opener &&
     words.at(-1) === (opener === "[" ? "]" : "]]") &&
-    (operands.length === 0 || isTestExpression(operands))
+    (operands.length === 0 || expanded || isTestExpression(operands))
   );
 }
