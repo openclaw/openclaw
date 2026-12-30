@@ -1211,6 +1211,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   const alternateStore = path.join(state.root, "alternate store");
   let activeStore = alternateStore;
   let changeAfterLookup = false;
+  let sdkOnlyLegacy = true;
   const removed: string[] = [];
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
@@ -1221,6 +1222,9 @@ it("requires recovery when the original registered shared Podman runtime is miss
     if (changeAfterLookup && engine.id === "podman" && args[0] === "ps") {
       activeStore = alternateStore;
     }
+    if (sdkOnlyLegacy && engine.id === "podman" && args[0] === "ps") {
+      return result(`${"b".repeat(64)}\talternate-podman-shared\tlegacy\n`);
+    }
     if (engine.id === "podman" && args[0] === "rm") {
       removed.push(args.at(-1)!);
       listed = false;
@@ -1228,11 +1232,27 @@ it("requires recovery when the original registered shared Podman runtime is miss
     }
     return original(engine, args, options);
   });
+  await prepareSandboxWorkspaceAdmission(
+    resolveSandboxWorkspaceAdmissionConfig(config, "docker"),
+    () => {},
+  );
   await updateRegistry({
     ...legacy(),
     backendId: "podman",
     backendTarget: { key: "local", globalArgs: [] },
   });
+  const alternate = structuredClone(config);
+  alternate.agents!.defaults!.sandbox!.backend = "podman";
+  alternate.agents!.defaults!.sandbox!.docker!.containerPrefix = "alternate-";
+  await expectSandboxWorkspaceRecovery(
+    ensureSandboxWorkspaceForSession({
+      config: alternate,
+      sessionKey: "agent:main:private",
+      workspaceDir,
+    }),
+    /old-shared needs recovery.*--original-podman-store <path>/u,
+  );
+  sdkOnlyLegacy = false;
   await expectSandboxWorkspaceRecovery(
     prepare(),
     /old-shared needs recovery.*original engine.*--original-podman-store <path>.*Podman account and storage configuration/u,

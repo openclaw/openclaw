@@ -26,7 +26,7 @@ import {
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
-import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import { withSandboxRuntimePrune, type WorkspaceEngineCheck } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
   readBrowserRegistry,
@@ -429,7 +429,9 @@ export async function retireLegacySharedSandboxes(
   assertCallerCurrent: () => void,
   signal: AbortSignal,
   allowPrivatePrune: () => void,
-): Promise<void> {
+): Promise<
+  { error: SandboxWorkspaceRecoveryError; checks: ReadonlySet<WorkspaceEngineCheck> } | undefined
+> {
   const stateOwner = await captureSandboxStateOwner();
   const assertCurrent = () => {
     signal.throwIfAborted();
@@ -452,9 +454,18 @@ export async function retireLegacySharedSandboxes(
     allowPrivatePrune();
   }
   let failure: { error: unknown } | undefined;
-  const retainFailure = (error: unknown) => {
+  let scopedFailure: { error: unknown; checks: Set<WorkspaceEngineCheck> } | undefined;
+  const retainFailure = (error: unknown, check?: WorkspaceEngineCheck) => {
     assertCurrent();
-    failure ??= { error };
+    if (check) {
+      scopedFailure ??= { error, checks: new Set() };
+      scopedFailure.checks.add(check);
+      if (check === "docker" || check === "podman") {
+        scopedFailure.checks.add(`additional:${check}`);
+      }
+    } else {
+      failure ??= { error };
+    }
     allowPrivatePrune();
   };
   const inventoryError = (
@@ -516,7 +527,7 @@ export async function retireLegacySharedSandboxes(
         add(bindPodmanSandboxEngine(target), target);
       }
     } catch (error) {
-      retainFailure(inventoryError(engine, runtimes, error));
+      retainFailure(inventoryError(engine, runtimes, error), engine);
     }
   }
   for (const runtime of runtimes) {
@@ -567,7 +578,19 @@ export async function retireLegacySharedSandboxes(
   }
   const retireOnEngine = async (selected: Engine) => {
     assertCurrent();
-    let listed = await readInventory(selected);
+    const recorded = [...selected.owners.values()].some(
+      ({ entry }) => !entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX),
+    );
+    let listed: Awaited<ReturnType<typeof readInventory>>;
+    try {
+      listed = await readInventory(selected);
+    } catch (error) {
+      if (recorded) {
+        throw error;
+      }
+      retainFailure(error, selected.engine.id);
+      return;
+    }
     const isDocker = selected.engine.id === "docker";
     const knownOwner = (name: string) =>
       selected.owners.get(name) ?? (isDocker ? unpinnedCurrent.get(name) : undefined);
@@ -590,11 +613,7 @@ export async function retireLegacySharedSandboxes(
       }
     }
     const sharedNames = new Set<string>();
-    const recorded =
-      config.published &&
-      [...selected.owners.values()].some(
-        ({ entry }) => !entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX),
-      );
+    const additionalNames = new Set<string>();
     for (const prefixes of config.published ? [config, config.published] : [config]) {
       if (
         config.published &&
@@ -603,7 +622,8 @@ export async function retireLegacySharedSandboxes(
       ) {
         continue;
       }
-      sharedNames.add(
+      const names = config.published && prefixes === config ? additionalNames : sharedNames;
+      names.add(
         buildSandboxContainerName(
           isDocker
             ? prefixes.containerPrefix
@@ -612,7 +632,7 @@ export async function retireLegacySharedSandboxes(
         ),
       );
       if (isDocker) {
-        sharedNames.add(buildSandboxContainerName(prefixes.browserPrefix, "shared"));
+        names.add(buildSandboxContainerName(prefixes.browserPrefix, "shared"));
       }
     }
     const previousParentIds = new Set(
@@ -629,16 +649,17 @@ export async function retireLegacySharedSandboxes(
         ? (await import("./persistent-exec-store.js")).createSandboxPersistentExecStore()
             .custodyScope
         : undefined;
-    const ownStream = (row: (typeof listed)[number]) =>
+    const matchesStreamStore = (row: (typeof listed)[number]) =>
       streamScope !== undefined && row.streamStore === streamScope;
+    const ownedStream = (row: (typeof listed)[number]) =>
+      matchesStreamStore(row) ||
+      (row.streamParent !== undefined && previousParentIds.has(row.streamParent));
     const unregistered = (row: (typeof listed)[number]) =>
       !row.current &&
       !knownOwner(row.name) &&
       !(isDocker && unpinned.some(({ entry }) => entry.containerName === row.name)) &&
-      (sharedNames.has(row.name) ||
-        ownStream(row) ||
-        (row.streamParent !== undefined && previousParentIds.has(row.streamParent)));
-    const streams = listed.filter((row) => unregistered(row) && ownStream(row));
+      (sharedNames.has(row.name) || additionalNames.has(row.name) || ownedStream(row));
+    const streams = listed.filter((row) => unregistered(row) && matchesStreamStore(row));
     const stream = streams[0];
     if (
       stream &&
@@ -662,10 +683,16 @@ export async function retireLegacySharedSandboxes(
       }
       listed = await readInventory(selected);
     }
-    const unknown = listed.find(unregistered);
-    if (unknown) {
-      throw new Error(
+    for (const unknown of listed.filter(unregistered)) {
+      const error = new Error(
         `Previous shared sandbox ${unknown.name} (${unknown.id}) has no matching registry owner. Preserve needed runtime files and retire it through its original Gateway or engine before retrying.`,
+      );
+      if (ownedStream(unknown) || (recorded && sharedNames.has(unknown.name))) {
+        throw error;
+      }
+      retainFailure(
+        error,
+        sharedNames.has(unknown.name) ? selected.engine.id : `additional:${selected.engine.id}`,
       );
     }
     for (const owner of selected.owners.values()) {
@@ -713,4 +740,10 @@ export async function retireLegacySharedSandboxes(
       ),
     );
   }
+  return (
+    scopedFailure && {
+      error: new SandboxWorkspaceRecoveryError(scopedFailure.error),
+      checks: scopedFailure.checks,
+    }
+  );
 }

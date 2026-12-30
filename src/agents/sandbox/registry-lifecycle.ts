@@ -45,7 +45,7 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
-type WorkspaceEngineCheck = EngineId | `additional:${EngineId}`;
+export type WorkspaceEngineCheck = EngineId | `additional:${EngineId}`;
 export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
 export type SandboxWorkspaceOwnership = {
   workspace: Pick<Stats, "uid" | "gid">;
@@ -290,8 +290,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             assertCheckCurrent();
             const { retireLegacySharedSandboxes } =
               await import("./shared-workspace-retirement.js");
+            let scopedFailure: Awaited<ReturnType<typeof retireLegacySharedSandboxes>>;
             try {
-              await retireLegacySharedSandboxes(
+              scopedFailure = await retireLegacySharedSandboxes(
                 config,
                 engines,
                 assertCheckCurrent,
@@ -318,8 +319,13 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             for (const completed of checks) {
               workspaceChecks.add(completed);
             }
+            if (scopedFailure) {
+              for (const failed of scopedFailure.checks) {
+                workspaceChecks.delete(failed);
+              }
+            }
             workspaceInventoryComplete = true;
-            return undefined;
+            return scopedFailure;
           };
           const broker = getSpawnBroker();
           const result = (

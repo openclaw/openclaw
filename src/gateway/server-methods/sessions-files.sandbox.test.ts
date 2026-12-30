@@ -19,6 +19,7 @@ import {
   prepareSandboxWorkspaceAdmission,
 } from "../../agents/sandbox/registry-lifecycle.js";
 import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
+import { expectSandboxWorkspaceRecovery } from "../../agents/sandbox/registry.test-support.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/subagent-attachment-paths.js";
@@ -784,6 +785,47 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             expect(
               openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
             ).toHaveLength(0);
+            const legacyNames = ["blocked-sdk-shared"];
+            inventory.mockImplementation(async (selected, args) => {
+              const result = await execEmptySandboxContainerInventory(selected, args);
+              if (args[0] === "ps") {
+                result.stdout = legacyNames
+                  .map((name, index) => `${String(index + 1).repeat(64)}\t${name}\tlegacy`)
+                  .join("\n");
+              }
+              return result;
+            });
+            alternate.agents!.defaults!.sandbox!.docker!.containerPrefix = "blocked-sdk-";
+            await expectSandboxWorkspaceRecovery(prepareSdk(), /blocked-sdk-shared/u);
+            inventory.mockClear();
+            openedRoots.mockClear();
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            expect(inventory.mock.calls.map(([, args]) => args[0])).toEqual([]);
+            expect(
+              openedRoots.mock.calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
+            ).toHaveLength(0);
+            legacyNames.push("openclaw-sbx-shared");
+            await expectSandboxWorkspaceRecovery(
+              prepareSdk(),
+              /blocked-sdk-shared|openclaw-sbx-shared/u,
+            );
+            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /openclaw-sbx-shared/u,
+            );
+            inventory.mockImplementation(execEmptySandboxContainerInventory);
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            alternate.agents!.defaults!.sandbox!.backend = "podman";
+            inventory.mockImplementation(async (selected, args) => {
+              if (selected.id === "podman") {
+                throw new Error("SDK Podman unavailable");
+              }
+              return execEmptySandboxContainerInventory(selected, args);
+            });
+            await expectSandboxWorkspaceRecovery(prepareSdk(), /SDK Podman unavailable/u);
+            inventory.mockClear();
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            expect(inventory.mock.calls.map(([, args]) => args[0])).toEqual([]);
+            inventory.mockImplementation(execEmptySandboxContainerInventory);
             const saved = `${shared.sandboxWorkspaceDir}-saved`;
             await fs.rename(shared.sandboxWorkspaceDir, saved);
             await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
