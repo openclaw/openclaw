@@ -17,6 +17,7 @@ import {
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { scheduledNoticeWrites } from "../../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { resolveMediaFactKind } from "../../media/media-facts.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { VoiceTranscriptRedelivery } from "../../sessions/user-turn-transcript.types.js";
@@ -596,7 +597,15 @@ async function stagePreparedPendingInput(
     ) {
       // Compare the released receipt shape, without granting provenance to a recovered upload.
       const metadata = { ...meta };
-      delete metadata.mediaSourceRecorded;
+      const prior = parseSessionPendingInputMessage(replayReceipt.message_json)["__openclaw"];
+      const imageRetry =
+        prior?.mediaSourceRecorded === true &&
+        media.every((item) => resolveMediaFactKind(item) === "image");
+      if (imageRetry) {
+        metadata.mediaSourceRecorded = true;
+      } else {
+        delete metadata.mediaSourceRecorded;
+      }
       const legacyMessage = { ...message, __openclaw: metadata };
       const withoutQuote = (value: unknown) => {
         const fact = asOptionalRecord(value);

@@ -240,7 +240,10 @@ function matchesLegacyCommittedMedia(
       return item;
     }
     const kind = resolveMediaFactKind(fact);
-    if (kind !== "audio" && kind !== "video") {
+    // Image-only turns do not carry the audio/video provenance marker.
+    const legacyQuote =
+      kind === "image" && fact.source === "quote" && !("mediaSourceRecorded" in next);
+    if (!legacyQuote && kind !== "audio" && kind !== "video") {
       return item;
     }
     const { source: _source, ...legacy } = fact;
