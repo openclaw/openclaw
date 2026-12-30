@@ -449,6 +449,25 @@ it("leaves a shared renewal to recovery when an agent's rows cannot be read", as
     expect(events.length).toBeGreaterThan(0);
     expect(events.filter((event) => event.oauthRenewal)).toEqual([]);
 
+    clearRuntimeAuthProfileStoreSnapshots();
+    setSnapshot(loadStore(agentDir), agentDir);
+    const agentOnly: unknown[] = [];
+    const unregisterAgentOnly = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      agentOnly.push(event.oauthRenewal);
+    });
+    await updateStore({
+      sharedStoreWrite: true,
+      saveOptions,
+      updater(current) {
+        current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+          current.profiles["fixture:shared"],
+          oauth("shared-account", "renewed-for-agent"),
+        );
+        return true;
+      },
+    }).finally(unregisterAgentOnly);
+    expect(agentOnly).toContain("settled");
+
     setSnapshot(loadStore());
     setSnapshot(loadStore(agentDir), agentDir);
     const renewals: unknown[] = [];

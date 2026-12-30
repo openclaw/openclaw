@@ -165,7 +165,9 @@ export async function publishAuthProfileStoreUpdate(
       await reader.dispose();
     }
   }
-  let announceRenewal = !callerRecoversFailure;
+  let announceRenewal =
+    !callerRecoversFailure ||
+    !getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath);
   try {
     await publishSharedAuthProfileStoreUpdate(
       owner,
