@@ -39,7 +39,7 @@ import {
   sqliteSessionIdWriteScope,
 } from "../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
-import type { AssistantHistoryMessage } from "../llm/types.js";
+import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
@@ -157,12 +157,15 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyModelAccount?: boolean;
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
   /** Runs whenever the model sends output. */
   onModelProgress?: () => void;
+  /** Receives the reported usage of every reply as it ends, also of a stopped or failed one. */
+  onReplyUsage?: (usage: HistoryUsage) => void;
   onSourceAdmitted?: (entry: {
     sessionId: string;
     lifecycleRevision?: string | null;
@@ -1093,6 +1096,9 @@ async function runSessionForkInner(
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
+        ...(params.onlyModelAccount
+          ? { onlyAccount: { authProfileId: params.model.authProfileId } }
+          : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
@@ -1109,6 +1115,7 @@ async function runSessionForkInner(
       verboseLevel: "off",
       ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
       ...(params.onModelProgress ? { onMemoryFlushModelProgress: params.onModelProgress } : {}),
+      ...(params.onReplyUsage ? { onReplyUsage: params.onReplyUsage } : {}),
     }).catch((error: unknown) => {
       abortSignal.throwIfAborted();
       throw contextLimit ?? error;
@@ -1175,6 +1182,7 @@ export async function forkSessionLatestTurn<T>(
     /** Appended to the refusal the fork model reads for a tool outside its allowlist. */
     toolRefusalNote?: string;
     operatorAuthority: AdmittedRunOperatorAuthority | undefined;
+    senderIsOwner?: boolean;
     runId: string;
     timeoutMs: number;
     maxTokens?: number;
@@ -1253,7 +1261,7 @@ export async function forkSessionLatestTurn<T>(
   }
   const requester = input.requester ?? {
     ...turn?.requester,
-    senderIsOwner: input.operatorAuthority?.grant.owner === true,
+    senderIsOwner: input.senderIsOwner ?? input.operatorAuthority?.grant.owner === true,
   };
   const ownModel =
     !override?.profile &&

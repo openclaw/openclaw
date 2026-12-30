@@ -666,7 +666,17 @@ async function drainQueuedEntry(
     }
   };
   const recordAttemptError = (error: unknown): void => {
-    attemptError = owner.project(error, { results: deliveredResults, payloadOutcomes });
+    const failure = owner.project(error, { results: deliveredResults, payloadOutcomes });
+    attemptError =
+      replay === "blind" && !failure.sentBeforeError
+        ? new OutboundDeliveryError(failure.message, {
+            cause: failure.cause,
+            stage: failure.stage,
+            results: failure.results,
+            payloadOutcomes: failure.payloadOutcomes,
+            sentBeforeError: true,
+          })
+        : failure;
   };
   const runCommitHooksAfterAck = async (): Promise<void> => {
     if (postSendState !== "acked" || commitHooksRun) {
@@ -701,6 +711,11 @@ async function drainQueuedEntry(
     return "already-gone";
   }
   owner.claimId = recoveryPlatformAttemptId(entry, producerClaimId);
+  const settleUnconfirmedFinal = (error: string) =>
+    settleQueuedFailure(
+      { ...opts, error, claimedAttemptId: producerClaimId, events: messageSentEvents },
+      stateContext,
+    );
   const persistPostSendState = () =>
     persistQueuedPostSendState(
       {
@@ -800,7 +815,9 @@ async function drainQueuedEntry(
         { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
         entry,
       );
+    const emptyResend = replay === "blind" && results.length === 0 && failedOutcomes.length === 0;
     if (
+      emptyResend ||
       payloadOutcomes.some(hasMissingDeliveryIdentity) ||
       (entry.cronRunReceipt &&
         results.length > 0 &&
@@ -812,6 +829,11 @@ async function drainQueuedEntry(
         !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))
     ) {
       const error = "recovered platform send returned no delivery identity";
+      if (emptyResend) {
+        opts.onFailed?.(entry, error);
+        recordAttemptError(new Error(error));
+        return await settleUnconfirmedFinal(error);
+      }
       await owner.fail(failDeliveryAfterPlatformSend, error);
       if (entry.deliveryCompletion) {
         await settleDurableDelivery(
@@ -1000,7 +1022,10 @@ async function drainQueuedEntry(
       permanentPlatformRejection ||
       failureErrors.every((error) => isPermanentDeliveryError(formatErrorMessage(error)))
     ) {
-      return settleQueuedFailure(
+      if (replay === "blind") {
+        return await settleUnconfirmedFinal(errMsg);
+      }
+      return await settleQueuedFailure(
         {
           ...opts,
           error: errMsg,
@@ -1022,7 +1047,11 @@ async function drainQueuedEntry(
     return await recordRecoveryFailure(
       owner,
       errMsg,
-      isProvenDeliveryNotSentError(err) ? resolveNotSentFailureRecorder(err) : failDelivery,
+      replay === "blind" && entry.recoveryState === "unknown_after_send"
+        ? failDeliveryAfterPlatformSend
+        : isProvenDeliveryNotSentError(err)
+          ? resolveNotSentFailureRecorder(err)
+          : failDelivery,
     );
   } finally {
     releaseWriterAuthority?.();
@@ -1037,9 +1066,7 @@ async function drainQueuedEntry(
       opts.order?.defer(entry);
     }
     if (attemptError) {
-      if (!pending) {
-        attemptError.queueCustody = "released";
-      }
+      attemptError.queueCustody = pending ? owner.custody : "released";
       opts.onAttemptFailed?.(attemptError);
     }
   }

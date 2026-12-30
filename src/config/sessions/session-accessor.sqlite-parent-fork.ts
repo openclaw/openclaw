@@ -105,9 +105,46 @@ export function readParentForkUsage(event: { id?: unknown; message?: unknown; us
     : promptTokens + (normalizePositiveTokenCount(usage?.output) ?? 0);
 }
 
+export function isConfirmedForkCompaction(parent: SessionEntry, event: unknown): boolean {
+  if (
+    (parent.compactionCount ?? 0) < 1 ||
+    !isRecord(event) ||
+    event.type !== "message" ||
+    !isRecord(event.message)
+  ) {
+    return false;
+  }
+  const { message } = event;
+  const { details } = message;
+  const usage = isRecord(message.usage) ? message.usage.contextUsage : undefined;
+  const current = resolveFreshSessionTotalTokens(parent);
+  return (
+    current !== undefined &&
+    current > 0 &&
+    Number.isSafeInteger(current) &&
+    message.role === "custom" &&
+    message.customType === "openclaw.context-compaction" &&
+    message.excludeFromContext === true &&
+    isRecord(details) &&
+    details.kind === "context_compaction" &&
+    details.backend === "codex-app-server" &&
+    typeof details.threadId === "string" &&
+    typeof details.turnId === "string" &&
+    typeof details.itemId === "string" &&
+    event.id ===
+      `codex-context-compaction:${details.threadId}:${details.turnId}:${details.itemId}` &&
+    event.id === message.idempotencyKey &&
+    isRecord(usage) &&
+    usage.state === "available" &&
+    usage.promptTokens === current &&
+    usage.totalTokens === current
+  );
+}
+
 export function estimateParentForkPromptTokens(
   source: Pick<ParentForkSourceTranscript, "branchEntries" | "storedFields"> | null,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
+  measureSelectedHistory = false,
 ): number | undefined {
   if (!source) {
     return undefined;
@@ -146,7 +183,7 @@ export function estimateParentForkPromptTokens(
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;
-    if (placed || context !== "current" || !isRecord(event)) {
+    if (measureSelectedHistory || placed || context !== "current" || !isRecord(event)) {
       if (latestUsageEstimate !== undefined) {
         trailingBytes += serializedBytes;
       }
@@ -603,16 +640,22 @@ export function resolveParentForkLimitDecision(
   params: Pick<
     ForkSessionFromParentTranscriptParams,
     "enforceTokenLimit" | "forkFrom" | "maxTokens" | "parentEntry"
-  >,
+  > & { contextOnly?: boolean },
   source: ParentForkSourceTranscript,
   readEvent: (event: TranscriptEvent) => TranscriptEvent = (event) => event,
 ): Extract<SessionParentForkDecision, { status: "skip" }> | undefined {
   if (!params.enforceTokenLimit) {
     return undefined;
   }
+  const last = source.branchEntries.at(-1);
+  const measureSelectedHistory =
+    params.contextOnly === true &&
+    !params.forkFrom &&
+    last !== undefined &&
+    isConfirmedForkCompaction(params.parentEntry, readEvent(last));
   const decision = planParentForkDecision(
     params.parentEntry,
-    estimateParentForkPromptTokens(source, readEvent),
+    estimateParentForkPromptTokens(source, readEvent, measureSelectedHistory),
     {
       maxTokens: params.maxTokens,
       preferTranscriptEstimate: params.forkFrom === "last-completed",

@@ -41,6 +41,20 @@ it.each([
   },
 );
 
+it.each([
+  ["Australia/Lord_Howe", "2026-04-04T15:10:00Z", "2026-04-04T15:30:00.000Z"],
+  ["America/New_York", "2026-11-01T05:59:00Z", "2026-11-01T07:00:00.000Z"],
+  ["Antarctica/Troll", "2026-10-25T00:59:00Z", "2026-10-25T03:00:00.000Z"],
+])("keeps the first distinct minute after a rollback in %s", (zone, after, expected) => {
+  expect(next("* * * * *", zone, after)).toBe(expected);
+});
+
+it("skips a spring gap without losing the first valid minute", () => {
+  expect(next("15,30,45 2 * * *", "Australia/Lord_Howe", "2026-10-03T14:59:00Z")).toBe(
+    "2026-10-03T15:30:00.000Z",
+  );
+});
+
 it("keeps the next Monday midnight after a fall-back day", () => {
   expect(next("0 0 * * 1", "America/Los_Angeles", "2026-10-31T07:00:00Z")).toBe(
     "2026-11-02T08:00:00.000Z",

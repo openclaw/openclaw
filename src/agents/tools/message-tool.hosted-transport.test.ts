@@ -283,7 +283,7 @@ it.each([
           trustedInternalHandoff: admitCompletion(retained),
         };
         const { cliCompletion, runtimeToolsAllow } = resolveCompletionToolPolicy({
-          run: { opts, sessionEntry: savedEntry("work") },
+          run: { opts, sessionEntry: { ...savedEntry("work"), execHost: "node" } },
           trustedSubagentAnnounceHandoff: true,
           isSubagentAnnounceHandoff: true,
           isRawModelRun: false,

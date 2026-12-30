@@ -16,7 +16,7 @@ import {
   resolveOpenAICompatibleEffortTiers,
   retainOpenAICompatibleReasoningOptions,
   setQwenChatTemplateThinking,
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
@@ -322,9 +322,12 @@ function patchTokenPlanEffortPayload(
 function patchTokenPlanKimiPayload(
   payload: Record<string, unknown>,
   enableThinking: boolean,
+  source: "selection" | "copy" = "selection",
 ): void {
   delete payload.thinking;
-  delete payload.reasoning_effort;
+  if (source !== "copy") {
+    delete payload.reasoning_effort;
+  }
   if (enableThinking) {
     normalizeOpenAICompatibleReasoningReplay(payload, {
       thinkingEnabled: true,
@@ -348,7 +351,8 @@ function readQwenThinkingFormatFromModel(
 function setThinkingEnabled(
   payload: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
-  enabled: boolean,
+  enabled: boolean | null,
+  source: "selection" | "copy" = "selection",
 ) {
   if (selection.format === "qwen-chat-template") {
     delete payload.enable_thinking;
@@ -356,9 +360,15 @@ function setThinkingEnabled(
     if (payload.chat_template_kwargs === null) {
       return;
     }
-    const template = setQwenChatTemplateThinking(payload, enabled);
+    const template = setQwenChatTemplateThinking(payload, enabled ?? selection.enabled);
+    if (enabled === null) {
+      template.enable_thinking = null;
+    }
+    if (source === "copy" && template.reasoning_effort === null) {
+      return;
+    }
     if (
-      !enabled ||
+      !(enabled ?? selection.enabled) ||
       isExcludedEffort(selection, template.reasoning_effort) ||
       (selection.efforts &&
         (typeof template.reasoning_effort !== "string" ||
@@ -369,6 +379,10 @@ function setThinkingEnabled(
   } else {
     payload.enable_thinking = enabled;
   }
+}
+
+function hasNativeThinkingBudget(payload: Record<string, unknown>, format: QwenThinkingFormat) {
+  return (format ?? "qwen") === "qwen" && payload.thinking_budget !== undefined;
 }
 
 function patchQwenThinkingPayload(
@@ -390,7 +404,10 @@ function patchQwenThinkingPayload(
     patchTokenPlanEffortPayload(payloadObj, tokenPlanContract, level, enabled, selection);
   } else if (tokenPlanContract?.family === "kimi") {
     patchTokenPlanKimiPayload(payloadObj, false);
-  } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
+  } else if (
+    hasNativeThinkingBudget(payloadObj, format) ||
+    !selection.clearsEffort?.(payloadObj.reasoning_effort)
+  ) {
     delete payloadObj.reasoning_effort;
   }
   delete payloadObj.reasoningEffort;
@@ -422,13 +439,33 @@ export function createQwenThinkingWrapper(
       undefined,
       extraParams,
     );
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       underlying,
       model,
       context,
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
-      (payload, restore) => {
+      (payload, restore, source) => {
+        if (
+          payload.reasoning_effort === null &&
+          hasNativeThinkingBudget(payload, selection.format)
+        ) {
+          delete payload.reasoning_effort;
+        }
+        if (source === "copy") {
+          if (contract?.family === "kimi") {
+            patchTokenPlanKimiPayload(payload, false, source);
+          }
+          delete payload.reasoningEffort;
+          retainOpenAICompatibleReasoningOptions(payload);
+          if (selection.format === "qwen-chat-template") {
+            const enabled = asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking;
+            const selected =
+              enabled === null || typeof enabled === "boolean" ? enabled : selection.enabled;
+            setThinkingEnabled(payload, selection, selection.disabled ? false : selected, source);
+            return;
+          }
+        }
         const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
           selection.disabled === true ||

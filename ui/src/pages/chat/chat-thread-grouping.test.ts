@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
+import { buildConversationRef } from "../../../../src/routing/conversation-ref.js";
 import type { ChatQueueItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { coalesceAgentRunFrames } from "./chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "./chat-assistant-reply.ts";
@@ -20,6 +21,7 @@ import {
 import { groupMessages } from "./chat-thread-grouping.ts";
 import { buildItems, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
+import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { collapseCompletedTurnWork, coalesceActivityRuns } from "./chat-turn-presentation.ts";
 
 const sessionKey = "agent:main:dashboard:answers";
@@ -200,6 +202,41 @@ it("keeps each queued message in the same row through acceptance and persistence
     expect(groups.map((group) => group.messages[0]?.key)).toEqual(messageKeys);
   }
 });
+it("keeps one sender's native DM photo off adjacent groups and other topics in a shared history", () => {
+  const sender = {
+    type: "observation",
+    pluginId: "telegram",
+    accountId: "sample-bot",
+    senderKind: "human",
+    id: "1000000001",
+  };
+  const turn = (kind: "direct" | "group", timestamp: number, threadId?: string) =>
+    nativeMessage("user", kind, timestamp, {
+      senderIdentity: sender,
+      senderId: sender.id,
+      senderName: "Alex Lee",
+      transport: {
+        channel: sender.pluginId,
+        threadId,
+        conversationRef: buildConversationRef({
+          channel: sender.pluginId,
+          accountId: sender.accountId,
+          kind,
+          threadId,
+          peerId: kind === "direct" ? sender.id : "-123",
+        }),
+      },
+    });
+  const groups = cachedGroups([
+    turn("direct", 1),
+    turn("group", 2),
+    turn("direct", 3),
+    turn("direct", 4, "42"),
+    turn("direct", 5, "43"),
+    turn("direct", 6, "43"),
+  ]);
+  expect(groups.map((group) => group.messages.length)).toEqual([1, 1, 1, 1, 2]);
+});
 it.each([
   {
     name: "collected clients",
@@ -364,6 +401,47 @@ it("keeps the earlier answer visible when a late exec completion starts the foll
     openAIMessage("should I fix points 1-4?", 4, { __openclaw: { turnBoundary: true } }),
   ];
   expectHistory(messages, [0, 1, 2], []);
+});
+
+const inlineView = {
+  type: "plugin_view",
+  pluginId: "incidents",
+  viewId: "incident",
+  toolCallId: "done",
+  toolName: "read",
+  summary: "Showing the incident",
+  version: 1,
+  payload: {},
+};
+const readCall = (id: string) => ({ type: "toolCall", id, name: "read", arguments: {} });
+const thinking = { type: "thinking", thinking: "Look at the queue first." };
+it.each([
+  ["a note and a tool call", [textBlock("Checking."), readCall("done")], {}, false],
+  ["finished and unfinished calls", [readCall("done"), readCall("running")], {}, false],
+  [
+    "a call that opens a view",
+    [textBlock("Checking."), readCall("done")],
+    { details: { pluginView: inlineView } },
+    false,
+  ],
+  ["hidden reasoning", [thinking, readCall("done")], {}, false],
+  ["visible reasoning", [thinking, readCall("done")], {}, true],
+])("starts one turn when its first message has %s", (_label, content, extra, showReasoning) => {
+  const groups = groupsOf(
+    buildItems({
+      showReasoning,
+      messages: [
+        message("user", "Watch the queue", 1),
+        openAIMessage("Watching", 2, { __openclaw: { id: "earlier", runId: "run-1" } }),
+        openAIMessage(content, 3, {
+          __openclaw: { id: "first", runId: "run-2", turnBoundary: true },
+        }),
+        tool("done", 4, { __openclaw: { id: "result", runId: "run-2" }, ...extra }),
+        openAIMessage("All clear", 5, { __openclaw: { id: "last", runId: "run-2" } }),
+      ],
+    }),
+  );
+  expect(groups.filter(chatItemStartsDisplayTurn)).toEqual([groups[0], groups[2]]);
 });
 
 it("keeps independent-run trailing activity with its owner", () => {

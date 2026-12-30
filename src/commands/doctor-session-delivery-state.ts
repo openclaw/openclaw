@@ -1,5 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { explainMovedFolder } from "../config/sessions/foreign-agent-folder.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
 import { SESSION_ENTRY_NUMERIC_FIELDS } from "../config/sessions/session-entry-numeric-snapshot.js";
 import {
@@ -206,6 +207,10 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         note(warning, "Doctor warning");
         deferredWarnings.push(warning);
         continue;
+      }
+      const foreign = await explainMovedFolder(params.cfg, scope);
+      if (foreign) {
+        note(foreign.message, "Doctor warning");
       }
       throw error;
     }

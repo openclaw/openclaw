@@ -11,14 +11,16 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import type {
   OpenAIResponsesRequestParams,
   OpenAIResponsesOptions,
 } from "./openai-responses-contracts.js";
 import {
   type CompactedDeadlineEvidence,
+  type CompactedTranscript,
   isTimingItem,
-  matchCompletedReplies,
+  matchCompactedDialogue,
   persistentChainLostError,
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
@@ -831,7 +833,7 @@ export class PersistentResponsesTurn {
     model: Model,
     context: Context,
     sessionId: string,
-    readHistory: Parameters<typeof restoreCompactedResponsesDeadline>[3],
+    transcript: CompactedTranscript,
     options: OpenAIResponsesOptions,
   ) {
     let takeCompactedInput: TakeCompactedInput | undefined;
@@ -840,13 +842,14 @@ export class PersistentResponsesTurn {
       context,
       model,
       sessionId,
-      readHistory,
-      (timingIds) => {
+      transcript,
+      (timingIds, newInput) => {
         const prepared = prepareCompactedInput(
           model,
           context,
           { ...options, sessionId },
           timingIds,
+          newInput,
         );
         if (!this.#discardsTiming(prepared.input, prepared.evidence)) {
           return false;
@@ -859,18 +862,29 @@ export class PersistentResponsesTurn {
     return { context: restored, missingDeadline, takeCompactedInput };
   }
 
-  #discardsTiming(
+  #activationIndex(
     input: NonNullable<ResponsesContinuationRequest["input"]>,
     evidence: CompactedDeadlineEvidence,
     source: "request" | "provider-replay" = "request",
   ) {
-    const start = persistentTransitionIndex(
-      input,
-      matchCompletedReplies(input, evidence.dialogue, source),
-    );
     const last = lastUnanchoredTiming(input, evidence.timingIds);
+    const { completed, activation } = matchCompactedDialogue(input, evidence, source);
+    return last < 0
+      ? undefined
+      : [persistentTransitionIndex(input, completed), activation].find(
+          (start) => start !== undefined && start > last,
+        );
+  }
+
+  #discardsTiming(
+    input: NonNullable<ResponsesContinuationRequest["input"]>,
+    evidence: CompactedDeadlineEvidence,
+    source?: "request" | "provider-replay",
+  ) {
+    const start = this.#activationIndex(input, evidence, source);
     return (
-      start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
+      start !== undefined &&
+      lastUnanchoredTiming(input, evidence.timingIds) < (this.#transitionIndex ?? start)
     );
   }
 
@@ -933,6 +947,7 @@ export class PersistentResponsesTurn {
       resumingTool: boolean;
       messages: readonly Message[];
       missingDeadline?: CompactedDeadlineEvidence;
+      cachePrewarm?: boolean;
     },
   ) {
     if (
@@ -962,7 +977,22 @@ export class PersistentResponsesTurn {
       throw persistentChainLostError();
     }
     if (!previous) {
-      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
+      const input = params.request.input ?? [];
+      const opened = params.missingDeadline
+        ? this.#activationIndex(input, params.missingDeadline)
+        : undefined;
+      const transition = persistentTransitionIndex(input);
+      this.#transitionIndex =
+        opened === undefined ? transition : Math.max(transition ?? opened, opened);
+      if (
+        params.cachePrewarm &&
+        this.#transitionIndex !== undefined &&
+        !input
+          .slice(this.#transitionIndex)
+          .some((item: unknown) => isTimingItem(item) && item.type === "reasoning_deadline")
+      ) {
+        throw promptCachePrewarmRefusal("a new Persistent window");
+      }
     }
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
     const wire = replay ? { ...params.request, input: replay } : request;

@@ -15,7 +15,7 @@ CLI examples, management commands, run history, and the `cron.*` configuration k
 
 In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
 
-- **Owner left.** A job whose owner was deleted does not run. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The new owner selects **Accept and use my account**. The job keeps its ID and next run, and a paused job stays paused. A personal model pin does not transfer. Verify with `openclaw automations run <jobId> --wait`.
+- **Owner left.** A job whose owner was deleted does not run. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The new owner selects **Accept and use my account**. The job keeps its ID and next run, and a paused job stays paused. A personal model pin does not transfer. Commands, watched commands, streams and app automations cannot change owner; an administrator creates them again. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs. Doctor backs up the store first. If it cannot prove who created a job, an administrator must recover it.
 - **Chat cards.** When an agent or Template creates an automation in chat, a card shows a link and an on/off switch if you may edit the job.
 - **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
@@ -88,25 +88,26 @@ In the Automations editor, **Prompt preview** renders the draft's Markdown. New 
 
 Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:
 
-| You are                                                       | You can                                                                                                        |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                           |
-| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                           |
-| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own or created from any chat |
-| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                                         |
-| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                                   |
+| You are                                                       | You can                                                                                             |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                |
+| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                |
+| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own from any chat |
+| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                              |
+| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                        |
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
-- An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
-- Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
+- With [roles](/gateway/operator-scopes), each start checks the owner's role. Agent turns need `operator.cron` or `operator.write`; commands and streams need `operator.write`. If refused, ask an administrator to restore the role.
+- Only a personal automation's owner and administrators can change it. An administrator who changes what it does on **Automations** becomes its owner when allowed.
+- If access is denied, ask as an owner or administrator, or use **Automations**.
 
 ### When plans change
 
-- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text. It does not end the automation: to make one end by itself, say when in its message, and keep `automations` allowed if you limit its tools.
-- **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and OpenClaw posts a note in that chat naming the automation that changed, turned off or was deleted.
+- **Purpose.** In **Description**, the agent records why you want the automation and when you no longer need it. Private chats preview the description or, if blank, the task. Runs still use the full task. To end a job automatically, say when in its message and keep `automations` allowed if you limit its tools.
+- **You change your mind.** Say so in any private chat. The agent looks up the full job and updates it or turns it off in the same reply. OpenClaw posts a note there naming the automation that changed, turned off or was deleted.
 - **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
-- **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
+- **Several people on one OpenClaw.** Each person's private chats know only their own automations. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
 - **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
 - **Turn it back on.** Ask the agent, or use **Automations**.
 
@@ -114,7 +115,7 @@ The list is part of the chat's instructions. After sending it once, OpenClaw sen
 
 ### CLI management
 
-An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
+An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
 
 ```bash
 # List enabled jobs

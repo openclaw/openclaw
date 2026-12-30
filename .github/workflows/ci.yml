@@ -819,7 +819,7 @@ jobs:
               node_setup_scripts = ("scripts/lib/pnpm-lockfile-documents.mjs",)
               security_scripts = (".github/zizmor.yml", "scripts/detect-private-keys.mts", "scripts/ci-production-audit.mjs", "scripts/ci-collect-checks.sh", "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json")
               evidence_scripts = ("scripts/ios-screenshot-evidence.mjs", "scripts/lib/ios-test-results.mjs", "scripts/lib/direct-run.mjs", "scripts/ci-static-step.sh", "scripts/ci-collect-checks.sh", "scripts/macos-native-runtime-artifact.mjs", "scripts/lib/process-memory.mts", "packages/normalization-core/src/mountinfo-path.ts")
-              platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.mjs", "scripts/swift-build-cache-metadata.py")
+              platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.mjs", "scripts/swift-build-cache-metadata.mjs", "scripts/lib/swift-build-cache-posix.c")
               upgrade_scripts = ("scripts/lib/release-upgrade-baseline.mjs", "scripts/lib/release-version.mjs", "scripts/lib/canonical-json.mjs", "scripts/lib/upgrade-survivor-policy.mjs", "scripts/lib/upgrade-survivor-scenarios.json")
               # Preflight imports these siblings by file-relative paths.
               preflight_scripts = (
@@ -1611,8 +1611,6 @@ jobs:
     if: ${{ (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && (!cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04'))) || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04') }}
     timeout-minutes: 20
-    env:
-      PRE_COMMIT_HOME: .cache/pre-commit-security-fast
     steps:
       - name: Checkout
         if: github.event_name != 'workflow_dispatch' || inputs.target_ref == ''
@@ -1727,6 +1725,52 @@ jobs:
           EOF
           echo "PRE_COMMIT_CONFIG_PATH=$RUNNER_TEMP/security-fast-pre-commit.yaml" >> "$GITHUB_ENV"
 
+      - name: Detect changed GitHub workflows
+        id: workflow_scope
+        if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
+        env:
+          BASE_SHA: *diff_base
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
+            echo "No usable base SHA detected; skipping zizmor."
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base SHA ${BASE_SHA} is unavailable; skipping zizmor."
+            exit 0
+          fi
+
+          git diff --name-only --diff-filter=ACMR "${BASE_SHA}" HEAD -- \
+            '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/security-workflow-files"
+          if [ ! -s "$RUNNER_TEMP/security-workflow-files" ]; then
+            echo "No workflow changes detected; skipping zizmor."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install security scanners
+        id: security_scanners
+        if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
+        run: |
+          set -euo pipefail
+          echo 'a4f16dffd533c51a32e76d29e486d1ebc0c70f830ecb6507a6630a600da0f095  .ci-harness/.github/actions/install-security-scanners.sh' | sha256sum --check --strict
+          bash .ci-harness/.github/actions/install-security-scanners.sh
+
+      - name: Audit changed GitHub workflows with zizmor
+        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
+        env:
+          PREK_HOME: ${{ runner.temp }}/security-fast-prek
+        run: |
+          set -euo pipefail
+          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
+
+          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
+          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+            prek run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
+
       - name: Setup Node.js
         id: node_setup
         if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
@@ -1763,47 +1807,6 @@ jobs:
       - name: Detect committed private keys
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && steps.scanner_config.outcome == 'success' }}
         run: node "$PRIVATE_KEY_SCANNER_PATH"
-
-      - name: Detect changed GitHub workflows
-        id: workflow_scope
-        if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
-        env:
-          BASE_SHA: *diff_base
-        run: |
-          set -euo pipefail
-
-          if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
-            echo "No usable base SHA detected; skipping zizmor."
-            exit 0
-          fi
-
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "Base SHA ${BASE_SHA} is unavailable; skipping zizmor."
-            exit 0
-          fi
-
-          git diff --name-only --diff-filter=ACMR "${BASE_SHA}" HEAD -- \
-            '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/security-workflow-files"
-          if [ ! -s "$RUNNER_TEMP/security-workflow-files" ]; then
-            echo "No workflow changes detected; skipping zizmor."
-            exit 0
-          fi
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Install security scanners
-        id: security_scanners
-        if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
-        run: python3 --version && python3 -m pip install --disable-pip-version-check pre-commit==4.7.0 zizmor==1.31.1
-
-      - name: Audit changed GitHub workflows with zizmor
-        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
-        run: |
-          set -euo pipefail
-          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
-
-          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
-          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
-            pre-commit run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
 
       - name: Audit production dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'workflow_dispatch' && (startsWith(inputs.dispatch_id, 'full-release-validation-') || startsWith(inputs.dispatch_id, 'release-native-android-')) }}
@@ -2885,30 +2888,38 @@ jobs:
         env:
           DIAGNOSTIC_DIR: *ui_e2e_diagnostic_dir
           EVIDENCE_DIR: &ui_e2e_evidence_dir .artifacts/control-ui-e2e-failures/shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-        shell: python
+        shell: bash
         run: |
-          import os
-          from pathlib import Path
-          import shutil
+          node --input-type=module <<'NODE'
+          import { copyFileSync, globSync, mkdirSync, statSync } from "node:fs";
+          import { join, resolve } from "node:path";
 
-          source = Path(os.environ["DIAGNOSTIC_DIR"])
-          destination = Path(os.environ["EVIDENCE_DIR"])
-          remaining = 64 * 1024 * 1024
-          # Only this mocked-Gateway job exports raw browser state and screenshots.
-          # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
-              for capture in sorted(source.glob("failure-*")):
-                  artifact = capture / name
-                  if not artifact.is_file():
-                      continue
-                  size = artifact.stat().st_size
-                  if size > remaining:
-                      print(f"::warning::Failure evidence budget exceeded; omitted {capture.name}/{name}")
-                      continue
-                  target = destination / capture.name / name
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(artifact, target)
-                  remaining -= size
+          const source = resolve(process.env.DIAGNOSTIC_DIR);
+          const destination = resolve(process.env.EVIDENCE_DIR);
+          const captures = globSync("failure-*", { cwd: source })
+            .filter((capture) => statSync(join(source, capture), { throwIfNoEntry: false })?.isDirectory())
+            .sort();
+          let remaining = 64 * 1024 * 1024;
+          // Only this mocked-Gateway job exports raw browser state and screenshots.
+          // The JSON includes the final URL and bounded timestamped browser event ring.
+          for (const name of ["failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"]) {
+            for (const capture of captures) {
+              const artifact = join(source, capture, name);
+              const info = statSync(artifact, { throwIfNoEntry: false });
+              if (!info?.isFile()) {
+                continue;
+              }
+              if (info.size > remaining) {
+                console.log(`::warning::Failure evidence budget exceeded; omitted ${capture}/${name}`);
+                continue;
+              }
+              const captureDestination = join(destination, capture);
+              mkdirSync(captureDestination, { recursive: true });
+              copyFileSync(artifact, join(captureDestination, name));
+              remaining -= info.size;
+            }
+          }
+          NODE
 
       - name: Upload synthetic Control UI failure evidence
         if: failure() && steps.ui_e2e_tests.outcome == 'failure'
@@ -3298,6 +3309,7 @@ jobs:
       - name: Run baseline ratchets
         timeout-minutes: 12
         env:
+          RATCHET_RUN_NODE: ${{ needs.preflight.outputs.run_node }}
           RATCHET_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         shell: bash
         run: |
@@ -3333,7 +3345,9 @@ jobs:
           fi
           source .ci-harness/scripts/ci-collect-checks.sh
           prepare_ratchet_base_args "$base_ref"
-          if has_package_script check:baseline-ratchets; then
+          if [[ -n "${RATCHET_PR_HEAD_SHA:-}" && "${RATCHET_RUN_NODE:-}" == "false" ]]; then
+            run_check configurable-timeouts pnpm check:configurable-timeouts "${ratchet_base_args[@]}"
+          elif has_package_script check:baseline-ratchets; then
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
@@ -3943,11 +3957,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: &node_test_version "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: &node_test_dependency_cache ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
           vitest-fs-cache: "false"
           vitest-worker-cache: "true"
           vitest-worker-preset: "full"
@@ -4035,11 +4049,11 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
+          node-version: *node_test_version
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
-          dependency-cache: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || startsWith(matrix.runner_label || matrix.runner, 'boat')) && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
+          dependency-cache: *node_test_dependency_cache
           vitest-fs-cache: "true"
           vitest-worker-cache: ${{ needs.preflight.outputs.frozen_target != 'true' && matrix.pretest_build_mode == null && (matrix.node_version == null || matrix.node_version == '24.x') && 'true' || 'false' }}
           vitest-worker-preset: ${{ matrix.worker_cache_preset || 'full' }}
@@ -4115,6 +4129,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-child-env.mts
             scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts
@@ -5328,16 +5343,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import sys
-          import time
-          assert sys.version_info >= (3, 10), "Native job clock requires Python 3.10+"
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"started={time.monotonic()}", file=output)
-              deadline = int(time.time()) + 60 * int(os.environ["JOB_TIMEOUT_MINUTES"])
-              print(f"deadline={deadline}", file=output)
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${JOB_TIMEOUT_MINUTES-}" <<'RUBY'
+          # Match the MLX drivers' sleep-excluding Darwin uptime.
+          File.open(ARGV[0], "a") do |out|
+            out.puts "started=#{Process.clock_gettime(Process::CLOCK_UPTIME_RAW)}"
+            out.puts "deadline=#{Time.now.to_i + 60 * Integer(ARGV[1], 10)}"
+          end
+          RUBY
 
       - *platform_checkout_step
 
@@ -5482,12 +5494,21 @@ jobs:
       - name: Detect Swift toolchain cache key
         id: swift-toolchain
         if: contains(fromJSON('["release","tests"]'), matrix.phase)
+        env:
+          # Historical jobs reuse the target's archives and skip timestamp replay.
+          METADATA_KEY: >-
+            ${{ env.HISTORICAL_TARGET == 'true'
+            && hashFiles('scripts/swift-build-cache-metadata.py', 'scripts/swift-build-cache-metadata.mjs', 'scripts/lib/swift-build-cache-posix.c')
+            || env.HISTORICAL_TARGET != 'true'
+            && hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c')
+            || '' }}
         run: |
           set -euo pipefail
           xcode_version="$(xcodebuild -version | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
           swift_version="$(swift --version | head -n 1)"
           toolchain_key="$(printf '%s\n%s\n' "$xcode_version" "$swift_version" | shasum -a 256 | awk '{print $1}')"
           echo "key=$toolchain_key" >> "$GITHUB_OUTPUT"
+          echo "metadata=$METADATA_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Restore SwiftPM cache
         id: swiftpm-cache
@@ -5505,9 +5526,9 @@ jobs:
         uses: *ci_cache_restore
         with:
           path: apps/macos/.build
-          key: ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-${{ hashFiles('apps/macos/Sources/**', 'apps/macos/Tests/**', 'apps/shared/**/Sources/**', 'apps/swabble/Sources/**') }}
+          key: ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-${{ hashFiles('apps/macos/Sources/**', 'apps/macos/Tests/**', 'apps/shared/**/Sources/**', 'apps/swabble/Sources/**') }}
           restore-keys: |
-            ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-
+            ${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-
 
       - name: Validate Swift build cache
         id: validate-swift-build-cache
@@ -5525,7 +5546,7 @@ jobs:
 
       - name: Restore Swift build input timestamps
         if: steps.validate-swift-build-cache.outputs.cache-valid == 'true' && env.HISTORICAL_TARGET != 'true'
-        run: python3 -I -S scripts/swift-build-cache-metadata.py restore
+        run: node .ci-harness/scripts/swift-build-cache-metadata.mjs restore
 
       - name: Show toolchain
         run: |
@@ -5847,23 +5868,22 @@ jobs:
           JOB_TIMEOUT_MINUTES: *macos_swift_timeout_minutes
           AUTOMATIC_TESTS: ${{ matrix.phase == 'tests' && (github.event_name == 'push' || github.event_name == 'schedule') && env.HISTORICAL_TARGET != 'true' }}
         run: |
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          try:
-              started = float(os.environ.get("CACHE_STARTED", ""))
-          except ValueError:
-              started = float("nan")
-          elapsed = time.monotonic() - started
-          early = 0 <= elapsed < 20 * 60
-          window = (int(os.environ["JOB_TIMEOUT_MINUTES"]) - 5) * 60
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"allowed={str(early).lower()}", file=output)
-              if 0 <= elapsed <= window - 60 and (early or os.environ["AUTOMATIC_TESTS"] == "true"):
-                  print(f"build_cutoff={started + window}", file=output)
-              else:
-                  print("::notice::Skipping optional Swift cache saves: insufficient or unknown job budget.")
-          PYTHON
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${CACHE_STARTED-}" "${JOB_TIMEOUT_MINUTES-}" ${AUTOMATIC_TESTS+"$AUTOMATIC_TESTS"} <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          # Invalid decimal starts disable optional saves.
+          started = Float(raw, exception: false) unless raw.match?(/\A[+-]?0x/i)
+          elapsed = Process.clock_gettime(Process::CLOCK_UPTIME_RAW) - (started || Float::NAN)
+          early = elapsed >= 0 && elapsed < 20 * 60
+          window = (Integer(ARGV[2], 10) - 5) * 60
+          File.open(ARGV[0], "a") do |out|
+            out.puts "allowed=#{early}"
+            if elapsed >= 0 && elapsed <= window - 60 && (early || ARGV.fetch(3) == "true")
+              out.puts "build_cutoff=#{started + window}"
+            else
+              puts "::notice::Skipping optional Swift cache saves: insufficient or unknown job budget."
+            end
+          end
+          RUBY
 
       - name: Save SwiftPM cache
         continue-on-error: true
@@ -5882,14 +5902,14 @@ jobs:
         env:
           BUILD_CUTOFF: ${{ steps.swift-cache-budget.outputs.build_cutoff }}
         run: |
-          python3 -I -S scripts/swift-build-cache-metadata.py record
-          python3 -I -S - <<'PYTHON'
-          import os
-          import time
-          remaining = float(os.environ["BUILD_CUTOFF"]) - time.monotonic()
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"minutes={max(0, min(2, int(remaining // 60)))}", file=output)
-          PYTHON
+          node .ci-harness/scripts/swift-build-cache-metadata.mjs record
+          env -i PATH="$PATH" ruby --disable=gems - "$GITHUB_OUTPUT" "${BUILD_CUTOFF-}" <<'RUBY'
+          raw = ARGV[1].strip.sub(/(?<=\d)\.(?=[eE]|\z)/, ".0")
+          raise ArgumentError, "invalid BUILD_CUTOFF" if raw.match?(/\A[+-]?0x/i)
+          cutoff = raw.match?(/\A[+-]?(?:nan|inf(?:inity)?)\z/i) ? Float::NAN : Float(raw)
+          remaining = cutoff - Process.clock_gettime(Process::CLOCK_UPTIME_RAW)
+          File.open(ARGV[0], "a") { |out| out.puts "minutes=#{remaining.div(60).clamp(0, 2)}" }
+          RUBY
 
       - name: Save Swift build directory cache
         continue-on-error: true
@@ -5992,9 +6012,9 @@ jobs:
             ~/Library/Developer/Xcode/DerivedData/ModuleCache.noindex
             ~/Library/Developer/Xcode/DerivedData/SDKStatCaches.noindex
             apps/ios/build/ci-input-metadata.json
-          key: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-inputs.outputs.xcode }}-${{ hashFiles('scripts/swift-build-cache-metadata.py', 'apps/ios/project.yml', 'apps/ios/Config/**', 'apps/ios/**/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved', 'apps/shared/OpenClawWatchRTC/Cargo.*', 'apps/shared/OpenClawWatchRTC/rust-toolchain.toml', 'apps/shared/OpenClawWatchRTC/build.sh') }}-${{ hashFiles('apps/ios/Sources/**', 'apps/ios/Tests/**', 'apps/ios/ShareExtension/**', 'apps/ios/ActivityWidget/**', 'apps/ios/WatchApp/**', 'apps/ios/Resources/**', 'apps/shared/**/Sources/**', 'apps/shared/OpenClawKit/Plugins/**', 'apps/shared/OpenClawWatchRTC/src/**', 'apps/swabble/Sources/**', 'apps/macos/Tests/OpenClawIPCTests/AsyncTestGate.swift', 'apps/macos/Tests/OpenClawIPCTests/DashboardHTTPFixture.swift', 'apps/macos/Tests/OpenClawIPCTests/GatewayWebSocketTestSupport.swift', 'apps/macos/Tests/OpenClawIPCTests/TestWait.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatMermaidRenderModelTests.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSelectableTextViewTests.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift') }}
+          key: ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-inputs.outputs.xcode }}-${{ hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c', 'apps/ios/project.yml', 'apps/ios/Config/**', 'apps/ios/**/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved', 'apps/shared/OpenClawWatchRTC/Cargo.*', 'apps/shared/OpenClawWatchRTC/rust-toolchain.toml', 'apps/shared/OpenClawWatchRTC/build.sh') }}-${{ hashFiles('apps/ios/Sources/**', 'apps/ios/Tests/**', 'apps/ios/ShareExtension/**', 'apps/ios/ActivityWidget/**', 'apps/ios/WatchApp/**', 'apps/ios/Resources/**', 'apps/shared/**/Sources/**', 'apps/shared/OpenClawKit/Plugins/**', 'apps/shared/OpenClawWatchRTC/src/**', 'apps/swabble/Sources/**', 'apps/macos/Tests/OpenClawIPCTests/AsyncTestGate.swift', 'apps/macos/Tests/OpenClawIPCTests/DashboardHTTPFixture.swift', 'apps/macos/Tests/OpenClawIPCTests/GatewayWebSocketTestSupport.swift', 'apps/macos/Tests/OpenClawIPCTests/TestWait.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatMermaidRenderModelTests.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatSelectableTextViewTests.swift', 'apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift') }}
           restore-keys: |
-            ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-inputs.outputs.xcode }}-${{ hashFiles('scripts/swift-build-cache-metadata.py', 'apps/ios/project.yml', 'apps/ios/Config/**', 'apps/ios/**/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved', 'apps/shared/OpenClawWatchRTC/Cargo.*', 'apps/shared/OpenClawWatchRTC/rust-toolchain.toml', 'apps/shared/OpenClawWatchRTC/build.sh') }}-
+            ios-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-inputs.outputs.xcode }}-${{ hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c', 'apps/ios/project.yml', 'apps/ios/Config/**', 'apps/ios/**/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved', 'apps/shared/OpenClawWatchRTC/Cargo.*', 'apps/shared/OpenClawWatchRTC/rust-toolchain.toml', 'apps/shared/OpenClawWatchRTC/build.sh') }}-
 
       - &install_watch_rust_toolchain
         name: Install Watch Rust toolchain
@@ -6129,7 +6149,7 @@ jobs:
           if [[ "$IOS_FROZEN_TARGET" != "true" ]]; then
             package_args=(-clonedSourcePackagesDirPath "$PWD/apps/ios/build/SourcePackages")
             if [[ "$IOS_MAIN_TIER" == "true" ]]; then
-              python3 -I -S .ci-harness/scripts/swift-build-cache-metadata.py restore ios
+              node .ci-harness/scripts/swift-build-cache-metadata.mjs restore ios
             fi
           fi
           node .ci-harness/scripts/ci-xcodebuild.mjs \
@@ -6305,7 +6325,7 @@ jobs:
         if: success() && steps.ios-build-cache.outputs.cache-primary-key != '' && steps.ios-build-cache.outputs.cache-hit != 'true' && needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
         continue-on-error: true
         timeout-minutes: 1
-        run: python3 -I -S scripts/swift-build-cache-metadata.py record ios
+        run: node .ci-harness/scripts/swift-build-cache-metadata.mjs record ios
 
       - name: Save iOS test build products
         if: needs.preflight.outputs.cache_write_allowed == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && steps.record-ios-build-cache-metadata.outcome == 'success'
@@ -7340,20 +7360,18 @@ jobs:
     steps:
       - name: Report PR failure classification
         if: always() && needs.pr-failure-report.outputs.summary_json != ''
+        shell: bash
         env:
           SUMMARY_JSON: ${{ needs.pr-failure-report.outputs.summary_json }}
           FAILURES_JSON: ${{ needs.pr-failure-report.outputs.failures_json }}
         run: |
-          python3 - <<'PY'
-          import json
-          import os
-
-          summary = json.loads(os.environ["SUMMARY_JSON"])
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-              output.write(summary)
-          print(summary)
-          print(f"Failure classification JSON: {os.environ['FAILURES_JSON']}")
-          PY
+          # Decode before appending, and keep trailing newlines and embedded NULs out of shell variables.
+          summary=$(mktemp "$RUNNER_TEMP/pr-failure-summary.XXXXXXXX")
+          trap 'rm -f -- "$summary"' EXIT
+          jq -jn '$ENV.SUMMARY_JSON | fromjson | strings // error("expected a classification summary string")' > "$summary"
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+          cat "$summary"
+          printf '\nFailure classification JSON: %s\n' "$FAILURES_JSON"
       - name: Record published-driver dispatch limitation
         if: always() && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision != github.sha
         run: |

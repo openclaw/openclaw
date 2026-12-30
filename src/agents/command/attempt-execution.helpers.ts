@@ -509,10 +509,10 @@ export function resolveCompletionToolPolicy(params: {
     params.trustedSubagentAnnounceHandoff &&
     !params.isRawModelRun &&
     (!params.isCliExecutionProvider ||
-      ((isClaudeCliProvider(params.cliExecutionProvider) || cliMcpReplay !== undefined) &&
+      ((isClaudeCliProvider(params.cliExecutionProvider) ||
+        (cliMcpReplay !== undefined && !messageToolOwnsVisibleReply(run.opts))) &&
         run.sessionEntry?.execHost !== "node" &&
-        !run.opts.trustedInternalHandoff?.settleBatch &&
-        !messageToolOwnsVisibleReply(run.opts))) &&
+        !run.opts.trustedInternalHandoff?.settleBatch)) &&
     (!messageToolOwnsVisibleReply(run.opts) || completionNeedsMessageDelivery);
   const runtimeToolsAllow = isSubagentAnnounceHandoff
     ? completionRetainsRequesterTools

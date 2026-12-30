@@ -139,7 +139,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     requestedAccessProgram === undefined
       ? undefined
       : resolveOperatorCompatibleCyberAccessProgram(
-          runAdmission.readRunOperatorAuthority(params),
+          runAdmission.readRunAccessProgramPolicy(params),
           cyberAccessPrograms,
           requestedAccessProgram,
         );
@@ -185,7 +185,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
-      runAdmission.readRunOperatorAuthority(params),
+      runAdmission.readRunAccessProgramPolicy(params),
     ),
   });
   if (!params.admittedRunContext) {
@@ -472,6 +472,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    onReplyUsage: params.onReplyUsage,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,
@@ -610,7 +611,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(params.runId),
+    observeToolTerminal: createToolTerminalObserver(
+      params.runId,
+      params.trigger === "cron" ? params.modelWorkState : undefined,
+    ),
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -741,6 +745,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     codeModeOverride: params.codeModeOverride,
     disableToolSearch: params.disableToolSearch,
     compactionForbidden: params.disableCompactionRecovery,
+    reuseChatPrompt: params.reuseChatPrompt,
     sessionReadScopeKey: params.sessionReadScopeKey,
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,

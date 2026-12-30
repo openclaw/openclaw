@@ -7,12 +7,15 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import "../../agents/test-helpers/fast-coding-tools.js";
+import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import {
   readCronRunHistoryPageForTests,
@@ -55,7 +58,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetPluginRuntimeStateForTest();
+});
 
 type AccountCase = [
   name: string,
@@ -126,6 +132,12 @@ it.each<AccountCase>([
       channels: { whatsapp: { accounts: { work: {} } } },
     };
     setRuntimeConfigSnapshot(cfg);
+    if (options.privateTopic) {
+      const plugin = expectDefined(getBundledChannelPlugin("whatsapp"), "WhatsApp channel plugin");
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, plugin, origin: "bundled", source: "bundled" }]),
+      );
+    }
     resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath: sessionStorePath }));
     const job: CronStoredJob = {
       ...createDueIsolatedJob({
@@ -262,8 +274,8 @@ it.each<AccountCase>([
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         if (options.privateTopic) {
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
-          expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
-          expect(alerts[0]).toContain('toolsAllowMode to "exact" to exclude default tools');
+          expect(alerts).toEqual([expect.stringContaining("In the chat where you created it")]);
+          expect(alerts[0]).not.toContain("toolsAllowMode");
           expect(alerts[0]).not.toContain("couldn't confirm");
           if (options.privateTopic === "at") {
             expect(persisted?.enabled).toBe(false);

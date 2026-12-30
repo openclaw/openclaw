@@ -59,7 +59,8 @@ what to do.
 | `killed`                                                   | The child was stopped.                                                                                                                         |
 | `waiting for instructions`                                 | The child is paused. Answer it with `sessions_send`.                                                                                           |
 
-The Control UI may also show a **System** row: "Task update saved." or "A task
+The Control UI shows the child's name and end state, such as "Fix the parser
+failed." Repeated updates share one row with a count. A paused child shows "A task
 needs your input." If a completion turn fails before it starts, you get a failure
 notice in the requester's channel. In a direct message you may get the child's
 result as text instead.

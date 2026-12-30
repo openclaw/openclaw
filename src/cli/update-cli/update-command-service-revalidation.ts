@@ -155,7 +155,7 @@ export async function assertManagedGatewayArtifactPublication(params: {
       ? {
           kind: "unavailable" as const,
           message:
-            "The service is stopped, but its Gateway lock may still be held. If no Gateway is running, check it with openclaw gateway recover-lock --json from the same account and profile, clear it with openclaw gateway recover-lock --confirm <confirmation>, then run openclaw update again.",
+            "The service is stopped, but its Gateway lock may still be held. Check it with openclaw gateway recover-lock --json, using the same account, profile, state directory and config as this command. Only after verifying that every listed holder has stopped, on every host and in every container sharing this state, clear it with openclaw gateway recover-lock --confirm <confirmation>, then run openclaw update again.",
         }
       : servingVerdict;
   if (params.updateInstallKind === "package" && unverified?.kind === "unavailable") {

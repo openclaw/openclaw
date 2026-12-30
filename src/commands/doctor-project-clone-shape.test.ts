@@ -20,13 +20,18 @@ import {
 import { runDoctorLintChecks } from "../flows/doctor-lint-flow.js";
 import * as gitExec from "../infra/git-exec.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
+import * as projectCheckout from "../projects/project-checkout.js";
 import { withProjectCheckoutLifecycle } from "../projects/project-checkout.js";
-import { cloneProjectCheckout } from "../projects/project-clone-runtime.js";
+import * as projectCloneRuntime from "../projects/project-clone-runtime.js";
+import { ProjectCloneError, cloneProjectCheckout } from "../projects/project-clone-runtime.js";
+import * as projectRegistry from "../projects/project-registry.js";
 import {
   registerProjectRegistry,
   selectStoredProjectRegistry,
 } from "../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
+import { OpenClawStateLeaseError } from "../state/openclaw-state-lease-error.js";
+import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -262,4 +267,82 @@ describe("doctor project clone shape", () => {
       });
     },
   );
+
+  it("keeps the selected profile and container in project clone repair hints", async () => {
+    await withOpenClawTestState({ prefix: "openclaw-doctor-clone-hints-" }, async (state) => {
+      const clone = state.path("clone");
+      const originUrl = pathToFileURL(state.path("origin.git")).href;
+      await fs.mkdir(path.join(clone, ".git", "objects", "pack"), { recursive: true });
+      await fs.writeFile(path.join(clone, ".git", "shallow"), "0000000\n");
+      const project = {
+        id: "cloned-1",
+        displayName: "Stored project",
+        repoRoot: clone,
+        originUrl,
+        source: "cloned" as const,
+      };
+      const cfg = { agents: { defaults: { workspace: state.path("workspace") } } };
+      const baseEnv = { ...state.env };
+      delete baseEnv.OPENCLAW_PROFILE;
+      delete baseEnv.OPENCLAW_CONTAINER_HINT;
+      const scenarios = [
+        { extraEnv: {}, command: "openclaw doctor --fix" },
+        { extraEnv: { OPENCLAW_PROFILE: "work" }, command: "openclaw --profile work doctor --fix" },
+        {
+          extraEnv: { OPENCLAW_PROFILE: "default" },
+          command: "openclaw --profile default doctor --fix",
+        },
+        {
+          extraEnv: { OPENCLAW_CONTAINER_HINT: "demo" },
+          command: "openclaw --container demo doctor --fix",
+        },
+      ];
+      using registry = vi
+        .spyOn(projectRegistry, "listProjectRegistry")
+        .mockResolvedValue([project]);
+      const findingsFor = (extraEnv: Record<string, string | undefined>, repair?: boolean) =>
+        collectProjectCloneShapeHealthFindings(cfg, {
+          repair,
+          env: { ...baseEnv, ...extraEnv },
+        });
+      for (const { extraEnv, command } of scenarios) {
+        expect((await findingsFor(extraEnv))[0]?.fixHint).toBe(
+          `Run ${command} to fetch full history while retaining blob:none.`,
+        );
+      }
+      const lease: OpenClawStateAsyncLeaseContext = {
+        signal: new AbortController().signal,
+        assertCurrent: () => {},
+        assertOwned: async () => {},
+        renew: async () => {},
+      };
+      using lifecycle = vi
+        .spyOn(projectCheckout, "withProjectCheckoutLifecycle")
+        .mockImplementation(async (_root, _options, run) => run(lease));
+      using unshallow = vi
+        .spyOn(projectCloneRuntime, "unshallowProjectCheckout")
+        .mockRejectedValue(new ProjectCloneError("clone_failed", "synthetic"));
+      for (const { extraEnv, command } of scenarios) {
+        expect((await findingsFor(extraEnv, true))[0]?.message).toContain(`then rerun ${command}.`);
+      }
+      unshallow.mockResolvedValue(undefined);
+      expect((await findingsFor({ OPENCLAW_PROFILE: "default" }, true))[0]?.message).toContain(
+        "still shallow; origin may not have complete history. Restore access to a full-history origin and rerun openclaw --profile default doctor --fix.",
+      );
+      lifecycle.mockRejectedValueOnce(
+        new projectCheckout.ProjectCheckoutBusyError(
+          new OpenClawStateLeaseError("held", { code: "OPENCLAW_STATE_LEASE_HELD" }),
+        ),
+      );
+      expect((await findingsFor({ OPENCLAW_PROFILE: "work" }, true))[0]?.message).toContain(
+        "busy; skipped. Rerun openclaw --profile work doctor --fix when checkout work finishes.",
+      );
+      registry.mockRejectedValue(new Error("unreadable"));
+      for (const { extraEnv, command } of scenarios) {
+        expect((await findingsFor(extraEnv))[0]?.fixHint).toBe(
+          `Restore access to the project registry and rerun ${command.replace(" --fix", "")}.`,
+        );
+      }
+    });
+  });
 });

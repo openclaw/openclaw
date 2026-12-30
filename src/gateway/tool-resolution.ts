@@ -19,6 +19,7 @@ import {
   resolveConversationQuestionInputMode,
   resolveManifestToolProfileNames,
 } from "../agents/conversation-capability-profile.js";
+import { withSourceBoundCompletionMessage } from "../agents/conversation-tool-policy-pipeline.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
@@ -47,6 +48,7 @@ import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
+import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
@@ -77,6 +79,7 @@ import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.ty
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
@@ -211,6 +214,9 @@ export async function resolveGatewayScopedTools(
   } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
+  const sourceBoundCompletion =
+    requesterPolicies.requesterPolicySource === "completion-handoff" &&
+    sourceReplyDeliveryMode === "message_tool_only";
   const sessionPermissionPolicy = params.sessionPermissionPolicy;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
@@ -256,7 +262,10 @@ export async function resolveGatewayScopedTools(
     getAdmittedRunDelegatedAuthority(params.admittedRunContext);
   const ownerOnlyGatewayDeny = [
     ...scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined),
-    ...resolveOperatorScopedToolDenylist(senderIsOwner, sessionControlAuthority),
+    ...resolveOperatorScopedToolDenylist(
+      senderIsOwner,
+      sessionControlAuthority ?? readSignedInRequester(params.admittedRunContext)?.requesterCeiling,
+    ),
     ...(senderIsOwner !== true &&
     !assignmentAdmitted &&
     !(surface === "loopback" && hasSessionControlAuthority(sessionControlAuthority))
@@ -331,7 +340,12 @@ export async function resolveGatewayScopedTools(
     ? collectExplicitDenylist([...catalogPolicies, ...gatewayDenyPolicies])
     : explicitDenylist;
   const inheritedToolDenylist = [
-    ...explicitDenylist,
+    ...new Set([
+      ...explicitDenylist,
+      ...scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined, {
+        authority: sessionControlAuthority,
+      }),
+    ]),
     ...(requesterPolicies.inheritedToolPolicyForSpawn?.deny ?? []),
   ];
   const inheritedToolAllowlist: string[] = [];
@@ -464,7 +478,7 @@ export async function resolveGatewayScopedTools(
     gatewayCallerChannel: gatewayCaller.channel,
     gatewayCallerLocal: gatewayCaller.local,
     ...scheduledTools.toolOptions,
-    sourceReplyOnly: params.sourceReplyOnly,
+    sourceReplyOnly: params.sourceReplyOnly || sourceBoundCompletion,
     completionReactionSource:
       completionReactionSource(params.trustedInternalHandoff) ??
       (surface === "loopback" && params.sourceReplyOnly
@@ -799,7 +813,11 @@ export async function resolveGatewayScopedTools(
               : inheritedToolPolicy,
           label: "inherited tools",
         },
-      ],
+      ].map((step) =>
+        sourceBoundCompletion
+          ? Object.assign(step, { policy: withSourceBoundCompletionMessage(step.policy) })
+          : step,
+      ),
       declaredToolAllowlist,
       onFilter,
     });
@@ -845,9 +863,18 @@ export async function resolveGatewayScopedTools(
         hostSystemTurn: isHostSystemTurn(params),
       })
     : { tools: turnTools, exportedTools: turnTools };
+  const messageInheritable =
+    !sourceBoundCompletion ||
+    [
+      mergeAlsoAllowPolicy(profilePolicy, configuredToolPolicies.profileAlsoAllow),
+      mergeAlsoAllowPolicy(providerProfilePolicy, configuredToolPolicies.providerProfileAlsoAllow),
+      ...overridePolicies,
+      inheritedToolPolicy,
+    ].every((policy) => isToolAllowedByPolicyName("message", policy));
   const inheritableTools = exportedTools.filter(
     (tool) =>
       isAgentToolExecutionAvailable(tool) &&
+      (messageInheritable || tool.name !== "message") &&
       (!includeNodeExecTool || tool.name.trim().toLowerCase() !== "exec"),
   );
   if (shouldInheritEffectiveToolAllowlist) {

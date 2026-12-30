@@ -53,8 +53,10 @@ export function createV2Browser(
       setOpenClawIdTunnelPrincipalLookup(
         () => undefined,
         undefined,
-        (key, recorded) =>
-          key === peerKey && recorded.kind === (member ? "member" : "owner") && state.grantId
+        (recorded) =>
+          recorded.peerKey === peerKey &&
+          recorded.kind === (member ? "member" : "owner") &&
+          state.grantId
             ? { ...lineage, grantId: state.grantId }
             : undefined,
       );

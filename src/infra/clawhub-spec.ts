@@ -20,9 +20,6 @@ export function parseClawHubPluginSpec(raw: string): {
   }
   const name = spec.slice(0, atIndex).trim();
   const version = spec.slice(atIndex + 1).trim();
-  if (!name || !version) {
-    return null;
-  }
   return {
     name,
     version,

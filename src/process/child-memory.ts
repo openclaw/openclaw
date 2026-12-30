@@ -32,10 +32,10 @@ function readStatusNumber(buffer: Buffer, field: Buffer): number {
   }
 }
 
-export type HostExecMemoryBudget = { memoryBytes: number; swapBytes: number };
-export type HostExecMemoryUsage = HostExecMemoryBudget;
+export type HostExecMemoryUsage = { memoryBytes: number; swapBytes: number };
+export type HostExecMemoryBudget = HostExecMemoryUsage & { throttleBytes: number };
 
-function constrainToCgroupAncestors(capacity: HostExecMemoryBudget): void {
+function constrainToCgroupAncestors(capacity: HostExecMemoryUsage): void {
   const limits = readCgroupV2MemoryLimits(["memory.max", "memory.high", "memory.swap.max"]);
   for (const [file, value] of Object.entries(limits)) {
     const dimension = file === "memory.swap.max" ? "swapBytes" : "memoryBytes";
@@ -66,10 +66,12 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
     1,
     Math.floor(Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance)),
   );
+  const wholeMiB = (bytes: number) =>
+    bytes < 1024 ** 2 ? bytes : Math.floor(bytes / 1024 ** 2) * 1024 ** 2;
   return {
-    memoryBytes:
-      memoryBytes < 1024 ** 2 ? memoryBytes : Math.floor(memoryBytes / 1024 ** 2) * 1024 ** 2,
+    memoryBytes: wholeMiB(memoryBytes),
     swapBytes: Math.floor(Math.min(capacity.swapBytes, total / 4)),
+    throttleBytes: wholeMiB(Math.max(memoryBytes, total - gatewayReserve)),
   };
 }
 

@@ -235,7 +235,7 @@ it.each([
         await expect(publication).rejects.toMatchObject({
           reason: "gateway-stop-unverified",
           message: expect.stringMatching(
-            /then rerun openclaw update[^]*lock may still be held[^]*recover-lock --json[^]*recover-lock --confirm/u,
+            /then rerun openclaw update[^]*lock may still be held[^]*recover-lock --json[^]*same account, profile, state directory and config[^]*every listed holder has stopped[^]*every container sharing this state[^]*recover-lock --confirm/u,
           ),
         });
       } else {

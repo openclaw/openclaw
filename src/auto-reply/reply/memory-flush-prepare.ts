@@ -45,8 +45,11 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyRoute?: boolean;
+  reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
+  compactionCount: number;
   resolution: MemoryFlushPlanForRunResolution;
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
@@ -73,8 +76,11 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
-  if (params.recoveryContextTokenBudget !== undefined) {
+  if (params.recoveryContextTokenBudget !== undefined && !params.reuseChatPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
+  }
+  if (params.onlyRoute) {
+    maintenanceRun.modelSelectionLocked = true;
   }
   const context = buildEmbeddedRunContext({
     run: maintenanceRun,
@@ -205,7 +211,7 @@ export async function prepareMemoryFlushAttempt(params: {
           flushId: deriveMemoryFlushId({
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
-            compactionCount: sessionEntry.compactionCount ?? 0,
+            compactionCount: params.compactionCount,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
             Array.from(
@@ -236,7 +242,10 @@ export async function prepareMemoryFlushAttempt(params: {
       memorySession: {
         ...memorySession,
         ...(params.recoveryContextTokenBudget !== undefined
-          ? { disableCompactionRecovery: true as const }
+          ? {
+              disableCompactionRecovery: true as const,
+              reuseChatPrompt: params.reuseChatPrompt,
+            }
           : {}),
       },
       memoryAudience: delegated?.audience,

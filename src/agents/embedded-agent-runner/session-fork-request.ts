@@ -208,6 +208,7 @@ export type SessionForkRequest = {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  onlyAccount?: { authProfileId?: string };
   /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
   toolRefusalNote?: string;
   /** Allowed tools the fork may run but the parent request need not list for replay. */
@@ -265,10 +266,11 @@ export function listSessionForkTools(
   builtTools: AnyAgentTool[],
   {
     cachePrewarm,
+    cachedReply,
     toolRefusalNote,
-  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
+  }: Pick<SessionForkRequest, "cachePrewarm" | "cachedReply" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
-  const tools = cachePrewarm ? [] : builtTools;
+  const tools = cachePrewarm || cachedReply ? [] : builtTools;
   const built = indexSessionTools(tools);
   const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
   const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
