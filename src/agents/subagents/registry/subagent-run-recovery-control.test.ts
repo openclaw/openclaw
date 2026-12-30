@@ -9,7 +9,11 @@ import {
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { checkpointActions, readRecoveryCheckpoint } from "./subagent-run-recovery-control.js";
+import {
+  checkpointActions,
+  readRecoveryCheckpoint,
+  undispatchedFailureState,
+} from "./subagent-run-recovery-control.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useTempSessionsFixture("recovery-receipts-");
@@ -118,6 +122,7 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
   };
   const rows = [
     failed("legacy", { recovery: undefined }),
+    failed("stopped-before-cleanup", { cleanupCompletedAt: undefined, watchdogStopped: true }),
     failed("unconsumed"),
     failed("before-cleanup", { cleanupCompletedAt: undefined }),
     failed("settling", {
@@ -140,6 +145,9 @@ it("retains one original task and an unconfirmed claim across repeated SQLite op
     expect(restored.get("legacy")?.recovery).toBeUndefined();
     expect(restored.get("claimed")?.recoveryAttempt).toEqual(attempt);
     for (const row of restored.values()) {
+      expect(undispatchedFailureState(row) === "settling", row.runId).toBe(
+        row.runId === "settling" || row.runId === "before-cleanup",
+      );
       expect(checkpointActions(row), row.runId).toEqual(
         row.runId === "unconsumed" ? ["retry"] : [],
       );

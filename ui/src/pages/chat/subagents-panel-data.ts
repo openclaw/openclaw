@@ -88,7 +88,13 @@ type SubagentsPanelInput = {
   mobile?: boolean;
 };
 
-type Recovery = {
+type RecoveryRead = {
+  reading?: SessionConnectionScope;
+  readError?: string;
+  unavailable?: boolean;
+};
+
+type Recovery = RecoveryRead & {
   owner: string;
   request: {
     key: string;
@@ -100,18 +106,17 @@ type Recovery = {
   version: string;
   result?: SubagentRecoveryResult;
   pending?: boolean;
-  notice?: "refused" | "uncertain";
+  outcome?: SubagentRecoveryResult;
   reason?: string;
-  readError?: string;
-  unavailable?: boolean;
 };
 
-type RecoveryCheck = {
+type RecoveryCheck = RecoveryRead & {
+  version: string;
   owner: string;
   request: Recovery["request"];
   operation: SubagentRecoveryAction;
   target: NonNullable<SubagentRecoveryResult["target"]>;
-  pending?: { scope: SessionConnectionScope; recovery: Recovery };
+  pending?: { scope: SessionConnectionScope; offer: SubagentRecoveryResult };
 };
 
 function matchesRecoveryReceipt(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
@@ -174,6 +179,7 @@ export class SubagentsPanelData {
   readonly selection: SubagentsPanelSelection;
   recovery?: Recovery;
   private readonly unresolved = new Set<RecoveryCheck>();
+  private recoveryAccount?: string;
   private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
   private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
@@ -261,6 +267,7 @@ export class SubagentsPanelData {
     }
     this.input = input;
     if (parentChanged) {
+      this.unresolved.clear();
       this.inspectedKey = null;
     }
     if (changed) {
@@ -285,6 +292,11 @@ export class SubagentsPanelData {
     }
     if (this.children) {
       return;
+    }
+    const account = JSON.stringify([scope.client.gatewayUrl, scope.client.recoveryScope]);
+    if (this.recoveryAccount !== account) {
+      this.unresolved.clear();
+      this.recoveryAccount = account;
     }
     this.scope = scope;
     const generation = this.generation;
@@ -498,7 +510,7 @@ export class SubagentsPanelData {
     }
   }
 
-  private syncRecovery(force = false): void {
+  private syncRecovery(): void {
     const selected = this.selection.target;
     const row = this.selection.selectedSession;
     const parentKey = this.selection.selectedParentKey;
@@ -538,62 +550,109 @@ export class SubagentsPanelData {
       row.yieldWaitReasons,
       row.endedAt,
     ]);
-    if (this.recovery?.version === version && (!force || this.recovery.pending)) {
+    const previous = this.recovery;
+    if (previous?.version === version) {
       return;
     }
-    const original = this.unresolvedFor(owner, request.lastRunId);
-    const pending = original?.pending;
-    const inspectPause =
-      original &&
-      !request.lastRunId &&
-      (row.subagentRunState === "paused" || row.yieldWaitReasons?.includes("message"));
-    if (pending && this.context.sessions.isConnectionScopeCurrent(pending.scope)) {
-      if ((pending.recovery.pending && pending.recovery.version === version) || !inspectPause) {
-        this.recovery = pending.recovery.version === version ? pending.recovery : undefined;
-        return;
+    const recovery: Recovery = { owner, request, version };
+    this.recovery = recovery;
+    for (const check of this.unresolved) {
+      if (check.request.key === request.key && check.owner !== owner) {
+        this.unresolved.delete(check);
       }
-      this.recovery = { owner, request, version };
-      pending.recovery = this.recovery;
-      void this.readRecovery(this.recovery, { otherThanRunId: original.target.runId });
+    }
+    const checks = this.checksFor(owner);
+    for (const check of checks) {
+      if (check.pending && !this.context.sessions.isConnectionScopeCurrent(check.pending.scope)) {
+        check.pending = undefined;
+      }
+      if (!check.pending && previous?.owner !== owner) {
+        void this.readRecovery(recovery, check);
+      }
+    }
+    const pending = checks.find((check) => check.pending && check.version === version)?.pending;
+    if (pending) {
+      recovery.pending = true;
+      recovery.result = pending.offer;
       return;
     }
-    this.recovery = { owner, request, version };
-    void this.readRecovery(this.recovery, original);
-  }
-
-  private unresolvedFor(owner: string, runId?: string): RecoveryCheck | undefined {
-    return [...this.unresolved].findLast(
-      (check) => check.owner === owner && (!runId || check.target.runId === runId),
-    );
-  }
-
-  private showRecoveryOutcome(recovery: Recovery, result: SubagentRecoveryResult): void {
-    recovery.result = result;
-    recovery.reason = formatUiExternalText(result.reason);
-    recovery.notice =
-      result.status === "rejected" || result.status === "stale" ? "refused" : undefined;
-    if (result.status === "stale" || (result.status === "rejected" && result.target)) {
+    const alreadySubmitted = request.lastRunId
+      ? checks.some((check) => check.target.runId === request.lastRunId)
+      : row.subagentRunState !== "paused" &&
+        !row.yieldWaitReasons?.includes("message") &&
+        checks.some((check) => check.version === version);
+    if (!alreadySubmitted) {
       void this.readRecovery(recovery);
     }
   }
 
-  private async readRecovery(
-    recovery: Recovery,
-    lookup?: RecoveryCheck | { otherThanRunId: string },
-  ): Promise<void> {
-    const { scope, generation } = this;
-    if (!scope || !this.current(generation)) {
+  private checksFor(owner: string): RecoveryCheck[] {
+    return [...this.unresolved].filter((check) => check.owner === owner);
+  }
+
+  get recoveryFeedback() {
+    const recovery = this.recovery;
+    if (!recovery) {
+      return undefined;
+    }
+    const checks = this.checksFor(recovery.owner).filter((check) => !check.pending);
+    const unavailable = recovery.unavailable || checks.some((check) => check.unavailable);
+    const retry = Boolean(recovery.readError || recovery.result?.status === "unconfirmed");
+    return {
+      uncertain: checks.length,
+      error: unavailable
+        ? t("sessionsView.actionUnavailable")
+        : recovery.readError || checks.find((check) => check.readError)?.readError,
+      recheck: !unavailable && (retry || checks.length > 0),
+      checking: (!retry || Boolean(recovery.reading)) && checks.every((check) => check.reading),
+    };
+  }
+
+  private settleRecovery(
+    check: RecoveryCheck,
+    result: SubagentRecoveryResult,
+    submitted?: Recovery,
+  ): void {
+    if (!this.unresolved.delete(check)) {
       return;
     }
-    const check = lookup && "operation" in lookup ? lookup : undefined;
-    const row = this.selection.selectedSession;
-    if (
-      check &&
-      !recovery.request.lastRunId &&
-      (row?.subagentRunState === "paused" || row?.yieldWaitReasons?.includes("message"))
-    ) {
-      void this.readRecovery(recovery, { otherThanRunId: check.target.runId });
+    const current = this.recovery;
+    if (!current || current.owner !== check.owner || !this.current(this.generation)) {
+      return;
     }
+    const visibleRun = current.result?.target?.runId ?? current.request.lastRunId;
+    const same = visibleRun ? visibleRun === check.target.runId : current.version === check.version;
+    if (same && current.pending) {
+      current.pending = false;
+      current.result = undefined;
+    }
+    if (!current.outcome || same) {
+      current.outcome = result;
+    }
+    if (
+      same &&
+      (result.status === "stale" ||
+        (result.status === "rejected" && (result.target || submitted !== current)))
+    ) {
+      void this.readRecovery(current);
+    }
+    this.changed();
+  }
+
+  private async readRecovery(recovery: Recovery, check?: RecoveryCheck): Promise<void> {
+    const { scope, generation } = this;
+    const read = check ?? recovery;
+    if (
+      !scope ||
+      !this.current(generation) ||
+      (read.reading && this.context.sessions.isConnectionScopeCurrent(read.reading))
+    ) {
+      return;
+    }
+    read.reading = scope;
+    read.unavailable = false;
+    read.readError = undefined;
+    const blocked = check ? [] : this.checksFor(recovery.owner);
     try {
       const result = await scope.client.request<SubagentRecoveryResult>(
         "sessions.subagentRecovery",
@@ -606,39 +665,15 @@ export class SubagentsPanelData {
       if (this.disposed || !this.context.sessions.isConnectionScopeCurrent(scope)) {
         return;
       }
-      const matched = check && matchesRecoveryReceipt(result, check);
-      if (matched) {
-        this.unresolved.delete(check);
+      if (check) {
+        if (matchesRecoveryReceipt(result, check)) {
+          this.settleRecovery(check, result);
+        } else if (result.status === "rejected" && !result.operation && !result.target) {
+          check.readError = formatUiExternalText(result.reason);
+        }
+        return;
       }
       if (this.recovery !== recovery || !this.current(generation)) {
-        return;
-      }
-      if (lookup && "otherThanRunId" in lookup) {
-        if (
-          result.status === "available" &&
-          result.target &&
-          result.target.runId !== lookup.otherThanRunId &&
-          !this.unresolvedFor(recovery.owner, result.target.runId)
-        ) {
-          const { owner, request, version } = recovery;
-          this.recovery = { owner, request, version, result };
-          this.changed();
-        } else if (result.reason) {
-          recovery.readError = formatUiExternalText(result.reason);
-        }
-        return;
-      }
-      if (check) {
-        if (matched) {
-          this.showRecoveryOutcome(recovery, result);
-        } else if (this.unresolved.has(check)) {
-          recovery.notice = "uncertain";
-          if (result.status === "rejected" && !result.operation && !result.target) {
-            recovery.readError ??= formatUiExternalText(result.reason);
-          }
-        } else {
-          this.refreshRecovery();
-        }
         return;
       }
       if (
@@ -646,14 +681,31 @@ export class SubagentsPanelData {
         recovery.request.lastRunId &&
         recovery.request.lastRunId !== result.target.runId
       ) {
-        recovery.notice = "refused";
-        return;
+        recovery.reason = t("chat.subagentsPanel.recovery.refused");
+      } else if (
+        !blocked.some(
+          (entry) =>
+            entry.target.runId === result.target?.runId &&
+            (this.unresolved.has(entry) ||
+              recovery.outcome?.status !== "rejected" ||
+              !matchesRecoveryReceipt(recovery.outcome, entry)),
+        )
+      ) {
+        recovery.result = result;
+        if (result.status === "rejected" && blocked.length) {
+          recovery.readError = formatUiExternalText(
+            result.reason,
+            t("chat.subagentsPanel.recovery.refused"),
+          );
+        } else {
+          recovery.reason = formatUiExternalText(
+            result.reason,
+            result.status === "rejected" ? t("chat.subagentsPanel.recovery.refused") : "",
+          );
+        }
       }
-      recovery.result = result;
-      recovery.reason = formatUiExternalText(result.reason, recovery.reason);
-      recovery.notice = result.status === "rejected" ? "refused" : undefined;
     } catch (error) {
-      if (this.recovery !== recovery || !this.current(generation)) {
+      if (!this.context.sessions.isConnectionScopeCurrent(scope)) {
         return;
       }
       if (
@@ -664,36 +716,42 @@ export class SubagentsPanelData {
           (error.gatewayCode === "FORBIDDEN" &&
             readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
       ) {
-        recovery.unavailable = true;
-        recovery.readError = t("sessionsView.actionUnavailable");
-        if (check) {
-          recovery.notice = "uncertain";
-        }
-        return;
-      }
-      if (lookup || !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")) {
-        if (!check || !recovery.readError) {
-          recovery.readError = formatUiError(error);
-        }
-        if (check) {
-          recovery.notice = "uncertain";
-        }
+        read.unavailable = true;
+      } else if (
+        check ||
+        blocked.length ||
+        !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
+      ) {
+        read.readError = formatUiError(error);
       }
     } finally {
-      if (this.recovery === recovery && this.current(generation)) {
-        this.changed();
+      if (read.reading === scope) {
+        read.reading = undefined;
+        if (this.recovery?.owner === recovery.owner && this.current(this.generation)) {
+          this.changed();
+        }
       }
     }
   }
 
   refreshRecovery(): void {
-    this.syncRecovery(true);
+    const current = this.recovery;
+    if (!current || !this.recoveryFeedback?.recheck) {
+      return;
+    }
+    for (const check of this.checksFor(current.owner)) {
+      if (!check.pending) {
+        void this.readRecovery(current, check);
+      }
+    }
+    if (current.readError || current.result?.status === "unconfirmed") {
+      void this.readRecovery(current);
+    }
     this.changed();
   }
 
   async recover(offer: SubagentRecoveryResult, action: SubagentRecoveryAction): Promise<void> {
-    const { scope, generation } = this;
-    let { recovery } = this;
+    const { scope, generation, recovery } = this;
     if (
       !scope ||
       !this.current(generation) ||
@@ -704,23 +762,23 @@ export class SubagentsPanelData {
       recovery.result !== offer ||
       offer.status !== "available" ||
       !offer.target ||
-      this.unresolvedFor(recovery.owner, offer.target.runId) ||
+      this.checksFor(recovery.owner).some((check) => check.target.runId === offer.target?.runId) ||
       !offer.actions.includes(action)
     ) {
       return;
     }
-    const pending = { scope, recovery };
     const check: RecoveryCheck = {
       owner: recovery.owner,
       request: recovery.request,
+      version: recovery.version,
       target: offer.target,
       operation: action,
-      pending,
+      pending: { scope, offer },
     };
     this.unresolved.add(check);
     recovery.pending = true;
     recovery.reason = undefined;
-    recovery.notice = undefined;
+    recovery.outcome = undefined;
     this.changed();
     let response: SubagentRecoveryResult | undefined;
     try {
@@ -736,36 +794,31 @@ export class SubagentsPanelData {
       ) {
         response = { status: "rejected", actions: [], reason: formatUiError(error) };
       }
-    } finally {
-      recovery = pending.recovery;
-      check.pending = undefined;
     }
-    if (this.disposed || !this.context.sessions.isConnectionScopeCurrent(scope)) {
+    if (
+      this.disposed ||
+      !this.context.sessions.isConnectionScopeCurrent(scope) ||
+      !this.unresolved.has(check)
+    ) {
       return;
     }
-    if (response && response.status !== "unconfirmed") {
-      this.unresolved.delete(check);
-    }
-    if (this.recovery !== recovery || !this.current(generation)) {
-      if (
-        (!this.recovery || this.recovery === recovery) &&
-        this.current(this.generation) &&
-        this.selection.selectedSession?.sessionId === recovery.request.sessionId
-      ) {
-        this.recovery = undefined;
-        this.refreshRecovery();
+    check.pending = undefined;
+    const current = this.recovery;
+    if (
+      response &&
+      (matchesRecoveryReceipt(response, check) ||
+        response.status === "stale" ||
+        (response.status === "rejected" && !response.target && !response.operation))
+    ) {
+      this.settleRecovery(check, response, recovery);
+    } else if (current?.owner === check.owner) {
+      if (current.result === offer) {
+        current.pending = false;
+        current.result = undefined;
       }
-      return;
+      void this.readRecovery(current, check);
+      this.changed();
     }
-    recovery.pending = false;
-    recovery.result = undefined;
-    if (!response || response.status === "unconfirmed") {
-      recovery.notice = "uncertain";
-      void this.readRecovery(recovery, check);
-    } else {
-      this.showRecoveryOutcome(recovery, response);
-    }
-    this.changed();
   }
 
   private endMetricCoverage(metrics: Metrics): void {
@@ -1233,6 +1286,7 @@ export class SubagentsPanelData {
 
   dispose(): void {
     this.disposed = true;
+    this.unresolved.clear();
     this.retire();
     this.narration.disconnect();
     for (const unsubscribe of this.unsubscribe) {

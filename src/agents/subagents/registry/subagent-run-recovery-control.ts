@@ -181,8 +181,8 @@ export async function recordUndispatchedChildFailure(input: {
   );
 }
 
-export function isUndispatchedFailure(run: SubagentRunRecord) {
-  return (
+export function undispatchedFailureState(run: SubagentRunRecord) {
+  const eligible =
     (run.recovery === "undispatched" || run.recovery === "retrying") &&
     run.execution.status === "terminal" &&
     run.execution.outcome?.status === "error" &&
@@ -190,7 +190,6 @@ export function isUndispatchedFailure(run: SubagentRunRecord) {
     isOriginalTask(run) &&
     run.expectsCompletionMessage === false &&
     run.cleanup === "keep" &&
-    Number.isFinite(run.cleanupCompletedAt) &&
     run.delivery?.status === "not_required" &&
     !run.killIntent &&
     !run.killReconciliation &&
@@ -207,10 +206,19 @@ export function isUndispatchedFailure(run: SubagentRunRecord) {
     !run.execution.suppressSessionEffects &&
     !run.lateExecCompletion &&
     !run.completion?.terminalReply &&
-    !run.requesterSettleWake &&
     !run.delivery.requesterDelivery &&
-    resolveSubagentChildAuthority(run).status === "verified"
-  );
+    resolveSubagentChildAuthority(run).status === "verified";
+  if (!eligible) {
+    return undefined;
+  }
+  if (Number.isFinite(run.cleanupCompletedAt) && !run.requesterSettleWake) {
+    return "ready";
+  }
+  return run.recovery === "undispatched" ? "settling" : undefined;
+}
+
+export function isUndispatchedFailure(run: SubagentRunRecord) {
+  return undispatchedFailureState(run) === "ready";
 }
 
 export async function handBackSubagentCheckpoint(

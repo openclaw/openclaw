@@ -6,6 +6,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { createDeferred } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -34,6 +35,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
     const retry = action === "retry";
     const spawned = createDeferred<SpawnReceipt>();
     const finish = createDeferred();
+    const settle = createDeferred();
     const prompt = "Delegate a release plan check and wait for it.";
     const task = "Review the release plan, then pause before drafting the summary.";
     let parent = 0;
@@ -97,6 +99,14 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
     try {
       await gateway.server.startupSettled;
       if (retry) {
+        const createSettlement = wake.createRequesterWakeSettlement;
+        vi.spyOn(wake, "createRequesterWakeSettlement").mockImplementation((params) => {
+          const run = createSettlement(params);
+          return async () => {
+            await settle.promise;
+            await run();
+          };
+        });
         const start = execution.startAgentRunExecution;
         vi.spyOn(execution, "startAgentRunExecution").mockImplementation(async (params) => {
           if (params.prepared.nativePreparationModel) {
@@ -123,6 +133,47 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
       const { runId, childSessionKey } = await spawned.promise;
       await gateway.client.request("agent.wait", { runId, timeoutMs: 30000 }, { timeoutMs: 35000 });
       if (retry) {
+        await expect
+          .poll(() => subagentRuns.get(runId)?.requesterSettleWake, { timeout: 10000 })
+          .toBeDefined();
+        const pending = subagentRuns.get(runId)!;
+        const inspect = {
+          key: childSessionKey,
+          agentId: "main",
+          parentKey: pending.requesterSessionKey,
+          sessionId: pending.childSessionIdentity!.sessionId,
+          action: "inspect",
+        };
+        const target = { runId, taskRunId: runId, generation: 1, createdAt: pending.createdAt };
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", {
+            ...inspect,
+            sessionId: "other-child",
+          }),
+        ).resolves.toEqual({ status: "inspect-only", actions: [] });
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", {
+            ...inspect,
+            action: "retry",
+            target,
+          }),
+        ).resolves.toMatchObject({ status: "stale", actions: [] });
+        const deny = vi
+          .spyOn(admission, "prepareSessionSystemTurnAuthority")
+          .mockResolvedValueOnce(undefined);
+        try {
+          await expect(
+            gateway.client.request("sessions.subagentRecovery", inspect),
+          ).resolves.toEqual({ status: "inspect-only", actions: [] });
+          expect(deny).toHaveBeenCalledTimes(1);
+        } finally {
+          deny.mockRestore();
+        }
+        await expect(gateway.client.request("sessions.subagentRecovery", inspect)).resolves.toEqual(
+          { status: "unconfirmed", actions: [], reason: expect.stringMatching(/finishing/) },
+        );
+        expect(child).toBe(0);
+        settle.resolve();
         await expect
           .poll(
             () => {
@@ -356,6 +407,7 @@ it.each(["resume", "takeover", "retry", "refused"] as const)(
         await expect.poll(() => parent, { timeout: 15000 }).toBe(3);
       }
     } finally {
+      settle.resolve();
       vi.restoreAllMocks();
       finish.resolve();
       await disconnectGatewayClient(gateway.client);

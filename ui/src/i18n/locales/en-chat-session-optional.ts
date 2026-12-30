@@ -299,6 +299,7 @@ const catalog = {
         accepted: "Recovery request accepted.",
         refused: "This run can’t be recovered.",
         uncertain: "Couldn’t confirm recovery. The request wasn’t repeated.",
+        unconfirmedCount: "Couldn’t confirm {count} recovery requests. None were repeated.",
         checkAgain: "Check again",
       },
       nativeTitle: "Live subagents",

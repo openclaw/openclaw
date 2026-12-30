@@ -328,78 +328,121 @@ it("does not offer an action for a successor ahead of the selected roster", asyn
   expect(f.find(recoveryButtons)).toBeNull();
 });
 
-it("reconciles a disconnected recovery without submitting it on the new connection", async () => {
-  let selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
-  const later = { ...recoveryTarget, runId: "run-four", generation: 4, createdAt: 456 };
-  const held = createDeferred<unknown>();
-  onTestFinished(() => held.resolve({ status: "accepted", actions: [] }));
-  const requests: Record<string, unknown>[] = [];
-  const f = mountRows(() => [selected], false, {
-    recovery: (request) => {
-      requests.push(request);
-      const { action, target, lastRunId } = request;
-      if (lastRunId === later.runId && !target) {
-        return { status: "available", actions: ["resume"], target: later };
-      }
-      if (action === "retry") {
-        return held.promise;
-      }
-      if (action === "resume") {
-        return { status: "accepted", actions: [], target: later, operation: action };
-      }
-      if (requests.length === 1) {
-        return { status: "available", actions: ["retry"], target: recoveryTarget };
-      }
-      return {
-        status: "available",
-        actions: ["retry"],
-        target: { ...recoveryTarget, taskRunId: "another-task" },
-      };
-    },
-  });
-  await f.waitForCount(openSelector(false), 1);
-  f.find(openSelector(false))!.click();
-  await f.waitForCount(recoveryButtons, 1);
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
-  const refresh = (lastRunId: string) => {
-    selected = { ...selected, lastRunId, updatedAt: requests.length };
-    return f.sessions.refreshList({
-      ...childSessionListQuery(parentKey, 10),
-      subagentView: "finished",
-      force: true,
+it.each(["paused", "finished"])(
+  "keeps the original receipt check when the successor is %s",
+  async (state) => {
+    const first = { ...waitingChild("selected"), lastRunId: recoveryTarget.runId };
+    const later = { ...recoveryTarget, runId: "run-four", generation: 4, createdAt: 456 };
+    let selected: GatewaySessionRow = first;
+    const held = createDeferred<unknown>();
+    onTestFinished(() => held.resolve({ status: "unconfirmed", actions: [] }));
+    const requests: Record<string, unknown>[] = [];
+    let confirmed = false;
+    const f = mountRows(() => [selected], false, {
+      recovery: (request) => {
+        requests.push(request);
+        if (request.action === "resume") {
+          return held.promise;
+        }
+        if (request.operation) {
+          return {
+            status: "accepted",
+            actions: [],
+            operation: "resume",
+            target: confirmed ? recoveryTarget : { ...recoveryTarget, taskRunId: "another-task" },
+          };
+        }
+        if (selected === first) {
+          return { status: "available", actions: ["resume"], target: recoveryTarget };
+        }
+        return state === "paused"
+          ? { status: "available", actions: ["takeover"], target: later }
+          : { status: "inspect-only", actions: [] };
+      },
     });
-  };
-  await refresh(later.runId);
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
-  await refresh(recoveryTarget.runId);
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
-  const reconnect = (lastRunId: string) => {
-    selected = { ...selected, lastRunId, updatedAt: requests.length };
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
+    selected = {
+      ...(state === "paused" ? waitingChild("selected") : finishedChild("selected")),
+      lastRunId: later.runId,
+      updatedAt: 2,
+    };
     f.connection.publish({ phase: "reconnecting" });
     f.connection.publish({ phase: "connected" });
+    const buttons = () => Array.from(f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons));
+    const controls = state === "paused" ? ["Parent takeover"] : [];
+    await waitForSolid(() =>
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", ...controls]),
+    );
+    held.resolve({ status: "accepted", operation: "resume", target: recoveryTarget, actions: [] });
+    await nextFrame();
+    expect(f.panel.textContent).toContain("wasn’t repeated");
+    confirmed = true;
+    buttons()[0]!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    expect(buttons().map((b) => b.textContent)).toEqual(controls);
+    const inspect = {
+      key: first.key,
+      parentKey,
+      sessionId: first.sessionId,
+      agentId: "worker",
+      action: "inspect",
+      lastRunId: recoveryTarget.runId,
+    };
+    const lookup = { ...inspect, operation: "resume", target: recoveryTarget };
+    expect(requests.filter((req) => !req.operation)).toEqual([
+      inspect,
+      { ...inspect, action: "resume", target: recoveryTarget },
+      { ...inspect, lastRunId: later.runId },
+    ]);
+    expect(requests.filter((req) => req.operation)).toEqual([lookup, lookup]);
+  },
+);
+
+it("rechecks a settling failure without a roster change or a second command", async () => {
+  const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+  const recheck = createDeferred<unknown>();
+  onTestFinished(() => recheck.resolve({ status: "inspect-only", actions: [] }));
+  const reason = "The helper is still finishing its previous run.";
+  const recovery = vi
+    .fn()
+    .mockResolvedValueOnce({ status: "unconfirmed", actions: [], reason })
+    .mockImplementationOnce(() => recheck.promise)
+    .mockResolvedValue({
+      status: "accepted",
+      actions: [],
+      target: recoveryTarget,
+      operation: "retry",
+    });
+  const f = mountRows(() => [selected], false, { recovery });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain(reason));
+  const button = f.find(recoveryButtons);
+  expect(button?.textContent).toBe("Check again");
+  expect(f.panel.textContent).not.toContain("wasn’t repeated");
+  button!.click();
+  button!.click();
+  recheck.resolve({ status: "available", actions: ["retry"], target: recoveryTarget });
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
+  expect(f.panel.textContent).not.toContain(reason);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  const read = {
+    key: selected.key,
+    parentKey,
+    agentId: "worker",
+    sessionId: selected.sessionId,
+    action: "inspect",
+    lastRunId: recoveryTarget.runId,
   };
-  reconnect(recoveryTarget.runId);
-  await waitForSolid(() => expect(requests).toHaveLength(5));
-  held.resolve({ status: "accepted", actions: [] });
-  await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
-  expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
-  reconnect(later.runId);
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
-  reconnect(recoveryTarget.runId);
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
-  const inspect = { ...requests[0], action: "inspect", lastRunId: recoveryTarget.runId };
-  const check = { ...inspect, operation: "retry", target: recoveryTarget };
-  expect(requests).toEqual([
-    inspect,
-    { ...inspect, action: "retry", target: recoveryTarget },
-    { ...inspect, lastRunId: later.runId },
-    { ...inspect, lastRunId: later.runId, action: "resume", target: later },
-    check,
-    { ...inspect, lastRunId: later.runId },
-    check,
+  expect(recovery.mock.calls).toEqual([
+    [read],
+    [read],
+    [{ ...read, action: "retry", target: recoveryTarget }],
   ]);
 });
 
@@ -569,6 +612,127 @@ it("lets the user check again after a transient recovery inspection failure", as
   ]);
 });
 
+it.each(["account", "session"])("drops the old receipt on a change of %s", async (change) => {
+  let row = waitingChild("selected");
+  const calls: Record<string, unknown>[] = [];
+  const f = mountRows(() => [row], false, {
+    recovery: (request) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        return { status: "available", actions: ["resume"], target: recoveryTarget };
+      }
+      if (request.action === "resume") {
+        return { status: "accepted", actions: [], target: recoveryTarget, operation: "takeover" };
+      }
+      return { status: "inspect-only", actions: [] };
+    },
+  });
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
+  expect(calls[2]).toEqual({ ...calls[0], target: recoveryTarget, operation: "resume" });
+  f.connection.publish({ phase: "reconnecting" });
+  if (change === "session") {
+    row = { ...row, sessionId: "new-child" };
+  } else {
+    vi.spyOn(f.connection.gateway.snapshot.client!, "recoveryScope", "get").mockReturnValue(
+      "other-account",
+    );
+  }
+  f.connection.publish({ phase: "connected" });
+  await waitForSolid(() => expect(calls).toHaveLength(4));
+  await nextFrame();
+  expect(calls.slice(3)).toEqual([{ ...calls[0], sessionId: row.sessionId }]);
+  expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
+});
+
+it("checks each outstanding request for the selected child once even when replies arrive in reverse", async () => {
+  const first = waitingChild("selected");
+  let selected = first;
+  const other = waitingChild("other");
+  const second = { ...recoveryTarget, runId: "later", generation: 3, createdAt: 456 };
+  const a = createDeferred<unknown>();
+  const b = createDeferred<unknown>();
+  onTestFinished(() => {
+    a.resolve({ status: "unconfirmed", actions: [] });
+    b.resolve({ status: "unconfirmed", actions: [] });
+  });
+  let confirm = false;
+  const calls: Record<string, unknown>[] = [];
+  const f = mountRows(() => [selected, other], false, {
+    recovery: (request) => {
+      calls.push(request);
+      if (request.key === other.key) {
+        return { status: "inspect-only", actions: [] };
+      }
+      if (request.operation && confirm) {
+        return request.operation === "resume" ? a.promise : b.promise;
+      }
+      if (request.target) {
+        return { status: "unconfirmed", actions: [] };
+      }
+      return selected === first
+        ? { status: "available", actions: ["resume"], target: recoveryTarget }
+        : { status: "available", actions: ["takeover"], target: second };
+    },
+  });
+  const select = async (key: string) => {
+    await f.waitForCount(openSelector(false), 2);
+    f.find('[data-session-key="' + key + '"] ' + openSelector(false))!.click();
+  };
+  await select(selected.key);
+  await f.waitForCount(recoveryButtons, 1);
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(calls).toHaveLength(3));
+  selected = { ...first, endedAt: 2, updatedAt: 2 };
+  await f.sessions.refreshList({
+    ...childSessionListQuery(parentKey, 100),
+    subagentView: "working",
+    force: true,
+  });
+  await f.waitForCount(recoveryButtons, 2);
+  const takeover = f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons)[1]!;
+  expect(takeover.textContent).toBe("Parent takeover");
+  takeover.click();
+  takeover.click();
+  await waitForSolid(() => expect(calls).toHaveLength(6));
+  await f.waitForCount(recoveryButtons, 1);
+  expect(f.panel.textContent).toContain("2 recovery requests");
+  confirm = true;
+  const check = f.find(recoveryButtons)!;
+  expect(check.textContent).toBe("Check again");
+  check.click();
+  check.click();
+  await waitForSolid(() => expect(check.disabled).toBe(true));
+  const inspect = calls[0];
+  const lookupA = { ...inspect, operation: "resume", target: recoveryTarget };
+  const lookupB = { ...inspect, operation: "takeover", target: second };
+  expect(calls).toEqual([
+    inspect,
+    { ...inspect, action: "resume", target: recoveryTarget },
+    lookupA,
+    inspect,
+    { ...inspect, action: "takeover", target: second },
+    lookupB,
+    lookupA,
+    lookupB,
+  ]);
+  b.resolve({ status: "accepted", actions: [], operation: "takeover", target: second });
+  await nextFrame();
+  expect(f.panel.textContent).toContain("wasn’t repeated");
+  expect(f.panel.textContent).not.toContain("Recovery request accepted");
+  expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+  await select(other.key);
+  await waitForSolid(() => expect(calls.at(-1)?.key).toBe(other.key));
+  a.resolve({ status: "accepted", actions: [], operation: "resume", target: recoveryTarget });
+  await nextFrame();
+  expect(f.panel.querySelector(".chat-subagents__recovery")).toBeNull();
+  expect(calls.slice(8)).toEqual([{ ...inspect, key: other.key, sessionId: other.sessionId }]);
+});
+
 it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed"])(
   "checks the next message wait without a roster run ID (reconnect: %s)",
   async (receipt) => {
@@ -577,6 +741,7 @@ it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed
     onTestFinished(() => delayed.resolve({ status: "unconfirmed", actions: [] }));
     const later = { ...recoveryTarget, runId: "run-four", generation: 4, createdAt: 456 };
     let current = recoveryTarget;
+    let confirm = false;
     let failCurrent = receipt === "accepted" || receipt === "refused" || receipt === "both failed";
     const refusal = "Ask a Gateway admin to restore access.";
     const requests: Record<string, unknown>[] = [];
@@ -595,6 +760,9 @@ it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed
           }
           if (receipt === "both failed" && failCurrent) {
             return delayed.promise;
+          }
+          if (confirm || receipt === "both failed") {
+            return { status: "accepted", operation: "resume", target: recoveryTarget, actions: [] };
           }
           if (receipt === "failed") {
             throw new Error("Receipt unavailable");
@@ -640,14 +808,36 @@ it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed
       failCurrent = false;
       f.find(recoveryButtons)!.click();
     }
+    const outstanding = receipt === "failed" || receipt === "conflicting" || receipt === "delayed";
+    if (outstanding) {
+      await f.waitForCount(recoveryButtons, 3);
+      expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+      expect(f.panel.textContent).toContain("wasn’t repeated");
+      const before = requests.length;
+      if (receipt === "delayed") {
+        expect(f.find(recoveryButtons)?.disabled).toBe(true);
+        delayed.resolve({
+          status: "accepted",
+          operation: "resume",
+          target: recoveryTarget,
+          actions: [],
+        });
+      } else {
+        if (receipt === "failed") {
+          expect(f.panel.textContent).toContain("Receipt unavailable");
+        }
+        confirm = true;
+        f.find(recoveryButtons)!.click();
+      }
+      await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+      expect(requests.slice(before)).toEqual(
+        receipt === "delayed"
+          ? []
+          : [{ ...requests[0], operation: "resume", target: recoveryTarget }],
+      );
+    }
     await f.waitForCount(recoveryButtons, 2);
-    delayed.resolve({
-      status: "accepted",
-      operation: "resume",
-      target: recoveryTarget,
-      actions: [],
-    });
-    await nextFrame();
+    expect(f.panel.textContent).not.toContain("wasn’t repeated");
     expect(f.panel.querySelector(".chat-subagents__recovery [role=alert]")).toBeNull();
     const buttons = f.panel.querySelectorAll<HTMLButtonElement>(recoveryButtons);
     expect(Array.from(buttons, (button) => button.textContent)).toEqual([
@@ -670,7 +860,9 @@ it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed
     ]);
     const lookup = { ...inspect, operation: "resume", target: recoveryTarget };
     expect(requests.filter((request) => request.operation)).toEqual(
-      receipt === "both failed" ? [lookup, lookup, lookup] : [lookup, lookup],
+      ["both failed", "failed", "conflicting"].includes(receipt)
+        ? [lookup, lookup, lookup]
+        : [lookup, lookup],
     );
   },
 );
@@ -803,7 +995,8 @@ it("keeps the original action and target through failed rechecks and conflicting
   await waitForSolid(() => expect(f.panel.textContent).toContain("Connection lost"));
   f.find(recoveryButtons)!.click();
   await waitForSolid(() => expect(f.panel.textContent).not.toContain("Connection lost"));
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(false));
+  expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
   expect(f.panel.textContent).toContain("wasn’t repeated");
   f.find(recoveryButtons)!.click();
   await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
@@ -1051,7 +1244,7 @@ it.each([
       [{ ...request, action: "inspect" }],
       [{ ...request, action, target: recoveryTarget }],
     ]);
-    result.resolve({ status: "accepted", actions: [] });
+    result.resolve({ status: "accepted", actions: [], operation: action, target: recoveryTarget });
     await f.waitForCount(recoveryButtons, 0);
     expect(f.panel.textContent).toContain("Recovery request accepted");
   },

@@ -56,8 +56,10 @@ helper, you may see:
 If no action is available, inspect the transcript before deciding what to do
 next. A stopped run, an older run without a verified checkpoint, or a run whose
 access, model, or execution location changed can’t be restarted from this panel.
-If the connection drops, reopen the helper to check its state. The panel does
-not repeat the request.
+If a reply is lost, use **Check again** to check earlier requests without
+repeating them. You can do this even after the helper pauses again or finishes.
+If the helper is still finishing a failed run, **Check again** checks whether
+**Retry** is available. It doesn’t start the helper.
 
 A run that never reports an end stops counting as active after 2 hours, or after
 its run timeout plus a short grace period if that is longer.

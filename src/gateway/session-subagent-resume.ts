@@ -34,14 +34,22 @@ export function shouldResumeParentSubagent(params: {
   if (controllerStorePath === undefined) {
     return false;
   }
+  return controlsSubagentRun(params.cfg, params.caller, entry);
+}
+
+export function controlsSubagentRun(
+  cfg: OpenClawConfig,
+  caller: TrustedAgentToolCaller,
+  entry: SubagentRunRecord,
+) {
   const controller = resolveSubagentController({
-    cfg: params.cfg,
-    agentId: params.caller.agentId,
-    agentSessionKey: params.caller.sessionKey,
+    cfg,
+    agentId: caller.agentId,
+    agentSessionKey: caller.sessionKey,
   });
   return (
     controller.controlScope === "children" &&
-    ensureSubagentControllerOwnsRun({ cfg: params.cfg, controller, entry }) === undefined
+    ensureSubagentControllerOwnsRun({ cfg, controller, entry }) === undefined
   );
 }
 
@@ -52,11 +60,6 @@ function requirePausedChild(
   undispatched = false,
 ) {
   caller.assertCurrent?.();
-  const controller = resolveSubagentController({
-    cfg,
-    agentId: caller.agentId,
-    agentSessionKey: caller.sessionKey,
-  });
   const entry = getLatestLiveSubagentRunByChildSessionKey(key, (candidate) =>
     undispatched ? isUndispatchedFailure(candidate) : candidate.pauseReason === "sessions_yield",
   );
@@ -75,10 +78,7 @@ function requirePausedChild(
       "Task resume requires a currently paused native child; inspect subagents first.",
     );
   }
-  if (
-    controller.controlScope !== "children" ||
-    ensureSubagentControllerOwnsRun({ cfg, controller, entry })
-  ) {
+  if (!controlsSubagentRun(cfg, caller, entry)) {
     throw new Error("Task resume is limited to children controlled by the calling session.");
   }
   if (!undispatched && entry.expectsCompletionMessage === false) {

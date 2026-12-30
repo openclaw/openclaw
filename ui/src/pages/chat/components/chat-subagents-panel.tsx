@@ -9,7 +9,7 @@ import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
-import { formatUiError } from "../../../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
@@ -318,40 +318,61 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           ? result
           : undefined;
       };
+      const feedback = createMemo(() => data().recoveryFeedback);
       const message = () => {
         const state = data().recovery;
-        if (state?.notice === "uncertain") {
-          return t("chat.subagentsPanel.recovery.uncertain");
+        const outcome = state?.outcome;
+        if (outcome?.status === "accepted") {
+          return !feedback()?.uncertain && t("chat.subagentsPanel.recovery.accepted");
         }
-        if (state?.result?.status === "accepted") {
-          return t("chat.subagentsPanel.recovery.accepted");
-        }
-        return (
-          state?.reason ||
-          (state?.notice === "refused" && t("chat.subagentsPanel.recovery.refused"))
-        );
+        return outcome
+          ? formatUiExternalText(outcome.reason, t("chat.subagentsPanel.recovery.refused"))
+          : undefined;
       };
       return (
-        <Show when={props.presented && (offer() || message() || data().recovery?.readError)}>
+        <Show
+          when={
+            props.presented &&
+            (offer() ||
+              message() ||
+              data().recovery?.reason ||
+              feedback()?.uncertain ||
+              feedback()?.error)
+          }
+        >
           <div
             class="chat-subagents__recovery filters muted"
             aria-busy={data().recovery?.pending ? "true" : "false"}
           >
             <Show when={message()}>{(notice) => <span role="status">{notice()}</span>}</Show>
-            <Show when={data().recovery?.readError}>
+            <Show when={feedback()?.uncertain}>
+              {(count) => (
+                <span role="status">
+                  {count() === 1
+                    ? t("chat.subagentsPanel.recovery.uncertain")
+                    : t("chat.subagentsPanel.recovery.unconfirmedCount", {
+                        count: String(count()),
+                      })}
+                </span>
+              )}
+            </Show>
+            <Show when={data().recovery?.reason}>
+              {(reason) => <span role="status">{reason()}</span>}
+            </Show>
+            <Show when={feedback()?.error}>
               {(error) => (
                 <span class="chat-subagents__error" role="alert">
                   {error()}
                 </span>
               )}
             </Show>
-            <Show
-              when={
-                !data().recovery?.unavailable &&
-                (data().recovery?.readError || data().recovery?.notice === "uncertain")
-              }
-            >
-              <button class="btn btn--sm" type="button" onClick={() => data().refreshRecovery()}>
+            <Show when={feedback()?.recheck}>
+              <button
+                class="btn btn--sm"
+                type="button"
+                disabled={feedback()?.checking}
+                onClick={() => data().refreshRecovery()}
+              >
                 {t("chat.subagentsPanel.recovery.checkAgain")}
               </button>
             </Show>

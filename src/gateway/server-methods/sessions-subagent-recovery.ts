@@ -12,13 +12,14 @@ import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
 import {
   confirmRecoveryAdmission,
   handBackSubagentCheckpoint,
   checkpointActions,
   currentRecoveryPause,
   isRecoverablePause,
-  isUndispatchedFailure,
+  undispatchedFailureState,
   reconcileRecovery,
   readRecoveryCheckpoint,
   recoveryTarget,
@@ -47,7 +48,7 @@ import { withReadySessionRows, type SessionRowReadView } from "../session-row-pr
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { MaterializedRow } from "../session-row-projection-record.js";
 import { prepareSessionSystemTurnAuthority } from "../session-sharing-authorization-async.js";
-import { bindParentSubagentResume } from "../session-subagent-resume.js";
+import { bindParentSubagentResume, controlsSubagentRun } from "../session-subagent-resume.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
@@ -101,7 +102,9 @@ async function recover(
     action === "inspect" && input.operation && input.target
       ? { operation: input.operation, target: input.target }
       : undefined;
-  const undispatched = isUndispatchedFailure(run);
+  const failure = undispatchedFailureState(run);
+  const settling = action === "inspect" && failure === "settling";
+  const undispatched = failure === "ready" || settling;
   const target = recoveryTarget(run);
   if (
     !target ||
@@ -303,7 +306,7 @@ async function recover(
     return refused;
   }
   const actions = checkpointActions(run, checkpoint.acknowledgment);
-  if (!actions.length || (action !== "inspect" && !actions.includes(action))) {
+  if ((!settling && !actions.length) || (action !== "inspect" && !actions.includes(action))) {
     return refused;
   }
   const admit = (row: MaterializedRow) =>
@@ -336,15 +339,32 @@ async function recover(
       original?.authority.signal?.throwIfAborted();
     };
     assertCurrent();
-    if (!currentRecoveryPause(run, run.recovery)) {
-      return refused;
-    }
     const caller = {
       agentId: parentAgentId,
       sessionKey: parentKey,
       senderPermissionMode: source.permissionCeiling,
       assertCurrent,
     };
+    if (settling) {
+      const latest = getLatestLiveSubagentRunByChildSessionKey(key, undefined, agentId);
+      if (
+        !latest ||
+        !isSameSubagentRunOwner(latest, run) ||
+        latest.recovery !== "undispatched" ||
+        !undispatchedFailureState(latest) ||
+        !controlsSubagentRun(cfg, caller, latest)
+      ) {
+        return refused;
+      }
+      return {
+        status: "unconfirmed",
+        actions: [],
+        reason: "The helper is still finishing its previous run. Check again for Retry.",
+      };
+    }
+    if (!currentRecoveryPause(run, run.recovery)) {
+      return refused;
+    }
     const resume = bindParentSubagentResume({
       cfg,
       caller,
