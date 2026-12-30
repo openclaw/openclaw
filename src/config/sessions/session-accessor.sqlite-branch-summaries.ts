@@ -388,7 +388,7 @@ function resolveBranchHeadline(
     headline = read(current.seq);
     // An empty headline is one that a later part reads. Behind rows without a headline, ask for as
     // many again, so that a long run of them needs few parts that build the tree.
-    if (headline === "" ? ++later * 2 > unresolved.length : headline !== undefined) {
+    if (headline === "" ? ++later * 2 >= unresolved.length : headline !== undefined) {
       break;
     }
     current = current.previous;

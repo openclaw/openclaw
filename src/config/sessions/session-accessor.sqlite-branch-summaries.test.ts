@@ -34,6 +34,8 @@ import { getSessionKysely, resolveSqliteTranscriptScope } from "./session-access
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
+import { replaceTranscriptSuffixEventsSync } from "./session-accessor.sqlite-transcript-write.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import { createTranscriptEventInserter, prepareTranscriptPayload } from "./transcript-payload.js";
@@ -376,7 +378,7 @@ it.each([
   }
 });
 
-it.each(["unchanged", "extended", "rewritten"] as const)(
+it.each(["unchanged", "extended", "rewritten", "truncated"] as const)(
   "looks up the headlines of a first scan in bounded parts (chat %s)",
   async (chat) => {
     const events = [
@@ -387,7 +389,10 @@ it.each(["unchanged", "extended", "rewritten"] as const)(
           phase: "commentary",
         }),
       ),
-      message("last", "root", "last headline"),
+      // Only a row that extends the active path can be removed as a certified suffix.
+      chat === "truncated"
+        ? message("last", "event-2499", "hidden", { role: "assistant", phase: "commentary" })
+        : message("last", "root", "last headline"),
     ];
     const scope = await seedCanonicalBranchEvents(events);
     const database = openOpenClawAgentDatabase(scope);
@@ -403,8 +408,16 @@ it.each(["unchanged", "extended", "rewritten"] as const)(
     };
     const first = read();
     assert(first.status === "partial");
-    let previous: SessionBranchSummarySnapshot = first;
-    if (chat === "extended") {
+    const advance = (
+      current: SessionBranchSummarySnapshot | undefined,
+      next: SessionBranchSummarySnapshot,
+    ) => advanceSessionBranchScan(database.path, scope.sessionKey, current, next);
+    let previous: SessionBranchSummarySnapshot =
+      chat === "truncated" ? advance(undefined, first) : first;
+    if (chat === "truncated") {
+      const stored = loadTranscriptEventsSync(scope);
+      expect(replaceTranscriptSuffixEventsSync(scope, stored, stored.slice(0, -1))).toBe(true);
+    } else if (chat === "extended") {
       await append(scope, "next", "last", "hidden", "assistant", 1_000, "commentary");
     } else if (chat === "rewritten") {
       replaceTranscriptEventsSync(scope, [
@@ -417,18 +430,25 @@ it.each(["unchanged", "extended", "rewritten"] as const)(
       previous = { ...first, generation };
     }
     let result = read(previous);
-    while (result.status === "partial") {
-      previous = advanceSessionBranchScan(database.path, scope.sessionKey, previous, result);
+    while (result.status === "partial" && parts < 8) {
+      previous = advance(previous, result);
       result = read(previous);
     }
-    expect(parts).toBe(3);
+    expect(result.status).toBe("ok");
+    expect(parts).toBeLessThanOrEqual(chat === "truncated" ? 5 : 3);
     expect(result).toEqual(readSessionBranchSnapshot(database, { ...scope, whole: true }));
     expect(result).toMatchObject({
       appendSafe: true,
-      branches: [
-        { headline: chat === "rewritten" ? "rewritten headline" : "last headline", active: true },
-        { headline: "root headline" },
-      ],
+      branches:
+        chat === "truncated"
+          ? [{ headline: "root headline", active: true }]
+          : [
+              {
+                headline: chat === "rewritten" ? "rewritten headline" : "last headline",
+                active: true,
+              },
+              { headline: "root headline" },
+            ],
     });
   },
 );

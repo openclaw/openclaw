@@ -104,7 +104,9 @@ function trackBranchPrefix(change: SessionRowChange): void {
     { sessionId: cached.source.sessionId, generation: cached.generation, rawSeq: cached.maxSeq },
     cached.source.databaseIdentity,
   );
-  if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= cached.maxSeq) {
+  // A kept scan resumes only if rows remain after it, else the worker restarts it on every request.
+  const kept = cached.maxSeq + (cached.scan ? 1 : 0);
+  if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= kept) {
     retainBranches(
       key,
       chargedEntry(
