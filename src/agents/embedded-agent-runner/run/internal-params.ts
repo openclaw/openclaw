@@ -76,6 +76,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
+  thinkingTurnExplicit?: boolean;
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;

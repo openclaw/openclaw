@@ -528,6 +528,7 @@ export function createAcpAgentHarness(params: {
         label: params.label,
         command: inspection.launch.argv,
         generationSignal: generation.signal,
+        normalizeThinkingLevel: (value) => params.api.runtime.agent.normalizeThinkingLevel(value),
         ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
           ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }
           : {}),

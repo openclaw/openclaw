@@ -238,6 +238,7 @@ export type EmbeddedRunAttemptParams = HarnessAttemptBase & {
   modelRegistry: ModelRegistry;
   thinkLevel: ThinkLevel;
   requestedThinkLevel?: ThinkLevel;
+  allowThinkLevelClamp?: boolean;
   fastMode?: EmbeddedRunFastModeParam;
   fastModeAuto?: boolean;
   beforeAgentFinalizeRevisionAttempts?: number;

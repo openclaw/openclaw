@@ -3017,6 +3017,94 @@ describe("runAcpHarnessAttempt thinking level", () => {
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(runtime.setConfigOption).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["off", ["low", "medium", "high", "xhigh"], "medium", "low"],
+    ["minimal", ["low", "medium", "high", "xhigh"], "medium", "low"],
+    ["minimal", ["off", "low"], "off", "low"],
+    ["max", ["low", "medium", "high", "xhigh"], "medium", "xhigh"],
+    ["medium", ["low", "high"], "high", "low"],
+  ] as const)(
+    "clamps unsupported thinking level %s to %s when clamping is allowed",
+    async (requestedThinkLevel, values, currentValue, expected) => {
+      streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+      const runtime = effortRuntime([...values]);
+      runtime.getStatus.mockResolvedValue({
+        models: { currentModelId: "test-model" },
+        details: {
+          configOptions: [
+            {
+              id: "effort",
+              category: "thought_level",
+              type: "select",
+              currentValue,
+              options: values.map((value) => ({ value })),
+            },
+          ],
+        },
+      });
+      const result = await runAttempt(
+        makeInput({ requestedThinkLevel, allowThinkLevelClamp: true }),
+        runtime,
+      );
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(runtime.setConfigOption).toHaveBeenCalledWith(
+        expect.objectContaining({ key: "effort", value: expected }),
+      );
+    },
+  );
+
+  it("skips setting thought_level when clamping is allowed and the session advertises no levels", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime();
+    const result = await runAttempt(
+      makeInput({
+        requestedThinkLevel: "off",
+        allowThinkLevelClamp: true,
+        model: {
+          api: "acp",
+          id: "test-model",
+          compat: { thinkingLevels: ["high"], defaultThinkingLevel: "high" },
+        },
+      }),
+      runtime,
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).not.toHaveBeenCalled();
+  });
+
+  it("clamps a stale catalog default thinking level to the nearest live level", async () => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = effortRuntime(["low", "high"]);
+    runtime.getStatus.mockResolvedValue({
+      models: { currentModelId: "test-model" },
+      details: {
+        configOptions: [
+          {
+            id: "effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: "low",
+            options: [{ value: "low" }, { value: "high" }],
+          },
+        ],
+      },
+    });
+    const result = await runAttempt(
+      makeInput({
+        model: {
+          api: "acp",
+          id: "test-model",
+          compat: { thinkingLevels: ["max"], defaultThinkingLevel: "max" },
+        },
+      }),
+      runtime,
+    );
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(runtime.setConfigOption).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "effort", value: "high" }),
+    );
+  });
 });
 
 describe("runAcpHarnessAttempt host liveness and continuations", () => {

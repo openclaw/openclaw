@@ -796,7 +796,12 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           ...(runtime.pluginHarnessOwnsTransport &&
           params.thinkLevel !== undefined &&
           params.thinkingExplicit !== false
-            ? { requestedThinkLevel: params.thinkLevel }
+            ? {
+                requestedThinkLevel: params.thinkLevel,
+                ...(fallbackActive || params.thinkingTurnExplicit !== true
+                  ? { allowThinkLevelClamp: true }
+                  : {}),
+              }
             : {}),
           ...(nativeSessionRuntime
             ? {

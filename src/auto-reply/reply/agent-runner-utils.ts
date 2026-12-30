@@ -195,6 +195,8 @@ export function buildRunEntryThinking(
             model: run.model,
             level: preference.source === "turn" ? preference.level : run.thinkLevel,
             explicit: true,
+            turnExplicit:
+              preference.source === "turn" && run.normalizeThinkingLevelOverride !== true,
           }
         : undefined,
     catalog: run.thinkingCatalog,

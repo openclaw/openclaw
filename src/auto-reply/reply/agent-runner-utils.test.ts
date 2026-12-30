@@ -25,6 +25,7 @@ vi.mock("../../utils/provider-utils.js", () => ({
 }));
 
 const {
+  buildRunEntryThinking,
   buildThreadingToolContext,
   buildEmbeddedRunExecutionParams,
   mintReplyMessageActionTurnCapability,
@@ -411,5 +412,48 @@ describe("agent-runner-utils", () => {
         currentMessageId: undefined,
       }),
     );
+  });
+
+  it("marks turnExplicit only when thinking came from a per-turn override", () => {
+    const turnExplicit = buildRunEntryThinking(
+      makeRun({ thinkLevel: "off", thinkLevelOverride: "off", thinkingExplicit: true }),
+      "medium",
+    );
+    expect(turnExplicit.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: true,
+    });
+
+    const sessionCarried = buildRunEntryThinking(
+      makeRun({ thinkLevel: "off", thinkingExplicit: true }),
+      "off",
+    );
+    expect(sessionCarried.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
+
+    const normalizedOverride = buildRunEntryThinking(
+      makeRun({
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        normalizeThinkingLevelOverride: true,
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(normalizedOverride.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
   });
 });

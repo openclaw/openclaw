@@ -41,6 +41,7 @@ export type AgentAttemptParams = Pick<
     preserveCliSessionBinding?: boolean;
     resolvedThinkLevel: ThinkLevel;
     thinkingExplicit?: boolean;
+    thinkingTurnExplicit?: boolean;
     fastMode?: FastMode;
     fastModeStartedAtMs?: number;
     fastModeAutoOnSeconds?: number;
