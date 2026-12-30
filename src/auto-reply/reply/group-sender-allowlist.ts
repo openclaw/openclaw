@@ -10,10 +10,6 @@ type ChannelSettings = {
   groupSenderAllowFrom?: unknown;
 };
 
-function hasSenderList(account: ChannelSettings): boolean {
-  return Object.hasOwn(account, "groupSenderAllowFrom");
-}
-
 function includesSender(senderId: string, allowed: unknown[]): boolean {
   return allowed.some(
     (id) => normalizeLowercaseStringOrEmpty(id).replace(/^qqbot:/, "") === senderId,
@@ -33,10 +29,12 @@ export async function admitGroupSender(
   const accounts = Object.entries(root.accounts ?? {}).flatMap(([id, account]) =>
     normalizeAccountId(id) === accountId ? [account] : [],
   );
-  if (accountId === DEFAULT_ACCOUNT_ID && !accounts.some(hasSenderList)) {
+  if (accountId === DEFAULT_ACCOUNT_ID) {
     accounts.push(root);
   }
-  const lists = accounts.filter(hasSenderList).map((account) => account.groupSenderAllowFrom);
+  const lists = accounts.flatMap((account) =>
+    Object.hasOwn(account, "groupSenderAllowFrom") ? [account.groupSenderAllowFrom] : [],
+  );
   if (lists.length === 0) {
     return true;
   }

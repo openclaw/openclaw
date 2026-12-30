@@ -56,11 +56,11 @@ describe("groupSenderAllowFrom", () => {
       false,
     ],
     [{ accounts: { Work: list, work: {} } }, { AccountId: "work", SenderId: "S1" }, false],
-    [{ ...list, accounts: { default: {} } }, { SenderId: "S1" }, false],
+    [{ ...list, accounts: { Default: {} } }, { SenderId: "S1" }, false],
     [
-      { ...list, accounts: { default: { groupSenderAllowFrom: ["S1"] } } },
+      { ...list, accounts: { Default: { groupSenderAllowFrom: ["S1"] } } },
       { SenderId: "S1" },
-      true,
+      false,
     ],
   ])("with %j and %j admits: %s", async (channel, message, expected) => {
     expect((await admit(channel, message)).admitted).toBe(expected);
