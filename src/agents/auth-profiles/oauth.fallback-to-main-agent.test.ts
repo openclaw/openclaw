@@ -12,7 +12,10 @@ import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-d
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { createOAuthRefreshCredential as oauth } from "./credential-fixtures.test-support.js";
+import {
+  createOAuthRefreshCredential as oauth,
+  oidcIdentity,
+} from "./credential-fixtures.test-support.js";
 import { isSettledOAuthRefreshFailure, OAuthRefreshFailureError } from "./oauth-refresh-failure.js";
 import { buildRefreshContentionError } from "./oauth-refresh-lock-errors.js";
 import { resolveApiKeyForProfile as resolveProfile } from "./oauth.js";
@@ -21,6 +24,7 @@ import * as profiles from "./profiles.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./runtime-snapshots.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "./store-runtime.js";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
+import { maybeReprobeWhamBlockedProfiles } from "./usage.js";
 const { getOAuthApiKeyMock, refreshCredentialMock } = vi.hoisted(() => {
   vi.resetModules();
   return {
@@ -131,6 +135,56 @@ describe("resolveApiKeyForProfile fallback to main agent", () => {
     envSnapshot.restore();
 
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("retries a late WHAM 401 with the bearer renewed by another request", async () => {
+    const expires = Date.now() + 3_600_000;
+    const { store, profileId, agentDir } = setup(
+      { accountId: "account", access: "A", expires },
+      undefined,
+      false,
+    );
+    store.usageStats = {
+      [profileId]: {
+        blockedReason: "subscription_limit",
+        blockedSource: "wham",
+        blockedUntil: expires,
+      },
+    };
+    saveAuthProfileStore(store, agentDir);
+    const renewed = oauth({
+      accountId: "account",
+      idToken: oidcIdentity({ "https://api.openai.com/auth": { chatgpt_user_id: "user" } }).idToken,
+      access: "B",
+      refresh: "renewed",
+      expires: expires + 3_600_000,
+    });
+    const wham = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(async () => {
+        const current = readStore();
+        current.profiles[profileId] = renewed;
+        saveAuthProfileStore(current, agentDir);
+        return new Response(null, { status: 401 });
+      })
+      .mockResolvedValueOnce(
+        Response.json({
+          account_id: "account",
+          user_id: "user",
+          rate_limit: { limit_reached: false },
+        }),
+      );
+
+    await maybeReprobeWhamBlockedProfiles({ store, agentDir, profileIds: [profileId] });
+
+    expect(refreshCredentialMock).not.toHaveBeenCalled();
+    expect(getOAuthApiKeyMock).not.toHaveBeenCalled();
+    expect(
+      wham.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")),
+    ).toEqual(["Bearer A", "Bearer B"]);
+    const saved = readStore();
+    expect(saved.profiles[profileId]).toEqual(renewed);
+    expect(saved.usageStats?.[profileId]?.blockedUntil).toBeUndefined();
   });
 
   it("persists a forced model-auth plugin refresh before returning", async () => {

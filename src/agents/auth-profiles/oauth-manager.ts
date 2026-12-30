@@ -750,6 +750,7 @@ export function createOAuthManager() {
     cfg?: OpenClawConfig;
     signal?: AbortSignal;
     forceRefresh?: boolean;
+    rejectedAccessToken?: string;
     validateCredential?: (credential: OAuthCredential) => void;
     assertRefreshAdmission?: () => void;
   }): Promise<ResolvedOAuthAccess | null> {
@@ -816,7 +817,9 @@ export function createOAuthManager() {
     const attemptedCredentials: OAuthCredential[] = [];
 
     if (
-      !params.forceRefresh &&
+      (!params.forceRefresh ||
+        (params.rejectedAccessToken !== undefined &&
+          effectiveCredential.access !== params.rejectedAccessToken)) &&
       !isOAuthRefreshFence(adoptedCredential) &&
       hasUsableOAuthCredential(effectiveCredential)
     ) {

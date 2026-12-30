@@ -400,7 +400,8 @@ async function runWhamHalfOpenReprobe(params: {
   startedAt: number;
   refreshSignal: AbortSignal;
 }): Promise<WhamReprobeResult> {
-  const resolveProbeCredential = async (forceRefresh: boolean) => {
+  const resolveProbeCredential = async (rejectedAccessToken?: string) => {
+    const forceRefresh = rejectedAccessToken !== undefined;
     const { resolveApiKeyForProfile } = await import("./oauth.js");
     const resolved = await resolveApiKeyForProfile({
       store: params.store,
@@ -408,6 +409,7 @@ async function runWhamHalfOpenReprobe(params: {
       agentDir: params.agentDir,
       cfg: params.cfg,
       forceRefresh,
+      rejectedAccessToken,
       allowProfileFallback: false,
       signal: forceRefresh ? params.refreshSignal : undefined,
     });
@@ -417,7 +419,7 @@ async function runWhamHalfOpenReprobe(params: {
   };
   const alreadyRefreshed = !isFutureDateTimestampMs(params.expectedProfile.expires);
   const expectedProfile = alreadyRefreshed
-    ? await resolveProbeCredential(false)
+    ? await resolveProbeCredential()
     : params.expectedProfile;
   if (!expectedProfile) {
     return { requiresAuthPreparation: true };
@@ -453,6 +455,7 @@ async function runWhamHalfOpenReprobe(params: {
   if (!didClaim || !claimedStats) {
     return undefined;
   }
+  const probedAccess = expectedProfile.access;
   let probedProfile = expectedProfile;
   let result = await probeWhamForCooldown(probedProfile, params.profileId);
   if (result.cooldownClassification === "wham_token_expired") {
@@ -465,7 +468,7 @@ async function runWhamHalfOpenReprobe(params: {
     }
     let refreshed: OAuthCredential | undefined;
     try {
-      refreshed = await resolveProbeCredential(true);
+      refreshed = await resolveProbeCredential(probedAccess);
     } catch (error) {
       if (
         error instanceof OAuthRefreshOwnerError ||
@@ -484,7 +487,7 @@ async function runWhamHalfOpenReprobe(params: {
     if (!refreshed) {
       return { requiresAuthPreparation: true };
     }
-    if (refreshed.access === expectedProfile.access) {
+    if (refreshed.access === probedAccess) {
       return undefined;
     }
     probedProfile = refreshed;

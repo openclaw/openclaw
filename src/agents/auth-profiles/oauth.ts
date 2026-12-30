@@ -105,6 +105,7 @@ type ResolveApiKeyForProfileParams = {
   profileId: string;
   agentDir?: string;
   forceRefresh?: boolean;
+  rejectedAccessToken?: string;
   allowProfileFallback?: boolean;
   signal?: AbortSignal;
   validateOAuthCredential?: (credential: OAuthCredential) => void;
@@ -175,6 +176,7 @@ async function resolveOAuthProfileAccess(
     agentDir: params.agentDir,
     cfg: params.cfg,
     forceRefresh: params.forceRefresh,
+    rejectedAccessToken: params.rejectedAccessToken,
     validateCredential: params.validateOAuthCredential,
     assertRefreshAdmission: params.assertRefreshAdmission,
     signal: params.signal,
