@@ -168,6 +168,9 @@ it.each(cases)("publishes only current queue evidence across lazy delivery: %s",
     return payload;
   });
   if (missing.includes(change) || legacy) {
+    if (change === "missing legacy row until preparation") {
+      expect(notices[0]).toMatchObject({ session: { sessionId: "original" } });
+    }
     expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
     expect(notices.shift()).not.toHaveProperty("inputIds");
   }

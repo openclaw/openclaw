@@ -553,6 +553,10 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
     expect.soft(payloadsOf(deliveredA)).toMatchObject([patch, sent, patch]);
     const update = { reason: "update", agentId: "main", ts: expect.any(Number) };
     const notice = { ...incomplete, sessionKey, agentId: "main", ts: expect.any(Number) };
+    const slow = createBroadcastPeer("slow", true, clientA.connect);
+    slow.socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
+    connection.clients.add(slow.client);
+    connIds.add(slow.client.connId);
     for (const failed of [true, false]) {
       using _ = failed
         ? vi
@@ -564,6 +568,7 @@ it("shares row buffers but preserves each subscriber's input notification cadenc
       expect.soft(payloadsOf(deliveredB)).toEqual(failed ? [update, update] : []);
       expect.soft(payloadsOf(deliveredA)).toEqual(failed ? [update, notice, update] : [notice]);
     }
+    expect(slow.socket.close).not.toHaveBeenCalled();
     expect(denied.frames).toEqual([]);
   } finally {
     lease.revoke();

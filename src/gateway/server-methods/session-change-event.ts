@@ -212,7 +212,6 @@ function broadcastSessionsChanged(
       return context.broadcastToConnIds("sessions.changed", notice, connIds, {
         ...routingOptions,
         ...resolvePrivateSessionEventBroadcastScope(sessionKey, scope),
-        dropIfSlow: false,
         prepareSessionProjection: () => () => ({ payload: notice }),
       });
     }

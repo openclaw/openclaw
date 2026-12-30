@@ -92,7 +92,8 @@ export function createLifecycleEventBroadcastHandler(params: {
           : broadcastOptions,
       );
     };
-    if (emittedEvent.reason === "agent.input.queued" && emittedEvent.inputIdsIncomplete) {
+    const queued = emittedEvent.reason === "agent.input.queued";
+    if (queued && emittedEvent.inputIdsIncomplete) {
       return broadcastInvalidation(true);
     }
     if (
@@ -115,15 +116,12 @@ export function createLifecycleEventBroadcastHandler(params: {
     }
     const query = incognito?.query ?? { key: emittedEvent.sessionKey, agentId: routingAgentId };
     const captured = incognito ? incognito.record : projection?.capture(query);
-    if (!captured && emittedEvent.reason === "agent.input.queued") {
-      return broadcastInvalidation(true, { inputIdsIncomplete: true });
-    }
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {
             sessionKey: emittedEvent.sessionKey,
             agentId: emittedEvent.agentId,
-            reason: "updated",
+            reason: queued ? "agent.input.queued" : "updated",
             ...(emittedEvent.catalogChanged ? { catalogChanged: true } : {}),
           }
         : emittedEvent;
@@ -162,16 +160,16 @@ export function createLifecycleEventBroadcastHandler(params: {
       lifecycle.inputs?.inputIds && (!row || row.generation !== captured?.generation)
         ? { inputIdsIncomplete: true as const }
         : lifecycle.inputs;
-    const fallback = runStatusChange || event.reason === "agent.input.queued";
+    const fallback = runStatusChange || queued;
     const invalidate = () => {
-      if (lifecycle.inputs && projection && !incognito) {
-        if (
-          params.getSessionRowProjection?.() !== projection ||
-          !captured ||
-          !projection.isCurrent(captured)
-        ) {
-          return;
-        }
+      if (
+        lifecycle.inputs &&
+        projection &&
+        !incognito &&
+        (params.getSessionRowProjection?.() !== projection ||
+          (captured && !projection.isCurrent(captured)))
+      ) {
+        return;
       }
       const row = lifecycle.inputs?.inputIds && !incognito ? projection?.capture(query) : captured;
       broadcastInvalidation(true, inputsFor(row));
@@ -182,6 +180,9 @@ export function createLifecycleEventBroadcastHandler(params: {
         query,
         (read, ancestors, record) => {
           const current = captured ?? projection?.capture(query);
+          if (queued && !captured && (!current || !record)) {
+            return invalidate();
+          }
           if (
             params.getSessionRowProjection?.() !== projection ||
             (incognito
