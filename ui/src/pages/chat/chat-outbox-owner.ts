@@ -327,6 +327,7 @@ class ChatOutboxGatewayOwner {
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const stored = readStoredChatOutboxResult(host, scope);
     if (stored.status === "unavailable" && previousQueue.some((item) => item.sendPaused)) {
+      replaceChatOutboxQueue(host, previousQueue, options.notify);
       return;
     }
     const queue = this.snapshot(

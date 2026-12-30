@@ -12,6 +12,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { projectSource } from "../../lib/reactive/projection.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -33,6 +34,7 @@ import {
   scheduleStoredChatOutboxDrain,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import {
   admitHostQueueItems,
   createQueuedLocalCommand,
@@ -2057,6 +2059,28 @@ it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
     const key = storageTargetForComposer(host).key;
     const before = sessionStorage.getItem(key);
     const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const projection = projectSource(host, {
+      read: (source) => source.chatQueue,
+      subscribe: subscribeChatOutboxQueue,
+      equality: "revision",
+    });
+    onTestFinished(projection.dispose);
+    const retry = vi.fn((id: string) => retryQueuedChatMessage(host, id, { source: "user" }));
+    const view = mountSolid(renderChatQueueSolid, {
+      get queue() {
+        return projection.read();
+      },
+      connected: host.connected,
+      get pausedQueueIds() {
+        projection.read();
+        return parkedChatQueueRows(host);
+      },
+      onQueueRetry: retry,
+      onQueueRemove: () => undefined,
+    });
+    onTestFinished(view.dispose);
+    const localRow = () => view.container.querySelector('[data-chat-queue-item="volatile"]');
+    expect(localRow()?.textContent).toContain("Paused");
     const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
       if (target === key) {
         throw new Error("Storage unavailable");
@@ -2086,15 +2110,10 @@ it.each(["durable", "volatile Resume", "volatile Retry"] as const)(
           attachments: [attachment!],
         });
         expect(originalGet(key)).toBe(before);
-        const retry = vi.fn((id: string) => retryQueuedChatMessage(host, id, { source: "user" }));
-        const view = mountSolid(renderChatQueueSolid, {
-          queue: host.chatQueue,
-          connected: host.connected,
-          pausedQueueIds: parkedChatQueueRows(host),
-          onQueueRetry: retry,
-          onQueueRemove: () => undefined,
-        });
-        onTestFinished(view.dispose);
+        await waitForFast(() => expect(localRow()?.textContent).not.toContain("Paused"));
+        expect(
+          view.container.querySelector('[data-chat-queue-item="settings"]')?.textContent,
+        ).toContain("Paused");
         const buttons = view.container.querySelectorAll<HTMLButtonElement>(
           '[data-chat-queue-item="volatile"] .chat-queue__retry',
         );
