@@ -72,6 +72,7 @@ import {
 } from "./session-data-events.ts";
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
+import { resolvedSessionOwnerProfileId } from "./session-owner-filter.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 
 const chipUnreadQuery = {
@@ -179,7 +180,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return selectSessionCatalogProfileRelation(
       this.sessionCatalogLive.supportsProfileRelation,
       this.inputs.sidebarSessionOwnerFilter(),
-      this.context.gateway.snapshot.selfUser?.id,
+      resolvedSessionOwnerProfileId(this.context.gateway),
     );
   }
   sessionCatalogAgentId: string | null = null;

@@ -510,8 +510,8 @@ it("sends the incoming viewer's relation on the first automatic replacement list
   expect(request.mock.calls.at(-1)?.[1]).not.toHaveProperty("profileRelation");
 });
 
-function relationPage(id: string) {
-  const page = sharedPage(id);
+function relationPage(id: string, cursor?: string) {
+  const page = sharedPage(id, cursor);
   page.catalogs[0]!.capabilities.profileRelation = true;
   return page;
 }
@@ -631,6 +631,104 @@ it("keeps support across incomplete lists but forgets it on final absence and cl
   expect(next.mock.calls[0]?.[1]).not.toHaveProperty("profileRelation");
   expectRows(owner, ["replacement"]);
 });
+
+it.each(["reader", "other"])(
+  "keeps the selected owner %s and expanded pages while the account rehydrates",
+  async (ownerId) => {
+    const user = { id: "reader", name: "Reader" };
+    const relation = {
+      relationship: "owned",
+      target: ownerId === user.id ? { type: "me" } : { type: "local-profile", id: ownerId },
+    } as const;
+    const owned = (id: string, cursor?: string) => {
+      const page = relationPage(id, cursor);
+      page.catalogs[0]!.hosts[0]!.profileRelation = relation;
+      return page;
+    };
+    const pending = createDeferred<ReturnType<typeof relationPage>>();
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(relationPage("unfiltered"))
+      .mockResolvedValueOnce(owned("head", "more"))
+      .mockResolvedValueOnce(owned("deep"))
+      .mockResolvedValueOnce(owned("current", "next"))
+      .mockReturnValueOnce(pending.promise);
+    const { owner, gateway, sidebar } = await mountTab(request, user);
+    const hello = {
+      ...gateway.gateway.snapshot.hello!,
+      policy: {
+        ...gateway.gateway.snapshot.hello!.policy,
+        hasMultipleSessionSharingIdentities: true,
+      },
+    };
+    gateway.publish({ hello });
+    sidebar.setSessionOwnerFilter(ownerId);
+    await settleLitElement(sidebar);
+    owner.refreshPresentation();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+    expectRows(owner, ["head"]);
+    await owner.loadMoreSessionCatalog("beam");
+    expectRows(owner, ["head", "deep"]);
+    const depths = new Map(owner.sessionCatalogPageDepths);
+    expect(depths.size).toBe(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request.mock.calls[2]?.[1]).toMatchObject({ cursors: { "gateway:local": "more" } });
+    gateway.publish({ phase: "reconnecting", hello: null, selfUser: undefined });
+    gateway.publish({ phase: "connected", hello });
+    owner.refreshPresentation();
+    expect(sidebar.sessionOwnerFilterId).toBe(ownerId);
+    expect(owner.sessionCatalogProfileRelation).toEqual(relation);
+    expectRows(owner, ["head", "deep"]);
+    expect(owner.sessionCatalogPageDepths).toEqual(depths);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(request.mock.calls[4]?.[1]).toMatchObject({ cursors: { "gateway:local": "next" } });
+    gateway.publish({ selfUser: user });
+    owner.refreshPresentation();
+    expect(owner.sessionCatalogPageDepths).toEqual(depths);
+    pending.resolve(owned("current-deep"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["current", "current-deep"]);
+    expect(request).toHaveBeenCalledTimes(5);
+    for (const [, params] of request.mock.calls.slice(1)) {
+      expect(params).toHaveProperty("profileRelation", relation);
+    }
+  },
+);
+
+it.each(["incoming", "outgoing"])(
+  "targets the selected owner %s using the new profile, not the retained display account",
+  async (ownerId) => {
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(relationPage("old"))
+      .mockResolvedValueOnce(relationPage("current"));
+    const { owner, gateway, sidebar } = await mountTab(request, {
+      id: "outgoing",
+      name: "Outgoing",
+    });
+    const hello = gateway.gateway.snapshot.hello!;
+    storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, "incoming", {
+      ownerId,
+      involvingMe: false,
+    });
+    gateway.publish({
+      selfUser: undefined,
+      hello: { ...hello, auth: { ...hello.auth!, profileActivityViewerId: "incoming" } },
+    });
+    owner.refreshPresentation();
+    expect(owner.sessionCatalogs).toEqual([]);
+    expect(sidebar.sessionOwnerFilterId).toBe(ownerId);
+    expect(request.mock.calls[1]?.[1]).toMatchObject({
+      profileRelation: {
+        relationship: "owned",
+        target: ownerId === "incoming" ? { type: "me" } : { type: "local-profile", id: ownerId },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expectRows(owner, ["current"]);
+    expect(request).toHaveBeenCalledTimes(2);
+  },
+);
 
 it("keeps profile-less pages while presentation synchronizes during reconnect", async () => {
   const head = createDeferred<ReturnType<typeof sharedPage>>();

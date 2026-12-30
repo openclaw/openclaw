@@ -28,7 +28,7 @@ export class SessionOwnerFilter {
 
   get selfUserId(): string | undefined {
     const gateway = this.getGateway();
-    return gateway && (resolvedProfileId(gateway) ?? rememberedProfileId(gateway));
+    return gateway && (resolvedSessionOwnerProfileId(gateway) ?? rememberedProfileId(gateway));
   }
 
   get awaitingProfile(): boolean {
@@ -106,7 +106,7 @@ export class SessionOwnerFilter {
     };
     this.userIntent = true;
     const gateway = this.getGateway();
-    const selfUserId = gateway && resolvedProfileId(gateway);
+    const selfUserId = gateway && resolvedSessionOwnerProfileId(gateway);
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
     } else if (gateway && profileUnresolved(gateway)) {
@@ -116,7 +116,7 @@ export class SessionOwnerFilter {
   }
 }
 
-function resolvedProfileId(gateway: ApplicationGateway): string | undefined {
+export function resolvedSessionOwnerProfileId(gateway: ApplicationGateway): string | undefined {
   if (gateway.snapshot.phase === "connected") {
     const viewerId = gateway.snapshot.hello?.auth?.profileActivityViewerId;
     if (viewerId !== undefined) {
