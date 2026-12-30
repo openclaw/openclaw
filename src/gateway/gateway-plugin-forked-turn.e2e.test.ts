@@ -282,6 +282,55 @@ describe("plugin forked turns through the real Gateway", () => {
     },
   );
 
+  it.each([
+    { when: "it still fits", promptTokens: 172_000, maxTokens: 4_096, summaries: 0 },
+    { when: "it no longer fits", promptTokens: 185_000, maxTokens: 4_096, summaries: 1 },
+    { when: "its reply would not fit", promptTokens: 172_000, maxTokens: 32_000, summaries: 1 },
+  ])(
+    "writes $summaries summaries of a nearly full chat for a fork when $when",
+    { timeout: 150_000 },
+    async ({ promptTokens, maxTokens, summaries }) => {
+      await withForkGateway(
+        (config) => {
+          const mock = expectDefined(config.models?.providers?.["mock-openai"], "mock provider");
+          const model = expectDefined(mock.models[0], "mock model");
+          return {
+            ...config,
+            models: {
+              ...config.models,
+              providers: {
+                "mock-openai": {
+                  ...mock,
+                  models: [{ ...model, contextWindow: 200_000, maxTokens }],
+                },
+              },
+            },
+          };
+        },
+        async (fixture) => {
+          const sessionKey = `agent:main:dashboard:direct:fork-proof-full-${randomUUID()}`;
+          const message = "detail ".repeat(15_000);
+          await fixture.dashboardTurn(sessionKey, message);
+          await fixture.dashboardTurn(sessionKey, message);
+          fixture.foreground.promptTokens = promptTokens;
+          const turn = await fixture.dashboardTurn(sessionKey, message);
+          await expect(fixture.fork(turn, {})).resolves.toMatchObject({
+            ok: true,
+            result: { status: "settled" },
+          });
+          expect(fixture.summaryRequests).toHaveLength(summaries);
+          expect(JSON.stringify(fixture.forkRequests[0]).includes("FORK_SUMMARY")).toBe(
+            summaries > 0,
+          );
+          expect(fixture.proof.toolCalls).toHaveLength(1);
+          expect(fixture.proof.settled).toEqual([
+            expect.objectContaining({ ok: true, text: "FORK_DONE" }),
+          ]);
+        },
+      );
+    },
+  );
+
   it(
     "drains an in-flight fork through settlement on reload and refuses the retired runtime",
     { timeout: 150_000 },

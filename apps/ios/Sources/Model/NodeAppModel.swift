@@ -5866,12 +5866,11 @@ extension NodeAppModel {
     private func refreshShareRouteFromGateway(shouldApply: () -> Bool = { true }) async {
         struct SessionRow: Decodable {
             var key: String
-            var updatedAt: Double?
             var lastChannel: String?
             var lastTo: String?
         }
-        struct SessionsListResult: Decodable {
-            var sessions: [SessionRow]
+        struct Descriptor: Decodable {
+            var session: SessionRow?
         }
 
         do {
@@ -5880,21 +5879,18 @@ extension NodeAppModel {
             else { return }
             let sourceAgentID = self.chatDeliveryAgentId
             let sourceMainSessionKey = self.mainSessionKey
-            let request = OpenClawChatGatewayRequests.sessionsList(
-                limit: 80,
-                search: nil,
-                archived: false,
-                agentID: sourceAgentID,
-                timeoutMs: 10000)
-            let response = try await operatorGateway.request(request, ifCurrentRoute: sourceRoute)
-            let decoded = try JSONDecoder().decode(SessionsListResult.self, from: response)
-            let sorted = decoded.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
-            let selected = sorted.first { row in
-                row.key == sourceMainSessionKey &&
-                    Self.trimmedOrNil(row.lastChannel) != nil && Self.trimmedOrNil(row.lastTo) != nil
-            }
-            let channel = Self.trimmedOrNil(selected?.lastChannel)
-            let to = Self.trimmedOrNil(selected?.lastTo)
+            let response = try await operatorGateway.request(
+                .init(
+                    method: "sessions.describe",
+                    params: ["key": AnyCodable(sourceMainSessionKey)],
+                    timeoutMs: 10000),
+                ifCurrentRoute: sourceRoute)
+            let described = try JSONDecoder().decode(Descriptor.self, from: response).session
+            let session = described?.key == sourceMainSessionKey ? described : nil
+            let lastChannel = Self.trimmedOrNil(session?.lastChannel)
+            let lastTo = Self.trimmedOrNil(session?.lastTo)
+            let channel = lastTo == nil ? nil : lastChannel
+            let to = lastChannel == nil ? nil : lastTo
 
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),

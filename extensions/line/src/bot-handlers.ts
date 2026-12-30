@@ -2,6 +2,7 @@ import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
+  isChannelPartialDeliveryError,
   logInboundDrop,
   matchesMentionPatterns,
   implicitMentionKindWhen,
@@ -122,6 +123,7 @@ async function sendLineHandlerText(params: {
   replyToken?: string;
   pushTarget: string;
   logLabel: string;
+  resendWhenUnclear?: boolean;
   authorize?: () => boolean | Promise<boolean>;
 }): Promise<void> {
   const { context, logLabel, text } = params;
@@ -143,7 +145,10 @@ async function sendLineHandlerText(params: {
       pending = pending.slice(batch.length);
     } catch (err) {
       logVerbose(`${logLabel}: ${String(err)}`);
-      if (lineReplyFailureAction(err) !== "push") {
+      const mayPush = params.resendWhenUnclear
+        ? !isChannelPartialDeliveryError(err)
+        : lineReplyFailureAction(err) === "push";
+      if (!mayPush) {
         return;
       }
     }
@@ -175,6 +180,7 @@ async function sendLinePairingReply(params: {
       return "lineUserId";
     }
   })();
+  let codeCreated = false;
   await createChannelPairingChallengeIssuer({
     channel: "line",
     accountId: context.account.accountId,
@@ -189,6 +195,7 @@ async function sendLinePairingReply(params: {
     senderId,
     senderIdLine: `Your ${idLabel}: ${senderId}`,
     onCreated: () => {
+      codeCreated = true;
       logVerbose(`line pairing request sender=${senderId}`);
     },
     sendPairingReply: (text) =>
@@ -198,6 +205,7 @@ async function sendLinePairingReply(params: {
         replyToken,
         pushTarget: `line:${senderId}`,
         logLabel: `line pairing reply failed for ${senderId}`,
+        resendWhenUnclear: codeCreated,
       }),
   });
 }

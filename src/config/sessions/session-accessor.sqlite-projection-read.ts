@@ -106,6 +106,7 @@ export type SessionTranscriptMessageEventPage = {
 };
 
 export type SessionTranscriptMessageAnchorPage = SessionTranscriptMessageEventPage & {
+  historical?: true;
   found: boolean;
   hasOverreadContext: boolean;
   offset: number;

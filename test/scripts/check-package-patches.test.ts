@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import ciao from "@homebridge/ciao/package.json" with { type: "json" };
+import { subset } from "semver";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
+import packageJson from "../../package.json" with { type: "json" };
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
@@ -34,20 +37,16 @@ function makeRepo() {
   return dir;
 }
 
-it("allows approved pnpm patches together", () => {
-  const approvedPatches = [
-    ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
-    ["@homebridge/ciao@1.3.12", "patches/@homebridge__ciao@1.3.12.patch"],
-    ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
-    ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
-    ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-    ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
-    ["baileys@7.0.1", "patches/baileys@7.0.1.patch"],
-    ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
-    ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
-    ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0.patch"],
-    ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
-  ] as const;
+function readRepoYaml(file: string) {
+  return parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"));
+}
+
+function workspacePatches() {
+  return Object.entries<string>(readRepoYaml("pnpm-workspace.yaml").patchedDependencies);
+}
+
+it("allows the registered workspace patches together", () => {
+  const approvedPatches = workspacePatches();
   const dir = makeRepo();
   const hash = "a9aea1790d2c65b1ae543c77faca4119bbfb91ee3b6ca6c38d1cad4f5702ada2";
   writePatches(dir, "pnpm-workspace.yaml", approvedPatches);
@@ -62,6 +61,7 @@ it("allows approved pnpm patches together", () => {
 });
 
 it.each([
+  ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
   ["left-pad@1.3.0", "patches/left-pad@1.3.0.patch"],
   ["tar@7.5.22", "patches/tar@7.5.22.patch"],
   ["apache-arrow@21.2.0", "patches/apache-arrow@21.2.0.patch"],
@@ -132,13 +132,16 @@ it.each([
   expect(collectPackagePatchViolations(dir)).toEqual([]);
 });
 
+it("keeps strict source installs compatible with OpenClaw's Node range", () => {
+  // pnpm checks Ciao before it applies the patch, even when both distributions bundle it.
+  expect(subset(packageJson.engines.node, ciao.engines.node)).toBe(true);
+});
+
 it("keeps Dependabot version updates off exactly the patched packages and their exact pins", () => {
-  const readYaml = (file: string) =>
-    parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"));
-  const patched = Object.keys(readYaml("pnpm-workspace.yaml").patchedDependencies).map(
-    (specifier) => specifier.slice(0, specifier.lastIndexOf("@")),
+  const patched = workspacePatches().map(([specifier]) =>
+    specifier.slice(0, specifier.lastIndexOf("@")),
   );
-  const npm = readYaml(".github/dependabot.yml").updates.find(
+  const npm = readRepoYaml(".github/dependabot.yml").updates.find(
     (update: { "package-ecosystem": string }) => update["package-ecosystem"] === "npm",
   );
   const withExactPins = new Map([

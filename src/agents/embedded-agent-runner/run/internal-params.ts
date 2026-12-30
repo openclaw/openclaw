@@ -4,15 +4,17 @@ import type { PreparedSessionSourceAssertion } from "../../../config/sessions/se
 import type { SessionTranscriptTargetBinding } from "../../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ConversationEntry } from "../../../gateway/agent-prompt.js";
-import type { Model } from "../../../llm/types.js";
+import type { HistoryUsage, Model } from "../../../llm/types.js";
 import type { ReplyMessageJoinObservation } from "../../../sessions/session-controller.message-join-observation.js";
 import type { SessionControllerWatchdogAttempt } from "../../../sessions/session-controller.watchdog.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../../sessions/user-turn-transcript.types.js";
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { FailoverError } from "../../failover/error.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
+import type { ServedAccount } from "../../prompt-cache-keep-warm-candidates.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -71,10 +73,16 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
+    onlyAccount?: ServedAccount;
+    reuseChatPrompt?: boolean;
     signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
+  reuseChatPrompt?: boolean;
+  onlyAccount?: ServedAccount;
   onMemoryFlushModelProgress?: () => void;
+  onReplyUsage?: (usage: HistoryUsage) => void;
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
@@ -136,6 +144,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "onReplyUsage"
     | "beforeRecoveryCompaction"
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;

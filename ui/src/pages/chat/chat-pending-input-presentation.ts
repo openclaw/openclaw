@@ -7,11 +7,12 @@ import {
 } from "./chat-pending-input-display.ts";
 import { describeChatQueueAttachmentLabels } from "./chat-send-presentation.ts";
 import { projectChatSystemNotice } from "./chat-system-notice.ts";
+import type { UnreadSteer } from "./chat-unread-steers.ts";
 
 const preparation = { t, describeChatQueueAttachmentLabels, projectChatSystemNotice };
 
 export function buildPendingInputQueueItems(
-  inputs: ChatPendingInputsPage["items"],
+  inputs: readonly UnreadSteer[],
   cancelling?: ReadonlySet<string>,
 ) {
   return preparePendingInputQueueItems(inputs, preparation, cancelling);

@@ -9,8 +9,10 @@ struct GatewayPinnedHTTP: Sendable {
         case response(Data, HTTPURLResponse)
     }
 
+    private static let headerLimit = 128 * 1024
     private let connection: NWConnection
     private let timeout: TimeInterval
+    private let isBoundedGET: Bool
 
     static func load(
         _ request: URLRequest,
@@ -25,7 +27,10 @@ struct GatewayPinnedHTTP: Sendable {
               let endpointPort = NWEndpoint.Port(rawValue: port)
         else { throw URLError(.badURL) }
         let connection = NWConnection(host: NWEndpoint.Host(authority.host), port: endpointPort, using: parameters)
-        let transfer = Self(connection: connection, timeout: request.timeoutInterval)
+        let transfer = Self(
+            connection: connection,
+            timeout: request.timeoutInterval,
+            isBoundedGET: maximumBytes != nil && request.httpMethod == "GET" && file == nil)
         try Task.checkCancellation()
         connection.startGateway(queue: DispatchQueue(label: "ai.openclaw.gateway.https"))
         defer { connection.forceCancel() }
@@ -52,9 +57,9 @@ struct GatewayPinnedHTTP: Sendable {
 
     private func sendHeaders(_ request: URLRequest, url: URL, handle: FileHandle?) async throws {
         guard let host = url.host, request.httpBodyStream == nil else { throw URLError(.badURL) }
-        // RFC 9112 §6.1 forbids chunked responses to HTTP/1.0 requests. Use one connection per request.
+        let version = self.isBoundedGET ? kCFHTTPVersion1_1 : kCFHTTPVersion1_0
         let message = CFHTTPMessageCreateRequest(
-            nil, (request.httpMethod ?? "GET") as CFString, url as CFURL, kCFHTTPVersion1_0).takeRetainedValue()
+            nil, (request.httpMethod ?? "GET") as CFString, url as CFURL, version).takeRetainedValue()
         for (key, value) in GatewayCustomHeaders.sanitized(request.allHTTPHeaderFields ?? [:])
             where key.lowercased() != "transfer-encoding"
         {
@@ -81,7 +86,8 @@ struct GatewayPinnedHTTP: Sendable {
     private func upload(_ handle: FileHandle, url: URL) async throws -> Result {
         try await withThrowingTaskGroup(of: Result.self) { group in
             group.addTask {
-                try await Self(connection: self.connection, timeout: 0).read(url: url, maximumBytes: nil)
+                try await Self(connection: self.connection, timeout: 0, isBoundedGET: false)
+                    .read(url: url, maximumBytes: nil)
             }
             group.addTask {
                 while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
@@ -101,17 +107,26 @@ struct GatewayPinnedHTTP: Sendable {
     }
 
     private func read(url: URL, maximumBytes: Int?, allowsRedirects: Bool = false) async throws -> Result {
-        let message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
+        var message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
         var received = 0
         var ended = false
         repeat {
-            let (bytes, complete) = try await self.receive()
+            var bytes: Data
+            (bytes, ended) = try await self.receive()
             received += bytes.count
-            ended = complete
-            guard received <= 128 * 1024, bytes.withUnsafeBytes({ buffer in
-                guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
-                return CFHTTPMessageAppendBytes(message, base, bytes.count)
-            }) else { throw URLError(.cannotParseResponse) }
+            guard received <= Self.headerLimit else { throw URLError(.cannotParseResponse) }
+            repeat {
+                guard bytes.withUnsafeBytes({ buffer in
+                    guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return false }
+                    return CFHTTPMessageAppendBytes(message, base, bytes.count)
+                }) else { throw URLError(.cannotParseResponse) }
+                guard self.isBoundedGET, CFHTTPMessageIsHeaderComplete(message) else { break }
+                let status = CFHTTPMessageGetResponseStatusCode(message)
+                guard status != 101 else { throw URLError(.badServerResponse) }
+                guard (100..<200).contains(status) else { break }
+                bytes = CFHTTPMessageCopyBody(message)?.takeRetainedValue() as Data? ?? Data()
+                message = CFHTTPMessageCreateEmpty(nil, false).takeRetainedValue()
+            } while !bytes.isEmpty
         } while !ended && !CFHTTPMessageIsHeaderComplete(message)
 
         guard let response = Self.response(message, url: url) else {
@@ -125,11 +140,15 @@ struct GatewayPinnedHTTP: Sendable {
             return .redirect(next)
         }
         guard let maximumBytes, ![204, 304].contains(response.statusCode) else { return .response(Data(), response) }
-        guard response.value(forHTTPHeaderField: "Transfer-Encoding") == nil else {
-            throw URLError(.cannotDecodeContentData)
+        var body = CFHTTPMessageCopyBody(message)?.takeRetainedValue() as Data? ?? Data()
+        if let encoding = response.value(forHTTPHeaderField: "Transfer-Encoding") {
+            guard self.isBoundedGET, encoding.lowercased() == "chunked",
+                  response.value(forHTTPHeaderField: "Content-Length") == nil
+            else { throw URLError(.cannotDecodeContentData) }
+            let decoded = try await self.readChunks(initial: body, ended: ended, maximumBytes: maximumBytes)
+            return .response(decoded, response)
         }
 
-        var body = CFHTTPMessageCopyBody(message)?.takeRetainedValue() as Data? ?? Data()
         let length = response.expectedContentLength
         guard length <= maximumBytes, body.count <= maximumBytes else {
             throw GatewayBoundedDataError.responseTooLarge(maximumBytes: maximumBytes)
@@ -144,6 +163,65 @@ struct GatewayPinnedHTTP: Sendable {
         }
         guard length < 0 || length == body.count else { throw URLError(.badServerResponse) }
         return .response(body, response)
+    }
+
+    private func readChunks(initial: Data, ended: Bool, maximumBytes: Int) async throws -> Data {
+        var buffer = initial
+        var complete = ended
+        var body = Data()
+
+        func refill() async throws {
+            while buffer.isEmpty {
+                guard !complete else { throw URLError(.cannotParseResponse) }
+                (buffer, complete) = try await self.receive()
+            }
+        }
+
+        func line() async throws -> Data {
+            var bytes = Data()
+            while true {
+                try await refill()
+                let part = buffer.prefix { $0 != UInt8(ascii: "\n") }
+                guard bytes.count + part.count <= Self.headerLimit else { throw URLError(.cannotParseResponse) }
+                bytes.append(part)
+                buffer.removeFirst(part.count)
+                if !buffer.isEmpty {
+                    buffer.removeFirst()
+                    guard bytes.popLast() == UInt8(ascii: "\r") else { throw URLError(.cannotParseResponse) }
+                    return bytes
+                }
+            }
+        }
+
+        while true {
+            let header = try await line()
+            let field = header.prefix { $0 != UInt8(ascii: ";") }
+            guard let size = String(bytes: field, encoding: .ascii)?.trimmingCharacters(in: .whitespaces),
+                  size.allSatisfy(\.isHexDigit), var remaining = Int(size, radix: 16)
+            else { throw URLError(.cannotParseResponse) }
+            if remaining == 0 { break }
+            guard remaining <= maximumBytes - body.count else {
+                throw GatewayBoundedDataError.responseTooLarge(maximumBytes: maximumBytes)
+            }
+            while remaining > 0 {
+                try await refill()
+                let count = min(remaining, buffer.count)
+                body.append(buffer.prefix(count))
+                buffer.removeFirst(count)
+                remaining -= count
+            }
+            guard try await line().isEmpty else { throw URLError(.cannotParseResponse) }
+        }
+
+        var trailerBytes = 0
+        while true {
+            let trailer = try await line()
+            if trailer.isEmpty { return body }
+            trailerBytes += trailer.count + 2
+            guard trailerBytes <= Self.headerLimit, trailer.contains(UInt8(ascii: ":")) else {
+                throw URLError(.cannotParseResponse)
+            }
+        }
     }
 
     static func response(_ message: CFHTTPMessage, url: URL) -> HTTPURLResponse? {

@@ -14,7 +14,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, type TestContext, vi } from "vitest";
 import {
   assertChannelAccountRunning,
   assertCommandResourceCeiling,
@@ -348,6 +348,69 @@ async function sampleWindowsSnapshot(stdout: string, commandLineNeedles?: string
     windowsCommandLineNeedles: commandLineNeedles,
   });
   return { calls, sample };
+}
+
+function grandchildFixture(root: string, mode: "timeout" | "parent-signal") {
+  const parentSignal = mode === "parent-signal";
+  const pidPath = path.join(root, "grandchild.pid");
+  const readyPath = path.join(root, parentSignal ? "ready" : "grandchild.ready");
+  const ready = parentSignal ? JSON.stringify(readyPath) : "process.argv[3]";
+  const grandchildScript = [
+    "process.on('SIGTERM', () => {});",
+    ...(parentSignal ? ["process.on('SIGHUP', () => {});"] : []),
+    "process.send('ready');",
+    "setInterval(() => {}, 1000);",
+  ].join(parentSignal ? "\n" : " ");
+  const source = `
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+${fixtureReceiptClientSource(receipts.endpoint)}
+
+const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(grandchildScript)}], {
+  stdio: ["ignore", "ignore", "ignore", "ipc"],
+});
+grandchild.once("message", () => {
+  fs.writeFileSync(${ready}, "ready");
+  sendReceipt(${ready}, "ready");
+});`;
+  let pid = 0;
+  function readPid() {
+    pid = Number.parseInt(readText(pidPath), 10);
+    return pid;
+  }
+  function killIfAlive() {
+    if (!pid && existsSync(pidPath)) {
+      readPid();
+    }
+    if (pid && isProcessAlive(pid)) {
+      process.kill(pid, "SIGKILL");
+    }
+  }
+  return { pidPath, readyPath, source, readPid, killIfAlive };
+}
+
+function timedCommandFinisher(runErrorPromise: Promise<unknown>) {
+  let finishing: Promise<unknown> | undefined;
+  return () => (finishing ??= finish());
+
+  async function finish() {
+    if (vi.isFakeTimers()) {
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+    return runErrorPromise;
+  }
+}
+
+function registerProcessCleanup(
+  onTestFinished: TestContext["onTestFinished"],
+  dispose: () => Promise<void>,
+) {
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = () => (cleanupPromise ??= dispose());
+  processFixtureCleanup = cleanup;
+  onTestFinished(cleanup);
+  return cleanup;
 }
 
 let processFixtureCleanup: (() => Promise<void>) | undefined;
@@ -949,30 +1012,10 @@ describe("kitchen-sink RPC command output capture", () => {
   posixIt("kills timed command process groups", async ({ signal, onTestFinished }) => {
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-kitchen-rpc-timeout-"));
     const scriptPath = path.join(root, "trap-term.mjs");
-    const grandchildPidPath = path.join(root, "grandchild.pid");
-    const grandchildReadyPath = path.join(root, "grandchild.ready");
-    let grandchildPid = 0;
-    const grandchildScript = [
-      "process.on('SIGTERM', () => {});",
-      "process.send('ready');",
-      "setInterval(() => {}, 1000);",
-    ].join(" ");
-
+    const fixture = grandchildFixture(root, "timeout");
     writeFileSync(
       scriptPath,
-      `
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
-
-const grandchild = spawn(process.execPath, [
-  "-e",
-  ${JSON.stringify(grandchildScript)},
-], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
-grandchild.once("message", () => {
-  fs.writeFileSync(process.argv[3], "ready");
-  sendReceipt(process.argv[3], "ready");
-});
+      `${fixture.source}
 fs.writeFileSync(process.argv[2], String(grandchild.pid));
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 1000);
@@ -983,7 +1026,7 @@ setInterval(() => {}, 1000);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const runPromise = runCommand(
       process.execPath,
-      [scriptPath, grandchildPidPath, grandchildReadyPath],
+      [scriptPath, fixture.pidPath, fixture.readyPath],
       {
         detached: undefined,
         timeoutKillGraceMs: 25,
@@ -997,36 +1040,19 @@ setInterval(() => {}, 1000);
       (error: unknown) => error,
     );
 
-    let finishing: Promise<unknown> | undefined;
-    const finishCommand = () =>
-      (finishing ??= (async () => {
-        if (vi.isFakeTimers()) {
-          await vi.runAllTimersAsync();
-          vi.useRealTimers();
-        }
-        return runErrorPromise;
-      })());
-    let cleanupPromise: Promise<void> | undefined;
-    const cleanup = () =>
-      (cleanupPromise ??= (async () => {
-        await finishCommand();
-        if (!grandchildPid && existsSync(grandchildPidPath)) {
-          grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
-        }
-        if (grandchildPid && isProcessAlive(grandchildPid)) {
-          process.kill(grandchildPid, "SIGKILL");
-        }
-        rmSync(root, { recursive: true, force: true });
-      })());
-    processFixtureCleanup = cleanup;
-    onTestFinished(cleanup);
+    const finishCommand = timedCommandFinisher(runErrorPromise);
+    const cleanup = registerProcessCleanup(onTestFinished, async () => {
+      await finishCommand();
+      fixture.killIfAlive();
+      rmSync(root, { recursive: true, force: true });
+    });
 
     try {
       await withinTest(
-        fixtureReadyBeforeSettlement(receipts, grandchildReadyPath, runPromise),
+        fixtureReadyBeforeSettlement(receipts, fixture.readyPath, runPromise),
         signal,
       );
-      grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
+      const grandchildPid = fixture.readPid();
       expect(Number.isInteger(grandchildPid)).toBe(true);
       expect(isProcessAlive(grandchildPid)).toBe(true);
 
@@ -1156,31 +1182,11 @@ describe("kitchen-sink RPC caller loading", () => {
       const tempDirs: string[] = [];
       const root = makeTempDir(tempDirs, "openclaw-kitchen-rpc-timeout-clean-parent-");
       const scriptPath = path.join(root, "term-zero-grandchild.mjs");
-      const grandchildPidPath = path.join(root, "grandchild.pid");
-      const grandchildReadyPath = path.join(root, "grandchild.ready");
+      const fixture = grandchildFixture(root, "timeout");
       const parentPidPath = path.join(root, "parent.pid");
-      let grandchildPid = 0;
-      const grandchildScript = [
-        "process.on('SIGTERM', () => {});",
-        "process.send('ready');",
-        "setInterval(() => {}, 1000);",
-      ].join(" ");
-
       writeFileSync(
         scriptPath,
-        `
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
-
-const grandchild = spawn(process.execPath, [
-  "-e",
-  ${JSON.stringify(grandchildScript)},
-], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
-grandchild.once("message", () => {
-  fs.writeFileSync(process.argv[3], "ready");
-  sendReceipt(process.argv[3], "ready");
-});
+        `${fixture.source}
 process.on("SIGTERM", () => process.exit(0));
 fs.writeFileSync(process.argv[4], String(process.pid));
 fs.writeFileSync(process.argv[2], String(grandchild.pid));
@@ -1192,49 +1198,32 @@ setInterval(() => {}, 1000);
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const runPromise = runCommand(
         process.execPath,
-        [scriptPath, grandchildPidPath, grandchildReadyPath, parentPidPath],
+        [scriptPath, fixture.pidPath, fixture.readyPath, parentPidPath],
         {
           timeoutKillGraceMs: 100,
           timeoutMs: 100,
         },
       );
       const runErrorPromise = runPromise.catch((error: unknown) => error);
-      let finishing: Promise<unknown> | undefined;
-      const finishCommand = () =>
-        (finishing ??= (async () => {
-          if (vi.isFakeTimers()) {
-            await vi.runAllTimersAsync();
-            vi.useRealTimers();
-          }
-          return runErrorPromise;
-        })());
+      const finishCommand = timedCommandFinisher(runErrorPromise);
 
-      let cleanupPromise: Promise<void> | undefined;
-      const cleanup = () =>
-        (cleanupPromise ??= (async () => {
-          try {
-            await finishCommand();
-          } finally {
-            vi.clearAllTimers();
-            vi.useRealTimers();
-            if (!grandchildPid && existsSync(grandchildPidPath)) {
-              grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
-            }
-            if (grandchildPid && isProcessAlive(grandchildPid)) {
-              process.kill(grandchildPid, "SIGKILL");
-            }
-            cleanupTempDirs(tempDirs);
-          }
-        })());
-      processFixtureCleanup = cleanup;
-      onTestFinished(cleanup);
+      const cleanup = registerProcessCleanup(onTestFinished, async () => {
+        try {
+          await finishCommand();
+        } finally {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+          fixture.killIfAlive();
+          cleanupTempDirs(tempDirs);
+        }
+      });
 
       try {
         await withinTest(
-          fixtureReadyBeforeSettlement(receipts, grandchildReadyPath, runPromise),
+          fixtureReadyBeforeSettlement(receipts, fixture.readyPath, runPromise),
           signal,
         );
-        grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
+        const grandchildPid = fixture.readPid();
         const parentPid = Number.parseInt(readText(parentPidPath), 10);
         expect(Number.isInteger(grandchildPid)).toBe(true);
         expect(isProcessAlive(grandchildPid)).toBe(true);
@@ -1259,33 +1248,13 @@ setInterval(() => {}, 1000);
       const root = makeTempDir(tempDirs, "openclaw-kitchen-rpc-parent-signal-");
       const runnerPath = path.join(root, "runner.mjs");
       const scriptPath = path.join(root, "term-zero-grandchild.mjs");
-      const grandchildPidPath = path.join(root, "grandchild.pid");
-      const readyPath = path.join(root, "ready");
-      let grandchildPid = 0;
+      const fixture = grandchildFixture(root, "parent-signal");
       let runner: ReturnType<typeof spawn> | undefined;
       let closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | undefined;
-      const grandchildScript = [
-        "process.on('SIGTERM', () => {});",
-        "process.on('SIGHUP', () => {});",
-        "process.send('ready');",
-        "setInterval(() => {}, 1000);",
-      ].join("\n");
-
       writeFileSync(
         scriptPath,
-        `
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
-
-const grandchild = spawn(process.execPath, ["-e", ${JSON.stringify(grandchildScript)}], {
-  stdio: ["ignore", "ignore", "ignore", "ipc"],
-});
-grandchild.once("message", () => {
-  fs.writeFileSync(${JSON.stringify(readyPath)}, "ready");
-  sendReceipt(${JSON.stringify(readyPath)}, "ready");
-});
-fs.writeFileSync(${JSON.stringify(grandchildPidPath)}, String(grandchild.pid));
+        `${fixture.source}
+fs.writeFileSync(${JSON.stringify(fixture.pidPath)}, String(grandchild.pid));
 process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 1000);
 `,
@@ -1306,23 +1275,14 @@ await runCommand(process.execPath, [${JSON.stringify(scriptPath)}], {
         "utf8",
       );
 
-      let cleanupPromise: Promise<void> | undefined;
-      const cleanup = () =>
-        (cleanupPromise ??= (async () => {
-          if (runner?.pid && isProcessAlive(runner.pid)) {
-            runner.kill("SIGTERM");
-          }
-          await closed;
-          if (!grandchildPid && existsSync(grandchildPidPath)) {
-            grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
-          }
-          if (grandchildPid && isProcessAlive(grandchildPid)) {
-            process.kill(grandchildPid, "SIGKILL");
-          }
-          cleanupTempDirs(tempDirs);
-        })());
-      processFixtureCleanup = cleanup;
-      onTestFinished(cleanup);
+      const cleanup = registerProcessCleanup(onTestFinished, async () => {
+        if (runner?.pid && isProcessAlive(runner.pid)) {
+          runner.kill("SIGTERM");
+        }
+        await closed;
+        fixture.killIfAlive();
+        cleanupTempDirs(tempDirs);
+      });
 
       try {
         const child = spawn(process.execPath, ["--import", "tsx", runnerPath], {
@@ -1338,8 +1298,8 @@ await runCommand(process.execPath, [${JSON.stringify(scriptPath)}], {
           child.once("error", reject);
           child.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal }));
         });
-        await withinTest(fixtureReadyBeforeSettlement(receipts, readyPath, closed), signal);
-        grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
+        await withinTest(fixtureReadyBeforeSettlement(receipts, fixture.readyPath, closed), signal);
+        const grandchildPid = fixture.readPid();
         expect(Number.isInteger(grandchildPid)).toBe(true);
         expect(isProcessAlive(grandchildPid)).toBe(true);
 

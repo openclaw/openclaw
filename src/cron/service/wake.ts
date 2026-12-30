@@ -284,10 +284,13 @@ export async function enqueueCronNotification(
   },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text =
+  const message =
     kind === "failure-alert"
       ? (notification.ownerFallbackText ?? notification.payload.text ?? "")
       : notification.text;
+  const text = options?.failedTransport
+    ? [message, "The failure alert couldn't be sent."].filter(Boolean).join("\n")
+    : message;
   const warn = (error: unknown) => {
     state.deps.log.warn(
       { jobId: job.id, kind, error: formatErrorMessage(error) },
