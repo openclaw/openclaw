@@ -67,13 +67,26 @@ describe("session transcript inbound context", () => {
       remaining: ["a", "a\nb", "b\nc", "c"],
     },
     {
-      name: "outer whitespace without changing member boundaries",
+      name: "outer whitespace with an unmatched boundary variant",
       text: "first\n\nsecond",
       versions: [
         [" first\n", "first"],
         ["second  ", "second\nnew"],
       ],
-      remaining: ["second\nnew"],
+      remaining: ["first", "second\nnew"],
+    },
+    {
+      name: "an indentation edit in a later member",
+      text: "Deploy now\n  Use port 3000",
+      versions: [["Deploy now"], ["  Use port 3000", "Use port 3000"]],
+      remaining: ["Use port 3000"],
+    },
+    {
+      name: "single-message outer whitespace",
+      text: "Deploy now",
+      versions: [[" \r\nDeploy now \t", "Deploy later"]],
+      remaining: ["Deploy later"],
+      single: true,
     },
     {
       name: "missing batch members",
@@ -87,10 +100,16 @@ describe("session transcript inbound context", () => {
       versions: [["first"], ["changed"]],
       remaining: ["first", "changed"],
     },
-  ])("filters answered batches with $name", async ({ text, versions, remaining }) => {
+  ])("filters answered history with $name", async ({ text, versions, remaining, single }) => {
     const messageIds = versions.map((_, index) => `m${index}`);
     readTurns.mockResolvedValue([
-      { role: "user", text, messageId: messageIds.at(-1), messageIds, runId: "batch" },
+      {
+        role: "user",
+        text,
+        messageId: messageIds.at(-1),
+        messageIds: single ? undefined : messageIds,
+        runId: "batch",
+      },
       { role: "assistant", text: "Noted", isCompletedAnswer: true, runId: "batch" },
     ]);
     const history = versions.flatMap((bodies, index) =>

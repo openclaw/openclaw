@@ -160,7 +160,7 @@ function resolveAnsweredBatchBodies(
           continue;
         }
         const end = offset + length;
-        const matched = [...parts, body.trim()];
+        const matched = [...parts, body];
         const previous = next.get(end);
         next.set(
           end,
@@ -207,7 +207,7 @@ export async function filterAnsweredChannelHistory(params: {
       : {}),
     includeMessageToolSourceReplies: true,
   });
-  const answered = new Map<string, string>();
+  const answered = new Map<string, Set<string>>();
   const completedRuns = new Set<string>();
   let replied = false;
   let unidentifiedReply = false;
@@ -233,12 +233,17 @@ export async function filterAnsweredChannelHistory(params: {
           for (const [partIndex, id] of turn.messageIds.entries()) {
             const body = parts[partIndex];
             if (body !== undefined) {
-              answered.set(id, body);
+              answered.set(id, new Set([body]));
             }
           }
         }
       } else {
-        answered.set(turn.messageId, turn.text);
+        answered.set(
+          turn.messageId,
+          new Set(
+            [...(bodies.get(turn.messageId) ?? [])].filter((body) => body.trim() === turn.text),
+          ),
+        );
       }
     }
     replied = false;
@@ -249,7 +254,7 @@ export async function filterAnsweredChannelHistory(params: {
       (entry) =>
         !entry.messageId ||
         Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
+        !answered.get(entry.messageId)?.has(normalizeInboundTextNewlines(entry.body)),
     );
   }
   return history;
