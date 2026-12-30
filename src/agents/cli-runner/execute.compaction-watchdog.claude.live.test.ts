@@ -1,18 +1,3 @@
-/**
- * End-to-end coverage for native compaction: a real `claude` subprocess, a real
- * compaction, the real lifecycle parser shipped by the Anthropic extension, and
- * the real no-output watchdog on the real clock. No fake timers, no injected
- * compaction getter, no hand-written records.
- *
- * Claude Code goes completely silent while it compacts. The silence is what kills
- * the turn on current main, so this case measures the silence it actually observes
- * and fails if that silence did not exceed the configured no-output budget. A
- * compaction that returned instantly would make the assertion vacuous.
- *
- * Opt in with:
- *   OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_CLAUDE_COMPACTION=1 \
- *     pnpm test:live -- src/agents/cli-runner/execute.compaction-watchdog.claude.live.test.ts
- */
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -27,18 +12,12 @@ const LIVE =
   process.env.OPENCLAW_LIVE_TEST === "1" && process.env.OPENCLAW_LIVE_CLAUDE_COMPACTION === "1";
 const CLAUDE_BIN = process.env.OPENCLAW_LIVE_CLAUDE_BIN?.trim() || "claude";
 const CLAUDE_MODEL = process.env.OPENCLAW_LIVE_CLAUDE_MODEL?.trim() || "claude-haiku-4-5-20251001";
-/**
- * Production resolves this to 180s for a resumed turn. A real compaction is
- * seconds, not minutes, so the budget is compressed to keep the case runnable;
- * the seam under test is the same one either way.
- */
 const NO_OUTPUT_TIMEOUT_MS = 5_000;
 
 function claudeArgs(extra: string[]): string[] {
   return ["-p", ...extra, "--output-format", "stream-json", "--verbose", "--model", CLAUDE_MODEL];
 }
 
-/** Seeds a real session with enough transcript that compaction has work to do. */
 async function seedSession(cwd: string, prompt: string): Promise<string> {
   const { stdout, code, stderr } = await new Promise<{
     stdout: string;
@@ -82,10 +61,6 @@ describe.skipIf(!LIVE)("claude cli compaction against the live no-output watchdo
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   it("keeps the turn alive across a real compaction that outlasts the budget", async () => {
-    // Resolved the way production resolves it, from the registered backend, so
-    // this covers the parser the Anthropic plugin actually ships rather than a
-    // copy of it. Reaching into extension sources from core is a graph boundary
-    // violation; `resolveCliBackendConfig` is the supported seam.
     const claudeBackend = resolveCliBackendConfig("claude-cli");
     const parseJsonlLifecycleEvent = claudeBackend?.parseJsonlLifecycleEvent;
     expect(
@@ -132,10 +107,6 @@ describe.skipIf(!LIVE)("claude cli compaction against the live no-output watchdo
           });
           const startedAt = Date.now();
           let previousAt = startedAt;
-          // A watchdog abort must end this iterator and reap the child. Killing the
-          // child closes stdout, which ends the line reader below. Without it the
-          // run's own failure is masked by a plugin-close timeout and a real claude
-          // process is left behind.
           const abortSignal = execution.abortSignal;
           const onAbort = () => {
             child.kill("SIGKILL");
@@ -179,7 +150,6 @@ describe.skipIf(!LIVE)("claude cli compaction against the live no-output watchdo
         runError = error instanceof Error ? error : new Error(String(error));
       }
 
-      // The trace is the evidence, so it is printed for a killed turn too.
       for (const row of trace) {
         console.info(`[live-compaction] +${row.atMs}ms gap=${row.gapMs}ms ${row.line}`);
       }
@@ -193,7 +163,6 @@ describe.skipIf(!LIVE)("claude cli compaction against the live no-output watchdo
         throw runError;
       }
 
-      // Without a real silence longer than the budget this case proves nothing.
       expect(longestSilenceMs).toBeGreaterThan(NO_OUTPUT_TIMEOUT_MS);
       expect(trace.some((row) => row.line.includes('"status":"compacting"'))).toBe(true);
       expect(trace.some((row) => row.line.includes('"compact_result":"success"'))).toBe(true);

@@ -1,3 +1,5 @@
+import { getRuntimeContextDataRanges, setRuntimeContextDataRanges } from "@openclaw/llm-core/types";
+import { expectDefined } from "@openclaw/normalization-core";
 import type { AssistantMessageEvent, Context, Model, ToolCall } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { mergePluginTextTransforms, wrapStreamFnTextTransforms } from "./plugin-text-transforms.js";
@@ -40,6 +42,37 @@ async function runTransform(
   }
   return { input, events, result: await stream.result() };
 }
+
+it("retains an accepted recording only when the input transform preserves its text", async () => {
+  const { createReadAudioReceiver, isReadAudioBlock } = await import("./read-audio.js");
+  const receive = expectDefined(
+    createReadAudioReceiver(new AbortController().signal, true, true),
+    "audio receiver",
+  );
+  const clip = receive({ data: Buffer.from("clip"), mimeType: "audio/wav" });
+  const { input } = await runTransform(
+    { input: [{ from: "unrelated", to: "changed" }] },
+    {
+      messages: [
+        {
+          role: "toolResult",
+          toolCallId: "clip",
+          toolName: "read",
+          content: [clip, { type: "text", text: "unrelated" }],
+          isError: false,
+          timestamp: 1,
+        },
+      ],
+    },
+    [{ type: "done", reason: "stop", message: makeAssistantMessage("done") }],
+  );
+  const message = input?.messages[0];
+  if (message?.role !== "toolResult" || message.content[0]?.type !== "text") {
+    throw new Error("missing tool result");
+  }
+  expect(isReadAudioBlock(message.content[0])).toBe(true);
+  expect(message.content[1]).toEqual({ type: "text", text: "changed" });
+});
 
 it.each([undefined, false])(
   "transforms transport text with system prompt option %s",
@@ -104,6 +137,32 @@ it.each([undefined, false])(
   },
 );
 
+it("omits a mixed replacement without losing the next independently labelled quote", async () => {
+  const text = 'Keep: "first" and "second".';
+  const message = { role: "user" as const, timestamp: 0, content: text };
+  const ranges = ['"first"', '"second"'].map((quote) => ({
+    start: text.indexOf(quote),
+    end: text.indexOf(quote) + quote.length,
+  }));
+  setRuntimeContextDataRanges(message, ranges);
+  const { input } = await runTransform(
+    { input: [{ from: /: "first"/, to: ": rewritten" }] },
+    { messages: [message] },
+    [{ type: "done", reason: "stop", message: makeAssistantMessage("ok") }],
+  );
+  const row = input?.messages[0];
+  if (row?.role !== "user" || typeof row.content !== "string") {
+    throw new Error("expected the rewritten carrier");
+  }
+  const rewritten = row.content;
+  expect(rewritten).toBe('Keep: rewritten and "second".');
+  expect(
+    getRuntimeContextDataRanges(row)?.map(({ start, end }) => rewritten.slice(start, end)),
+  ).toEqual(['"second"']);
+  expect(getRuntimeContextDataRanges({ ...row, content: "A later rewrite" })).toBeUndefined();
+  expect(getRuntimeContextDataRanges(message)).toEqual(ranges);
+});
+
 it("applies output replacements to structured tool-call arguments", async () => {
   const partialToolCall = toolCall("search", {
     query: "[MASKED]",
@@ -130,7 +189,6 @@ it("applies output replacements to structured tool-call arguments", async () => 
       entries: ["John", 7],
     },
   };
-  // Raw JSON deltas stay untouched; structured arguments are transformed.
   expect(deltaEvent?.delta).toBe('{"query":"[MASKED]"}');
   expect(deltaEvent?.partial?.content[0]).toMatchObject(expectedTool);
 

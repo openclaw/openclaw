@@ -3,19 +3,19 @@ import {
   type ResolvedTranscriptScope,
 } from "./session-accessor.sqlite-scope.js";
 import { acceptSessionSourceValidation } from "./session-source-authority.js";
-import { projectionLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type {
   SqliteExpectedSessionTranscriptTurnResult,
   SqliteSessionTurnOptions,
 } from "./session-turn.types.js";
 
-/** Cold restoration changes storage before append, under the same selected owner. */
 export async function restoreSessionTurnColdTranscript(
   scope: ResolvedTranscriptScope,
   options: SqliteSessionTurnOptions,
   assertCurrent: () => void,
   initialSessionEntry: SqliteSessionTurnOptions["initialSessionEntry"],
+  signal?: AbortSignal,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult | undefined> {
   const {
     restoreSessionColdTranscript,
@@ -40,7 +40,6 @@ export async function restoreSessionTurnColdTranscript(
             expectedSessionState: options.expectedSessionState,
             initialSessionEntry,
           },
-          goalOperation: options.sessionTurnMutation?.operation,
           sources,
         }
       : undefined;
@@ -62,21 +61,23 @@ export async function restoreSessionTurnColdTranscript(
               target: scope,
               acceptSourceValidation: (validation) =>
                 acceptSessionSourceValidation(source, validation),
-              readMetadata: async () =>
-                (
-                  await owner.readColdMetadata({
+              readMetadata: () =>
+                owner.readColdMetadata(
+                  {
                     sessionId: scope.sessionId,
                     env: scope.env ?? process.env,
-                  })
-                ).archive,
+                  },
+                  signal,
+                ),
             },
             guard,
+            signal,
           );
         },
-        projectionLane,
+        sessionStoreLane,
       );
     } else {
-      await restoreSessionColdTranscript(target, assertCurrent, undefined, guard);
+      await restoreSessionColdTranscript(target, assertCurrent, undefined, guard, signal);
     }
   } catch (error) {
     if (error instanceof SessionColdTurnReboundError) {

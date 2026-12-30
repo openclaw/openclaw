@@ -1,4 +1,3 @@
-/** Resolves credentials for an immutable prepared runtime route. */
 import { toErrorObject } from "../../infra/errors.js";
 import { SecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import { OAuthRefreshFailureError } from "../auth-profiles/oauth-refresh-failure.js";
@@ -6,10 +5,12 @@ import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { isProfileInCooldown } from "../auth-profiles/usage-state.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { getApiKeyForModelCore } from "../model-auth.js";
+import type { ProviderAuthAliasLookupParams } from "../provider-auth-aliases.js";
 import { providerModelRouteAcceptsAuthMode } from "../provider-model-route-auth.js";
 import { shouldForceDirectAuthFallbackModelResolve } from "./credential-scoped-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
   preparedAgentRuntimeProfileAttemptHasCandidate,
 } from "./prepare-auth.js";
 import type { PreparedAgentRuntimeAuthAttempt, AgentRuntimeAuthPlan } from "./types.js";
@@ -58,8 +59,6 @@ function listDistinctPreparedRuntimeAuthAttempts(
   return attempts.filter((attempt, index) => {
     const route = attempt.plan.modelRoute;
     return !attempts.slice(0, index).some((previous) => {
-      // Same-route profile candidates resolve as one tier. Direct auth remains
-      // distinct because it must never be swallowed by profile fallback.
       if (
         (previous.allowAuthProfileFallback === false) !==
         (attempt.allowAuthProfileFallback === false)
@@ -70,7 +69,6 @@ function listDistinctPreparedRuntimeAuthAttempts(
       if (!route || !previousRoute) {
         return !route && !previousRoute;
       }
-      // Compare the complete secret-free identity of the prepared model routes.
       return (
         route.provider.trim().toLowerCase() === previousRoute.provider.trim().toLowerCase() &&
         route.modelId === previousRoute.modelId &&
@@ -87,10 +85,10 @@ function listDistinctPreparedRuntimeAuthAttempts(
   });
 }
 
-/** Resolves one complete prepared route/profile tuple without crossing retries mid-flight. */
 export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
   attempts: readonly PreparedAgentRuntimeAuthAttempt[];
   store?: AuthProfileStore;
+  authAliasLookupParams?: ProviderAuthAliasLookupParams;
   modelId: string;
   model: Model;
   materializeModel(input: {
@@ -115,6 +113,16 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
         modelId: params.modelId,
       }),
     );
+  const cooldownError = (attempt: PreparedAgentRuntimeAuthAttempt) =>
+    createAuthProfileCooldownError({
+      store: params.store,
+      provider: attempt.plan.providerForAuth,
+      modelId: params.modelId,
+      profileIds: params.attempts.flatMap((candidate) =>
+        candidate.kind === "profile" ? [candidate.profileId] : [],
+      ),
+      authAliasLookupParams: params.authAliasLookupParams,
+    });
   let firstError: unknown;
   let priorProfileAttempted = false;
   for (const attempt of listDistinctPreparedRuntimeAuthAttempts(params.attempts)) {
@@ -124,11 +132,11 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
         priorProfileAttempted,
       })
     ) {
-      firstError ??= new Error("Prepared direct auth cannot bypass unavailable profiles.");
+      firstError ??= cooldownError(attempt);
       continue;
     }
     if (!hasAvailableCandidate(attempt)) {
-      firstError ??= new Error("Prepared runtime auth candidates are temporarily unavailable.");
+      firstError ??= cooldownError(attempt);
       continue;
     }
     try {
@@ -145,10 +153,8 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
           }),
       });
       if (!hasAvailableCandidate(attempt)) {
-        throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+        throw cooldownError(attempt);
       }
-      // Direct fallback unlocks only after credential resolution really ran;
-      // cooldown skips and route-materialization failures do not count.
       const resolution = params.resolveAuth({ attempt, model });
       priorProfileAttempted ||= attempt.kind === "profile";
       const resolved = await resolution;
@@ -159,7 +165,6 @@ export async function resolvePreparedRuntimeAuthAttempts<Model, Auth>(params: {
           forceResolve: true,
         });
       }
-      // Model, physical route, and credential become active together.
       return { model, plan: resolved.plan, auth: resolved.auth };
     } catch (error) {
       if (
@@ -232,7 +237,6 @@ function preparedProfileIds(plan: AgentRuntimeAuthPlan): string[] {
   );
 }
 
-/** Restricts a native auth consumer to the profiles selected for one physical route. */
 export function scopeAuthProfileStoreToPreparedPlan(
   store: AuthProfileStore,
   plan: AgentRuntimeAuthPlan,
@@ -295,7 +299,6 @@ function assertResolvedAuthMatchesPreparedRoute(params: {
   );
 }
 
-/** Resolves prepared same-route candidates without pinning the first unresolved profile. */
 export async function resolvePreparedRuntimeModelAuth(
   params: Omit<Parameters<typeof getApiKeyForModelCore>[0], "profileId"> & {
     plan: AgentRuntimeAuthPlan;
@@ -304,8 +307,6 @@ export async function resolvePreparedRuntimeModelAuth(
   const { plan, ...authParams } = params;
   const candidates = preparedProfileIds(plan);
   if (candidates.length === 0) {
-    // The planner selected direct auth. Resolve only env/config material so an
-    // unrelated full store cannot replace or pre-reject that immutable source.
     const auth = await getApiKeyForModelCore({
       ...authParams,
       store: { version: 1, profiles: {} },
@@ -326,8 +327,6 @@ export async function resolvePreparedRuntimeModelAuth(
     return { auth, plan: applyResolvedAuthToPlan({ plan, auth, candidates }) };
   }
 
-  // Prepared automatic candidates remain exhaustive, but their cooldown state
-  // can change while work waits in a command lane. Recheck at credential use.
   const store = params.store;
   const currentCandidates = store
     ? candidates.filter(
@@ -335,7 +334,13 @@ export async function resolvePreparedRuntimeModelAuth(
       )
     : candidates;
   if (currentCandidates.length === 0) {
-    throw new Error("Prepared runtime auth candidates are temporarily unavailable.");
+    throw createAuthProfileCooldownError({
+      store,
+      provider: plan.providerForAuth,
+      modelId: params.model.id,
+      profileIds: candidates,
+      authAliasLookupParams: { config: params.cfg, workspaceDir: params.workspaceDir },
+    });
   }
   const candidateStore = store
     ? scopeAuthStoreToPreparedCandidates(store, currentCandidates)
@@ -348,8 +353,6 @@ export async function resolvePreparedRuntimeModelAuth(
       const auth = await getApiKeyForModelCore({
         ...authParams,
         profileId,
-        // This loop owns fallback order. Pin each lookup so the generic auth
-        // resolver cannot rescan or skip across the prepared candidate set.
         lockedProfile: true,
         ...(candidateStore ? { store: candidateStore } : {}),
       });

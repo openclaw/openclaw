@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  isObservationDependencyPath,
   isObservationPath,
   observationContext,
   observationFile,
@@ -51,29 +52,47 @@ export function planAdaptiveSelection(observations, request, recommendations = n
   }
 
   const history = new Map();
-  const knownPaths = new Set(files.map((file) => file.file));
+  const validPaths = new Set();
+  const unmapped = new Set(changed);
+  for (const file of files) {
+    unmapped.delete(file.file);
+  }
   for (const invocation of observations.invocations) {
     assert(Array.isArray(invocation.files), "Missing observation files");
     for (const row of invocation.files) {
       const file = observationFile(row);
       const id = observationFileId(file);
       const rows = history.get(id) ?? [];
-      const dependencies =
-        Array.isArray(row.dependencies) && row.dependencies.every(isObservationPath)
-          ? row.dependencies
-          : null;
+      const matches = [];
+      const hasDependencies =
+        Array.isArray(row.dependencies) &&
+        row.dependencies.every((dependency) => {
+          if (!validPaths.has(dependency)) {
+            if (!isObservationDependencyPath(dependency)) {
+              return false;
+            }
+            validPaths.add(dependency);
+          }
+          if (changed.has(dependency)) {
+            matches.push(dependency);
+          }
+          return true;
+        });
+      if (hasDependencies) {
+        for (const dependency of matches) {
+          unmapped.delete(dependency);
+        }
+      }
       rows.push({
-        complete: row.complete === true && invocation.complete === true,
+        complete: row.complete === true,
         outcome: row.outcome,
-        dependencies,
+        hasDependencies,
+        affected: hasDependencies && matches.length > 0,
       });
       history.set(id, rows);
-      for (const dependency of dependencies ?? []) {
-        knownPaths.add(dependency);
-      }
     }
   }
-  if (request.changedFiles.some((file) => !knownPaths.has(file))) {
+  if (unmapped.size > 0) {
     fallbackReasons.push("unmapped-changed-path");
   }
 
@@ -112,10 +131,10 @@ export function planAdaptiveSelection(observations, request, recommendations = n
     if (rows.length === 0) {
       reasons.push("missing-history");
     }
-    if (rows.some((row) => !row.complete || row.outcome !== "passed" || !row.dependencies)) {
+    if (rows.some((row) => !row.complete || row.outcome !== "passed" || !row.hasDependencies)) {
       reasons.push("incomplete-or-failing-history");
     }
-    if (rows.some((row) => row.dependencies?.some((dependency) => changed.has(dependency)))) {
+    if (rows.some((row) => row.affected)) {
       reasons.push("dependency-change");
     }
     if (suggested.has(id)) {
@@ -135,7 +154,6 @@ export function planAdaptiveSelection(observations, request, recommendations = n
     candidateFiles: candidates,
     scheduledCount: files.length,
     candidateCount: candidates.length,
-    // Count only; parallelism and setup prevent translating file count to saved time.
     candidateOmittedCount: files.length - candidates.length,
   };
 }

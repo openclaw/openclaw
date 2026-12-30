@@ -20,13 +20,14 @@ export const acpAgentModelCheck: HealthCheck = {
         continue;
       }
       const primary = resolveAgentModelPrimaryValue(agent.model)?.trim();
-      // Legacy roster entries can lack an id before migration; native selection needs an owner.
       const agentId = agent.id?.trim();
       if (!primary || !agentId) {
         continue;
       }
       const nativeDefault = resolveDefaultModelForAgent({ cfg, agentId });
-      const nativeRef = sanitizeTerminalText(`${nativeDefault.provider}/${nativeDefault.model}`);
+      const nativeRef = nativeDefault
+        ? sanitizeTerminalText(`${nativeDefault.provider}/${nativeDefault.model}`)
+        : "not configured";
       const agentPath =
         source.kind === "entries"
           ? appendConfigPathSegment("agents.entries", source.key)

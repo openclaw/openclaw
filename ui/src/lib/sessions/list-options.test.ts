@@ -5,11 +5,13 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionGoal, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
   sessionsResult,
 } from "./session-capability.test-support.ts";
+import { sessionChanged, patchReceipt, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 function fixture(
   request: (method: string, params?: unknown) => Promise<unknown>,
@@ -38,14 +40,9 @@ const enrichedOptions = { ...foregroundOptions, includeDerivedTitles: true };
 
 function listRequest(read?: (call: number, params?: unknown) => unknown, patch?: () => unknown) {
   let calls = 0;
-  return vi.fn(async (method: string, params?: unknown) => {
-    if (method === "sessions.list" && read) {
-      return read(++calls, params);
-    }
-    if (method === "sessions.patch" && patch) {
-      return patch();
-    }
-    throw new Error(`Unexpected request: ${method}`);
+  return sessionRequest({
+    "sessions.list": read ? (params) => read(++calls, params) : undefined,
+    "sessions.patch": patch ? () => patch() : undefined,
   });
 }
 
@@ -218,10 +215,8 @@ it("retains confirmed archive state after the routed row is evicted", async () =
     archivedAt: 20,
   });
 
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  emitEvent(
+    sessionChanged({
       sessionKey: key,
       key,
       kind: "direct",
@@ -230,8 +225,8 @@ it("retains confirmed archive state after the routed row is evicted", async () =
       archived: false,
       archivedAt: null,
       reason: "update",
-    },
-  });
+    }),
+  );
   expect(sessions.state.result?.sessions.find((row) => row.key === key)?.archived).toBe(false);
 });
 
@@ -318,22 +313,14 @@ it("restores Active membership when an archive and restore share a timestamp", a
     archived: false,
   };
   let offered = original;
-  const client = createTestGatewayClient(async (method) => {
-    if (method === "sessions.list") {
-      return sessionsResult([offered], offered.updatedAt ?? 0);
-    }
-    if (method === "sessions.patch") {
-      return {
-        ok: true,
-        path: "(multiple)",
-        key: original.key,
-        entry: { sessionId: original.sessionId, updatedAt: 20 },
-      };
-    }
-    throw new Error(`Unexpected request: ${method}`);
-  });
-  const { gateway, emitEvent } = createGatewayHarness(client);
-  const sessions = createTestSessionCapability(gateway);
+  const { sessions, changed } = sessionRpcHarness(
+    {
+      "sessions.list": () => sessionsResult([offered], offered.updatedAt ?? 0),
+      "sessions.patch": () =>
+        patchReceipt(original.key, { sessionId: original.sessionId, updatedAt: 20 }, "(multiple)"),
+    },
+    createTestGatewayClient,
+  );
   const archived = {
     ...original,
     sessionKey: original.key,
@@ -344,7 +331,7 @@ it("restores Active membership when an archive and restore share a timestamp", a
   };
   try {
     await sessions.refresh(foregroundOptions);
-    emitEvent({ type: "event", event: "sessions.changed", payload: archived });
+    changed(archived);
     expect(sessions.state.result?.sessions).toEqual([]);
     expect(sessions.archiveVisibility(original.key)).toBe("archived");
 
@@ -384,25 +371,25 @@ it.each(["primary", "managed"] as const)(
     };
     let offered = original;
     const query = { agentId: "main", search: "Archive event", archivedFilter: "active" as const };
-    const client = createTestGatewayClient(async (method, params) => {
-      if (method !== "sessions.list") {
-        throw new Error(`Unexpected request: ${method}`);
-      }
-      const rows =
-        owner === "primary"
-          ? [selected, offered]
-          : asOptionalRecord(params)?.search
-            ? [offered]
-            : [selected];
-      return {
-        ...sessionsResult(rows, offered.updatedAt ?? 0),
-        totalCount: 4,
-        hasMore: true,
-        nextOffset: rows.length,
-      };
-    });
-    const { gateway, emitEvent } = createGatewayHarness(client);
-    const sessions = createTestSessionCapability(gateway);
+    const { sessions, emitEvent } = sessionRpcHarness(
+      {
+        "sessions.list": (params) => {
+          const rows =
+            owner === "primary"
+              ? [selected, offered]
+              : asOptionalRecord(params)?.search
+                ? [offered]
+                : [selected];
+          return {
+            ...sessionsResult(rows, offered.updatedAt ?? 0),
+            totalCount: 4,
+            hasMore: true,
+            nextOffset: rows.length,
+          };
+        },
+      },
+      createTestGatewayClient,
+    );
     const updates = vi.fn();
     const stop =
       owner === "managed" ? sessions.subscribeList(query, updates) : sessions.subscribe(updates);
@@ -419,10 +406,8 @@ it.each(["primary", "managed"] as const)(
       const primary = sessions.state.result;
       const offset = snapshot().result?.nextOffset;
       updates.mockClear();
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        sessionChanged({
           ...original,
           sessionKey: original.key,
           agentId: "main",
@@ -431,8 +416,8 @@ it.each(["primary", "managed"] as const)(
           archived: true,
           archivedAt: 20,
           archiveReason: "Archived for the test",
-        },
-      });
+        }),
+      );
       expect(snapshot().result?.sessions.some((row) => row.key === original.key)).toBe(false);
       expect(updates).toHaveBeenCalled();
       expect(sessions.archiveVisibility(original.key)).toBe("archived");

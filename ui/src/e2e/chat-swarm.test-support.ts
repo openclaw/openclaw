@@ -1,4 +1,3 @@
-/** Complete parent snapshot shared by the churn and background-history scenarios. */
 export function swarmSnapshot(
   groupId: string,
   createdAt: number,

@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"hi"}
+["channels.nostr.hideAdvanced","Hide advanced","उन्नत विकल्प छिपाएँ","2026-11-29T03:06:32.767Z"]
+["channels.nostr.importFromRelays","Import from relays","रिले से आयात करें","2026-11-29T03:06:32.767Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:06:32.767Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","पुष्टि नहीं हो सकी कि OpenClaw ने प्रोफ़ाइल आयात की है या नहीं।","2026-11-29T03:06:32.767Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","प्रोफ़ाइल बहुत बार अपडेट की गई है। दोबारा कोशिश करने से पहले एक मिनट प्रतीक्षा करें।","2026-11-29T03:06:32.767Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","पुष्टि नहीं हो सकी कि OpenClaw ने प्रोफ़ाइल सहेजी है या नहीं।","2026-11-29T03:06:32.767Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","प्रोफ़ाइल सहेजी नहीं जा सकी। प्रोफ़ाइल के फ़ील्ड जाँचें।","2026-11-29T03:06:32.767Z"]
+["channels.nostr.publicKey","Public key","सार्वजनिक कुंजी","2026-11-29T03:06:32.767Z"]
+["channels.nostr.saveAndPublish","Save and publish","सहेजें और प्रकाशित करें","2026-11-29T03:06:32.767Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","प्रोफ़ाइल जोड़ने या संपादित करने के लिए Nostr सेट अप करें।","2026-11-15T22:12:03.522Z"]
+["channels.nostr.showAdvanced","Show advanced","उन्नत विकल्प दिखाएँ","2026-11-29T03:06:32.767Z"]

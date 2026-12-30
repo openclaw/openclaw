@@ -194,18 +194,29 @@ it.each([
 it("omits local build artifacts through the root package files list without deleting them", async () => {
   const { files } = JSON.parse(await fs.readFile(path.resolve("package.json"), "utf8"));
   await writeJson("package.json", { files });
-  await writeFiles(`dist/control-ui/index.html dist/control-ui.build-123-AbCdEf/assets/index.js
+  const shipped = [
+    "dist/control-ui/assets/gzip.list",
+    "dist/control-ui/assets/index.js",
+    "dist/control-ui/index.html",
+    "dist/control-ui/sw.js",
+  ];
+  await writeFiles(shipped);
+  await writeFiles(`dist/control-ui.build-123-AbCdEf/assets/index.js
     dist/control-ui.build-123-AbCdEf.retired/index.html`);
   const metadata = [
+    "dist/control-ui/assets/index.js.gz",
+    "dist/control-ui/assets/plugins/example/view.js.gz",
+    "dist/control-ui/sw.js.gz",
+    "dist/control-ui/assets/index.js.br",
     "dist/.source-module-urls/build.json",
     "dist/extensions/example/.source-module-urls/build.json",
   ];
   await writeFiles(metadata, "{}\n");
 
-  await expectInventory(inventory(), "dist/control-ui/index.html");
-  await expect(content()).resolves.toEqual([
-    expect.objectContaining({ path: "dist/control-ui/index.html" }),
-  ]);
+  await expectInventory(inventory(), ...shipped);
+  await expect(content()).resolves.toEqual(
+    shipped.map((file) => expect.objectContaining({ path: file })),
+  );
   const buildFiles = await collectPackageDistInventory(packageRoot, {
     includePackageExcludedFiles: true,
   });

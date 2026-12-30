@@ -1,4 +1,3 @@
-/** Updates installed plugins across npm, ClawHub, marketplace, Git, and bundled bridge sources. */
 export type { PluginUpdateIntegrityDriftParams, PluginUpdateOutcome } from "./update-source.js";
 
 export {

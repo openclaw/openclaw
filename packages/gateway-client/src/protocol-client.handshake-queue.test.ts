@@ -12,6 +12,7 @@ import {
   stopProtocolClients,
   type Connection,
 } from "./protocol-client.test-support.js";
+import { getGatewaySessionMessageSubscriptionCoordinator } from "./session-subscriptions.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -107,6 +108,277 @@ it("queues opening and signing requests until hello publishes, with connect firs
     "fourth",
   ]);
   expect(client.hasPendingRequests).toBe(false);
+});
+it("pipelines only the first cursor subscription on each advertising socket", async () => {
+  const { client, connections } = startProtocolHarness();
+  const method = "sessions.messages.subscribe";
+  for (const [index, supported] of [true, false, true].entries()) {
+    const connection = connections[index];
+    assert(connection);
+    receiveConnectChallenge(connection, {
+      nonce: "challenge",
+      capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
+    });
+    const order: string[] = [];
+    const send = (label: string, name: string, cursor: unknown) =>
+      client.request(
+        name,
+        { key: "main", initialHistory: { cursor } },
+        {
+          onSent: () => order.push(label),
+        },
+      );
+    const replies = [
+      send("ordinary", "status", "saved"),
+      send("cursorless", method, undefined),
+      send("invalid", method, 42),
+      send("first", method, "saved"),
+      send("second", method, "saved"),
+    ];
+    expect(connection.frames.map((frame) => frame.method)).toEqual(
+      supported ? ["connect", method] : ["connect"],
+    );
+    expect(order).toEqual(supported ? ["first"] : []);
+    if (supported) {
+      const connect = connection.frames[0];
+      assert(connect);
+      respond(
+        connection,
+        connect.id,
+        {
+          code: "UNAVAILABLE",
+          message: "gateway starting",
+          retryable: true,
+          retryAfterMs: 1,
+          details: { reason: "startup-sidecars", method: "connect" },
+        },
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      expect(lastFrame(connection)).toEqual(connect);
+      replies.push(send("after-retry", method, "saved"));
+      expect(order).toEqual(["first"]);
+    }
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(
+      supported
+        ? ["first", "ordinary", "cursorless", "invalid", "second", "after-retry"]
+        : ["ordinary", "cursorless", "invalid", "first", "second"],
+    );
+    for (const frame of connection.frames.slice(1)) {
+      respond(connection, frame.id, {});
+    }
+    await Promise.all(replies);
+    connection.close(1012, "reconnect");
+    await vi.advanceTimersToNextTimerAsync();
+  }
+});
+const helloLimit = { beforeHelloMs: 20 };
+function startCursorWindow(supported = true, cutoff?: typeof helloLimit, ms: number | null = 10) {
+  const acceptance = createDeferred();
+  const timing = vi.fn();
+  const controller = new AbortController();
+  const { client, connection } = startProtocolHarness({
+    connectTimeoutMs: 200,
+    onConnectHello: () => acceptance.promise,
+    onConnectFailure: () => ({ keepOpen: true, closeCode: 1008, closeReason: "pairing pending" }),
+    resolveClose: () => ({ retry: false, notify: false }),
+    onRequestTiming: timing,
+  });
+  receiveConnectChallenge(connection, {
+    nonce: "test",
+    capabilities: supported ? ["chat-cursor-subscribe-pipeline-v1"] : [],
+  });
+  const method = "sessions.messages.subscribe";
+  const result = client
+    .request(
+      method,
+      { key: "main", initialHistory: { cursor: "saved" } },
+      { timeoutMs: ms, signal: controller.signal, initialHistoryResponseWindow: cutoff },
+    )
+    .catch((error: unknown) => error);
+  return { acceptance, client, connection, result, controller, method, timing };
+}
+const parse = JSON.parse;
+function receiveAfter(ms: number, skew = 0) {
+  const at = performance.now() + ms;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(at);
+  vi.setSystemTime(Date.now() + ms + skew);
+  vi.spyOn(JSON, "parse").mockImplementationOnce((text) => {
+    clock.mockReturnValue(at + 2);
+    vi.setSystemTime(Date.now() + 2);
+    return parse(text);
+  });
+}
+it.each([5, 9, 10, 11])("times replies from dispatch to receipt (%i ms)", async (ms) => {
+  const { client, connection: socket } = startProtocolHarness({ connectTimeoutMs: 200 });
+  socket.handlers.open();
+  const options = { timeoutMs: 10, initialHistoryResponseWindow: "afterHello" } as const;
+  const request = () => client.request("sessions.messages.subscribe", { key: "main" }, options);
+  const held = request();
+  const parked = client.request("sessions.list", {}, options);
+  await vi.advanceTimersByTimeAsync(90);
+  receive(socket, { type: "event", event: "connect.challenge", payload: { nonce: "test" } });
+  await vi.advanceTimersByTimeAsync(150);
+  const snapshot = { suspension: { phase: "draining" } };
+  respond(socket, lastFrame(socket).id, { type: "hello-ok", snapshot });
+  await vi.advanceTimersByTimeAsync(0);
+  const check = async (result: Promise<unknown>) => {
+    receiveAfter(ms, ms === 5 ? 1_000 : ms === 11 ? -1_000 : 0);
+    respond(socket, lastFrame(socket).id, "history");
+    await (ms < 10
+      ? expect(result).resolves.toBe("history")
+      : expect(result).rejects.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true }));
+  };
+  await check(held);
+  await check(request());
+  expect.soft(client.hasUnboundedPendingRequests).toBe(true);
+  receive(socket, { type: "event", event: "gateway.suspension", payload: { phase: "accepting" } });
+  expect(lastFrame(socket).method).toBe("sessions.list");
+  expect(client.hasUnboundedPendingRequests).toBe(false);
+  await check(parked);
+});
+it.each([true, false])("bounds only hello (pipeline=%s)", async (pipeline) => {
+  const late = startCursorWindow(pipeline, helloLimit, null);
+  const ready = startCursorWindow(pipeline, helloLimit, null);
+  receiveAfter(19);
+  receiveHello(ready.connection);
+  setTimeout(() => ready.acceptance.resolve(), 21);
+  await vi.advanceTimersByTimeAsync(21);
+  expect(ready.client.hasUnboundedPendingRequests).toBe(true);
+  respond(ready.connection, lastFrame(ready.connection).id, "ok");
+  await expect(ready.result).resolves.toBe("ok");
+  expect(late.timing).toHaveBeenCalledOnce();
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: pipeline, timeoutMs: 20 };
+  await expect(late.result).resolves.toMatchObject(timeout);
+});
+it.each([19, 20, "now", "microtask", "decoded"])("cursor at hello: %s", async (when) => {
+  const { connection, result, acceptance, timing, method } = startCursorWindow(true, helloLimit);
+  if (typeof when === "number") {
+    await vi.advanceTimersByTimeAsync(when);
+    receiveHello(connection);
+  } else {
+    receiveAfter(when === "decoded" ? 19 : 21);
+    receiveHello(connection);
+    if (when === "microtask") {
+      await Promise.resolve();
+    }
+    respond(connection, lastFrame(connection).id, "history");
+  }
+  await vi.advanceTimersByTimeAsync(9);
+  expect(timing.mock.calls.filter(([e]) => e.method === method)).toHaveLength(when === 19 ? 0 : 1);
+  await vi.advanceTimersByTimeAsync(1);
+  const timeout = { code: "CLIENT_TIMEOUT", requestSent: true, timeoutMs: when === 19 ? 10 : 20 };
+  expect(await result).toEqual(when === "decoded" ? "history" : expect.objectContaining(timeout));
+  acceptance.resolve();
+});
+it.each(["reply", "timeout"])(
+  "starts the pipelined cursor response deadline at accepted hello: %s",
+  async (outcome) => {
+    const { acceptance, connection, result, method, timing } = startCursorWindow();
+    const cursor = lastFrame(connection);
+    expect(connection.frames.map((frame) => frame.method)).toEqual(["connect", method]);
+    await vi.advanceTimersByTimeAsync(15);
+    receiveHello(connection);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(timing.mock.calls.filter(([event]) => event.method === method)).toHaveLength(0);
+    if (outcome === "reply") {
+      respond(connection, cursor.id, { kind: "delta" });
+      await expect(result).resolves.toEqual({ kind: "delta" });
+    } else {
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+      respond(connection, cursor.id, { kind: "late" });
+    }
+    acceptance.resolve();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(timing.mock.calls.filter(([event]) => event.method === method)).toHaveLength(1);
+    expect(connection.frames).toHaveLength(2);
+  },
+);
+it.each(["abort", "close", "reject", "no hello", "legacy"])(
+  "settles a cursor during connection acquisition: %s",
+  async (reason) => {
+    const { client, connection, controller, result, method } = startCursorWindow(
+      reason !== "legacy",
+    );
+    if (reason === "abort") {
+      controller.abort();
+    }
+    if (reason === "close") {
+      connection.close(1006, "gone");
+    }
+    if (reason === "reject") {
+      const connect = connection.frames[0];
+      assert(connect);
+      respond(connection, connect.id, { code: "NOT_PAIRED", message: "pairing pending" }, false);
+    }
+    if (reason === "no hello") {
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    if (reason === "legacy") {
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    const error = await result;
+    if (reason === "legacy") {
+      expect(error).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: false });
+    } else if (reason === "reject") {
+      expect(error).toMatchObject({ code: "NOT_PAIRED", message: "pairing pending" });
+    } else if (reason === "no hello") {
+      expect(error).toMatchObject({ message: "gateway closed (4000): connect timeout" });
+    } else if (reason === "close") {
+      expect(error).toMatchObject({ message: "gateway closed (1006): gone" });
+    } else {
+      expect(error).toMatchObject({
+        message: "gateway request aborted for sessions.messages.subscribe",
+      });
+    }
+    expect(connection.frames.map((frame) => frame.method)).toEqual(
+      reason === "legacy" ? ["connect"] : ["connect", method],
+    );
+    if (reason === "reject") {
+      expect(client.hasPendingRequests).toBe(false);
+    }
+  },
+);
+it("keeps the ordinary timeout for a cursor requested after hello", async () => {
+  const { acceptance, client, connection, result, method } = startCursorWindow();
+  const early = lastFrame(connection);
+  receiveHello(connection);
+  acceptance.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  respond(connection, early.id, "early");
+  await expect(result).resolves.toBe("early");
+  const next = client
+    .request(method, { key: "main", initialHistory: { cursor: "next" } }, { timeoutMs: 10 })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(10);
+  await expect(next).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+  expect(connection.frames).toHaveLength(3);
+});
+it("retains the cursor deadline across a correlated startup retry", async () => {
+  const { connection, result, method } = startCursorWindow();
+  const cursor = lastFrame(connection);
+  await vi.advanceTimersByTimeAsync(12);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(6);
+  respond(
+    connection,
+    cursor.id,
+    {
+      code: "UNAVAILABLE",
+      message: "not ready",
+      retryable: true,
+      retryAfterMs: 2,
+      details: { reason: "startup-sidecars", method },
+    },
+    false,
+  );
+  await vi.advanceTimersByTimeAsync(2);
+  expect(connection.frames).toEqual([connection.frames[0], cursor, cursor]);
+  await vi.advanceTimersByTimeAsync(2);
+  await expect(result).resolves.toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
 });
 it("stops releasing held requests when an earlier onSent closes before its close event", async () => {
   const { client, connection } = startProtocolHarness(
@@ -220,4 +492,29 @@ it("does not release held requests when async hello acceptance retires its socke
   expect(onHello).toHaveBeenCalledOnce();
   expect(replacement.frames.map((frame) => frame.method)).toEqual(["connect"]);
   expect(client.hasPendingRequests).toBe(false);
+});
+
+it("keeps a bundled subscription's response window when hello holds its dispatch", async () => {
+  const { client, connection } = startProtocolHarness({
+    handshake: { mode: "require-challenge", timeoutMs: 30_000 },
+  });
+  receiveConnectChallenge(connection);
+  const key = "agent:main:selected";
+  const initialHistory = {
+    ok: true as const,
+    payload: { messages: [{ role: "assistant", content: "Saved reply" }] },
+  };
+  const pending = getGatewaySessionMessageSubscriptionCoordinator(client)
+    .acquire(key, { initialHistory: { limit: 24 } })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(connection.frames.map((frame) => frame.method)).toEqual(["connect"]);
+  receiveHello(connection);
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(connection.frames.map((frame) => frame.method)).toEqual([
+    "connect",
+    "sessions.messages.subscribe",
+  ]);
+  respond(connection, lastFrame(connection).id, { key, initialHistory });
+  await expect(pending).resolves.toMatchObject({ key, initialHistory });
 });

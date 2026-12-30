@@ -1,14 +1,19 @@
 import {
   findConfiguredProviderModel,
-  resolveMergedModelProviderEntry,
+  resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { supportsDecisionInput } from "../decisions/capabilities.js";
-import type { DecisionEvaluateOptionsV2 } from "../decisions/execution-types.js";
+import type {
+  DecisionEvaluateOptionsV2,
+  PrepareDecisionState,
+} from "../decisions/execution-types.js";
 import type { PreparedDecisionBillingFacts } from "../decisions/host-billing.js";
+import { validateDecisionBatchV2 } from "../decisions/input-validation.js";
 import type { DecisionProviderContextV2 } from "../decisions/provider-context.js";
 import { evaluatePreparedDecisionProvider } from "../decisions/provider-execution.js";
+import type { DecisionProfileRoute } from "../decisions/provider-host.js";
 import type { ProviderDecisionOutcomeV2 } from "../decisions/provider-outcomes.js";
 import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../decisions/types-v2.js";
@@ -38,6 +43,7 @@ import { applyAuthHeaderOverride, applySecretRefHeaderSentinels } from "./model-
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { withPreparedModelInference } from "./prepared-model-inference.js";
+import { resolveProviderEndpoint } from "./provider-attribution.js";
 import {
   applyPreparedRuntimeAuthToModel,
   attachModelProviderRequestTransport,
@@ -51,7 +57,6 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
 } from "./provider-secret-egress.js";
 
-/** Decision SDK dispatch uses the existing prepared generation and credential owner, without a fake chat Model. */
 export async function executePreparedDecision(params: {
   provider: DecisionProviderV2;
   registration: PluginProviderRegistration;
@@ -62,7 +67,9 @@ export async function executePreparedDecision(params: {
   signal: AbortSignal;
   deadlineMonotonicMs: number;
   isAdmissible: () => boolean;
+  resolveReasoning: (route: DecisionProfileRoute) => DecisionEvaluateOptionsV2["reasoning"];
   onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void;
+  prepareState?: PrepareDecisionState;
 }): Promise<ProviderDecisionOutcomeV2> {
   const assertCurrent = () => {
     params.signal.throwIfAborted();
@@ -103,11 +110,22 @@ export async function executePreparedDecision(params: {
       ) {
         return { status: "unavailable", reason: "unsupported-input" };
       }
+      const provider = canonical.provider.id;
+      const providerConfig = resolveMergedModelProviderConfig(prepared.config, provider);
       let row = prepared.modelCatalog.entries.find(
-        (entry) => entry.provider === canonical.provider.id && entry.id === modelId,
+        (entry) => entry.provider === provider && entry.id === modelId,
       );
       if (!row) {
-        return { status: "unavailable", reason: "unsupported-input" };
+        if (!providerConfig?.baseUrl) {
+          return { status: "unavailable", reason: "unsupported-input" };
+        }
+        row = {
+          provider,
+          id: modelId,
+          name: modelId,
+          api: providerConfig.api,
+          baseUrl: providerConfig.baseUrl,
+        };
       }
       const route = resolveProviderModelRoutes({
         provider: row.provider,
@@ -118,8 +136,6 @@ export async function executePreparedDecision(params: {
         capability: "decision",
       });
       if (route) {
-        // Capability routing precedes auth. Never guess among physical destinations
-        // or carry stale catalog capabilities into a provider-selected endpoint.
         if (route.kind !== "routes" || route.routes.length !== 1) {
           return { status: "unavailable", reason: "unsupported-input" };
         }
@@ -136,8 +152,6 @@ export async function executePreparedDecision(params: {
           inference: { chat: row.inference?.chat ?? false, ...(decision ? { decision } : {}) },
         };
       } else {
-        // Reuse the selected normal provider's existing catalog hook for protocol facts,
-        // including explicitly configured custom model IDs. No provider rediscovery or chat Model.
         const supplemental = await canonical.provider.augmentModelCatalog?.({
           config: prepared.config,
           agentDir: prepared.agentDir,
@@ -152,7 +166,24 @@ export async function executePreparedDecision(params: {
           supplemental?.find((entry) => entry.provider === row?.provider && entry.id === modelId) ??
           row;
       }
-      if (!supportsDecisionInput(row.inference?.decision, params.batch, params.options.reasoning)) {
+      let batch = params.batch;
+      if (params.prepareState) {
+        const state = await params.prepareState(row.inference?.decision?.limits, params.signal);
+        if (!assertPrepared() || state === undefined) {
+          return { status: "unavailable", reason: "unsupported-input" };
+        }
+        batch = {
+          ...batch,
+          state:
+            typeof state === "string"
+              ? { type: "text", text: state }
+              : { type: "json", value: state },
+        };
+        if (!validateDecisionBatchV2(batch)) {
+          return { status: "unavailable", reason: "unsupported-input" };
+        }
+      }
+      if (!supportsDecisionInput(row.inference?.decision, batch, params.options.reasoning)) {
         return { status: "unavailable", reason: "unsupported-input" };
       }
       const normalized = route
@@ -176,10 +207,6 @@ export async function executePreparedDecision(params: {
         api: normalizeResolvedTransportApi(normalized?.api) ?? row.api,
         ...(normalized?.baseUrl ? { baseUrl: normalized.baseUrl } : {}),
       };
-      const providerConfig = resolveMergedModelProviderEntry(
-        prepared.config,
-        row.provider,
-      )?.providerConfig;
       if (providerConfig) {
         const configuredModel = findConfiguredProviderModel(
           providerConfig,
@@ -188,8 +215,6 @@ export async function executePreparedDecision(params: {
           createProviderModelCatalogIdNormalizer(row.provider),
         );
         const request = sanitizeConfiguredModelProviderRequest(providerConfig.request);
-        // Catalog projections omit authored headers; use the normal model resolver's
-        // provider → model → request precedence before private provider handoff.
         const resolved = resolveProviderRequestConfig({
           provider: row.provider,
           api: model.api,
@@ -240,8 +265,6 @@ export async function executePreparedDecision(params: {
               env: process.env,
               provider: row.provider,
               modelId: row.id,
-              // Exchange needs transport identity, not catalog limits or capabilities.
-              // Keep the private request and credential owners on this projection.
               model: attachProviderAuthAuthority(
                 attachModelProviderRequestTransport(
                   {
@@ -274,8 +297,6 @@ export async function executePreparedDecision(params: {
           prepared.config,
         );
       } catch (error) {
-        // Profile lookup uses ordinary errors too. Fail closed without changing accounts;
-        // cancellation and generation loss remain distinct rejection paths.
         assertPrepared();
         if (error instanceof UnsupportedProviderRuntimeAuthCapabilityError) {
           return { status: "unavailable", reason: "unsupported-input" };
@@ -287,18 +308,27 @@ export async function executePreparedDecision(params: {
       if (!assertPrepared()) {
         return { status: "unavailable", reason: "unsupported-input" };
       }
-      // A route rewrite cannot carry a hosted billing claim into another endpoint.
       if (!modelTransportRoutesMatch(row, model) && model.inference?.decision) {
         const { billing: _billing, ...decision } = model.inference.decision;
         model.inference = { ...model.inference, decision };
       }
-      const offered = structuredClone(params.batch);
+      const decision = model.inference?.decision;
+      const reasoning = params.resolveReasoning({
+        config: prepared.config,
+        canonicalModelId: row.id,
+        route: decision && {
+          protocol: decision.protocol,
+          resolveEndpointClass: () =>
+            resolveProviderEndpoint(model.baseUrl, prepared.metadataSnapshot.owners).endpointClass,
+        },
+        supportsReasoning: (value) => supportsDecisionInput(decision, batch, value),
+      });
+      const offered = structuredClone(batch);
       const egressModel = unwrapModelHeaderSentinelsForProviderEgress(
         model,
         "decision provider handoff",
       );
       const request = getModelProviderRequestTransport(egressModel);
-      // Structured cloning omits symbol-attached exchange overrides. Preserve their private owner facts too.
       const privateModel = attachProviderAuthAuthority(
         attachModelProviderRequestTransport(
           structuredClone(egressModel),
@@ -325,7 +355,7 @@ export async function executePreparedDecision(params: {
         },
         signal: params.signal,
         deadlineMonotonicMs: params.deadlineMonotonicMs,
-        reasoning: params.options.reasoning,
+        reasoning,
         isAdmissible: assertPrepared,
       };
       if (!assertPrepared()) {
@@ -338,16 +368,14 @@ export async function executePreparedDecision(params: {
       });
       return evaluatePreparedDecisionProvider({
         provider: params.provider,
-        batch: params.batch,
+        batch,
         offered,
         context: providerContext,
-        capabilities: model.inference?.decision,
+        capabilities: decision,
         isAdmissible: assertPrepared,
       });
     },
   ).catch((error: unknown): ProviderDecisionOutcomeV2 => {
-    // Caller, cancellation and generation checks run before the credential fence.
-    // A retired physical credential owner is unavailable auth, never a caller contract failure.
     if (!assertCurrent()) {
       return { status: "unavailable", reason: "unsupported-input" };
     }

@@ -31,7 +31,7 @@ export function buildGoogleHttpOptions(
     }
   } else if (model.baseUrl) {
     httpOptions.baseUrl = model.baseUrl;
-    httpOptions.apiVersion = ""; // baseUrl already includes the version path.
+    httpOptions.apiVersion = "";
   } else {
     httpOptions.apiVersion = "v1beta";
   }

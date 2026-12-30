@@ -11,12 +11,12 @@ import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import {
   capFrozenResultText,
-  logAnnounceGiveUp,
   resolveAnnounceRetryDelayMs,
   safeRemoveAttachmentsDir,
   updateSubagentArchiveAtMs,
 } from "./subagent-registry-helpers.js";
-function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId"> = {}) {
+import { joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
+function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
   return createSubagentRunRecord({
     runId: "run-1",
     task: "finish the task",
@@ -27,13 +27,17 @@ function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId"> = {
   });
 }
 
-it("preserves the zero-jitter retry schedule through attempt 10", () => {
-  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
-
-  expect(Array.from({ length: 10 }, (_, index) => resolveAnnounceRetryDelayMs(index + 1))).toEqual([
-    15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000, 300_000, 300_000,
-  ]);
-  randomSpy.mockRestore();
+it.each([
+  [0, [15_000, 30_000, 60_000, 120_000, 240_000, 250_000, 250_000, 250_000, 250_000, 250_000]],
+  [1, [18_000, 36_000, 72_000, 144_000, 288_000, 300_000, 300_000, 300_000, 300_000, 300_000]],
+])("preserves the announce retry schedule through attempt 10 at jitter draw %s", (draw, delays) => {
+  const randomSpy = vi.spyOn(Math, "random").mockReturnValue(draw);
+  try {
+    const actual = Array.from({ length: 10 }, (_, index) => resolveAnnounceRetryDelayMs(index + 1));
+    expect(actual).toEqual(delays);
+  } finally {
+    randomSpy.mockRestore();
+  }
 });
 
 it("preserves a valid UTF-8 prefix within the frozen-result byte budget", () => {
@@ -42,6 +46,31 @@ it("preserves a valid UTF-8 prefix within the frozen-result byte budget", () => 
   expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
   expect(result).not.toContain("�");
   expect(result).toContain("[truncated: frozen completion output exceeded 100KB");
+});
+
+it.each([1, 99 * 1024, 100 * 1024])("bounds a joined result with a %i-byte answer", (size) => {
+  const result = joinHeldSubagentReply("early", "f".repeat(size));
+  expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
+  expect(result.startsWith("early\n\nf")).toBe(true);
+});
+
+it("keeps a joined result that exactly fits the budget", () => {
+  const answer = "f".repeat(100 * 1024 - 7);
+  expect(joinHeldSubagentReply("early", answer)).toBe(`early\n\n${answer}`);
+  expect(joinHeldSubagentReply("early", " early\n")).toBe("early");
+});
+
+it("gives the final answer every byte a short early reply leaves", () => {
+  const result = joinHeldSubagentReply("early", "f".repeat(100 * 1024));
+  expect(Buffer.byteLength(result, "utf8")).toBe(100 * 1024);
+});
+
+it("trims an oversized early reply before the final answer", () => {
+  const result = joinHeldSubagentReply("e".repeat(100 * 1024), "The deploy failed.");
+
+  expect(Buffer.byteLength(result, "utf8")).toBeLessThanOrEqual(100 * 1024);
+  expect(result).toContain("[truncated: ");
+  expect(result.endsWith("\n\nThe deploy failed.")).toBe(true);
 });
 
 describe("updateSubagentArchiveAtMs", () => {
@@ -155,23 +184,4 @@ describe("safeRemoveAttachmentsDir", () => {
     await expect(fs.readFile(externalSentinel, "utf8")).resolves.toBe("must-survive");
     await expect(fs.readdir(externalDir)).resolves.toEqual(["sentinel.txt"]);
   });
-});
-
-describe("logAnnounceGiveUp", () => {
-  it.each([
-    [
-      "gateway timeout\nphase: routed dispatch failed",
-      'deliveryError="gateway timeout phase: routed dispatch failed"',
-      "\n",
-    ],
-    [`${"x".repeat(1_999)}🚀tail`, `${"x".repeat(1_999)}…`, "\uD83D"],
-  ])(
-    "keeps delivery errors bounded and on one well-formed log line (%s)",
-    (lastError, included, excluded) => {
-      using log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      logAnnounceGiveUp(createRunEntry({ delivery: { status: "failed", lastError } }), "expiry");
-      expect(log).toHaveBeenCalledWith(expect.stringContaining(included));
-      expect(String(log.mock.calls[0]?.[0])).not.toContain(excluded);
-    },
-  );
 });

@@ -8,7 +8,6 @@ export async function findMatrixStateDatabases(rootDir: string): Promise<string[
       order: "filesystem",
       symlinkPolicy: "skip",
       onDirectoryError: "skip-and-report",
-      // A walker depth limit ends the scan; these probes must still visit siblings.
       entryFilter: (candidate) =>
         candidate.kind === "directory" && candidate.relativePath.split("/").length > 10
           ? "skip-subtree"
@@ -18,8 +17,6 @@ export async function findMatrixStateDatabases(rootDir: string): Promise<string[
         matches.push(path.join(rootDir, entry.relativePath));
       }
     }
-  } catch {
-    // State roots may be absent or unreadable while a scenario restarts or removes them.
-  }
+  } catch {}
   return matches.toSorted();
 }

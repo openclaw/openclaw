@@ -1,5 +1,3 @@
-// Acquisition includes the producer's committed runtime and policy inputs. The producer
-// remains responsible for verifying its executing bootstrap, fixed imports and YAML bytes.
 export const publicationSourceToolingPaths = new Set([
   "scripts/lib/publication-source-paths.mjs",
   "package.json",
@@ -22,6 +20,8 @@ export const publicationSourceToolingPaths = new Set([
   "scripts/lib/plugin-publication-target.mjs",
   "scripts/lib/pnpm-lockfile-documents.mjs",
   "scripts/lib/record-shared.mjs",
+  "scripts/lib/release-validation-waivers.mjs",
+  "scripts/lib/release-validation-waivers.json",
   "scripts/lib/release-version.mjs",
   "scripts/release-plan-producer.mts",
   "scripts/release-plan-producer.types.mts",

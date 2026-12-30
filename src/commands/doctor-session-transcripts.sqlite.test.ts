@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PreparedPostSessionPluginMigration } from "../infra/state-migrations.types.js";
 
 const note = vi.hoisted(() => vi.fn());
+const reconcileSubagentArchivePage = vi.hoisted(() => vi.fn());
+
+// mock-isolation: Simulate an unavailable session store without opening a database worker.
+vi.mock("../config/sessions/session-subagent-archive.js", () => ({ reconcileSubagentArchivePage }));
 const repairReservedIncognitoSessionKeys = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionDeliveryStates = vi.hoisted(() => vi.fn());
 const repairCanonicalSessionResolvedSkills = vi.hoisted(() => vi.fn());
@@ -76,6 +80,8 @@ import { runSessionTranscriptsHealth } from "../flows/doctor-health-contribution
 import type { DoctorHealthFlowContext } from "../flows/doctor-health-contribution-types.js";
 import { showDoctorHealthSummary } from "../flows/doctor-health-contribution.js";
 import { GatewayLockError } from "../infra/gateway-lock.js";
+import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
+import { createOpenClawStateLeaseLostError } from "../state/openclaw-state-lease-error.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
 import type { DoctorSessionSqliteReport } from "./doctor-session-sqlite-types.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
@@ -145,6 +151,7 @@ describe("doctor session transcript repair", () => {
     repairCanonicalSessionKeys.mockReset().mockResolvedValue({
       archivedTranscriptDirectories: [],
       foundGroups: 0,
+      localPlacementKeys: 0,
       repairBatches: 0,
       removedRows: 0,
       repairedGroups: 0,
@@ -182,6 +189,27 @@ describe("doctor session transcript repair", () => {
 
   afterEach(async () => {
     await fs.rm(root, { recursive: true, force: true });
+  });
+
+  it("reports a failed subagent parent check with its cause and how to retry", async () => {
+    const sqlitePath = path.join(root, "sessions.sqlite");
+    runDoctorSessionSqlite.mockResolvedValueOnce({
+      ...sessionSqliteReport({ sqliteEntries: 1 }),
+      targets: [{ agentId: "main", sqlitePath, sqliteEntries: 1, issues: [] }],
+    });
+    reconcileSubagentArchivePage.mockRejectedValueOnce(
+      new Error("session database is unavailable"),
+    );
+    await repair({ shouldRepair: false });
+    expect(reconcileSubagentArchivePage).toHaveBeenCalledWith(
+      expect.objectContaining({ reportOnly: true }),
+    );
+    expect(note).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /did not change unchecked sessions[\s\S]*main: session database is unavailable[\s\S]*rerun.*openclaw doctor/,
+      ),
+      "Subagent sessions",
+    );
   });
 
   it("runs session SQLite import through the public doctor repair path", async () => {
@@ -287,7 +315,7 @@ describe("doctor session transcript repair", () => {
         throw new Error("Unexpected Doctor exit");
       },
     };
-    const options = { nonInteractive: true };
+    const options = { nonInteractive: true, integrityCheck: "quick" as const };
     const ctx: DoctorHealthFlowContext = {
       cfg,
       env,
@@ -396,12 +424,40 @@ describe("doctor session transcript repair", () => {
     expect(receipts).toEqual([first, replay]);
   });
 
+  it("completes planned plugin repair during startup without historical session repair", async () => {
+    runPostSessionPluginDoctorStateRepairs.mockResolvedValueOnce({
+      changes: ["repaired plugin state"],
+      warnings: [],
+    });
+
+    await expect(
+      repair({
+        invocationPurpose: "startup",
+        postSessionPluginMigration: preparedPostSessionPluginMigration,
+        postSessionPluginMigrationPlanBound: true,
+      }),
+    ).resolves.toMatchObject({ outcome: "completed", changes: ["repaired plugin state"] });
+    expectOrder(runDoctorSessionSqlite, runPostSessionPluginDoctorStateRepairs);
+    expect(repairCanonicalSessionKeys).not.toHaveBeenCalled();
+    expect(repairLegacySessionWorktreeWorkspaces).not.toHaveBeenCalled();
+  });
+
   it.each([
-    { code: "step-threw", shouldRepair: true },
-    { code: "repair-not-authorized", shouldRepair: false },
-  ])("records only a refused receipt for $code", async ({ code, shouldRepair }) => {
+    { code: "step-threw", shouldRepair: true, loss: undefined },
+    { code: "step-threw", shouldRepair: true, loss: { reason: "replaced", owner: "[redacted]" } },
+    { code: "repair-not-authorized", shouldRepair: false, loss: undefined },
+  ] as const)("records one $code receipt ($loss)", async ({ code, shouldRepair, loss }) => {
     if (shouldRepair) {
-      runPostSessionPluginDoctorStateRepairs.mockRejectedValueOnce(new Error("writer failed"));
+      const cause = loss
+        ? createOpenClawStateLeaseLostError(
+            { scope: "core:agent-database-maintenance", key: "global" },
+            undefined,
+            loss,
+          )
+        : undefined;
+      runPostSessionPluginDoctorStateRepairs.mockRejectedValueOnce(
+        new Error("writer failed", { cause }),
+      );
     }
     const receipts: unknown[] = [];
     const receipt = await repair({
@@ -419,6 +475,11 @@ describe("doctor session transcript repair", () => {
       refusal: { code },
     });
     expect(receipts).toEqual([receipt]);
+    expect(receipt?.leaseLoss).toEqual(loss);
+    const refusal = new DoctorStateMigrationRefusalError([
+      expectDefined(receipt, "plugin receipt"),
+    ]);
+    expect(refusal.failureFacts[0]?.leaseLoss).toEqual(loss);
   });
 
   it("skips a not-required post-session step before checking repair authorization", async () => {

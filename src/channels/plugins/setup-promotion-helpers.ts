@@ -1,15 +1,10 @@
 import { getLoadedChannelPluginForRead } from "./registry-loaded.js";
 import type { ChannelSetupAdapter } from "./setup-adapter.types.js";
 
-/**
- * Common root-level channel config keys safe to promote into a single account.
- */
 const COMMON_SINGLE_ACCOUNT_PROMOTION_KEYS = [
   "name",
   "token",
   "tokenFile",
-  // Tencent's out-of-tree @wecom/wecom-openclaw-plugin still writes root
-  // botId/secret. Keep promoting them until WeCom publishes plugin declarations.
   "botId",
   "secret",
   "botToken",
@@ -22,9 +17,6 @@ const COMMON_SINGLE_ACCOUNT_PROMOTION_KEYS = [
   "defaultTo",
 ] as const;
 
-/**
- * Setup-only config keys that can move during single-account migration.
- */
 const SETUP_SINGLE_ACCOUNT_PROMOTION_KEYS = [
   ...COMMON_SINGLE_ACCOUNT_PROMOTION_KEYS,
   "streaming",
@@ -60,11 +52,6 @@ type SingleAccountPromotion =
   | { kind: "preserve-root" }
   | { kind: "promote"; keysToMove: string[]; shouldDeferPromotion: boolean };
 
-// Published undeclared adapters still depend on these keys: Chatu, GroupMe, OneBot,
-// and WhatsApp Cloud use accessToken; Claworld uses appToken; OneBot uses httpUrl;
-// MQTT and TrueConf use password; Rocket.Chat uses rooms and userId; WorkClaw and
-// TIMBot use userId; Vama, Pinto, and Roam use webhookSecret (2026-07-22 sweep).
-// Delete each key as soon as no published plugin reads it; no version boundary is needed.
 const LEGACY_UNDECLARED_ADAPTER_PROMOTION_KEYS = {
   common: ["accessToken", "appToken", "httpUrl", "password", "userId", "webhookSecret"],
   setupOnly: ["rooms"],
@@ -99,9 +86,6 @@ function getLoadedChannelSetupPromotionSurface(
   return asPromotionSurface(plugin?.setupContract ?? plugin?.setup);
 }
 
-/**
- * Resolves all root-level keys eligible for single-account promotion.
- */
 export function resolveSingleAccountPromotion(params: {
   channelKey: string;
   channel: Record<string, unknown>;
@@ -115,7 +99,6 @@ export function resolveSingleAccountPromotion(params: {
         params.resolveBundledSurface?.(params.channelKey) ??
         null)
       : asPromotionSurface(params.setupSurface);
-  // Generic policy fields also belong to a preserved root identity.
   if (setupSurface?.configPromotion === "preserve-root") {
     return { kind: "preserve-root" };
   }
@@ -156,8 +139,6 @@ export function resolveSingleAccountPromotion(params: {
     return buildResult(keysToMove);
   }
 
-  // Once named accounts exist, only keys explicitly allowed for named-account
-  // promotion should move. This avoids flattening root-only channel settings.
   const namedAccountPromotionKeys = setupSurface?.namedAccountPromotionKeys;
   if (!namedAccountPromotionKeys) {
     return buildResult(keysToMove);

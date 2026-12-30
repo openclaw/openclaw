@@ -7,6 +7,7 @@ import {
 } from "../../plugins/worker-resource-receipt.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { ensureWorkerEnvironmentNodeEnrollmentSchema } from "../../state/openclaw-state-db-schema-additive.js";
+import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type {
   WorkerEnvironmentIntentInput,
   WorkerEnvironmentRecord,
@@ -35,6 +36,7 @@ import {
 import { ensureWorkerEnvironmentStoreSchema } from "./store-schema.js";
 import { createWorkerEnvironmentTransitionOps } from "./store-transitions.js";
 import {
+  assertWorkerProfileSnapshot,
   normalizeCredentialHash,
   normalizeExpiry,
   normalizeSessionId,
@@ -54,9 +56,17 @@ export function createWorkerEnvironmentStoreKernel(
   ensureWorkerEnvironmentStoreSchema(database);
   const db = database.db;
   const createIntent = (input: WorkerEnvironmentIntentInput): WorkerEnvironmentRecord => {
+    assertWorkerProfileSnapshot(input.profileSnapshot);
     const environmentId = requireWorkerEnvironmentString(input.environmentId, "id");
+    const provisionSource =
+      input.provisionSource === undefined
+        ? undefined
+        : decodeQueuedOperatorRecoverySource(input.provisionSource);
     const current = findWorkerEnvironment(db, environmentId);
     if (current) {
+      if (!isDeepStrictEqual(current.provisionSource, provisionSource)) {
+        throw new Error(`Worker environment ${environmentId} provisioning source is immutable`);
+      }
       if (!isDeepStrictEqual(current.retention?.policy ?? null, input.retention ?? null)) {
         throw new Error(`Worker environment ${environmentId} retention policy is immutable`);
       }
@@ -93,6 +103,7 @@ export function createWorkerEnvironmentStoreKernel(
             input.provisionOperationId,
             "provision operation id",
           ),
+          provision_source_json: provisionSource === undefined ? null : json(provisionSource),
           lease_id: null,
           resource_receipt_json: null,
           retention_json: input.retention
@@ -147,7 +158,6 @@ export function createWorkerEnvironmentStoreKernel(
         input.provisionOperationId,
         "provision operation id",
       );
-      // Persist the versioned identity contract, not unrelated provider response fields.
       const { version, leaseId, identity } = requireWorkerResourceReceipt(input.receipt);
       const receipt = { version, leaseId, identity };
       const current = getRequiredWorkerEnvironment(db, environmentId);
@@ -176,7 +186,6 @@ export function createWorkerEnvironmentStoreKernel(
         throw new Error("Worker environment owner epoch changed");
       }
       const retention = current.retention;
-      // Initial provisioning can record exact resource custody before enrollment returns a lease.
       if (
         !retention ||
         !current.resourceReceipt ||
@@ -221,7 +230,6 @@ export function createWorkerEnvironmentStoreKernel(
       const { operation } = retention;
       const { observation } = input;
       const observedOperation = observation.operation;
-      // Transport failure, an unrelated completion, or a pending observation cannot settle intent.
       const settled =
         operation &&
         observedOperation?.phase === "observed" &&
@@ -328,8 +336,6 @@ export function createWorkerEnvironmentStoreKernel(
       if (current.sharedHost === input.sharedHost) {
         return current;
       }
-      // Provider inspection owns facts that may predate their durable column. Persist an
-      // explicit value before tunnel startup so upgraded leases cannot keep stale isolation.
       return updateWorkerEnvironmentRecord(db, environmentId, current.state, {
         shared_host: input.sharedHost ? 1 : 0,
         updated_at_ms: now(),
@@ -347,8 +353,6 @@ export function createWorkerEnvironmentStoreKernel(
         throw new Error(`Worker environment ${environmentId} resource receipt lease changed`);
       }
       const updatedAtMs = now();
-      // Lease identity and teardown ownership must become durable together. A crash between
-      // separate writes would make startup replay an operation whose fixed id may be terminal.
       return updateWorkerEnvironmentRecord(db, environmentId, current.state, {
         lease_id: leaseId,
         state: "destroying",

@@ -79,7 +79,6 @@ test.each(["separate", "shared"] as const)(
         rpcReq<StatusSummary>(ws, "status", { includeChannelSummary: false });
       await health();
       await requestHealth();
-      // The post-connect passive refresh runs independently of the explicit probe.
       await Promise.all(
         vi.mocked(collector.collectGatewayHealthSnapshot).mock.results.map(({ value }) => value),
       );
@@ -91,7 +90,6 @@ test.each(["separate", "shared"] as const)(
       );
       const originalRead = projection.selectEntries;
       const resetResidentSummaries = async () => {
-        // Cold-scan scheduling follows topology refresh; row deltas retain the index.
         sessionChanges.emit({ all: true, scope: "config" });
         await projection.prepareSelection();
       };
@@ -105,7 +103,6 @@ test.each(["separate", "shared"] as const)(
         const completedReads: number[] = [];
         const read = vi.spyOn(projection, "selectEntries").mockImplementation((...args) => {
           const result = originalRead(...args);
-          // Exercise costly resident selection independently of fixture size.
           readWorkMs += 20;
           reads += 1;
           setImmediate(() => completedReads.push(reads));
@@ -153,7 +150,6 @@ test.each(["separate", "shared"] as const)(
         }
       }
       if (layout === "shared") {
-        // Busy-health recovery is covered by collector.session-store-path.test.ts.
         using read = vi.spyOn(projection, "selectEntries");
         const busy = Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
         for (const [request, error, ok] of [

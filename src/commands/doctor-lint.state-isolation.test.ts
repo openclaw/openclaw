@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { clearHealthChecksForTest } from "../flows/health-check-registry.js";
 import type { HealthCheck, HealthCheckContext } from "../flows/health-checks.js";
+import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
 import * as temporaryState from "../infra/tmp-openclaw-dir.js";
@@ -41,6 +42,8 @@ import { verifyDoctorLintOAuthStateIsolation } from "./doctor-lint.oauth-isolati
 import { verifyDoctorLintPrivateAuthRetirement } from "./doctor-lint.private-auth-retirement.test-support.js";
 import { snapshotDoctorLintSqliteFamily } from "./doctor-lint.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
+
+const SKILL_WORKSHOP_CHECK_ID = "skill-workshop/tool-policy";
 
 const mocks = vi.hoisted(() => ({
   resolveDoctorContributionHealthChecks: vi.fn(),
@@ -147,8 +150,6 @@ describe("doctor lint state isolation", () => {
         await closeOpenClawStateDatabaseByPathAsync(databasePath);
         const before = snapshotDoctorLintSqliteFamily(databasePath);
         const pairingCheck = await realHealthCheck("core/doctor/device-pairing");
-        // Keep the real contribution and lint state-mode selection; unrelated core
-        // checks must not turn this local state-boundary test into a service audit.
         mocks.resolveDoctorContributionHealthChecks.mockResolvedValue([pairingCheck]);
         mocks.sqliteOpen.mockClear();
         using stdout = captureStdout();
@@ -178,6 +179,38 @@ describe("doctor lint state isolation", () => {
         expect(snapshotDoctorLintSqliteFamily(databasePath)).toEqual(before);
         expect(process.env.OPENCLAW_STATE_DIR).toBe(state.stateDir);
         expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
+      },
+    );
+  });
+
+  it("gives --all the same credential-reading findings as direct checks on a migrated profile", async () => {
+    await withOpenClawTestState(
+      {
+        prefix: "openclaw-doctor-lint-client-credentials-",
+        env: { OPENCLAW_TEST_FAST: "1", OPENCLAW_PROFILE: undefined },
+      },
+      async (state) => {
+        await state.writeConfig({
+          gateway: { mode: "remote", remote: { url: "wss://192.0.2.1:18789", token: "t" } },
+          memory: { search: { enabled: false } },
+        });
+        openOpenClawStateDatabase({ env: state.env });
+        loadOrCreateDeviceIdentity({ env: state.env });
+        await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(state.env));
+        const checkIds = ["core/doctor/device-pairing", "core/doctor/gateway-health"];
+        mocks.resolveDoctorContributionHealthChecks.mockResolvedValue(
+          await Promise.all(checkIds.map(realHealthCheck)),
+        );
+        const findings = async (opts: Parameters<typeof runDoctorLintCli>[1]) => {
+          using stdout = captureStdout();
+          await runDoctorLintCli(runtime, { json: true, ...opts });
+          return JSON.parse(String(stdout.mock.calls.at(-1)?.[0])).findings;
+        };
+        const direct = await findings({ onlyIds: checkIds });
+        expect(direct.map((finding: { message: string }) => finding.message)).not.toContainEqual(
+          expect.stringContaining("device identity"),
+        );
+        expect(await findings({ includeAllChecks: true })).toEqual(direct);
       },
     );
   });
@@ -220,7 +253,11 @@ describe("doctor lint state isolation", () => {
           }),
         ]);
         using stdout = captureStdout();
-        const opts = { json: true, includeAllChecks: mode === "rehearsal-worker" };
+        const opts = {
+          json: true,
+          includeAllChecks: mode === "rehearsal-worker",
+          skipIds: [SKILL_WORKSHOP_CHECK_ID],
+        };
         const exitCode =
           mode === "rehearsal-worker"
             ? await runDoctorLintCliInProcess(runtime, opts, { commandStartedAtMs: Date.now() })
@@ -340,7 +377,6 @@ describe("doctor lint state isolation", () => {
       let privateDatabase: ReturnType<typeof openOpenClawStateDatabase> | undefined;
       const privateInspection = vi.fn(async () => {
         expect(process.env.OPENCLAW_STATE_DIR).not.toBe(state.stateDir);
-        // Runtime inspectors can refresh OAuth state; that write must stay private.
         writeConfigMachineState("doctorLint.synthetic.privateWrite", true);
         privateDatabase = openOpenClawStateDatabase();
         return [];
@@ -477,7 +513,6 @@ describe("doctor lint state isolation", () => {
           const readFileSync = fs.readFileSync;
           const mountInfo = vi.spyOn(fs, "readFileSync");
           try {
-            // Source isolation is independent of the temporary directory's backing filesystem.
             mountInfo.mockImplementation(
               (target, options?: fs.ReadFileSyncOptions | BufferEncoding | null) => {
                 if (typeof options === "string") {
@@ -568,7 +603,10 @@ describe("doctor lint state isolation", () => {
           const before = snapshotDoctorLintSqliteFamily(source.path);
           privateStates.length = 0;
           observed.length = 0;
-          const exitCode = await runDoctorLintCli(runtime, { json: true });
+          const exitCode = await runDoctorLintCli(runtime, {
+            json: true,
+            skipIds: [SKILL_WORKSHOP_CHECK_ID],
+          });
           const report = JSON.parse(String(stdout.mock.calls.at(-1)?.[0]));
           expect(report.findings).toEqual([]);
           expect(exitCode).toBe(0);

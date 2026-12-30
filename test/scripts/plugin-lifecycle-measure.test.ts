@@ -10,7 +10,6 @@ import {
 } from "./live-process-fixture.test-support.js";
 
 const fixtureLifetime = createFixtureLifetime();
-// Join timed-out bodies before releasing their inputs.
 afterEach(() => fixtureLifetime.cleanup());
 const scriptPath = "scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs";
 
@@ -124,7 +123,6 @@ function observeMeasuredChild(child: ChildProcess) {
   );
   void closed.catch(() => {});
   return {
-    // The inherited stdout pipe drains before close, so this receipt is ordered with settlement.
     ready: awaitGateBeforeSettlement(
       ready.promise,
       closed,

@@ -4,15 +4,18 @@ import {
   errorShape,
   type QuestionRecord,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../config/sessions/session-entry-read-runtime.types.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import {
@@ -20,8 +23,9 @@ import {
   hasOperatorBoundary,
   operatorSessionCap,
   resolveGatewayOperatorRoleActor,
+  resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import { usesOwnRunQuestionAccess } from "./question-access.js";
 import {
   QuestionManagerError,
@@ -30,15 +34,20 @@ import {
 } from "./question-manager.js";
 import type { QuestionSessionAccess } from "./question-session-access.types.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
-import type { GatewayClient, GatewayRequestHandlerOptions } from "./server-methods/types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "./server-methods/types.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { getSessionRowProjection } from "./session-row-projection-access.js";
 import {
   authorizeOwnSessionMutation,
   sharingIdentity,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
-import { canReceiveSessionEvent } from "./session-sharing-read.js";
+import { canReceiveSessionEvent, prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import { isGatewayAdmin, prepareSessionSharing } from "./session-sharing.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 
@@ -67,9 +76,8 @@ function prepareQuestionSharing(
   cfg: OpenClawConfig,
   client: GatewayClient | null,
   isMember: (target: SessionSharingTarget, identityId: string) => boolean,
+  memberAccess?: NonNullable<Parameters<typeof prepareSessionSharing>[1]>["memberAccess"],
 ) {
-  // Hosted callers carry an admitted role actor without a browser profile.
-  // Keep sharing identity precedence and role assignment in their existing owners.
   const identity = sharingIdentity(client, resolveGatewayOperatorRoleActor(client));
   return prepareSessionSharing(
     { cfg, client },
@@ -77,11 +85,12 @@ function prepareQuestionSharing(
       aliases: identity ? readResidentUserProfileAliases(identity.id) : new Set(),
       sessionCap: operatorSessionCap(client, cfg),
       isMember,
+      memberAccess,
+      policy: resolveOperatorRolePolicy(client, cfg),
     },
   );
 }
 
-/** Batch a response's targets; no row or recipient predicate remains authoritative after consume. */
 export async function withPreparedQuestionSessions<T>(
   options: GatewayRequestHandlerOptions,
   questions: readonly QuestionTarget[],
@@ -126,7 +135,6 @@ export async function withPreparedQuestionSessions<T>(
         agentId,
         storePath,
         sessionKeys: [],
-        // Reads and event recipients need the same membership facts as answers.
         includeMembers: true as const,
         includeAuthorization: true as const,
         snapshotFields: [] as const,
@@ -135,13 +143,9 @@ export async function withPreparedQuestionSessions<T>(
       groups.set(key, group);
       return { key, agentId, sessionKey, storePath, binding: question.sessionAccess };
     });
-    // An empty batch completes locally after a waiter closes. Actual reads still
-    // belong to the work scope; request authority is checked for both paths.
     const readSignal = groups.size > 0 || callerRead?.reads.length ? signal : undefined;
     readSignal?.throwIfAborted();
     const keys = [...groups.keys()];
-    // Reuse committed row publications without materializing the listing projection.
-    // Unrelated session traffic must never restart this exact-target read.
     const unsubscribe = sessionChanges.subscribe((change) => {
       if ("all" in change) {
         const scope = change.scope;
@@ -230,8 +234,6 @@ export async function withPreparedQuestionSessions<T>(
               if (client?.invalidated) {
                 throw new Error("Question recipient is no longer current");
               }
-              client?.internal?.operatorAccessAuthority?.assertCurrent();
-              client?.internal?.operatorRunAuthority?.assertCurrent();
               let sharing = recipients.get(client);
               if (!sharing) {
                 sharing = prepareQuestionSharing(
@@ -241,6 +243,10 @@ export async function withPreparedQuestionSessions<T>(
                     read.result.members?.[selected.canonicalKey]?.some(
                       (member) => member.identityId === identityId,
                     ) ?? false,
+                  (selected, identityId) =>
+                    read.result.members?.[selected.canonicalKey]?.find(
+                      (member) => member.identityId === identityId,
+                    )?.access,
                 );
                 recipients.set(client, sharing);
               }
@@ -261,8 +267,6 @@ export async function withPreparedQuestionSessions<T>(
                     return false;
                   }
                   if (narrow) {
-                    client?.internal?.operatorAccessAuthority?.assertCurrent();
-                    client?.internal?.operatorRunAuthority?.assertCurrent();
                     if (
                       !binding?.canSelect(client) ||
                       authorizeCurrentOperatorRoleScopes(client, cfg) ||
@@ -271,8 +275,6 @@ export async function withPreparedQuestionSessions<T>(
                     ) {
                       return false;
                     }
-                    // Ordinary questions belong to their original requester, not other
-                    // session viewers or members. Both reads and answers require write scope.
                     const actor = resolveGatewayOperatorRoleActor(client);
                     return (
                       actor?.kind === "operator" &&
@@ -294,8 +296,6 @@ export async function withPreparedQuestionSessions<T>(
               },
               canReceive: (client) => {
                 try {
-                  // Original source/generation gates narrow question access above.
-                  // Broad recipients retain the existing current-sharing contract.
                   assertCurrent();
                   return canReceiveSessionEvent({
                     cfg,
@@ -335,7 +335,13 @@ export async function withPreparedQuestionSessions<T>(
   }
 }
 
-/** Capture before the first worker await, then bind only the exact admitted row in its consumer. */
+export async function prepareQuestionProducer(
+  options: GatewayRequestHandlerOptions,
+  agentId?: string,
+) {
+  return await captureGatewayOperatorContinuation({ ...options, agentId });
+}
+
 export async function withQuestionSessionAccess<T>(
   options: GatewayRequestHandlerOptions,
   sessionKey: string,
@@ -344,133 +350,109 @@ export async function withQuestionSessionAccess<T>(
     access: QuestionSessionAccess | undefined,
     prepared: PreparedQuestionSession | undefined,
   ) => T,
-  operation: { assertCurrent: () => void },
+  operation: { assertCurrent: () => void; operatorAuthority?: AdmittedRunOperatorAuthority },
 ): Promise<T> {
   operation.assertCurrent();
   const producer = resolveGatewayOperatorRoleActor(options.client);
-  const source = await captureGatewayOperatorRunAuthority(options);
+  const source = operation.operatorAuthority;
   const profileId =
     usesOwnRunQuestionAccess(options.client) && options.client?.internal?.operatorRunAuthority
-      ? source?.authority.profileId
+      ? source?.profileId
       : undefined;
-  let transferred = false;
-  try {
-    return await withPreparedQuestionSessions(
-      options,
-      [{ sessionKey, agentId }],
-      ([prepared]) => {
-        const selected = prepared?.target;
+  return await withPreparedQuestionSessions(
+    options,
+    [{ sessionKey, agentId }],
+    ([prepared]) => {
+      const selected = prepared?.target;
+      if (
+        !prepared ||
+        !selected?.entry.sessionId ||
+        !selected.entry.lifecycleRevision ||
+        selected.entry.incognito ||
+        isIncognitoSessionKey(selected.canonicalKey)
+      ) {
+        return consume(undefined, prepared);
+      }
+      const retained = retainSessionHistoryWorkerDatabase(prepared.read.database);
+      const identity = prepared.read.result.databaseIdentity;
+      const original = {
+        agentId: selected.agentId,
+        sessionKey: selected.canonicalKey,
+        storePath: selected.storePath,
+        databasePath: prepared.read.database.path,
+        sessionId: selected.entry.sessionId,
+        lifecycleRevision: selected.entry.lifecycleRevision,
+      };
+      let released = false;
+      let invalidated = false;
+      const assertSourceCurrent = () => {
+        if (released || invalidated) {
+          throw new Error("Question session source was released");
+        }
+        retained.owner.assertCurrent();
+        const currentProducer = resolveGatewayOperatorRoleActor(options.client);
         if (
-          !prepared ||
-          !selected?.entry.sessionId ||
-          !selected.entry.lifecycleRevision ||
-          selected.entry.incognito ||
-          isIncognitoSessionKey(selected.canonicalKey)
+          producer?.kind === "operator" &&
+          (currentProducer?.kind !== "operator" || producer.profileId !== currentProducer.profileId)
         ) {
-          return consume(undefined, prepared);
+          throw new Error("Question producer identity changed");
         }
-        source?.authority.assertCurrent();
-        const retained = retainSessionHistoryWorkerDatabase(prepared.read.database);
-        const identity = prepared.read.result.databaseIdentity;
-        const original = {
-          agentId: selected.agentId,
-          sessionKey: selected.canonicalKey,
-          storePath: selected.storePath,
-          databasePath: prepared.read.database.path,
-          sessionId: selected.entry.sessionId,
-          lifecycleRevision: selected.entry.lifecycleRevision,
-        };
-        let released = false;
-        let invalidated = false;
-        const assertSourceCurrent = () => {
-          if (released || invalidated) {
-            throw new Error("Question session source was released");
-          }
-          // Discovery may rotate worker connections normally; the retained host
-          // resource, not a worker connection UUID, owns close/reopen revocation.
-          retained.owner.assertCurrent();
-          source?.authority.assertCurrent();
-          const currentProducer = resolveGatewayOperatorRoleActor(options.client);
+      };
+      const access: QuestionSessionAccess = {
+        agentId: original.agentId,
+        sessionKey: original.sessionKey,
+        canSelect: (client) =>
+          Boolean(
+            profileId &&
+            client &&
+            !client.invalidated &&
+            (client.connect.role ?? "operator") === "operator" &&
+            !authorizeOwnSessionMutation({ client, target: null, expectedProfileId: profileId }),
+          ),
+        assertSourceCurrent,
+        assertCurrent: (current) => {
+          assertSourceCurrent();
+          current.assertCurrent();
+          const next = current.target;
+          const nextIdentity = current.read.result.databaseIdentity;
           if (
-            producer?.kind === "operator" &&
-            (currentProducer?.kind !== "operator" ||
-              producer.profileId !== currentProducer.profileId)
+            !identity ||
+            !nextIdentity ||
+            identity.identity !== nextIdentity.identity ||
+            identity.birthtime !== nextIdentity.birthtime ||
+            current.read.database.path !== original.databasePath ||
+            next?.agentId !== original.agentId ||
+            next.canonicalKey !== original.sessionKey ||
+            next.storePath !== original.storePath ||
+            next.entry.sessionId !== original.sessionId ||
+            next.entry.lifecycleRevision !== original.lifecycleRevision ||
+            next.entry.incognito
           ) {
-            throw new Error("Question producer identity changed");
+            invalidated = true;
+            throw new Error("Question session generation changed");
           }
-        };
-        const access: QuestionSessionAccess = {
-          agentId: original.agentId,
-          sessionKey: original.sessionKey,
-          canSelect: (client) =>
-            Boolean(
-              profileId &&
-              client &&
-              !client.invalidated &&
-              (client.connect.role ?? "operator") === "operator" &&
-              !authorizeOwnSessionMutation({ client, target: null, expectedProfileId: profileId }),
-            ),
-          assertSourceCurrent,
-          assertCurrent: (current) => {
-            assertSourceCurrent();
-            current.assertCurrent();
-            const next = current.target;
-            const nextIdentity = current.read.result.databaseIdentity;
-            if (
-              !identity ||
-              !nextIdentity ||
-              identity.identity !== nextIdentity.identity ||
-              identity.birthtime !== nextIdentity.birthtime ||
-              current.read.database.path !== original.databasePath ||
-              next?.agentId !== original.agentId ||
-              next.canonicalKey !== original.sessionKey ||
-              next.storePath !== original.storePath ||
-              next.entry.sessionId !== original.sessionId ||
-              next.entry.lifecycleRevision !== original.lifecycleRevision ||
-              next.entry.incognito
-            ) {
-              // A proven successor cannot revive this source. Pending requester checks
-              // cancel only this binding; terminal records remain immutable but unreadable.
-              invalidated = true;
-              throw new Error("Question session generation changed");
-            }
-          },
-          release: () => {
-            if (!released) {
-              released = true;
-              try {
-                retained.release();
-              } finally {
-                source?.release();
-              }
-            }
-          },
-        };
-        transferred = true;
-        try {
-          const value = consume(access, prepared);
-          if (isPromiseLike(value)) {
-            void Promise.resolve(value).catch(() => {});
-            throw new Error("Question session consumers must remain synchronous");
-          }
-          return value;
-        } catch (error) {
-          access.release();
-          throw error;
-        }
-      },
-      {
-        assertCurrent: () => {
-          operation.assertCurrent();
-          source?.authority.assertCurrent();
         },
-      },
-    );
-  } finally {
-    if (!transferred) {
-      source?.release();
-    }
-  }
+        release: () => {
+          if (!released) {
+            released = true;
+            retained.release();
+          }
+        },
+      };
+      try {
+        const value = consume(access, prepared);
+        if (isPromiseLike(value)) {
+          void Promise.resolve(value).catch(() => {});
+          throw new Error("Question session consumers must remain synchronous");
+        }
+        return value;
+      } catch (error) {
+        access.release();
+        throw error;
+      }
+    },
+    operation,
+  );
 }
 
 function canAccessSessionQuestion(
@@ -489,8 +471,6 @@ function canAccessSessionQuestion(
     }
     const allowed = prepared.canAccess(client, true, observation.sessionAccess);
     if (!allowed) {
-      // A worker may have just proved the original binding invalid. Settle that
-      // exact entry now; neither a transient read failure nor a successor is cancellation.
       observation.refreshRequester();
     }
     return allowed;
@@ -576,7 +556,6 @@ export function prepareQuestionAuthorization(
   };
 }
 
-/** Retain the existing sharing facts owner through an asynchronous secret-answer commit. */
 export async function prepareQuestionCommitAuthority(
   options: GatewayRequestHandlerOptions,
   observation: QuestionObservation | null,
@@ -614,8 +593,6 @@ export async function prepareQuestionCommitAuthority(
   const assertCurrent = () => {
     authorization.assertCurrent();
     callerCommit?.assertCurrent();
-    options.client?.internal?.operatorAccessAuthority?.assertCurrent();
-    options.client?.internal?.operatorRunAuthority?.assertCurrent();
     const currentCfg = options.context.getRuntimeConfig();
     const accessRevision = readGatewayAccessRevision();
     let current = facts?.readCurrent(currentCfg);
@@ -623,8 +600,8 @@ export async function prepareQuestionCommitAuthority(
       currentCfg,
       options.client,
       (_target, identityId) => current?.membership.has(identityId) ?? false,
+      (_target, identityId) => current?.memberAccess?.[identityId],
     );
-    // Policy callbacks can revoke the source; reread the owner-held facts afterward.
     authorization.assertCurrent();
     callerCommit?.assertCurrent();
     current = facts?.readCurrent(options.context.getRuntimeConfig());
@@ -663,6 +640,80 @@ export async function prepareQuestionCommitAuthority(
   }
 }
 
+export function prepareQuestionRequester(
+  context: GatewayRequestContext,
+  observation: QuestionObservation | null,
+  worker?: PreparedQuestionSession,
+): ((viewer: GatewayClient) => string | null) | undefined {
+  const run = observation?.requesterRun;
+  if (
+    !run ||
+    observation.record.status !== "pending" ||
+    !observation.ordinary ||
+    observation.authorizeClient ||
+    observation.record.questions.some((q) => q.presentation === "form" || q.resource)
+  ) {
+    return undefined;
+  }
+  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
+  const route =
+    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
+  if (!route) {
+    return undefined;
+  }
+  return (viewer) => {
+    try {
+      const projection = getSessionRowProjection(context);
+      const state = projection?.sharingTargetState({
+        key: route.sessionKey,
+        agentId: route.agentId,
+      });
+      if (!projection || state?.status !== "ready") {
+        return null;
+      }
+      const target = state.target;
+      if (
+        target.agentId !== route.agentId ||
+        target.canonicalKey !== route.sessionKey ||
+        target.entry.archivedAt !== undefined ||
+        target.entry.incognito ||
+        isIncognitoSessionKey(target.canonicalKey)
+      ) {
+        return null;
+      }
+      const cfg = projection.getPolicyConfig();
+      if (
+        !usesOwnRunQuestionAccess(viewer) &&
+        !isGatewayAdmin(viewer) &&
+        hasOperatorBoundary(viewer, cfg) &&
+        (!worker?.target || worker.authorizeMutation(viewer))
+      ) {
+        return null;
+      }
+      const sharing = prepareProjectedSessionSharing({
+        cfg,
+        client: viewer,
+        isMember: (t, id) => projection.hasMembership(t.storePath, t.storeKey, id),
+        memberAccess: (t, id) => projection.memberAccess(t.storePath, t.storeKey, id),
+      });
+      const access = sharing.accessForTarget(target);
+      if (
+        !access.canRead ||
+        !operatorScopeSatisfied("operator.sessions.read", viewer.connect.scopes ?? []) ||
+        (access.level !== "send" && access.access !== "send") ||
+        sharing.authorizeRun(target, true)
+      ) {
+        return null;
+      }
+      return parseAgentSessionKey(route.sessionKey)
+        ? route.sessionKey
+        : `agent:${route.agentId}:${route.sessionKey}`;
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function questionBroadcastOptions(params: {
   observation: QuestionObservation | null;
   prepared?: PreparedQuestionSession;
@@ -696,8 +747,6 @@ export function questionBroadcastOptions(params: {
       if (prepared) {
         return prepared.canReceive(client);
       }
-      // Unknown worker facts grant no narrow access. The existing sharing owner
-      // still admits admin/system and role-less unidentified recipients without SQL.
       return canReceiveSessionEvent({
         cfg,
         client,

@@ -82,6 +82,34 @@ it("renders gateway DNS-SD records", () => {
   }
 });
 
+const fullTxtEntries = {
+  displayName: '"'.repeat(243),
+  cliPath: `/${"é".repeat(123)}`,
+  tailnetDns: `${("a".repeat(59) + ".").repeat(4)}test`,
+};
+
+it("limits DNS-SD strings before escaping zone text and never publishes partial hints", () => {
+  const { cliPath, tailnetDns } = fullTxtEntries;
+  const exact = renderZoneText(fullTxtEntries);
+  expect(exact).toContain(`"displayName=${'\\"'.repeat(243)}"`);
+  expect(exact).toContain(`"cliPath=${cliPath}"`);
+  expect(exact).toContain(`"tailnetDns=${tailnetDns}"`);
+
+  const warn = vi.fn();
+  const oversized = renderZoneText({
+    warn,
+    displayName: "🚀".repeat(61),
+    cliPath: `${cliPath}x`,
+    tailnetDns: `x${tailnetDns}`,
+  });
+  expect(oversized).toContain(`"displayName=${"🚀".repeat(60)}"`);
+  expect(oversized).not.toMatch(/cliPath=|tailnetDns=/);
+  expect(warn.mock.calls).toEqual([
+    ["wide-area DNS-SD: omitting tailnetDns, TXT entry exceeds 255 bytes"],
+    ["wide-area DNS-SD: omitting cliPath, TXT entry exceeds 255 bytes"],
+  ]);
+});
+
 it.each(["EACCES", "EIO"])("preserves the zone on %s", async (code) => {
   const error = Object.assign(new Error("cannot read existing zone"), { code });
   vi.spyOn(fs, "readFileSync").mockImplementationOnce(() => {
@@ -98,6 +126,7 @@ it("creates the zone when no previous file exists", async () => {
   await expectZoneWrite(true);
   expect(replaceFileAtomicMock).toHaveBeenCalledOnce();
   expect(replaceFileAtomicMock).toHaveBeenCalledWith({
+    allowDrvfsRenameRecovery: true,
     filePath: zonePath,
     content: expect.any(String),
     dirMode: 0o700,
@@ -124,11 +153,19 @@ it("skips rewriting unchanged content", async () => {
   expect(replaceFileAtomicMock).not.toHaveBeenCalled();
 });
 
+function seedExistingZone(file: string, content: string) {
+  fs.writeFileSync(file, content, { mode: 0o640 });
+  if (process.platform !== "win32") {
+    // A restrictive umask can strip group read permission at creation.
+    fs.chmodSync(file, 0o640);
+  }
+}
+
 it("publishes a complete zone without synchronously flushing the main thread", async () => {
   const directory = tempDirs.make("openclaw-widearea-dns-async-");
   const target = path.join(directory, "zone.db");
   const next = "; replacement zone\n$ORIGIN openclaw.internal.\n";
-  fs.writeFileSync(target, "; previous zone\n", { mode: 0o640 });
+  seedExistingZone(target, "; previous zone\n");
   const atomic = await vi.importActual<typeof import("@openclaw/fs-safe/atomic")>(
     "@openclaw/fs-safe/atomic",
   );
@@ -149,7 +186,7 @@ it.runIf(process.platform !== "win32")("preserves the zone after an OS file-size
   const faultZonePath = path.join(dnsDir, "openclaw.internal.db");
   const previous = "; previous valid zone\n$ORIGIN openclaw.internal.\n";
   fs.mkdirSync(dnsDir);
-  fs.writeFileSync(faultZonePath, previous, { mode: 0o640 });
+  seedExistingZone(faultZonePath, previous);
 
   const moduleUrl = pathToFileURL(path.resolve("src/infra/widearea-dns.ts")).href;
   const script = `
@@ -158,7 +195,7 @@ it.runIf(process.platform !== "win32")("preserves the zone after an OS file-size
             await writeWideAreaGatewayZone({
               domain: "openclaw.internal",
               gatewayPort: 18789,
-              displayName: "X".repeat(8192),
+              ...${JSON.stringify(fullTxtEntries)},
               tailnetIPv4: "100.64.0.1",
             });
             process.exitCode = 24;

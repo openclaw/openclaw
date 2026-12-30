@@ -6,7 +6,6 @@ export const TASK_RUN_INDEX_REPLACEMENTS_V24 = [
   "idx_task_runs_cron_source_order",
 ] as const;
 
-// Shared with the PostgreSQL forward-DDL generator; preserve unrelated local schema objects.
 export const TASK_RUN_INDEX_RETIREMENT_V24_SQL = `
     DROP INDEX IF EXISTS idx_task_runs_run_id;
     DROP INDEX IF EXISTS idx_task_runs_status;
@@ -21,7 +20,6 @@ export const TASK_RUN_INDEX_RETIREMENT_V24_SQL = `
     DROP INDEX IF EXISTS idx_task_runs_runtime_ended;
 `;
 
-/** Canonical DDL installs the replacement indexes in the same migration transaction. */
 export function migrateTaskRunIndexesV24(db: EngineConnection, previousVersion: number): boolean {
   if (previousVersion >= 24) {
     return false;

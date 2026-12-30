@@ -28,6 +28,7 @@ const installSpies = {
     vi.spyOn(grants, "deactivateMcpLoopbackClientGrantCapture"),
   mintMcpLoopbackClientGrant: () => vi.spyOn(grants, "mintMcpLoopbackClientGrant"),
   revokeMcpLoopbackClientGrant: () => vi.spyOn(grants, "revokeMcpLoopbackClientGrant"),
+  revokeMintedMcpLoopbackClientGrant: () => vi.spyOn(grants, "revokeMintedMcpLoopbackClientGrant"),
   transferMcpLoopbackClientGrant: () => vi.spyOn(grants, "transferMcpLoopbackClientGrant"),
   resolveCliMcpMemoryAudience: () => vi.spyOn(memoryAudience, "resolveCliMcpMemoryAudience"),
   resolveMcpLoopbackPolicyTools: () => vi.spyOn(mcpTools, "resolveMcpLoopbackPolicyTools"),
@@ -52,7 +53,6 @@ export function setCliRunnerPrepareTestDeps(overrides: Record<string, unknown>):
       continue;
     }
     const spy = install();
-    // Passing the live owner export restores a previous override without wrapping the spy in itself.
     if (replacement === spy) {
       restoreSpies.get(name)?.();
       restoreSpies.delete(name);

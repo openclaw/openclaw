@@ -9,7 +9,6 @@ type PendingPipe = {
   callback: (error: Error | null) => void;
 };
 
-/** A receipt keeps Node's internal handle queue empty before inspecting the next socket. */
 export function createWorkerSender(send: Parameters<typeof createBrokerSender>[0]) {
   let pending: PendingPipe | undefined;
   let closed: Error | undefined;
@@ -41,7 +40,6 @@ export function createWorkerSender(send: Parameters<typeof createBrokerSender>[0
     }
     const pipe = { id: message.id, fd: message.fd, written: false, received: false, callback };
     pending = pipe;
-    // Node destroys stdin when its child exits, including while this send waited in the FIFO.
     const stdinClosed = message.fd === 0 && handle.destroyed;
     try {
       send(

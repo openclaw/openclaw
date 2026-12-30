@@ -17,7 +17,6 @@ export type ExecApprovalMutationPersistence = ExecApprovalManagerOptions<unknown
   workerContext?: OpenClawStateWorkerContext;
 };
 
-/** Bind recovery to the same physical target before the original verdict can yield. */
 export function captureExecApprovalMutationPersistence(
   persistence: ExecApprovalManagerOptions<unknown>["persistence"],
 ): ExecApprovalMutationPersistence {
@@ -33,7 +32,6 @@ export function captureExecApprovalMutationPersistence(
   };
 }
 
-/** Keep later work inside the original write target's maintenance and schema scope. */
 export function runWithExecApprovalMutationPersistence<T>(
   persistence: ExecApprovalMutationPersistence,
   operation: () => Promise<T>,
@@ -43,7 +41,6 @@ export function runWithExecApprovalMutationPersistence<T>(
   return runWithCapturedWorkerContext(context, operation);
 }
 
-/** Recovery may observe only the original physical owner, including before local publication. */
 export function assertExecApprovalMutationPersistenceCurrent(
   persistence: ExecApprovalMutationPersistence,
 ): void {
@@ -67,7 +64,6 @@ export function assertUncertainExecApprovalPersistenceCurrent(
   }
 }
 
-/** Read the durable winner without retrying a verdict or deciding a pending row. */
 export async function readUncertainExecApprovalVerdict<TPayload>(
   error: unknown,
   localRecord: ExecApprovalRecord<TPayload> | undefined,

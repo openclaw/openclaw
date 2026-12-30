@@ -1,11 +1,10 @@
-// Chunk-limit enforcement for typed rich blocks: surrogate-safe, wrapper- and
-// caption-preserving splitting against the live-verified Bot API limits.
-import { avoidTrailingHighSurrogateBreak } from "openclaw/plugin-sdk/text-chunking";
+import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 import {
   countRichTextChars,
   measureInputRichBlocks,
   normalizeInputRichBlocks,
   normalizeRichText,
+  richTextToPlainString,
   type InputRichBlock,
   type RichText,
 } from "./rich-block-model.js";
@@ -46,7 +45,6 @@ function groupRichBlockItems<T>(
   let size: RichBlockBudget = { chars: firstChunkChars, blocks: containerBlocks, media: 0 };
   for (const item of items) {
     const itemSize = measure(item);
-    // Keep an indivisible oversized item whole for the existing plain fallback.
     if (current.length > 0 && exceedsRichBlockLimits(addRichBlockBudget(size, itemSize), limits)) {
       chunks.push(current);
       current = [];
@@ -69,16 +67,19 @@ function wrapRichTextFragment(fragment: RichText, wrappers: readonly RichTextWra
   return node;
 }
 
-// Split a RichText tree into pieces of at most `limit` plain chars, duplicating
-// style/link wrappers across boundaries so link targets survive the split.
 function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   const pieces: RichText[] = [];
   let current: RichText[] = [];
+  const findEnd = createGraphemeChunkEndFinder(richTextToPlainString(text));
+  let start = 0;
+  let capacity = findEnd(start, limit);
   let chars = 0;
   const flush = () => {
     if (current.length > 0) {
       pieces.push(normalizeRichText(current));
       current = [];
+      start += chars;
+      capacity = findEnd(start, start + limit) - start;
       chars = 0;
     }
   };
@@ -86,15 +87,10 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
     if (typeof node === "string") {
       let offset = 0;
       while (offset < node.length) {
-        if (chars >= limit) {
+        if (chars >= capacity) {
           flush();
         }
-        const budget = limit - chars;
-        const end = avoidTrailingHighSurrogateBreak(
-          node,
-          offset,
-          Math.min(node.length, offset + budget),
-        );
+        const end = Math.min(node.length, offset + capacity - chars);
         const fragment = node.slice(offset, end);
         current.push(wrapRichTextFragment(fragment, wrappers));
         chars += fragment.length;
@@ -108,10 +104,13 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
       }
       return;
     }
-    if (node.type === "mathematical_expression" || node.type === "custom_emoji") {
-      // Atomic leaves: never sliced, only placed whole into the current piece.
+    if (
+      node.type === "mathematical_expression" ||
+      node.type === "custom_emoji" ||
+      node.type === "date_time"
+    ) {
       const atomicChars = countRichTextChars(node);
-      if (chars > 0 && chars + atomicChars > limit) {
+      if (chars > 0 && chars + atomicChars > capacity) {
         flush();
       }
       current.push(wrapRichTextFragment(node, wrappers));
@@ -143,53 +142,36 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
         : { type: "paragraph", text: piece },
     );
   }
-  if (block.type === "expandable_blockquote") {
-    const { credit } = block;
-    const remainingText = textLimit - countRichTextChars(credit ?? "");
-    if (remainingText <= 0) {
-      return [block];
-    }
-    // Attribution belongs at the quote's end, so emit the credit only once.
-    const pieces = splitRichTextByChars(block.text, remainingText);
-    return pieces.map((text, index) =>
-      index === pieces.length - 1 && credit !== undefined
-        ? { type: "expandable_blockquote", text, credit }
-        : { type: "expandable_blockquote", text },
-    );
-  }
+  const isQuote = block.type === "blockquote" || block.type === "expandable_blockquote";
   if (
-    block.type === "blockquote" ||
+    isQuote ||
     block.type === "details" ||
     block.type === "collage" ||
     block.type === "slideshow"
   ) {
-    const wrapperChars =
-      block.type === "blockquote"
-        ? countRichTextChars(block.credit ?? "")
-        : block.type === "details"
-          ? countRichTextChars(block.summary)
-          : countRichTextChars(block.caption?.text ?? "") +
-            countRichTextChars(block.caption?.credit ?? "");
+    const wrapperChars = isQuote
+      ? countRichTextChars(block.credit ?? "")
+      : block.type === "details"
+        ? countRichTextChars(block.summary)
+        : countRichTextChars(block.caption?.text ?? "") +
+          countRichTextChars(block.caption?.credit ?? "");
     const remainingText = textLimit - wrapperChars;
     if (
       block.blocks.length === 0 ||
       remainingText < 0 ||
       (remainingText === 0 && measureInputRichBlocks(block.blocks).chars > 0)
     ) {
-      // Wrapper text cannot be divided without losing its owner; the existing
-      // plain fallback handles this irreducibly oversized semantic unit.
       return [block];
     }
     const pieces = splitTelegramRichBlocks(block.blocks, {
       textLimit: Math.max(1, remainingText),
       blockLimit: Math.max(1, blockLimit - 1),
     });
-    if (block.type === "blockquote") {
-      // Attribution belongs at the quote's end, so emit the credit only once.
+    if (isQuote) {
       return pieces.map((inner, index) =>
         index === pieces.length - 1 && block.credit !== undefined
-          ? { type: "blockquote", blocks: inner, credit: block.credit }
-          : { type: "blockquote", blocks: inner },
+          ? { type: block.type, blocks: inner, credit: block.credit }
+          : { type: block.type, blocks: inner },
       );
     }
     if (block.type === "details") {
@@ -207,8 +189,6 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
     return albumPieces;
   }
   if (block.type === "table") {
-    // Row-splitting a table with rowspans would strand spans across messages;
-    // such tables stay atomic and degrade via the TEXT_TOO_LONG fallback.
     if (block.cells.some((row) => row.some((cell) => (cell.rowspan ?? 1) > 1))) {
       return [block];
     }
@@ -245,14 +225,9 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
       1,
     ).map((items) => ({ type: "list", items }));
   }
-  // Remaining atomic blocks stay intact and degrade through the existing
-  // structural-error plain fallback if Telegram rejects them.
   return [block];
 }
 
-// Chunking is locality-blind for anchors: an anchor_link whose target lands in
-// an earlier chunk renders as an inert link. Accepted trade-off — it needs a
-// >32k message with cross-chunk fragment links, and delivery is unaffected.
 export function splitTelegramRichBlocks(
   blocks: readonly InputRichBlock[],
   options: { blockLimit?: number; textLimit?: number } = {},

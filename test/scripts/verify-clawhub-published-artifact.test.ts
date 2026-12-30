@@ -269,7 +269,6 @@ it.each([
     const sleep = vi.fn(async () => {});
     await expect(verifyPackage(fetchImpl, { attempts: 3, sleep })).rejects.toThrow(message);
     expect(sleep).not.toHaveBeenCalled();
-    // Metadata validation follows the artifact download.
     expect(fetchImpl).toHaveBeenCalledTimes(stage === "detail" ? 1 : stage === "publisher" ? 2 : 4);
   },
 );

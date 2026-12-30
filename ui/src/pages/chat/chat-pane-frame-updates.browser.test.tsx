@@ -27,7 +27,6 @@ function FrameLayout(props: { label?: string; id?: string; stream?: string | nul
   );
 }
 
-// MessageChannel supplies distinct browser tasks without a timer or a real-frame race.
 async function task(action: () => void) {
   const channel = new MessageChannel();
   try {

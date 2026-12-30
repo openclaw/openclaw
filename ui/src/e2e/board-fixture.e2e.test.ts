@@ -6,6 +6,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, type ControlUiMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -39,8 +40,6 @@ function colorContrast(foreground: RenderedColor, background: RenderedColor): nu
     return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue);
   };
   const front = luminance(foreground);
-  // Black and white bound every RGB backdrop behind the translucent menu. The
-  // closest background luminance gives the minimum contrast across that range.
   const back = Math.min(Math.max(front, luminance(background)), luminance(background, 255));
   return (Math.max(front, back) + 0.05) / (Math.min(front, back) + 0.05);
 }
@@ -178,8 +177,6 @@ async function probeNativeEgress(page: Page, sinkUrl: string) {
     URL.revokeObjectURL(workerUrl);
     results.popup = window.open(`${sinkOrigin}/popup`) === null ? "blocked" : "allowed";
 
-    // Each native attempt completes at the browser's policy event; no sleep
-    // or request interception can make a missing boundary pass this proof.
     const policy = async (name: string, directive: string, run: () => void) => {
       await new Promise<void>((resolve) => {
         const listener = (event: SecurityPolicyViolationEvent) => {
@@ -194,7 +191,6 @@ async function probeNativeEgress(page: Page, sinkUrl: string) {
       });
       results[name] = "blocked";
     };
-    // The navigation guard cancels this POST before CSP evaluates it.
     const form = document.createElement("form");
     form.action = `${sinkOrigin}/form`;
     form.method = "POST";
@@ -273,7 +269,6 @@ async function probeNativeEgress(page: Page, sinkUrl: string) {
     const beforeNavigation = location.href;
     location.assign(`${sinkOrigin}/navigation`);
     results.navigation = location.href === beforeNavigation ? "blocked" : "allowed";
-    // Same-origin completion sentinel proves the document is still live.
     const sentinel = await fetch("/control-ui-config.json");
     results.sentinel = sentinel.ok ? "local" : "failed";
     return results;
@@ -296,7 +291,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
   });
 
   describe("Gateway fixture contracts", () => {
-    // These Gateway contracts share one mounted preview; other UI flows keep fresh pages.
     let page: Page;
 
     beforeAll(async () => {
@@ -351,7 +345,12 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         ]),
       ).toMatchObject([
         {
-          sessionInfo: { hasActiveRun: true, status: "running", activeRunIds: ["mock-plan-run"] },
+          sessionInfo: {
+            key: "agent:main:main",
+            hasActiveRun: true,
+            status: "running",
+            activeRunIds: ["mock-plan-run"],
+          },
           inFlightRun: { runId: "mock-plan-run" },
         },
       ]);
@@ -368,9 +367,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
       expect(description).toMatchObject({
         session: { key: sessionKey, sessionId: expect.any(String), snapshotAt: sampledAt },
       });
-      // Each projection samples its read clock, not the stored row. Advance
-      // Date without delaying timers so descriptor/history/startup cannot
-      // accidentally pass by sharing one millisecond.
       const replies: unknown[] = [];
       for (const [index, method] of ["chat.history", "chat.startup"].entries()) {
         await page.clock.setFixedTime(sampledAt + index + 1);
@@ -408,7 +404,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
       });
     });
 
-    // Keep the mutating group contract last on this shared page.
     it("keeps renamed preview groups authoritative across reads and reloads", async () => {
       await requestPreviewGateway(page, [
         { method: "sessions.groups.rename", params: { name: "Research", to: "Reviewed" } },
@@ -467,37 +462,39 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
     await runQaGatewayFixture(
       async () => {
         await page.goto(`${origin}/chat`, { waitUntil: "domcontentloaded" });
-        // The fixture viewer is Riley; this shared checkout belongs to Peter.
         await selectAllSidebarSessions(page);
         await page.getByText("OpenClaw work checkout", { exact: true }).click();
-        await page.getByRole("button", { name: "Type a message first." }).waitFor();
-        if (captureUiProof) {
-          await page.screenshot({ path: path.join(artifacts, "chat.png") });
-        }
-        expect(await page.locator(".community-invite-card").count()).toBe(0);
-        expect(await page.getByText("Server updated", { exact: true }).count()).toBe(0);
-        const paneState = await page
-          .locator("openclaw-chat-pane.chat-pane-cache__pane--active")
-          .evaluate(async (pane) => {
-            const chatPane = pane as HTMLElement & {
-              transcriptReady: boolean;
-              updateComplete: Promise<unknown>;
-            };
-            await chatPane.updateComplete;
+        const activePane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+        await activePane
+          .locator(".chat-thread-inner")
+          .getByText("Mock work request: refactor the render guard and rerun the suite.", {
+            exact: true,
+          })
+          .waitFor();
+        const readPaneState = () =>
+          activePane.evaluate((element) => {
+            const chatPane = element as ChatPaneElement;
             const constructor = customElements.get("openclaw-chat-pane");
             return {
               connected: chatPane.isConnected,
+              sessionKey: chatPane.sessionKey,
               transcriptReady: chatPane.transcriptReady,
               registered: constructor !== undefined,
               upgraded: constructor !== undefined && chatPane instanceof constructor,
             };
           });
-        expect(paneState).toEqual({
+        await expect.poll(readPaneState).toEqual({
           connected: true,
+          sessionKey: "agent:main:work-openclaw",
           transcriptReady: true,
           registered: true,
           upgraded: true,
         });
+        if (captureUiProof) {
+          await page.screenshot({ path: path.join(artifacts, "chat.png") });
+        }
+        expect(await page.locator(".community-invite-card").count()).toBe(0);
+        expect(await page.getByText("OpenClaw was updated", { exact: true }).count()).toBe(0);
         expect(await page.getByRole("button", { name: "Stop" }).count()).toBe(0);
 
         const prompt = "generic mock send probe";
@@ -562,8 +559,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
     const outcomes: Record<string, unknown> = {};
     await runQaGatewayFixture(
       async () => {
-        // Allow the synthetic sink through: the browser/server boundary, not the
-        // test router, must prevent TCP connections. Still protect other origins.
         const isolated = await isolatedPage(fixtureServer.url, { serviceWorkers: "block" }, [
           sinkUrl,
         ]);
@@ -679,8 +674,8 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         const isolated = await isolatedPage(attachments.url, { serviceWorkers: "block" });
         context = isolated.context;
         const { page, origin, escaped } = isolated;
-        await page.goto(`${origin}/chat`, { waitUntil: "domcontentloaded" });
-        await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+        await page.goto(attachments.url, { waitUntil: "domcontentloaded" });
+        await page.locator('[data-test-id="board-widget"]').first().waitFor();
         const result = await page.evaluate(async () => {
           const response = await fetch("/__fixtures/chat-attachments/sample-image.svg");
           const blob = await response.blob();
@@ -806,7 +801,6 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
       await page.goto(new URL("/chat", fixtureServer.url).toString(), {
         waitUntil: "domcontentloaded",
       });
-      // External catalog sessions have no human owner.
       await selectAllSidebarSessions(page);
       await page.getByText("Release checklist sweep", { exact: true }).click();
 

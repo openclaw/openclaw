@@ -5,10 +5,6 @@ import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { isRecord } from "../utils.js";
 import { collectEnabledInsecureOrDangerousFlagsFromContracts } from "./dangerous-config-flags-core.js";
 
-/**
- * Collect dangerous flags using the gateway's current plugin metadata snapshot when it is complete.
- * Returns undefined when any configured plugin is missing so callers can use manifest discovery.
- */
 export function collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot(
   cfg: OpenClawConfig,
 ): string[] | undefined {
@@ -16,8 +12,6 @@ export function collectEnabledInsecureOrDangerousFlagsFromCurrentSnapshot(
   if (!isRecord(pluginEntries)) {
     return collectEnabledInsecureOrDangerousFlagsFromContracts(cfg);
   }
-  // Gateway startup already owns this metadata snapshot; reuse it here so
-  // warning logs do not reload plugin manifests on the ready path.
   const snapshot = getCurrentPluginMetadataSnapshot({
     config: cfg,
     env: process.env,

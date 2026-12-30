@@ -1,4 +1,3 @@
-// Registered in agent.test.ts's existing handler suite and cleanup lifetime.
 import { expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
@@ -9,6 +8,7 @@ import {
   resetSubagentRegistryForTests,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   seedPersistedSubagentRunForAgentTest,
   pluginSubagentClient,
@@ -77,11 +77,7 @@ export function registerPluginSubagentPersistenceFailureTest() {
         const respond = vi.fn();
 
         await invokeAgent(
-          {
-            message: "background plugin subagent task",
-            sessionKey: childSessionKey,
-            idempotencyKey: runId,
-          },
+          sessionParams("background plugin subagent task", childSessionKey, runId),
           {
             context,
             reqId: runId,
@@ -124,11 +120,7 @@ export function registerPluginSubagentPersistenceFailureTest() {
         const adoptionRunId = "plugin-subagent-adoption-registry-fail";
         const adoptionRespond = vi.fn();
         await invokeAgent(
-          {
-            message: "the remote job finished",
-            sessionKey: childSessionKey,
-            idempotencyKey: adoptionRunId,
-          },
+          sessionParams("the remote job finished", childSessionKey, adoptionRunId),
           {
             context,
             reqId: adoptionRunId,
@@ -161,11 +153,7 @@ export function registerPluginSubagentPersistenceFailureTest() {
         await resetSubagentRegistryForTests({ persist: false });
         const retryRunId = "plugin-subagent-registry-retry";
         await invokeAgent(
-          {
-            message: "retry background plugin subagent task",
-            sessionKey: childSessionKey,
-            idempotencyKey: retryRunId,
-          },
+          sessionParams("retry background plugin subagent task", childSessionKey, retryRunId),
           {
             context,
             reqId: retryRunId,

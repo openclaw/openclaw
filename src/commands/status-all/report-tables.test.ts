@@ -3,7 +3,7 @@ import { buildStatusChannelsTableRows } from "./channels-table.js";
 import { buildStatusAgentTableRows, buildStatusChannelDetailSections } from "./report-tables.js";
 
 type Agent = Parameters<typeof buildStatusAgentTableRows>[0]["agentStatus"]["agents"][number];
-const agent = (id: string, overrides: Partial<Agent> = {}): Agent => ({
+const agent = (id: string, overrides: Partial<Agent>): Agent => ({
   id,
   sessionsCount: 0,
   sessionsPath: `/tmp/${id}.json`,

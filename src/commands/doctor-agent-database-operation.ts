@@ -4,7 +4,6 @@ import { shortenHomePath } from "../utils.js";
 
 type DoctorAgentDatabaseOperationResult<T> = { ok: true; value: T } | { ok: false };
 
-/** Keep one unusable agent database from aborting sibling Doctor work. */
 export function runDoctorAgentDatabaseOperation<T>(params: {
   agentId: string;
   path: string;

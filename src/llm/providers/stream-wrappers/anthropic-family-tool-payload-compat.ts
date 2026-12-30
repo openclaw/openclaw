@@ -286,8 +286,6 @@ export function createAnthropicToolPayloadCompatibilityWrapper(
           isOpenAIGpt56Model(model) &&
           toolProjection?.tools.some((tool) => tool.type === "function")
         ) {
-          // GPT-5.6 Chat Completions rejects function tools while reasoning
-          // is enabled and defaults reasoning on when the field is omitted.
           payloadObj.reasoning_effort = "none";
         }
       }

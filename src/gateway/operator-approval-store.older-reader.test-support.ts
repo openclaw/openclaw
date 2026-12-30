@@ -1,11 +1,6 @@
 import { normalizeNullableString as normalizeString } from "@openclaw/normalization-core/string-coerce";
 import { validateApprovalPresentation } from "../../packages/gateway-protocol/src/approval-result-validators.js";
 import { isWellFormedApprovalId } from "../../packages/gateway-protocol/src/schema/approval-id.js";
-// Frozen pre-companion approval reader from aa7cf44c75a123a2724f20b05cd10d66cf7e65f3.
-// get/resolve and their validation/query helpers below are unmodified historical source.
-// Database, protocol, and nullable-string normalization dependencies are current;
-// normalization is equivalent for the historical string/null/undefined input domain.
-// This qualifies the older reader, not an older binary's schema-version admission.
 import type { ApprovalPresentation } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import {
   buildApprovalResolutionRef,

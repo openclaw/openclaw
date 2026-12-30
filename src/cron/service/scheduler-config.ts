@@ -1,7 +1,11 @@
+import { readProcessMemory } from "../../infra/host-memory.js";
+import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
+import { resolveCronContinuationSessionKey } from "../session-target.js";
 import type { CronSchedulerSnapshot } from "../store/scheduler-actor.types.js";
+import { captureCronProviderBackoff } from "./provider-backoff.js";
 import type { CronServiceState } from "./state.js";
 
 export function preparingCronAgentIds(env: NodeJS.ProcessEnv): string[] {
@@ -10,7 +14,30 @@ export function preparingCronAgentIds(env: NodeJS.ProcessEnv): string[] {
     .map((refusal) => refusal.agentId);
 }
 
-/** Resolve host-only configuration before submitting any worker command. */
+const CRON_EXTRA_RUN_FREE_MEMORY_BYTES = 1024 ** 3;
+
+export function cronMemoryAllowsExtraRun(state: CronServiceState): boolean {
+  const read = state.readAvailableMemoryBytes ?? (() => readProcessMemory().availableBytes);
+  return (read() ?? 0) >= CRON_EXTRA_RUN_FREE_MEMORY_BYTES;
+}
+
+export function busyCronConversation(
+  job: Parameters<typeof resolveCronContinuationSessionKey>[0],
+): string | undefined {
+  try {
+    const conversation = resolveCronContinuationSessionKey(job);
+    return conversation && isSessionRunActiveForKey(conversation) ? conversation : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function busyConversationCronJobIds(state: CronServiceState): string[] {
+  return (state.store?.jobs ?? [])
+    .filter((job) => busyCronConversation(job) !== undefined)
+    .map((job) => job.id);
+}
+
 export async function captureCronSchedulerSnapshot(
   state: CronServiceState,
   configuredChannels?: readonly string[],
@@ -23,7 +50,11 @@ export async function captureCronSchedulerSnapshot(
     config: {
       cronEnabled: state.deps.cronEnabled,
       preparingAgentIds: preparingCronAgentIds(state.deps.env),
+      busyConversationJobIds: busyConversationCronJobIds(state),
+      memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
+      providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,
+      userTimezone: state.deps.resolveUserTimezone?.(),
       defaultAgentId: preparedOwner
         ? preparedOwner.defaultAgentId
         : needsDefault && state.deps.resolveDefaultAgentId

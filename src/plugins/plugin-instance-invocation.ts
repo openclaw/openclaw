@@ -28,12 +28,15 @@ export class InvocationFrame implements PluginExecutionFrame {
     return undefined;
   }
 
+  get canUseInteractiveStateReadCapacity(): boolean {
+    return false;
+  }
+
   withScopes(scopes: PluginExecutionScopes): InvocationFrame {
     return new InvocationFrame(scopes);
   }
 }
 
-/** Copy core scopes through the current owner so runtime-only fields survive. */
 export function createPluginExecutionFrame(
   scopes: PluginExecutionScopes,
   current: PluginExecutionFrame | undefined,
@@ -41,8 +44,6 @@ export function createPluginExecutionFrame(
   return current ? current.withScopes(scopes) : new InvocationFrame(scopes);
 }
 
-// SDK source transforms and native chunks share one private frame. The public
-// Gateway scope remains a separate object with its existing copy/identity rules.
 const pluginExecutionContext = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInstanceInvocation"),
   () => {
@@ -62,7 +63,6 @@ const pluginExecutionContext = resolveGlobalSingleton(
                 run,
               );
         },
-        // Cache-owned retirement drops self-call admission, never the Gateway caller.
         exit<T>(run: () => T): T {
           const current = frames.getStore();
           return current?.invocation
@@ -88,7 +88,42 @@ export const pluginInstanceInvocation = pluginExecutionContext.invocation;
 export const getPluginExecutionFrame = pluginExecutionContext.getFrame;
 export const runWithPluginExecutionFrame = pluginExecutionContext.runFrame;
 
-/** Retain admission independently; each operation still owns its physical call settlement. */
+const expiredInspectionTokens = resolveGlobalSingleton(
+  Symbol.for("openclaw.expiredCliPluginInspectionTokens"),
+  () => new WeakSet<object>(),
+);
+
+export function assertPluginInspectionAdmission(
+  current = pluginInstanceInvocation.getStore(),
+): void {
+  if (current && expiredInspectionTokens.has(current.token)) {
+    throw new PluginInstanceUnavailableError(current.instance.pluginId);
+  }
+}
+
+export function runCliPluginInspection<T>(
+  instance: {
+    readonly hasActiveCall: boolean;
+    runInRegistry<T>(registry: undefined, run: () => T): T;
+  },
+  run: (expire: () => void) => Promise<T>,
+): Promise<T> {
+  if (instance.hasActiveCall) {
+    return run(() => {});
+  }
+  return instance.runInRegistry(undefined, () => {
+    const current = pluginInstanceInvocation.getStore()!;
+    return run(() => void expiredInspectionTokens.add(current.token));
+  });
+}
+
+export function captureCurrentPluginBackgroundRunner(): <T>(run: () => T) => T {
+  return (
+    pluginInstanceInvocation.getStore()?.instance.lifecycle.runInBackgroundContext ??
+    ((run) => run())
+  );
+}
+
 export function retainPluginOwnerWork(owner: {
   instance: PluginInvocationInstance;
   lease(options: { joinDisposal: false; ownerLifetime?: true }): PluginInstanceCallLease;

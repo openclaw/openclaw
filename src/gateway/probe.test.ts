@@ -4,6 +4,7 @@ import {
   retainGatewayResponsePayload,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayClientRequestError as MockGatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { VERSION } from "../version.js";
 
 const { gatewayClientState, createGatewayClientState } = vi.hoisted(() => {
   const createState = () => ({
@@ -201,6 +202,13 @@ describe("probeGateway", () => {
     Object.assign(eventLoopReadyState, { ready: true, aborted: false });
   });
 
+  it("identifies probe connections with the running release version", async () => {
+    gatewayClientState.startMode = "hello";
+    gatewayClientState.options = null;
+    await runLightweightProbe(nextProbeUrl("release-version"));
+    expect(lastGatewayClientOptions()?.clientVersion ?? VERSION).toBe(VERSION);
+  });
+
   it("clamps probe timeout to timer-safe bounds", () => {
     expect(clampProbeTimeoutMs(1)).toBe(250);
     expect(clampProbeTimeoutMs(2_000)).toBe(2_000);
@@ -377,7 +385,6 @@ describe("probeGateway", () => {
     const oldestUrl = nextProbeUrl("cache-oldest");
     const newestUrl = nextProbeUrl("cache-newest");
     const hint = "check short-circuited by recent device-required rejections";
-    // Expiry must not masquerade as capacity eviction.
     using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     await primeDeviceRequiredProbeFailures(oldestUrl);
     for (let i = 0; i < 499; i += 1) {

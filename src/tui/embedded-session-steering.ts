@@ -1,4 +1,5 @@
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { ImageContent } from "../llm/types.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   steerSessionControllerOperation,
@@ -6,10 +7,10 @@ import {
 } from "../sessions/session-controller.steer.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 
-/** Prepare the local ingress caller independently of the active turn's authority. */
 export function steerEmbeddedSessionInput(params: {
   operation: ReplyOperation | undefined;
   text: string;
+  images?: ImageContent[];
   senderId: string;
   sessionEntry?: SessionEntry;
   debounceMs: number;
@@ -22,6 +23,7 @@ export function steerEmbeddedSessionInput(params: {
     options: {
       steeringMode: "all",
       debounceMs: params.debounceMs,
+      ...(params.images?.length ? { images: params.images } : {}),
       isInboundUserMessage: true,
       abortSignal,
       assertCurrent: () => abortSignal.throwIfAborted(),
@@ -33,7 +35,6 @@ export function steerEmbeddedSessionInput(params: {
         toolOverrides: sessionEntry?.toolOverrides,
         chatType: sessionEntry?.chatType,
         spawnedBy: sessionEntry?.spawnedBy,
-        // Match agentCommandFromIngress and its prepared embedded tool authority.
         senderIsOwner: false,
         traceAuthorized: false,
         disableTools: false,
