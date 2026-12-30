@@ -1,5 +1,4 @@
 import "./attempt-selectors.test-support.js";
-import "./attempt-transcript-runtime.test-support.js";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,7 +33,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
@@ -59,8 +58,6 @@ import type { createCopilotToolBridge } from "./tool-bridge.js";
 
 const { copilotAttemptOverrides, resetCopilotAttemptOverrides } =
   await import("./attempt-selectors.test-support.js");
-const { appendPreparedTranscriptMessage, transcriptRuntimeMock } =
-  await import("./attempt-transcript-runtime.test-support.js");
 
 type AgentHarnessAttemptResult = Extract<AgentHarnessAttemptResultContract, { terminal: unknown }>;
 type SettledTurnFinalizationAttemptParams = Parameters<
@@ -223,6 +220,57 @@ function createStubToolBridge(
 
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAADUlEQVR4nGP4////KwAJ5gPoxLp9owAAAABJRU5ErkJggg==";
+
+type TranscriptAppendParams = Parameters<
+  typeof import("openclaw/plugin-sdk/session-transcript-runtime").appendSessionTranscriptMessageByIdentityStrict
+>[0];
+
+const transcriptRuntimeMock = vi.hoisted(() => ({
+  append: vi.fn(appendPreparedTranscriptMessage),
+  appendBatch: vi.fn(async (params: { messages: Array<Record<string, unknown>> }) =>
+    params.messages.map((message) => ({
+      appended: true,
+      message: message.message,
+      messageId: (message.eventId as string | undefined) ?? "transcript-message",
+    })),
+  ),
+  publish: vi.fn(async () => undefined),
+  appendStrict: vi.fn(async (params: TranscriptAppendParams) => {
+    const result = await transcriptRuntimeMock.append(params);
+    return result ? { kind: "result" as const, result } : { kind: "suppressed" as const };
+  }),
+  readVisible: vi.fn(async () => []),
+  withWrite: vi.fn(async (_target: unknown, run: (context: never) => unknown) =>
+    run({
+      readMessageFacts: async () => ({
+        anchorsByIdempotencyKey: new Map(),
+        existingIdempotencyKeys: new Set<string>(),
+        messagesByIdempotencyKey: new Map(),
+      }),
+    } as never),
+  ),
+}));
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+  return {
+    ...actual,
+    appendSessionTranscriptMessageByIdentity: transcriptRuntimeMock.append,
+    appendSessionTranscriptMessageByIdentityStrict: transcriptRuntimeMock.appendStrict,
+    appendSessionTranscriptMessagesByIdentity: transcriptRuntimeMock.appendBatch,
+    publishSessionTranscriptUpdateByIdentity: transcriptRuntimeMock.publish,
+    readVisibleSessionTranscriptMessageEntries: transcriptRuntimeMock.readVisible,
+    withSessionTranscriptWrite: transcriptRuntimeMock.withWrite,
+  };
+});
+
+async function appendPreparedTranscriptMessage(params: TranscriptAppendParams) {
+  const prepare = params.preparation?.prepareMessage;
+  const message = prepare ? await prepare(params.message) : params.message;
+  return message
+    ? { appended: true, message, messageId: params.eventId ?? "transcript-message" }
+    : undefined;
+}
 
 const workspaceBootstrapMock = vi.hoisted(() => ({
   loadCopilotWorkspaceInstructions: vi.fn().mockResolvedValue(undefined),
@@ -1219,11 +1267,20 @@ describe("runCopilotAttempt", () => {
       return makeAssistantMessageEvent("done");
     });
 
-    const result = await run({});
+    const storeDir = await fsp.mkdtemp(path.join(tmpdir(), "copilot-attempt-store-"));
+    onTestFinished(() => fsp.rm(storeDir, { recursive: true, force: true }));
+    const result = await run({
+      sessionTarget: {
+        sessionId: "session-1",
+        sessionKey: "agent:agent-1:session-1",
+        storePath: path.join(storeDir, "openclaw-agent.sqlite"),
+      },
+    });
 
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(result.toolMetas).toEqual([{ meta: "wrote file", toolName: "write", isError: false }]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
+    expect(await fsp.readdir(storeDir)).toEqual([]);
   });
 
   it.each(["unsupported model", "request proxy override"] as const)(
