@@ -81,10 +81,17 @@ describe("final text replay after a crash mid-send", () => {
     const log = createRecoveryLog();
     await recoverPendingDeliveries({ deliver, log, cfg: {}, stateDir: tmpDir() });
     if (refused) {
-      // A proven-unsent failure clears the unconfirmed state; only a blind replay keeps the ceiling.
+      // Refusal proves only the resend never left. The original stays uncertain unless
+      // the adapter separately reconciled it as not sent.
       const [entry] = await loadPendingDeliveries(tmpDir());
-      expect(entry?.recoveryState).toBeUndefined();
-      expect(entry?.maxRetries).toBe(expectedSends === 2 ? undefined : 2);
+      expect(entry).toMatchObject({ id, attemptCount: 2 });
+      if (reconciliation?.status === "not_sent") {
+        expect(entry?.recoveryState).toBeUndefined();
+        expect(entry?.maxRetries).toBeUndefined();
+      } else {
+        expect(entry?.recoveryState).toBe("send_attempt_started");
+        expect(entry?.maxRetries).toBe(2);
+      }
       setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastAttemptAt: Date.now() - 3_600_000 });
       await recoverPendingDeliveries({ deliver, log, cfg: {}, stateDir: tmpDir() });
     }

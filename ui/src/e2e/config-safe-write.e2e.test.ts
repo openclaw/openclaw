@@ -514,7 +514,9 @@ suite.define(() => {
       await expect.poll(() => labsLink.getAttribute("aria-current")).toBe("page");
       const codeModeRow = settingsRow(page, "Code Mode");
       const codeModeSwitch = codeModeRow.getByRole("switch", { name: "Code Mode", exact: true });
-      await codeModeSwitch.waitFor();
+      // Labs can render the switch before startup has read the config snapshot.
+      await gateway.waitForRequest("config.get");
+      await codeModeSwitch.click({ trial: true });
       await expect.poll(() => codeModeRow.textContent()).not.toContain("Using default:");
 
       const configGetsBeforePatch = (await gateway.getRequests("config.get")).length;

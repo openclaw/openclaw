@@ -212,17 +212,10 @@ suite.define(() => {
               await dialog.waitFor({ state: "hidden" });
             };
             const menu = async (label: string, action: string) => {
-              await sidebar
-                .locator(".personal-session-groups__header", {
-                  has: page.getByRole("button", {
-                    name: `Options for section ${label}`,
-                    exact: true,
-                  }),
-                })
-                .hover();
+              // Keyboard activation does not depend on hover surviving a context switch.
               await sidebar
                 .getByRole("button", { name: `Options for section ${label}`, exact: true })
-                .click();
+                .press("Enter");
               await page.getByRole("menuitem", { name: action, exact: true }).click();
             };
             const toggle = sidebar.locator(`[data-child-session-toggle="${parentKey}"]`);
