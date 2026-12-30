@@ -49,6 +49,7 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
   const request = vi.fn(async () => ({}));
   const createResult = vi.fn(async (): Promise<{ key: string } | undefined> => undefined);
   const navigate = vi.fn();
+  const pendingMatches: { routeId: string }[] = [];
   const { params } = pickerParams(true);
   const context = {
     agents: { state: {} },
@@ -56,6 +57,7 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
     basePath: "",
     sessions: { state: {}, createResult },
     navigate,
+    router: { getState: () => ({ matches: [{ routeId: "new-session" }], pendingMatches }) },
     gateway: {
       snapshot: {
         phase: "connected",
@@ -115,6 +117,7 @@ async function openPicker(scopes: readonly string[] = ["operator.write", "operat
     setUpdating,
     createResult,
     navigate,
+    pendingMatches,
   };
 }
 
@@ -198,7 +201,7 @@ it.each([
   ["opens the chat about a failed update", false, 1],
   ["stays where the person went while the chat was being created", true, 0],
 ] as const)("%s", async (_, leave, navigations) => {
-  const { row, tooltip, card, report, createResult, navigate } = await openPicker([
+  const { row, tooltip, card, report, createResult, navigate, pendingMatches } = await openPicker([
     "operator.admin",
   ]);
   const created = Promise.withResolvers<{ key: string }>();
@@ -209,7 +212,7 @@ it.each([
   await page.elementLocator(card).getByRole("button", { name: "Investigate in a chat" }).click();
   expect(createResult).toHaveBeenCalledOnce();
   if (leave) {
-    cleanupSolid();
+    pendingMatches.push({ routeId: "devices" });
   }
   created.resolve({ key: "agent:main:dashboard:investigation" });
   await settle();

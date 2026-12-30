@@ -1,13 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  For,
-  Loading,
-  onCleanup,
-  Show,
-  useContext,
-} from "solid-js";
+import { action, createMemo, createOptimistic, For, Loading, Show, useContext } from "solid-js";
 import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
 import { canOpenGatewayHealthChat } from "../../components/sidebar-gateway-health.ts";
@@ -110,10 +101,6 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     await client.request("node.update", { nodeId });
     await props.params.gateway.inventory.refresh();
   };
-  let mounted = true;
-  onCleanup(() => {
-    mounted = false;
-  });
   const investigateUpdate = async (
     device: { deviceId: string; label: string; updateStatus?: { targetVersion?: string } },
     reason: string,
@@ -128,7 +115,11 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
       { agentId },
       { reconciliation: "background" },
     );
-    if (!mounted || client !== context.gateway.snapshot.client) {
+    const { matches, pendingMatches } = context.router.getState();
+    if (
+      (pendingMatches[0] ?? matches[0])?.routeId !== "new-session" ||
+      client !== context.gateway.snapshot.client
+    ) {
       return;
     }
     if (!created) {
