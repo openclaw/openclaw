@@ -18,7 +18,7 @@ export function resolveNodeHostLauncherStateDir(
   }
   const env = { ...inheritedEnv };
   if (parsed.profile) {
-    applyCliProfileEnv({ profile: parsed.profile, env });
+    applyCliProfileEnv({ profile: parsed.profile, env, deferPaths: true });
   }
   loadGlobalRuntimeDotEnvFilesCore({
     env,
