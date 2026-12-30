@@ -53,3 +53,4 @@
 /scripts/lib/bounded-response.mjs @openclaw/openclaw-secops
 /scripts/lib/pnpm-lockfile-documents.mjs @openclaw/openclaw-secops
 /scripts/lib/release-version.mjs @openclaw/openclaw-secops
+/scripts/lib/schema-reader-floor-files.mjs @openclaw/openclaw-secops

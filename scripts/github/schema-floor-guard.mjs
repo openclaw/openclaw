@@ -21,6 +21,7 @@ import {
 
 const contract = securityReviewContracts.schemaFloor;
 const checkDefinitionFiles = new Set([".github/workflows/ci.yml", "package.json"]);
+const checkStep = "Check reader floors against the base";
 const checkName = /schema-reader-floor|schema_reader_floor|schemaReaderFloor/u;
 
 function code(value) {
@@ -28,13 +29,14 @@ function code(value) {
 }
 
 function floorResult(job, runConclusion) {
+  const failed = job?.steps?.filter((step) => step.conclusion === "failure") ?? [];
   if (
-    job?.conclusion === "failure" ||
-    (job?.conclusion === "success" && job.steps?.some((step) => step.conclusion === "failure"))
+    ["success", "failure"].includes(job?.conclusion) &&
+    failed.some((step) => step.name === checkStep)
   ) {
     return "failure";
   }
-  if (job?.conclusion === "success") {
+  if (job?.conclusion === "success" && failed.length === 0) {
     return "success";
   }
   return (!job || job.conclusion === "skipped") && ["success", "failure"].includes(runConclusion)

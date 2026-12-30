@@ -1114,7 +1114,7 @@ release. It is published on every open, ready PR to `main`:
 | The job failed, or CI did not run it although a watched file changed | Needs approval                           |
 | Edits the check, a file it guards, or how CI runs the job            | Needs approval, even when the job passed |
 | CI is still running                                                  | Pending                                  |
-| The job was cancelled or timed out                                   | Failed; re-run CI                        |
+| The job was cancelled, timed out or failed before the check ran      | Failed; re-run CI                        |
 
 `scripts/lib/schema-reader-floor-files.mjs` owns the watched paths for CI and for
 this review. `ci.yml` and `package.json` count as an edit when their patch names

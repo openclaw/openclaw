@@ -516,6 +516,7 @@ describe("PostgreSQL conformance selection", () => {
         delegated,
       );
       expect(other["continue-on-error"]).toBeUndefined();
+      expect(job.steps.at(-1)?.name).toBe("Check reader floors against the base");
     },
   );
 
