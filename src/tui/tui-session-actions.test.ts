@@ -426,6 +426,27 @@ describe("tui session actions", () => {
     expectCalls(1, spies.updateHeader, spies.updateFooter);
   });
 
+  it("loads the replacement chat when the picker sees removal first", async () => {
+    const { client, refreshAgents } = createHarness({
+      state: { currentAgentId: "removed", currentSessionKey: "agent:removed:main" },
+    });
+    const removal = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    const roster = {
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [{ id: "main" }],
+    };
+    vi.mocked(client.listAgents).mockReturnValueOnce(removal.promise).mockResolvedValue(roster);
+    const change = refreshAgents(undefined, { event: "config.changed" });
+    await refreshAgents();
+    removal.resolve(roster);
+    await change;
+    expect(client.loadHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionKey: "agent:main:main" }),
+    );
+  });
+
   it.each(["success", "failure"])(
     "does not publish a superseded picker roster %s",
     async (outcome) => {

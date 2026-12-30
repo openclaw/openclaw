@@ -181,6 +181,7 @@ export function createSessionActions(context: SessionActionContext) {
 
   let rosterRequest = 0;
   let appliedRoster = 0;
+  let liveRosterChange: (() => boolean) | undefined;
   const prefetchAgents = () => ({ revision: ++rosterRequest, result: client.listAgents() });
 
   const refreshAgents = async (
@@ -188,6 +189,9 @@ export function createSessionActions(context: SessionActionContext) {
     options?: { prefetched?: ReturnType<typeof prefetchAgents>; event?: "config.changed" },
   ): Promise<boolean> => {
     try {
+      if (options?.event === "config.changed") {
+        liveRosterChange = ownsRefresh;
+      }
       const request = options?.prefetched ?? prefetchAgents();
       const result = await request.result;
       if (!ownsRefresh() || request.revision < appliedRoster) {
@@ -196,7 +200,7 @@ export function createSessionActions(context: SessionActionContext) {
       appliedRoster = request.revision;
       const replacement = applyAgentsResult(result);
       if (replacement) {
-        if (options?.event === "config.changed") {
+        if (!options?.prefetched && liveRosterChange?.()) {
           await setSession("", replacement);
         } else {
           applySessionSelection(resolveSessionSelection(undefined, replacement));
@@ -209,6 +213,10 @@ export function createSessionActions(context: SessionActionContext) {
         chatLog.addSystem(`agents list failed: ${message}`);
       }
       return false;
+    } finally {
+      if (liveRosterChange === ownsRefresh) {
+        liveRosterChange = undefined;
+      }
     }
   };
 

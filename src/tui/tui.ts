@@ -2740,11 +2740,11 @@ async function runConfiguredTui(
       updateFooter();
       tui.start();
       osc5522Clipboard.probeSupport();
-      tui.renderNow(true);
       if (hasInjectedBackend) {
         startBackgroundAutocompleteHydration();
         client.start();
       } else {
+        tui.renderNow(true);
         backgroundStartupTimer = setTimeout(() => {
           backgroundStartupTimer = null;
           if (exitRequested) {
