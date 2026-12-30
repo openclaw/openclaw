@@ -357,24 +357,32 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
-  it.each(["responseId", "turnId"] as const)(
-    "answers after a new %s reuses a skipped streamed write ID",
-    (identity) => {
-      const write = (id: string) =>
+  it.each([
+    ["responseId", "responseId"],
+    ["turnId", "turnId"],
+    ["turnId", "responseId"],
+    ["responseId", "turnId"],
+  ] as const)(
+    "answers after a skipped write ID is reused across responses (%s to %s)",
+    (first, next) => {
+      const write = (identity: "turnId" | "responseId", id: string) =>
         textAssistant(undefined, {
           [identity]: id,
           stopReason: "toolUse",
           content: [{ type: "toolCall", id: "shared", name: "write", arguments: {}, async: true }],
         });
-      const current = write("next");
       const stopped = textAssistant();
       const attempt = makeAttempt({
         lastAssistant: stopped,
         messagesSnapshot: [
-          write("first"),
-          write("first"),
+          write(first, "first"),
+          write(first, "first"),
+          textAssistant(undefined, {
+            responseId: "first",
+            ...(first === "turnId" ? { turnId: "first" } : {}),
+          }),
           makeTextToolResult("shared", "write", "Saved first", false, 1),
-          current,
+          write(next, "next"),
           makeTextToolResult("shared", "write", "Saved next", false, 2),
           stopped,
         ],

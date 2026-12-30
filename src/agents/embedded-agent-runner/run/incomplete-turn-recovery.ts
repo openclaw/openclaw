@@ -334,11 +334,16 @@ function sameToolResponse(
   fragment: ToolBatchAssistant,
 ): boolean | undefined {
   const responseId = issued.responseId?.trim();
-  if (responseId && fragment.responseId?.trim()) {
-    return responseId === fragment.responseId.trim();
+  const fragmentResponseId = fragment.responseId?.trim();
+  if (responseId && fragmentResponseId) {
+    return responseId === fragmentResponseId;
   }
   const turnId = issued.turnId?.trim();
-  return turnId && fragment.turnId?.trim() ? turnId === fragment.turnId.trim() : undefined;
+  const fragmentTurnId = fragment.turnId?.trim();
+  if ((!responseId && !turnId) || (!fragmentResponseId && !fragmentTurnId)) {
+    return undefined;
+  }
+  return turnId === fragmentTurnId;
 }
 
 function isClosingToolFragment(
