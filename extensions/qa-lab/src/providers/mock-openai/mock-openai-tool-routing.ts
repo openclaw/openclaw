@@ -30,12 +30,15 @@ import {
   extractFollowthroughEvidenceText,
   hasToolOutput,
   extractToolOutput,
+  stringifyFunctionCallOutput,
   extractToolOutputValue,
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
   readToolOutputState,
   findCurrentToolOutput,
+  findToolCallByCallId,
+  readToolTurn,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
@@ -229,14 +232,6 @@ function conflictsWithWaitTarget(
   expected: Record<string, unknown> | undefined,
 ) {
   return expected !== undefined && wait !== undefined && !isDeepStrictEqual(wait.target, expected);
-}
-
-function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
-  return input.findLast(
-    (item) =>
-      (item.type === "function_call" || item.type === "custom_tool_call") &&
-      matchesMockCall(callId, item.call_id, item.id),
-  );
 }
 
 export function selectReplacementTaskInput(
@@ -627,9 +622,10 @@ export function readScenarioToolCompletion(
   allInputText: string,
   findPlan?: FindMockToolPlan,
 ) {
-  const rawToolOutput = extractToolOutput(input);
+  const { output, activeCall } = readToolTurn(input, findPlan);
+  const rawToolOutput = stringifyFunctionCallOutput(output?.output);
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
-  const toolOutputCallId = extractToolOutputCallId(input);
+  const toolOutputCallId = readToolOutputCallId(output);
   const callId = baseCallId(toolOutputCallId);
   const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
@@ -672,7 +668,7 @@ export function readScenarioToolCompletion(
   const toolJson = parseToolOutputJson(scenarioToolOutput);
   const writeState =
     completedToolName === "write"
-      ? readToolOutputState(findCurrentToolOutput(input), rawToolOutput, completedToolName)
+      ? readToolOutputState(output, rawToolOutput, completedToolName)
       : undefined;
   const hasCompletedStructuredWrite =
     writeState === "completed" &&
@@ -683,9 +679,9 @@ export function readScenarioToolCompletion(
   const currentCall =
     rootCall &&
     completedToolCall &&
-    isCallInCurrentToolTurn(input, rootCall) &&
-    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall));
-  const wait = readWaitState(codeModeControlJson, findCurrentToolOutput(input));
+    isCallInCurrentToolTurn(input, rootCall, output) &&
+    (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall, output));
+  const wait = readWaitState(codeModeControlJson, output);
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&
@@ -719,6 +715,7 @@ export function readScenarioToolCompletion(
     // A poll may arrive after a different user task starts. Date its result by
     // the original exec or the pending receipt if compaction removed that call.
     taskOrigin:
+      activeCall ??
       waitTarget ??
       (plan?.matchedWait && plan.plannedToolCallId
         ? (findToolCallByCallId(input, plan.plannedToolCallId) ??

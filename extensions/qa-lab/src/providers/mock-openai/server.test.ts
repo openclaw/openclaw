@@ -1848,6 +1848,38 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, [receipt])).toBe("Protocol note: replay unsafe after write.");
   });
 
+  it.each(["completed", "failed", "pending"])(
+    "keeps a %s write when an earlier read reports last",
+    async (state) => {
+      const server = await startMockServer();
+      const read = findToolCall(await respondOpenAi(server, reasoningRecoveryPrompt), "read");
+      const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+      const late = toolResult(callIdOf(read, "read"), "previous task");
+      const success = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+      const current =
+        state === "failed"
+          ? toolResult(callIdOf(write, "write"), JSON.stringify({ status: "failed" }))
+          : success;
+      const input = userInputs(
+        read,
+        compactionPrompt,
+        write,
+        ...(state === "pending" ? [] : [current]),
+        late,
+      );
+      const marker = "Protocol note: replay unsafe after write.";
+      const result = await respondOpenAi(server, input);
+      expectNoTool(result);
+      expect(outputText(result)).toBe(state === "completed" ? marker : "");
+      expect(await openAiReply(server, [success])).toBe(state === "failed" ? "" : marker);
+      if (state === "completed") {
+        const restored = { client_metadata: { session_id: "restored-write" } };
+        expect(await openAiReply(server, input, restored)).toBe(marker);
+        expect(await openAiReply(server, [success], restored)).toBe(marker);
+      }
+    },
+  );
+
   it("retains a pending write across an older task's echoed read", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");

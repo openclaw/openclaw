@@ -5,6 +5,7 @@ import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.j
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
 import {
   type FindMockToolPlan,
+  matchesMockCall,
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
@@ -482,7 +483,24 @@ export function isResponsesToolCallOutput(item: ResponsesInputItem) {
   return isToolOutputItem(item) && readToolOutputCallId(item) !== "";
 }
 
-export function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
+export function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
+  return input.findLast(
+    (item) =>
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      matchesMockCall(callId, item.call_id, item.id),
+  );
+}
+
+function taskTurnStart(input: ResponsesInputItem[], end: number) {
+  return (
+    input.findLastIndex(
+      (item, i) =>
+        i < end && isUserTurn(item) && !isContinuationUserText(extractInputText(item.content)),
+    ) + 1
+  );
+}
+
+function latestToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
   let hasLaterContinuation = false;
   for (const item of input.toReversed()) {
     const userTurn = isUserTurn(item);
@@ -499,21 +517,54 @@ export function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInp
   return undefined;
 }
 
-export function isCallInCurrentToolTurn(input: ResponsesInputItem[], call: ResponsesInputItem) {
-  const output = findCurrentToolOutput(input);
+export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToolPlan) {
+  const output = latestToolOutput(input);
   if (!output) {
-    return false;
+    return { output };
   }
-  for (let i = input.lastIndexOf(output) - 1; i >= 0; i--) {
-    const item = input[i];
-    if (item === call) {
-      return true;
-    }
-    if (item && isUserTurn(item) && !isContinuationUserText(extractInputText(item.content))) {
-      break;
+  const end = input.lastIndexOf(output);
+  const start = taskTurnStart(input, end);
+  const call = start > 0 && findToolCallByCallId(input, readToolOutputCallId(output));
+  if (!call || input.lastIndexOf(call) >= start) {
+    return { output };
+  }
+
+  const calls = new Map<string, ResponsesInputItem>();
+  let current: ResponsesInputItem | undefined;
+  let activeCall: ResponsesInputItem | undefined;
+  for (const item of input.slice(start, end)) {
+    if (
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      typeof item.call_id === "string"
+    ) {
+      calls.set(item.call_id, item);
+      const plan = findPlan?.(item.call_id);
+      if (plan && !plan.retired) {
+        activeCall = item;
+      }
+    } else if (isResponsesToolCallOutput(item)) {
+      const id = readToolOutputCallId(item);
+      const owner = calls.get(baseCallId(id));
+      if (owner && matchesMockCall(id, owner.call_id, owner.id)) {
+        current = item;
+      }
     }
   }
-  return false;
+  return current ? { output: current } : { output, activeCall };
+}
+
+export function findCurrentToolOutput(input: ResponsesInputItem[]) {
+  return readToolTurn(input).output;
+}
+
+export function isCallInCurrentToolTurn(
+  input: ResponsesInputItem[],
+  call: ResponsesInputItem,
+  output: ResponsesInputItem | undefined,
+) {
+  const end = output ? input.lastIndexOf(output) : -1;
+  const index = input.lastIndexOf(call);
+  return index >= taskTurnStart(input, end) && index < end;
 }
 
 export function hasToolOutput(input: ResponsesInputItem[]) {
