@@ -69,7 +69,10 @@ import {
   TOOL_EXECUTION_LIVENESS_METADATA_KEY,
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
-import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import {
   hasDiagnosticTracePropagationConsumer,
   prepareDiagnosticTracePropagation,
@@ -793,6 +796,7 @@ export function runWithCronJobDiagnostics<T>(
 
 export type DiagnosticEventPrivateData = Readonly<{
   errorMessage?: string;
+  modelServerAddress?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;
   toolContent?: DiagnosticToolCallContent;
@@ -1161,15 +1165,21 @@ type EmitDiagnosticEventOptions = {
   otelListenersOnly?: true;
 };
 
-const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
-  Symbol.for("openclaw.diagnostics.subagentRun"),
-);
+const subagentDiagnosticRun = new AsyncContext<{
+  ownsRun: (runId: string) => boolean;
+  completed?: DiagnosticTraceContext;
+}>(Symbol.for("openclaw.diagnostics.subagentRun.v2"));
 
 export function runWithSubagentDiagnostics<T>(
   ownsRun: (runId: string) => boolean,
   run: () => T,
 ): T {
-  return subagentDiagnosticRun.run(ownsRun, run);
+  return subagentDiagnosticRun.run({ ownsRun }, run);
+}
+
+export function getCompletedSubagentRunTrace(runId: string): DiagnosticTraceContext | undefined {
+  const scope = subagentDiagnosticRun.getStore();
+  return scope?.completed && scope.ownsRun(runId) ? scope.completed : undefined;
 }
 
 function emitDiagnosticEventWithTrust(
@@ -1192,6 +1202,26 @@ function emitDiagnosticEventWithTrust(
     return;
   }
 
+  let subagentTrigger = false;
+  if (
+    trusted &&
+    (event.type === "run.started" ||
+      event.type === "run.completed" ||
+      event.type === "harness.run.started" ||
+      event.type === "harness.run.completed" ||
+      event.type === "harness.run.error") &&
+    event.runId
+  ) {
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(event.runId)) {
+      subagentTrigger = !event.trigger || event.trigger === "user";
+      if (event.type === "run.started") {
+        scope.completed = undefined;
+      } else if (event.type === "run.completed") {
+        scope.completed = event.trace ?? getActiveDiagnosticTraceContext();
+      }
+    }
+  }
   const interested = hasInternalDiagnosticEventInterest(event.type, trusted);
   if (
     !interested &&
@@ -1201,18 +1231,8 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
-  if (
-    trusted &&
-    (enriched.type === "run.started" ||
-      enriched.type === "run.completed" ||
-      enriched.type === "harness.run.started" ||
-      enriched.type === "harness.run.completed" ||
-      enriched.type === "harness.run.error") &&
-    (!enriched.trigger || enriched.trigger === "user") &&
-    enriched.runId &&
-    subagentDiagnosticRun.getStore()?.(enriched.runId)
-  ) {
-    enriched.trigger = "subagent";
+  if (subagentTrigger) {
+    Object.assign(enriched, { trigger: "subagent" });
   }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {

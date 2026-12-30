@@ -409,25 +409,25 @@ Each family you export must be complete, including an empty array. Families you 
 
 ### Cloud worker profile suggestions
 
-`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or its built JavaScript). It exports `discoverWorkerProfile`, typed as `WorkerProfileSuggestionDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and returns a proposed config entry or `undefined`.
+`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or built JavaScript). Export `discoverWorkerProfiles`, typed as `WorkerProfileSuggestionsDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and return proposed entries for backends the supplied `profiles` don't cover. Set `unavailableReason` on backends that aren't ready. For selectable `machines` or `operatingSystems`, return `resolveSelection`, which builds the profile to save. The single-entry `discoverWorkerProfile` export still works when no cloud profiles exist.
 
-The Gateway loads it only when no cloud profiles exist, even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration and machine catalogs, but must not allocate machines or change configuration. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
+The Gateway loads it even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. It may run read-only checks but never allocate machines or change configuration. Cache results, but recheck when `refresh` is set: an administrator is adopting one.
 
-A suggestion becomes usable only after it is saved to config. It does not prove that the provider is healthy or authenticated.
+Suggestions work once saved to config. Allocation can still fail.
 
 ### Configuration validation
 
-| Config                                                                                            | Result                                                              |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| Required fields missing                                                                           | Error naming every missing field, after defaults are applied        |
-| Unknown `channels.*` key                                                                          | Error, unless a plugin manifest declares the channel                |
-| Unknown channel id that also appears in `plugins.allow`, `plugins.entries`, or `plugins.installs` | Warning                                                             |
-| Unknown channel set to exactly `{ enabled: false }`                                               | Warning. Doctor keeps it unless there is evidence of a stale plugin |
-| Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny`                   | Warning ("stale config entry ignored")                              |
-| Unknown plugin entry set to exactly `{ enabled: false }`                                          | Kept without a warning, as an uninstall marker                      |
-| Unknown plugin id in `plugins.slots.memory`                                                       | Error, except `memory-lancedb`, which warns                         |
-| Installed plugin with a missing or broken manifest or schema                                      | Error, reported by Doctor                                           |
-| Config for a disabled plugin                                                                      | Kept, with a warning in Doctor and logs                             |
+| Config                                                                          | Result                                                              |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Required fields missing                                                         | Error naming every missing field, after defaults are applied        |
+| Unknown `channels.*` key                                                        | Error, unless a plugin manifest declares the channel                |
+| Unknown channel id that also appears in `plugins.allow` or `plugins.entries`    | Warning                                                             |
+| Unknown channel set to exactly `{ enabled: false }`                             | Warning. Doctor keeps it unless there is evidence of a stale plugin |
+| Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny` | Warning ("stale config entry ignored")                              |
+| Unknown plugin entry set to exactly `{ enabled: false }`                        | Kept without a warning, as an uninstall marker                      |
+| Unknown plugin id in `plugins.slots.memory`                                     | Error, except `memory-lancedb`, which warns                         |
+| Installed plugin with a missing or broken manifest or schema                    | Error, reported by Doctor                                           |
+| Config for a disabled plugin                                                    | Kept, with a warning in Doctor and logs                             |
 
 Settings match manifest IDs case-insensitively. In schemas, `uri` requires an absolute URL, formats such as `email` are annotations, and custom registered formats apply only to that plugin.
 

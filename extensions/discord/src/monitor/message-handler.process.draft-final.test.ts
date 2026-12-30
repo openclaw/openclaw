@@ -140,9 +140,11 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     });
   });
 
-  it("refreshes a queued DM native quote during batching and after processing", async () => {
+  it.each(["DM", "guild"])("refreshes queued %s quote edits", async (kind) => {
     const ctx = await createAutomaticDraftContext({
-      ...createDirectMessageContextOverrides(),
+      ...(kind === "DM"
+        ? createDirectMessageContextOverrides()
+        : { channelConfig: { autoThread: true } }),
       inboundEventKind: "user_request",
       historyLimit: 20,
       messageText: "Which day?",
@@ -169,6 +171,10 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       },
       ctx.client,
     );
+    if (kind === "guild") {
+      ctx.client.rest.get = vi.fn().mockResolvedValue(ctx.message.rawData);
+      ctx.client.rest.post = vi.fn().mockResolvedValue({ id: "thread-1" });
+    }
     const preflight = vi.spyOn(
       await import("./message-handler.preflight.js"),
       "preflightDiscordMessage",
@@ -186,7 +192,12 @@ describe("processDiscordMessage draft streaming final delivery", () => {
     try {
       vi.useFakeTimers();
       await dispatch(
-        { channel_id: ctx.messageChannelId, message: ctx.message, author: ctx.message.author },
+        {
+          channel_id: ctx.messageChannelId,
+          ...(kind === "guild" ? { guild_id: "guild-1" } : {}),
+          message: ctx.message,
+          author: ctx.message.author,
+        },
         ctx.client,
         {
           turnAdoptionLifecycle: {
@@ -206,6 +217,9 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       await dispatch.deactivate();
       const target = getLastDispatchReplyOptions()?.pendingGroupHistory?.replyTarget;
       expect(target?.readNewerCaption()?.body).toBe("Friday");
+      if (kind === "guild") {
+        expect(firstDispatchParams().ctx?.SessionKey).toBe("agent:main:discord:channel:thread-1");
+      }
       applyDiscordHistoryEdit(ctx.client, {
         ...original.rawData,
         content: "Saturday",

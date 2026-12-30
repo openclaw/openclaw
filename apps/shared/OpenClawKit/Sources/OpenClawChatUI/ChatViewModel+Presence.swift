@@ -40,11 +40,16 @@ final class ChatSessionPresence {
         if self.hasMultiplePeople { self.hasMultiplePeople = false }
         if self.viewerProfileID != nil { self.viewerProfileID = nil }
         self.people.disconnect()
+        self.resetChat()
+        if !keepingDeclaration { self.declared = nil }
+    }
+
+    /// Who is typing and who has access belong to one chat; the rest belongs to the connection.
+    func resetChat() {
         self.typistExpiry?.cancel()
         if !self.typists.isEmpty { self.typists = [] }
         self.membersTask?.cancel()
         if self.members != nil { self.members = nil }
-        if !keepingDeclaration { self.declared = nil }
     }
 }
 
@@ -102,11 +107,12 @@ extension OpenClawChatViewModel {
         self.declareViewedSession(shown)
         if shown == nil { self.sendTypingState(false) }
         let presence = self.sessionPresence
-        guard eligible else {
+        guard self.usesGatewayPresence else {
             presence.reset(keepingDeclaration: true)
             return
         }
-        guard presence.routeID == nil, presence.task == nil else { return }
+        // Opening a chat clears health until it loads, on the same connection. A new one resets this itself.
+        guard eligible, presence.routeID == nil, presence.task == nil else { return }
         let transport = self.transport
         presence.task = Task { [weak presence] in
             let lease = await transport.acquireCollaborationRouteLease()

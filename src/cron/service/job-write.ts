@@ -37,6 +37,7 @@ export type CronJobWrite<T> = {
   deliveryRead?: { job: CronStoredJob; read: CronDeliveryReader };
   prepareDelivery?: (previous: CronStoredJob, next: CronStoredJob, lastChannel?: string) => void;
   validateJob?: CronAddOptions["validateJob"];
+  checkDeclarationMatch?: CronAddOptions["checkDeclarationMatch"];
   onPlanRejected?: CronAddOptions["onPlanRejected"];
   commit: (plan: CronJobMutationPlan, snapshot: CronJobMutationSnapshot) => Promise<T>;
 };
@@ -153,6 +154,7 @@ async function planWrite<T>(state: CronServiceState, write: CronJobWrite<T>, fac
       {
         ...snapshot.scheduler?.config,
         nowMs: snapshot.nowMs,
+        checkDeclarationMatch: write.checkDeclarationMatch,
         requireCreatorChannels: facts?.confirmed
           ? createCronCreatorChannelGuard(
               snapshot,

@@ -17,12 +17,14 @@ import {
   type MockInstance,
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import * as loadedChannels from "../channels/plugins/registry-loaded.js";
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -36,6 +38,8 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import * as gatewayRpc from "../gateway/call.js";
+import { registerPluginSubagentRunFromGateway } from "../gateway/server-methods/agent-subagent-registration.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
@@ -67,11 +71,16 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import {
+  createOperationalRunInstanceRef,
+  readAdmittedRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import {
@@ -105,6 +114,10 @@ import {
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunByChildSessionKey,
+  resetSubagentRegistryForTests,
+} from "./subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -159,7 +172,9 @@ beforeAll(async () => {
 });
 
 let owedWakes: MockInstance<typeof wakeOwner.wakeForOwed>;
+let backoffSleep: ReturnType<typeof spyOnScaledBackoffSleep> | undefined;
 beforeEach(() => {
+  backoffSleep = spyOnScaledBackoffSleep();
   owedWakes = vi.spyOn(wakeOwner, "wakeForOwed");
   setRuntimeConfigSnapshot(config);
   model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
@@ -530,11 +545,6 @@ test("admits every completion that arrives while its cron run is live", async ({
     { sessionKey, sessionId, agentId: "main", cronRunsByJobId: cronInvocation() },
     { trackOwner: true },
   );
-  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((text, options) => {
-    const receipt = enqueue(text, options);
-    receipts.push(receipt);
-    return receipt;
-  });
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   try {
     await exec("cron-two-a", 'process.stdout.write("A")');
@@ -554,6 +564,9 @@ test("admits every completion that arrives while its cron run is live", async ({
 test.for(["room", "read", "stop", "ended"] as const)(
   "finishes a cron command while its result waits behind a full queue: %s",
   async (scenario, { signal }) => {
+    if (scenario !== "room") {
+      backoffSleep?.restore();
+    }
     const sessionKey = `agent:main:cron:nightly:run:full-${scenario}`;
     const sessionId = sessionKey.replaceAll(":", "-");
     const runId = `cron-run-full-${scenario}`;
@@ -622,6 +635,9 @@ test.for(["room", "read", "stop", "ended"] as const)(
 test.for(["channel chat", "cron run", "cron run that ends"] as const)(
   "keeps one copy of a result while its turn is refused for now: %s",
   async (scenario, { signal }) => {
+    if (scenario === "cron run that ends") {
+      backoffSleep?.restore();
+    }
     const cron = scenario !== "channel chat";
     const name = scenario.replaceAll(" ", "-");
     const sessionKey = cron ? `agent:main:cron:nightly:run:${name}` : `agent:main:${name}`;
@@ -833,6 +849,227 @@ function waitForRelease(release: string) {
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
 
+test.for([
+  {
+    sessionKey: "agent:main:main",
+    result: "stops only a later requester-bound task and wakes the chat once",
+    hidden: false,
+  },
+  { sessionKey: "agent:main:subagent:worker", result: "stops the worker command", hidden: true },
+])("$result after a requesterless plugin turn", async ({ sessionKey, hidden }, { signal }) => {
+  await seedOrigin(sessionKey);
+  const entry = expectDefined(loadSessionEntry({ agentId: "main", sessionKey }), "plugin session");
+  const release = path.join(state.workspaceDir, `release-plugin-${entry.sessionId}`);
+  async function runTurn(runId: string, requesterSessionKey?: string) {
+    vi.spyOn(gatewayRpc, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
+    await registerPluginSubagentRunFromGateway({
+      runId,
+      childAgentId: "main",
+      childSessionKey: sessionKey,
+      agentDir: state.agentDir(),
+      workspaceDir: state.workspaceDir,
+      task: "start a command",
+      pluginId: "workboard",
+      requester: requesterSessionKey ? { sessionKey: requesterSessionKey, origin: {} } : undefined,
+      assertCurrent: () => entry,
+    });
+    const exec = backgroundExec(sessionKey, { agentId: "main", sessionId: entry.sessionId, runId });
+    const started = runningSession((await exec(runId, waitForRelease(release))).details);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      sessionId: entry.sessionId,
+      stream: "lifecycle",
+      data: { phase: "end" },
+    });
+    return started;
+  }
+  try {
+    const started = await runTurn("plugin-wake");
+    await vi.waitFor(async () => {
+      expect((await getSubagentRunByChildSessionKey(sessionKey))?.cleanupCompletedAt).toBeDefined();
+    }, WAKE_WAIT);
+    const task = hidden ? started : await runTurn("plugin-task", "agent:main:parent");
+    await vi.waitFor(
+      () => expect(getFinishedSession(task.sessionId)?.exitReason).toBe("manual-cancel"),
+      WAKE_WAIT,
+    );
+    expect(receipts).toHaveLength(0);
+    if (hidden) {
+      return;
+    }
+    expect(started.followUp).toContain("Its exit wakes this conversation");
+    expect(getFinishedSession(started.sessionId)?.exitReason).toBeUndefined();
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+    await completion(signal);
+    expect(receipts).toHaveLength(1);
+    expect(model).toHaveBeenCalledOnce();
+    const [params] = expectDefined(model.mock.calls[0], "completion turn");
+    expect(params.sessionKey).toBe(sessionKey);
+    expect(params.prompt).toContain("WAITER_DONE");
+  } finally {
+    await fs.writeFile(release, "release");
+    await waitForExecScope(sessionKey);
+    await resetSubagentRegistryForTests({ persist: false });
+  }
+});
+
+test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
+  const sessionKey = "agent:main:telegram:group:-100001:topic:42";
+  const runId = "parent-followup";
+  const streaming = {
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on" as const,
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(streaming);
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({
+      id: "telegram",
+    }),
+  );
+  const scope = { agentId: "main", sessionKey };
+  const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };
+  const entry = {
+    sessionId: "parent-followup",
+    lifecycleRevision: "original",
+    permissionMode: "full" as const,
+    chatType: "group" as const,
+    delivery: normalizeSessionDeliveryState({ context: route }),
+    updatedAt: Date.now(),
+  };
+  await replaceSessionEntry(scope, entry);
+  const exec = createExecTool({
+    config: streaming,
+    ...fullGatewayExec,
+    ...scope,
+    runId,
+    scopeKey: sessionKey,
+    notifyOnExit: true,
+    allowBackground: true,
+    messageProvider: route.channel,
+    currentChannelId: route.to,
+    currentThreadTs: route.threadId,
+    accountId: route.accountId,
+  });
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    },
+    { trackOwner: true },
+  );
+  const release = (name: string) => path.join(state.workspaceDir, "report-" + name);
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      async () => {
+        for (const [name, replyOnExit] of [
+          ["requested", true],
+          ["internal", false],
+          ["earlier", true],
+          ["sent", true],
+          ["progress", true],
+          ["changed", true],
+        ] as const) {
+          const result = await exec.execute(name, {
+            command: nodeCommand(waitForRelease(release(name))),
+            background: true,
+            replyOnExit,
+            awaitResults: false,
+            pty: false,
+            elevated: false,
+          });
+          runningSession(result.details);
+        }
+      },
+    );
+  } finally {
+    releaseAgentRunContext(runId, claim);
+  }
+  const routeFinal = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const routeProgress = vi
+    .spyOn(replyRoutes, "routeReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const post = {
+    tool: "message",
+    provider: route.channel,
+    to: route.to,
+    accountId: route.accountId,
+    threadId: route.threadId,
+  };
+  for (const name of ["requested", "internal", "earlier", "sent", "progress", "changed"]) {
+    if (name === "changed") {
+      await replaceSessionEntry(scope, {
+        ...entry,
+        delivery: normalizeSessionDeliveryState({ context: { ...route, threadId: "43" } }),
+      });
+    }
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expect(params.finalAnswerOnly, name).toBe(name === "internal" ? undefined : true);
+      const text = name + " answer";
+      await params.onBlockReply?.({ text });
+      await params.onBlockReplyFlush?.({ reason: "terminal" });
+      const said = name === "sent" ? "All checks passed." : "Still checking.";
+      return {
+        payloads: [
+          { text: "interim", isCommentary: true },
+          ...(name === "earlier"
+            ? [setReplyPayloadMetadata({ text: "other input" }, { precedingInputAnswer: true })]
+            : []),
+          { text },
+        ],
+        ...(name === "sent" || name === "progress"
+          ? {
+              didSendViaMessagingTool: true,
+              didDeliverSourceReplyViaMessageTool: name === "sent",
+              messagingToolSentTexts: [said],
+              messagingToolSentTargets: [
+                { ...post, text: said, sourceReplyFinal: name === "sent" },
+              ],
+            }
+          : {}),
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+      };
+    });
+    await fs.writeFile(release(name), "release");
+    const outcome = await completion(signal);
+    expect(outcome.delivered, name).toBe(["requested", "earlier", "progress"].includes(name));
+    if (name === "changed") {
+      expect(outcome.deliveryError).toContain("original conversation");
+    } else {
+      expect(outcome.deliveryError, name).toBeUndefined();
+    }
+  }
+  expect(routeProgress).not.toHaveBeenCalled();
+  expect(routeFinal.mock.calls.map(([{ plan }]) => plan.payload.text)).toEqual([
+    "requested answer",
+    "earlier answer",
+    "progress answer",
+  ]);
+  const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
+  expect(call).toMatchObject(route);
+  expect(JSON.stringify(call.plan)).toContain("requested answer");
+  expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
+});
+
 test.for(["launch", "later wait"])(
   "Stop leaves a background service running without waking its %s request",
   async (phase, { signal }) => {
@@ -938,6 +1175,7 @@ function fillWakeQueue(sessionKey: string) {
 test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
   signal,
 }) => {
+  backoffSleep?.restore();
   const sessionKey = "agent:main:dashboard:full-queue-exit";
   await seedOrigin(sessionKey);
   const chat = chatRef({

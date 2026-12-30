@@ -14,7 +14,6 @@ import {
 } from "../agents/model-visibility-policy.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../agents/operator-access-program.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   persistStickyModelSelectionBestEffort,
   type StickyModelSelectionDispatchOutcome,
@@ -42,6 +41,7 @@ import type { InternalSessionEntry as SessionEntry } from "../config/sessions/ty
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
 import {
+  resolveEffectiveSessionModelRef,
   resolveSessionChannelModelRef,
   shouldClearSessionModelPin,
 } from "../gateway/session-utils-model-selection.js";
@@ -242,6 +242,16 @@ export async function applySessionModelSelectionInternal(
     : undefined;
   await using catalogResources =
     source === "command" && request.profileOverride ? new AsyncDisposableStack() : undefined;
+  const previousModelRef = startingEntry.agentRuntimeOverride
+    ? resolveEffectiveSessionModelRef({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        entry: startingEntry,
+        sessionKey: params.sessionKey,
+        ctx: params.ctx,
+        defaultProvider: params.defaultProvider,
+      })
+    : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -251,10 +261,12 @@ export async function applySessionModelSelectionInternal(
     profileSelection: catalogResources && { accountOnly: false, catalogResources },
     provider: request.provider,
     previousProvider: startingEntry.agentRuntimeOverride
-      ? (resolveSessionModelRef(params.cfg, startingEntry, params.agentId)?.provider ??
-        params.currentProvider)
+      ? (previousModelRef?.provider ?? params.currentProvider)
       : undefined,
     model: request.model,
+    previousModel: startingEntry.agentRuntimeOverride
+      ? (previousModelRef?.model ?? params.currentModel)
+      : undefined,
     catalog: params.thinkingCatalog ?? params.modelCatalog,
     thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey], target),
     prepareNativeCatalog: (operation) => operation(),

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { tuiPtyTestFiles } from "../test/vitest/vitest.test-shards.mjs";
 import { encodeNodeTestGroups } from "./lib/ci-node-test-groups-codec.mts";
 import { TUI_PTY_NODE_TEST_SHARD, type NodeTestShardGroup } from "./lib/ci-node-test-plan.mts";
@@ -24,6 +24,7 @@ type EveryFileTestRow = {
   plan_concurrency: number;
   predicted_seconds: number;
   pretest_build_mode?: NodeTestShardGroup["pretestBuildMode"];
+  needs_chromium: boolean;
 };
 
 function createRow(
@@ -40,6 +41,9 @@ function createRow(
     plan_concurrency: 1,
     predicted_seconds: Math.ceil(seconds),
     pretest_build_mode: mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode)),
+    needs_chromium: groups
+      .flatMap((group) => group.includePatterns ?? [])
+      .some((file) => readFileSync(file, "utf8").includes('from "playwright"')),
   };
 }
 
