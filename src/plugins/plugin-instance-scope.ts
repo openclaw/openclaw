@@ -24,12 +24,14 @@ export type PluginInstanceCall = {
   ownerJoined: boolean;
   ownerLifetime?: true;
   joinedByServiceStop?: true;
+  context?: PluginInvocationContext;
 };
 
 export type PluginInstanceConsumerState = {
   active: boolean;
   registry?: PluginRegistry;
   kind: "work" | "custody";
+  context?: PluginInvocationContext;
 };
 
 export interface PluginInstanceHandle extends PluginInvocationInstance, PluginInstanceExecution {
@@ -39,6 +41,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly hasRetainedConsumers: boolean;
   readonly owner?: PluginInstanceOwner;
   toolRegistrationComplete: boolean;
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T;
   runConsumer<T>(consume: () => T): T;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
   markServiceSchedulerCall(): void;
@@ -47,10 +50,11 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     factory: (...args: never[]) => unknown,
     resultCallbacks?: "tool" | readonly PropertyKey[],
   ): void;
-  retainWork(reason?: PluginRetentionReason): PluginWorkRelease;
+  retainWork(reason?: PluginRetentionReason, canHandOver?: () => boolean): PluginWorkRelease;
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
+  readonly pinnedWorkCount: number;
   readonly admittedWorkCount: number;
   waitForAdmittedWork(signal: AbortSignal): Promise<void>;
   waitForRetainedWork(
@@ -58,6 +62,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     options?: { includeConsumers?: boolean; includeCalls?: boolean },
   ): Promise<void>;
   waitForIdle(signal: AbortSignal): Promise<void>;
+  waitForCurrentWork(signal: AbortSignal): Promise<void>;
   reserveReplacement(operation?: PluginReplacementOperation): () => void;
   retainConsumer(
     invoke?: <T>(run: () => T) => T,
@@ -85,6 +90,8 @@ export type PluginInvocationBinding = {
 };
 
 export type PluginInvocationContext = {
+  readonly canHandOver?: () => boolean;
+  readonly admitTurn?: (canHandOver: () => boolean) => (() => void) | undefined;
   readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;
   readonly pendingReplacementInstances?: readonly PluginInstanceHandle[];
@@ -95,6 +102,7 @@ export type PluginInvocationContext = {
 export type PluginInstanceOwner = {
   record: PluginRecord;
   instance?: PluginInstanceHandle;
+  loadedPackageVersion?: string;
   incarnationId?: string;
 } & (
   | { revoked: false; registry: PluginRegistry }

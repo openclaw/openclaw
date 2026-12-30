@@ -306,17 +306,20 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     return (ownedChildren = children);
   }
 
-  function getDescendantEntries(rootSessionKey: string, rootAgentId: string): readonly T[] {
+  function someDescendantEntry(
+    rootSessionKey: string,
+    rootAgentId: string,
+    predicate: (entry: T) => boolean,
+  ): boolean {
     const root = ownerKey(rootSessionKey, rootAgentId);
     const cached = ownedDescendants.get(root);
     if (cached) {
-      return cached;
+      return cached.some(predicate);
     }
     const children = getOwnedChildren();
     const pending = [root];
     const visited = new Set(pending);
     const emitted = new Set<string>();
-    const descendants: T[] = [];
     for (const requester of pending) {
       for (const entry of children.get(requester) ?? []) {
         const agentId = resolveSubagentChildAgentId(entry);
@@ -325,13 +328,29 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
           continue;
         }
         emitted.add(entry.runId);
-        descendants.push(entry);
+        if (predicate(entry)) {
+          return true;
+        }
         if (agentId && !visited.has(child)) {
           visited.add(child);
           pending.push(child);
         }
       }
     }
+    return false;
+  }
+
+  function getDescendantEntries(rootSessionKey: string, rootAgentId: string): readonly T[] {
+    const root = ownerKey(rootSessionKey, rootAgentId);
+    const cached = ownedDescendants.get(root);
+    if (cached) {
+      return cached;
+    }
+    const descendants: T[] = [];
+    someDescendantEntry(rootSessionKey, rootAgentId, (entry) => {
+      descendants.push(entry);
+      return false;
+    });
     const result = Object.freeze(descendants);
     ownedDescendants.set(root, result);
     return result;
@@ -343,6 +362,7 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     },
     getDescendantKeys,
     getDescendantEntries,
+    someDescendantEntry,
     getInMemoryRun: (entry: T) => {
       const key = entry.childSessionKey.trim();
       const rows = memoryRunsByChildSessionKey.get(key);

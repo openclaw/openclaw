@@ -5,6 +5,7 @@ import {
   sessionWorktreeAvailability,
 } from "../agents/worktrees/session-lifecycle.js";
 import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   isPreparedSessionSharingChange,
   type readPreparedSessionEntryChange,
@@ -24,6 +25,7 @@ import { createSessionProjectionDrain, yieldSessionListWork } from "./session-pr
 import { createSessionRowChildProjection } from "./session-row-child-activity.js";
 import * as rowMembership from "./session-row-membership-read.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type { readPreparedSessionRows } from "./session-row-prepared-read.js";
 import * as rowRelations from "./session-row-projection-ancestors.js";
 import {
@@ -79,6 +81,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const indexes = { byStore, byAgent, byParent, byKey };
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
+  const childLinkOrder = rowRelations.createSessionRowChildLinkOrder({
+    rows,
+    byParent,
+    referenced,
+  });
   const dirty = new Set<string>();
   const pendingLinks = new Set<string>();
   const pendingMetadata = new Set<string>();
@@ -86,6 +93,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
+  let configRefresh = false;
   const isReady = () => !disposed && !topologyDirty;
   const restoredRuns = rowIdentities.createRestoredCompletionIndex(isReady);
   const registryRead = rowScope.createSessionRowRegistryRead({
@@ -110,6 +118,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   membership.onMembershipChange(() => {
     revisions.invalidate();
     revisions.invalidateDisclosure();
+    revisions.invalidateTaskPublication();
   });
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
@@ -245,6 +254,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rowIdentities.indexSessionRow(row, indexes, true);
       restoredRuns.update(row.storedEntry);
       rows.delete(id);
+      childLinkOrder.update(row, undefined);
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
       archive.markRelated(row);
@@ -258,6 +268,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const rowId = records.identity(row);
     const previous = rows.get(rowId);
     const wasRelinked = pendingLinks.has(rowId);
+    row.configDependency =
+      previous && previous.storedEntry === row.storedEntry
+        ? previous.configDependency
+        : records.classifyConfigDependency(row);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -265,6 +279,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       transcriptUpdates.remove(rowId);
     }
     rows.set(rowId, row);
+    if (previous !== row) {
+      childLinkOrder.update(previous, row);
+    }
     const sharing = row.sharingEntry;
     if (
       sharing &&
@@ -401,6 +418,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       (path) => scope?.physicalPaths(path) ?? [path],
     );
     const broad = "all" in change;
+    if (broad && change.scope === "config") {
+      configRefresh = !change.factsInvalidated;
+    } else if (broad && change.factsInvalidated) {
+      configRefresh = false;
+    }
     if (change !== original) {
       membership.invalidate(change);
     }
@@ -498,6 +520,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
+      childLinkOrder,
     });
   function materialize(
     row: records.Row,
@@ -543,6 +566,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
       publishTranscriptFacts(row, databaseFacts);
+      archive.retainLive(row);
     }
     return true;
   }
@@ -577,6 +601,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     placementFacts,
     membership,
     metadataReady: () => Boolean(inOwnerContext(() => metadata.readPrepared(epoch))),
+    configRefresh: () => configRefresh,
     prepare: () => {
       metadata.prepare(epoch, cfg, matching, put, referenced);
       return cfg;
@@ -674,6 +699,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
       map.clear(),
     );
+    childLinkOrder.clear();
     pendingMetadata.clear();
     rowFacts.clear();
     creators.dispose();
@@ -777,6 +803,22 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     readTaskPublicationRevision: revisions.taskPublication,
     hasLogicalChildEntries: (parent: Pick<records.Row, "agentId" | "key">) =>
       byParent.has(records.logicalSessionRowIdentity(parent.agentId, parent.key)),
+    selectedSessionStore(config: typeof cfg, locator: string, agentId: string, key: string) {
+      if (!isReady() || cfg !== config) {
+        return undefined;
+      }
+      const selected = scope.selectedStore(locator, agentId);
+      const matches = byKey.get(records.logicalSessionRowIdentity(agentId, key));
+      if (
+        !selected ||
+        (matches &&
+          (matches.size !== 1 ||
+            rows.get(matches.values().next().value!)?.storeTarget.storePath !== selected))
+      ) {
+        return undefined;
+      }
+      return stores.get(selected)?.filename;
+    },
     get physicalPaths() {
       return scope.physicalPaths;
     },
@@ -846,7 +888,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
-      retainArchiveRows: archive.retainRows,
+      retainMaterializedRows: archive.retainRows,
       describe,
       inOwnerContext,
       placementFacts,
@@ -875,14 +917,25 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }),
     ensureMaterialized,
     prepareSelection,
-    withSelectionPreparation,
+    withSelectionPreparation<T>(
+      consume: (filter?: SessionDeviceFilter) => Promise<T>,
+      environmentId?: string,
+    ) {
+      return environmentId
+        ? withSelectionPreparation(() => placementFacts.withDeviceFilter(environmentId, consume))
+        : withSelectionPreparation(consume);
+    },
     needsSelectionPreparation: selectionNeedsPreparation,
+    needsEntryPreparation: () => dirty.size > 0 || rowFacts.needsPreparation(),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;
     },
     get dirtyRowCount() {
       return dirty.size;
+    },
+    get configRefresh() {
+      return configRefresh;
     },
     get needsMaterialization() {
       return needsMaterialization();
@@ -913,6 +966,23 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return state && state.status === "ready" && state.target.canonicalKey === query.key
         ? state.target
         : undefined;
+    },
+    /** A store that was missing at load has no rows here, so absence counts only once it is loaded. */
+    isConfirmedAbsent(query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || lookup(query)) {
+        return false;
+      }
+      const { agentId } = query;
+      const { paths } = scope.select({ agentId });
+      // Another agent can have the same file loaded without this agent's
+      // scope being available. That cannot prove the chat was deleted.
+      if (paths.size === 0) {
+        return false;
+      }
+      const configured = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+      return [...scope.physicalPaths(configured, agentId), ...paths.keys()].every((storePath) =>
+        stores.has(storePath),
+      );
     },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
@@ -956,7 +1026,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const sample = channel("openclaw.session.projection.sample");
     const report = () =>
       projectionWork.publish({
-        pending: projection.needsMaterialization,
+        pending: projection.needsMaterialization || catalog.hasPendingWork,
         dirty: projection.dirtyRowCount,
         invalidations: epoch,
       });

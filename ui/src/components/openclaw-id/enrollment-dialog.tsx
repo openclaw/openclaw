@@ -8,6 +8,7 @@ import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { signedMembership } from "../../lib/openclaw-id/signed-membership.ts";
+import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -26,10 +27,13 @@ type EnrollmentView =
   | PendingDevice
   | "common.loading"
   | "openclawId.enrollmentEmpty"
+  | "openclawId.enrollmentChanged"
+  | "openclawId.enrollmentClock"
   | "openclawId.enrollmentApproved"
   | "openclawId.enrollmentDenied"
   | "openclawId.enrollmentReadError"
   | "openclawId.enrollmentApprovalError"
+  | "openclawId.enrollmentWaitingForDevice"
   | "openclawId.errorApprovalExpired";
 
 export function EnrollmentReview(props: {
@@ -39,11 +43,14 @@ export function EnrollmentReview(props: {
   emptyMessage?: string;
   onRefresh?: () => void;
   onClose?: () => void;
+  /** Shows only this request, never another one that is waiting. */
+  operationId?: string;
 }) {
   let disposed = false;
   let changed = false;
   const [view, setView] = createSignal<EnrollmentView>("common.loading");
   const [confirmed, setConfirmed] = createSignal(false);
+  const [approveAgain, setApproveAgain] = createSignal<string | null>(null);
   const pending = () => {
     const state = view();
     return typeof state === "object" ? state : null;
@@ -77,9 +84,12 @@ export function EnrollmentReview(props: {
       return;
     }
     active = true;
+    if (!background) {
+      setApproveAgain(null);
+    }
     if (!previous) {
       setConfirmed(false);
-      setView("common.loading");
+      setView(device && !deny ? "openclawId.enrollmentWaitingForDevice" : "common.loading");
     }
     try {
       if (device) {
@@ -127,6 +137,8 @@ export function EnrollmentReview(props: {
       setConfirmed(false);
       if (!next) {
         setView("openclawId.enrollmentEmpty");
+      } else if (props.operationId && next.operationId !== props.operationId) {
+        setView("openclawId.enrollmentChanged");
       } else if (
         (next.role !== "owner" && (next.role !== "member" || !next.accountId?.trim())) ||
         !next.code ||
@@ -134,14 +146,21 @@ export function EnrollmentReview(props: {
         !Number.isFinite(next.expiresAtMs)
       ) {
         setView("openclawId.enrollmentReadError");
-      } else if (next.expiresAtMs <= Date.now()) {
-        expire();
       } else {
-        setView(next);
-        expiry.schedule(next.expiresAtMs - Date.now());
+        const left = next.expiresAtMs - Date.now();
+        if (left > 0) {
+          setView(next);
+          expiry.schedule(left);
+        } else {
+          // The Gateway sent it as live, but signing an approval also checks this device's clock.
+          setView("openclawId.enrollmentClock");
+        }
       }
-    } catch {
-      if (!disposed && props.current()) {
+    } catch (error) {
+      if (device && openClawIdErrorCode(error) === "approval_expired") {
+        setApproveAgain(device.operationId);
+        changed = true;
+      } else if (!disposed && props.current()) {
         expiry.cancel();
         setConfirmed(false);
         setView(device ? "openclawId.enrollmentApprovalError" : "openclawId.enrollmentReadError");
@@ -192,6 +211,9 @@ export function EnrollmentReview(props: {
         >
           {(device) => (
             <>
+              <Show when={approveAgain() === device.operationId}>
+                <p role="status">{t("openclawId.enrollmentApproveAgain")}</p>
+              </Show>
               <strong>
                 {device.role === "member"
                   ? t("openclawId.enrollmentMemberScope", {
@@ -236,7 +258,9 @@ export function EnrollmentReview(props: {
           <button
             type="button"
             class="btn"
-            disabled={view() === "common.loading"}
+            disabled={
+              view() === "common.loading" || view() === "openclawId.enrollmentWaitingForDevice"
+            }
             onClick={() => {
               props.onRefresh?.();
               void update();
@@ -271,10 +295,12 @@ export function showEnrollmentDialog({
   gateway,
   client,
   revision,
+  operationId,
 }: {
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
   revision: number;
+  operationId?: string;
 }) {
   const current = () =>
     gateway.snapshot.phase === "connected" &&
@@ -310,6 +336,7 @@ export function showEnrollmentDialog({
                 gateway={gateway}
                 current={current}
                 onClose={close}
+                operationId={operationId}
               />
             </div>
           </openclaw-modal-dialog>

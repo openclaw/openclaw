@@ -41,12 +41,6 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   );
 }
 
-function isEmittedResponsesItem(item: unknown, failedSnapshot = false): boolean {
-  return (
-    isRecord(item) && !(failedSnapshot && (item.type === "message" || item.type === "reasoning"))
-  );
-}
-
 export function readResponsesRecoveryFailure(event: Record<string, unknown> | undefined): unknown {
   return event?.type === "response.failed" && isRecord(event.response)
     ? event.response.error
@@ -57,12 +51,14 @@ export function readResponsesRecoveryFailure(event: Record<string, unknown> | un
 
 export function hasRecoveryOutput(event: Record<string, unknown> | undefined): boolean {
   const response = isRecord(event?.response) ? event.response : undefined;
+  const failed = event?.type === "response.failed";
   return (
     (Array.isArray(response?.output) &&
-      response.output.some((item) =>
-        isEmittedResponsesItem(item, event?.type === "response.failed"),
+      response.output.some(
+        (item) =>
+          isRecord(item) && !(failed && (item.type === "message" || item.type === "reasoning")),
       )) ||
-    isEmittedResponsesItem(event?.item) ||
+    isRecord(event?.item) ||
     (typeof event?.type === "string" &&
       (event.type.endsWith(".delta") || event.type.includes("_call")))
   );

@@ -1,5 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { runPluginRegisterSyncInRegistry } from "./loader-module-runtime.js";
@@ -11,6 +11,7 @@ import { PluginInstance } from "./plugin-instance.js";
 import { projectPluginContributions } from "./registry-contributions.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import {
+  bindPluginRegistryGatewayOwner,
   capturePluginLifecycleAuthority as captureAuthority,
   capturePluginRegistryLifecycleEpoch as captureEpoch,
   capturePluginRegistryLifecycleSignal as captureSignal,
@@ -18,9 +19,11 @@ import {
   isPluginRecordActive as isRecordActive,
   isPluginRegistryPreparing,
   isPluginRegistryLifecycleEpochActive as isEpochActive,
+  markPluginRecordBorrowed,
   markPluginRegistryActive as markActive,
   listPluginCacheRetiringRegistries,
   markPluginRegistryRetired as markRetired,
+  resolveReplacedBorrowedRegistry,
   revokePluginRecord,
   withPluginRegistryPreparationScope,
 } from "./registry-lifecycle.js";
@@ -280,6 +283,34 @@ it("keeps exact-instance callbacks live across activation but never revives a re
       [original, replacement].map((registry) => runtime.disposePluginRegistryInstances(registry)),
     );
   }
+});
+
+it("consults the Gateway for borrowed records only and rechecks successor admission", () => {
+  const { registry, record } = registryWithRecord();
+  record.turnHandover = true;
+  const { registry: published } = registryWithRecord();
+  const current = vi.fn(() => published);
+  bindPluginRegistryGatewayOwner(registry, { current });
+  expect(resolveReplacedBorrowedRegistry(registry)).toBeNull();
+  expect(current).not.toHaveBeenCalled();
+
+  const lender = createEmptyPluginRegistry();
+  const loan = createPluginRecord({ id: "guard", turnHandover: true });
+  lender.plugins.push(loan);
+  registry.plugins.push(loan);
+  markPluginRecordBorrowed(registry, loan);
+  revokePluginRecord(registry, record);
+  expect(resolveReplacedBorrowedRegistry(registry)).toBeNull();
+  revokePluginRecord(lender, loan);
+  expect(resolveReplacedBorrowedRegistry(registry)).toBeNull();
+
+  const replacement = createPluginRecord({ id: loan.id });
+  const next = createEmptyPluginRegistry();
+  next.plugins.push(replacement);
+  current.mockReturnValue(next);
+  expect(resolveReplacedBorrowedRegistry(registry)?.replaced).toEqual(new Set([loan.id]));
+  revokePluginRecord(next, replacement);
+  expect(resolveReplacedBorrowedRegistry(registry)).toBeNull();
 });
 
 it("does not retire a registry or sibling record when one record is revoked", () => {

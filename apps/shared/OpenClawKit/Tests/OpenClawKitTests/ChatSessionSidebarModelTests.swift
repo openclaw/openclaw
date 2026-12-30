@@ -160,6 +160,26 @@ struct ChatSessionSidebarModelTests {
         #expect(ChatSessionSidebarModel.ViewOptions().includes(SessionRow(key: key)) == !automation)
     }
 
+    @Test(arguments: [
+        ("agent:main:planning:active-memory:012345abcdef", "Active Memory recall", true),
+        ("agent:main:active-memory:abcdef012345", nil, true),
+        (" agent:main:active-memory:ABCDEF012345 ", nil, true),
+        ("agent:main:planning", nil, false),
+        ("agent:main:active-memory:abcdef01234", nil, false),
+        ("agent:main:active-memory:abcdef01234g", nil, false),
+        ("agent:main:active-memory:abcdef012345:child", nil, false),
+        ("agent::active-memory:abcdef012345", nil, false),
+    ] as [(String, String?, Bool)])
+    func `active memory recall rows are system rows, not automation rows`(
+        key: String, label: String?, recall: Bool)
+    {
+        var row = SessionRow(key: key)
+        row.label = label
+        #expect(ChatSessionSidebarModel.ViewOptions().includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showAutomation: true).includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showSystem: true).includes(row))
+    }
+
     @Test func `sidebar system classification uses exact provenance and explicit names only`() throws {
         let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
         [
@@ -788,12 +808,15 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `queued sessions keep their distinct inspector and sidebar state`() {
-        let session = SessionRow(key: "queued", status: "queued", hasActiveRun: true)
+        var session = SessionRow(key: "queued", status: "queued", hasActiveRun: true)
 
         #expect(ChatSessionInspectorDetails(session: session).runState == "Queued")
         #expect(
             ChatSessionSidebarModel.subtitle(for: session, workSubtitle: "Work") ==
                 "Waiting for a concurrency slot")
+
+        session.yieldWaitReasons = ["background-command"]
+        #expect(ChatSessionSidebarModel.subtitle(for: session, workSubtitle: "Work") == "Work")
     }
 
     @Test func `tree nests children and bubbles run failure and unread badges`() {

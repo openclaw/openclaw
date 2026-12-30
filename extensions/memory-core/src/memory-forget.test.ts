@@ -37,6 +37,16 @@ vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   };
 });
 
+function scrubSession(content: string, sessionId = "target", entryKeys: string[] = []) {
+  return scrubMemoryContent({
+    content,
+    sessionIds: new Set([sessionId]),
+    agentId: "main",
+    entryKeys: new Set(entryKeys),
+    corpusSnippets: new Set(),
+  });
+}
+
 describe("memory forget line ending properties", () => {
   const quotation = "User: remove only this quotation.";
   const header = "# Notes  ";
@@ -112,15 +122,11 @@ describe("memory forget line ending properties", () => {
       entry,
       "",
     ].join("\r\n");
-    expect(
-      scrubMemoryContent({
-        content,
-        sessionIds: new Set(["target"]),
-        entryKeys: new Set(),
-        corpusSnippets: new Set(),
-        agentId: "main",
-      }),
-    ).toEqual({ content: `${entry}\r\n`, removedEntries: 1, removedLines: 0 });
+    expect(scrubSession(content)).toEqual({
+      content: `${entry}\r\n`,
+      removedEntries: 1,
+      removedLines: 0,
+    });
   });
 
   it("processes a selected promotion separately after a plain session", () => {
@@ -132,15 +138,11 @@ describe("memory forget line ending properties", () => {
       "  More detail",
       "Keep prose",
     ].join("\n");
-    expect(
-      scrubMemoryContent({
-        content,
-        sessionIds: new Set(["target"]),
-        entryKeys: new Set(["old"]),
-        corpusSnippets: new Set(),
-        agentId: "main",
-      }),
-    ).toEqual({ content: "Keep prose", removedEntries: 2, removedLines: 0 });
+    expect(scrubSession(content, "target", ["old"])).toEqual({
+      content: "Keep prose",
+      removedEntries: 2,
+      removedLines: 0,
+    });
   });
 
   it("stops scrubbing plain Session ID blocks at blank lines and thematic breaks", () => {
@@ -170,13 +172,7 @@ describe("memory forget line ending properties", () => {
       "",
     ].join("\n");
 
-    const result = scrubMemoryContent({
-      content,
-      entryKeys: new Set(),
-      sessionIds: new Set(["target"]),
-      corpusSnippets: new Set(),
-      agentId: "main",
-    });
+    const result = scrubSession(content);
 
     expect(result.removedEntries).toBe(4);
     expect(result.content).toContain("Important unrelated fact that must be preserved.");
@@ -191,7 +187,7 @@ describe("memory forget line ending properties", () => {
     expect(result.content).not.toContain("Indented separator note.");
   });
 
-  it("preserves heading-scoped and bullet-scoped Session ID removal", () => {
+  it("removes linked session headings and Session ID headings and bullets", () => {
     const content = [
       "# Long-Term Memory",
       "",
@@ -200,6 +196,8 @@ describe("memory forget line ending properties", () => {
       "",
       "Still inside heading to forget.",
       "",
+      "## [Source](main/sessions/main/target#L1)",
+      "Private linked note.",
       "## Keep Heading",
       "Unrelated heading content.",
       "- Session ID: target",
@@ -208,13 +206,7 @@ describe("memory forget line ending properties", () => {
       "",
     ].join("\n");
 
-    const result = scrubMemoryContent({
-      content,
-      entryKeys: new Set(),
-      sessionIds: new Set(["target"]),
-      corpusSnippets: new Set(),
-      agentId: "main",
-    });
+    const result = scrubSession(content);
 
     expect(result).toEqual({
       content: [
@@ -225,7 +217,7 @@ describe("memory forget line ending properties", () => {
         "- Keep unrelated bullet.",
         "",
       ].join("\n"),
-      removedEntries: 2,
+      removedEntries: 3,
       removedLines: 0,
     });
   });
@@ -236,6 +228,31 @@ describe("memory forget", () => {
   const { origins, tombstones, readText } = h;
   const forget = (sessionId: string, dryRun = false) =>
     h.forget({ sessionIds: [sessionId], dryRun });
+
+  const backfillOptions = () => ({
+    agentId: "main",
+    workspaceDir: h.workspaceDir,
+    timezone: "UTC",
+  });
+  const backfillFile = () => h.path("memory", "session-backfill", "main", "2026-08-26.md");
+  function appendOwnerMessage(
+    sessionId: string,
+    content: string,
+    timestamp = "2026-08-26T12:00:00.000Z",
+  ) {
+    return h.append(sessionId, {
+      role: "user",
+      content,
+      timestamp: Date.parse(timestamp),
+      __openclaw: { senderIsOwner: true },
+    });
+  }
+
+  async function prepareCorpusFile(name = "2026-08-26.txt") {
+    const file = h.path("memory", ".dreams", "session-corpus", name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    return file;
+  }
 
   const archivedOrigin = memoryOrigin("archived-entry", "archived");
 
@@ -351,10 +368,8 @@ describe("memory forget", () => {
       "# Long-Term Memory\n<!-- openclaw-memory-promotion:archived-entry -->\n- Archived secret.\n",
     );
     await h.write("USER.md", "# User\nKeep curated profile.\n");
-    const corpusDir = h.path("memory", ".dreams", "session-corpus");
-    await fs.mkdir(corpusDir, { recursive: true });
     await fs.writeFile(
-      path.join(corpusDir, "archived.txt"),
+      await prepareCorpusFile("archived.txt"),
       "[main/sessions/main/archived#L1] User: An archived private fact.\n",
     );
     await h.append("archived", {
@@ -488,8 +503,6 @@ describe("memory forget", () => {
 
   it("preserves mixed line endings when purging corpus, memory, and backups", async () => {
     const memoryPath = h.path("MEMORY.md");
-    const corpusDir = h.path("memory", ".dreams", "session-corpus");
-    const corpusPath = path.join(corpusDir, "2026-08-26.txt");
     const quotation = "User: Remove this selected private fact.";
     const retainedMemory =
       `# Long-Term Memory\r\nKeep this.\n- Session ID: survivor; ${quotation}\r\n` +
@@ -498,7 +511,7 @@ describe("memory forget", () => {
     const retainedCorpus =
       "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n" +
       "[main/sessions/main/survivor#L2] User: See [main/sessions/main/target#L1].\n";
-    await fs.mkdir(corpusDir, { recursive: true });
+    const corpusPath = await prepareCorpusFile();
     await fs.writeFile(memoryPath, content);
     await fs.writeFile(
       corpusPath,
@@ -525,13 +538,9 @@ describe("memory forget", () => {
   it.each(["<div>Keep this note.</div>", "***", "---", "> A quotation.", "~~~\ncode\n~~~"])(
     "keeps the adjacent Markdown block %s",
     (block) => {
-      const result = scrubMemoryContent({
-        content: `- [main/sessions/main/target#L1] Imported <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n${block}\n`,
-        sessionIds: new Set(["target"]),
-        agentId: "main",
-        entryKeys: new Set(),
-        corpusSnippets: new Set(),
-      });
+      const result = scrubSession(
+        `- [main/sessions/main/target#L1] Imported <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n${block}\n`,
+      );
       expect(result.content).toBe(`${block}\n`);
     },
   );
@@ -564,14 +573,7 @@ describe("memory forget", () => {
     const keep = "- [main/sessions/main/other#L2] Keep this.\n";
     const target = "- [main/sessions/main/target#L1] Remove this.\n";
     const block = "<div>Keep this note.</div>\n";
-    const scrub = (content: string) =>
-      scrubMemoryContent({
-        content,
-        sessionIds: new Set(["target"]),
-        agentId: "main",
-        entryKeys: new Set(),
-        corpusSnippets: new Set(),
-      }).content;
+    const scrub = (content: string) => scrubSession(content).content;
     const example = `[main/sessions/main/target#L1] Private ${marker} My correction.`;
     const note = "  Session ID: survivor; Interview moved\n  to Friday morning.\n";
     expect(scrub(`- ${example}\n\n${note}`)).toBe(note);
@@ -582,8 +584,12 @@ describe("memory forget", () => {
       example.replace("/target#", "/other#"),
       `- ${example} See \`https://events.example.org/sessions/keynote\`,\`sessions/main/other#L1\`\n`,
       "# https://events.example.org/conference(2026)/sessions/main/target\nKeep these notes.\n",
+      `- [main/sessions/main/target#L1] See \`sessions/other.jsonl\`. ${marker}\n`,
+      `- [main/sessions/main/target#L1] See ~/.openclaw/agents/main/sessions/other.jsonl ${marker}\n`,
+      "# src/config/sessions/main/target\nKeep these notes.\n",
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
         `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
+        `- [main/sessions/main/target#L1] See [minutes](./main/sessions/main/other#L2) ${marker}\n` +
         `- [main/sessions/main/target#L1] https://events.example.org/sessions/keynote [conversation](sessions/main/other) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
@@ -626,15 +632,7 @@ describe("memory forget", () => {
         ["target", second],
         ["other", first],
       ] as const) {
-        expect(
-          scrubMemoryContent({
-            content: first + second + neighbor,
-            sessionIds: new Set([selected]),
-            agentId: "main",
-            entryKeys: new Set(),
-            corpusSnippets: new Set(),
-          }).content,
-        ).toBe(retained + neighbor);
+        expect(scrubSession(first + second + neighbor, selected).content).toBe(retained + neighbor);
       }
     },
   );
@@ -648,15 +646,7 @@ describe("memory forget", () => {
     const neighbor = "- [main/sessions/main/other#L2] Keep this.\n";
     for (const first of [true, false]) {
       const content = `${prefix}[main/sessions/main/target#L1] Private${first ? " " + marker : ""}\n${continuation}continuation${first ? "" : " " + marker}\n\n${neighbor}`;
-      expect(
-        scrubMemoryContent({
-          content,
-          sessionIds: new Set(["target"]),
-          agentId: "main",
-          entryKeys: new Set(),
-          corpusSnippets: new Set(),
-        }).content,
-      ).toBe(neighbor);
+      expect(scrubSession(content).content).toBe(neighbor);
     }
   });
 
@@ -667,13 +657,9 @@ describe("memory forget", () => {
       "  - [main/sessions/main/other#L3] Meeting changed\n    to Thursday at noon.\n";
     const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
     for (const first of [true, false]) {
-      const result = scrubMemoryContent({
-        content: `- [main/sessions/main/target#L1] Original${first ? " " + marker : ""}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${first ? "" : "  " + marker + "\n"}${sibling}`,
-        sessionIds: new Set(["target"]),
-        agentId: "main",
-        entryKeys: new Set(),
-        corpusSnippets: new Set(),
-      });
+      const result = scrubSession(
+        `- [main/sessions/main/target#L1] Original${first ? " " + marker : ""}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${first ? "" : "  " + marker + "\n"}${sibling}`,
+      );
       expect(result.content).toBe(nested + sibling);
     }
   });
@@ -682,13 +668,9 @@ describe("memory forget", () => {
     const citation = "- [main/sessions/main/other#L1] Preserve my note.";
     for (const boundary of ["\n\nUnrelated note.\n", "\n- Neighbor.\n"]) {
       const prefix = citation + boundary;
-      const result = scrubMemoryContent({
-        content: `${prefix}  [main/sessions/main/target#L2] Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
-        sessionIds: new Set(["target"]),
-        agentId: "main",
-        entryKeys: new Set(),
-        corpusSnippets: new Set(),
-      });
+      const result = scrubSession(
+        `${prefix}  [main/sessions/main/target#L2] Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
+      );
       expect(result.content).toBe(prefix);
     }
   });
@@ -697,14 +679,9 @@ describe("memory forget", () => {
     "keeps an inline correction through rollback and forgets its marked %s",
     async (kind) => {
       await seedMemoryForgetSession("inline-edit");
-      await h.append("inline-edit", {
-        role: "user",
-        content: "Meet on Tuesday.",
-        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
-        __openclaw: { senderIsOwner: true },
-      });
-      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
-      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      await appendOwnerMessage("inline-edit", "Meet on Tuesday.");
+      const options = backfillOptions();
+      const file = backfillFile();
       await runSessionBackfill({ ...options, apply: true });
       const neighbor = "- Keep this unrelated note.\n";
       const original = await readText(file);
@@ -732,17 +709,16 @@ describe("memory forget", () => {
   ])(
     "protects handwritten Markdown after forgetting the last import, then %s (whitespace: %j)",
     async (operation, whitespace) => {
-      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      const options = backfillOptions();
       for (const id of ["first", "last"]) {
         await seedMemoryForgetSession(id);
-        await h.append(id, {
-          role: "user",
-          content: `My ${id} meeting is Thursday.`,
-          timestamp: Date.parse(id === "first" ? "2026-08-26T12:00:00Z" : "2026-08-26T13:00:00Z"),
-          __openclaw: { senderIsOwner: true },
-        });
+        await appendOwnerMessage(
+          id,
+          `My ${id} meeting is Thursday.`,
+          id === "first" ? "2026-08-26T12:00:00Z" : "2026-08-26T13:00:00Z",
+        );
       }
-      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      const file = backfillFile();
       const authored = "    keep this example\r\n\nAnother note without a final newline";
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, authored);
@@ -765,20 +741,18 @@ describe("memory forget", () => {
   );
 
   it.each(["rollback", "forget"])(
-    "removes an import containing a web URL and preserves indented Markdown on %s",
+    "removes an import containing a web URL and a file path and preserves indented Markdown on %s",
     async (operation) => {
       await seedMemoryForgetSession("indented");
-      await h.append("indented", {
-        role: "user",
-        content: "Private lunch after _https://events.example.org/sessions/keynote_",
-        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
-        __openclaw: { senderIsOwner: true },
-      });
-      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      await appendOwnerMessage(
+        "indented",
+        "Review src/config/sessions/session-accessor.ts after _https://events.example.org/sessions/keynote_",
+      );
+      const file = backfillFile();
       const authored = "    keep this example\r\n\nAnother note without a final newline";
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, authored);
-      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      const options = backfillOptions();
       expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(1);
       if (operation === "forget") {
         await forget("indented");
@@ -803,13 +777,7 @@ describe("memory forget", () => {
         timestamp: "2026-08-26T12:00:00.000Z",
       },
     ]);
-    const apply = () =>
-      runSessionBackfill({
-        agentId: "main",
-        workspaceDir: h.workspaceDir,
-        timezone: "UTC",
-        apply: true,
-      });
+    const apply = () => runSessionBackfill({ ...backfillOptions(), apply: true });
     const writes = await import("./memory-file-write.js");
     using failure = vi
       .spyOn(writes, "commitMemoryContent")
@@ -819,7 +787,7 @@ describe("memory forget", () => {
     const earlier = archive.replace(".reset.", ".deleted.");
     await fs.copyFile(archive, earlier);
     expect((await apply()).stagedEntries).toBe(1);
-    const file = h.path("memory/session-backfill/main/2026-08-26.md");
+    const file = backfillFile();
     const published = await readText(file);
     expect(published).toContain(path.basename(earlier));
     await fs.writeFile(file, published.slice(2).replace(" <!--", "\n<!--"));
@@ -831,12 +799,7 @@ describe("memory forget", () => {
     const sessionId = "project";
     await h.seedSession(sessionId);
     for (const content of ["First private launch detail.", "Second private launch detail."]) {
-      await h.append(sessionId, {
-        role: "user",
-        content,
-        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
-        __openclaw: { senderIsOwner: true },
-      });
+      await appendOwnerMessage(sessionId, content);
     }
     const events = await readSessionTranscriptEvents({
       agentId: "main",
@@ -850,17 +813,15 @@ describe("memory forget", () => {
       path.join(dir, archive),
       events.map((event) => JSON.stringify(event)).join("\n") + "\n",
     );
-    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    const options = backfillOptions();
     expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
-    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const file = backfillFile();
     const [first, second] = (await readText(file)).trim().split("\n\n");
     expect(first).toContain("[main/sessions/main/project#");
     const correction = `[main/sessions/main/${archive}#L2] Keep this correction.\n`;
     const markerStart = first!.indexOf("<!--");
     const marker = first!.slice(markerStart);
-    const corpus = h.path("memory", ".dreams", "session-corpus");
-    await fs.mkdir(corpus, { recursive: true });
-    await fs.writeFile(path.join(corpus, "2026-08-26.txt"), first!.slice(2, markerStart));
+    await fs.writeFile(await prepareCorpusFile(), first!.slice(2, markerStart));
     const examples =
       `~~~md\n${first}\n~~~\n\n    ${first}\n\n` +
       `- [main/sessions/main/other#L1] Keep this note. ${marker}\n\n` +
@@ -876,22 +837,15 @@ describe("memory forget", () => {
   it("forgets imported excerpts by exact session id, not a filename prefix", async () => {
     for (const sessionId of ["project", "project.jsonl"]) {
       await seedMemoryForgetSession(sessionId);
-      await h.append(sessionId, {
-        role: "user",
-        content: `Private launch note for ${sessionId}.`,
-        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
-        __openclaw: { senderIsOwner: true },
-      });
+      await appendOwnerMessage(sessionId, `Private launch note for ${sessionId}.`);
     }
-    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    const options = backfillOptions();
     expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
-    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const file = backfillFile();
     const note = "An unrelated note.\n";
     await fs.appendFile(file, note);
-    const corpusDir = h.path("memory", ".dreams", "session-corpus");
-    await fs.mkdir(corpusDir, { recursive: true });
     await fs.writeFile(
-      path.join(corpusDir, "2026-08-26.txt"),
+      await prepareCorpusFile(),
       "[main/sessions/main/project#L1] User: Private launch note for project.jsonl.\n",
     );
     const archive = h.path("sessions", "main", "project.jsonl");
@@ -932,10 +886,8 @@ describe("memory forget", () => {
   it("does not purge a dotted-suffix session when an unresolved selector is its prefix", async () => {
     const survivorId = "prefix.jsonl.other";
     await seedMemoryForgetSession(survivorId);
-    const corpusDir = h.path("memory", ".dreams", "session-corpus");
-    await fs.mkdir(corpusDir, { recursive: true });
-    const corpusPath = path.join(corpusDir, "2026-08-26.txt");
     const content = `[main/sessions/main/${survivorId}#L1] User: Preserve this unrelated fact.\n`;
+    const corpusPath = await prepareCorpusFile();
     await fs.writeFile(corpusPath, content);
     const db = openOpenClawAgentDatabase({ agentId: "main" }).db;
     const indexData = memoryIndexFixture(db);

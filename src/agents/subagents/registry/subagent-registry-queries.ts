@@ -197,6 +197,11 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
     excludeRunId?: string,
     settledBefore?: number,
   ): boolean;
+  readDescendantSettleFacts(
+    rootSessionKey: string,
+    excludeRunId: string,
+    settledBefore: number,
+  ): { unsettled: boolean; active: number; latestEnd: number };
   listDescendantRunsForRequester(rootSessionKey: string): T[];
   runsByControllerSessionKey: ReadonlyMap<string, readonly T[]>;
   swarmRunsByRequesterSessionKey: ReadonlyMap<string, readonly T[]>;
@@ -332,42 +337,34 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       return selected;
     };
 
+    const isPendingDescendant = (
+      entry: T,
+      excludeSettledDelivery: boolean,
+      excludedRunId?: string,
+      settledBefore?: number,
+    ): boolean => {
+      if (entry.runId === excludedRunId) {
+        return false;
+      }
+      if (!hasSubagentRunEnded(entry)) {
+        return isRetainedReadRun(entry, clock);
+      }
+      return (
+        (settledBefore === undefined || !(entry.execution.endedAt < settledBefore)) &&
+        typeof entry.cleanupCompletedAt !== "number" &&
+        !(excludeSettledDelivery && isDeliveryTerminalForRequesterSettle(entry))
+      );
+    };
+
     const countDescendantRuns = (
       descendants: readonly T[],
-      options?: {
-        excludeRunId?: string;
-        settledBefore?: number;
-        excludeSettledDelivery?: boolean;
-        stopAtFirst?: boolean;
-      },
+      options?: { excludeSettledDelivery?: boolean },
     ): number => {
-      const excludedRunId = options?.excludeRunId?.trim();
       let count = 0;
       let index = 0;
       while (index < descendants.length) {
-        const entry = descendants[index++]!;
-        if (entry.runId === excludedRunId) {
-          continue;
-        }
-        if (
-          options?.settledBefore !== undefined &&
-          hasSubagentRunEnded(entry) &&
-          entry.execution.endedAt < options.settledBefore
-        ) {
-          continue;
-        }
-        const runPending = hasSubagentRunEnded(entry)
-          ? typeof entry.cleanupCompletedAt !== "number" &&
-            !(
-              options?.excludeSettledDelivery === true &&
-              isDeliveryTerminalForRequesterSettle(entry)
-            )
-          : isRetainedReadRun(entry, clock);
-        if (runPending) {
+        if (isPendingDescendant(descendants[index++]!, options?.excludeSettledDelivery === true)) {
           count += 1;
-          if (options?.stopAtFirst === true) {
-            return count;
-          }
         }
       }
       return count;
@@ -497,17 +494,48 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       );
     };
 
+    const someDescendantEntry = (rootSessionKey: string, predicate: (entry: T) => boolean) => {
+      const owner = scopedOwner(rootSessionKey);
+      return owner
+        ? topology.someDescendantEntry(rootSessionKey, owner, predicate)
+        : getDescendantKeys(rootSessionKey).some((key) =>
+            predicate(latestRunsByChildSessionKey.get(key)!),
+          );
+    };
+
     const hasDescendantRunAwaitingSettle = (
       rootSessionKey: string,
       excludeRunId?: string,
       settledBefore?: number,
-    ): boolean =>
-      countDescendantRuns(descendantEntries(rootSessionKey), {
-        excludeRunId,
-        settledBefore,
-        excludeSettledDelivery: true,
-        stopAtFirst: true,
-      }) > 0;
+    ): boolean => {
+      const excluded = excludeRunId?.trim();
+      return someDescendantEntry(rootSessionKey, (entry) =>
+        isPendingDescendant(entry, true, excluded, settledBefore),
+      );
+    };
+
+    const readDescendantSettleFacts = (
+      rootSessionKey: string,
+      excludeRunId: string,
+      settledBefore: number,
+    ) => {
+      const excluded = excludeRunId.trim();
+      const owner = scopedOwner(rootSessionKey);
+      let unsettled = false;
+      let activeCount = owner ? 0 : countActiveDescendantRuns(rootSessionKey);
+      let latestEnd = -Infinity;
+      someDescendantEntry(rootSessionKey, (entry) => {
+        unsettled ||= isPendingDescendant(entry, true, excluded, settledBefore);
+        if (owner && isRetainedReadRun(entry, clock)) {
+          activeCount++;
+        }
+        if (activeCount === 0) {
+          latestEnd = Math.max(latestEnd, entry.execution.endedAt ?? 0);
+        }
+        return !owner && unsettled && activeCount > 0;
+      });
+      return { unsettled, active: activeCount, latestEnd };
+    };
 
     const listDescendantRunsForRequester = (rootSessionKey: string): T[] => [
       ...descendantEntries(rootSessionKey),
@@ -551,6 +579,7 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       hasUnendedRuns,
       countPendingDescendantRuns,
       hasDescendantRunAwaitingSettle,
+      readDescendantSettleFacts,
       listDescendantRunsForRequester,
       runsByControllerSessionKey,
       swarmRunsByRequesterSessionKey,

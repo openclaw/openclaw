@@ -44,7 +44,9 @@ Switching models keeps your saved preference. Each run uses a supported level in
 | Z.AI GLM-5.3                                                                    | `low`, `high`, `max`; default `max`. `off`, `minimal`, and `low` send `reasoning_effort: "low"`; `medium` and `high` send `"high"`; `xhigh`, `adaptive`, and `max` send `"max"`.                                                                                                                                                               |
 | Z.AI GLM-5.4                                                                    | `off`, `low`, `high`, `max`; default `max`. `off` sends `thinking: { type: "disabled" }`; `low` sends `reasoning_effort: "medium"`; `high` and `max` send `"high"` and `"max"`.                                                                                                                                                                |
 | Moonshot Kimi K3 (`moonshot/kimi-k3`)                                           | Always `max`; sends `reasoning_effort: "max"`.                                                                                                                                                                                                                                                                                                 |
-| Kimi Code K3 (`kimi/k3`, `kimi/k3-256k`)                                        | Full ladder; default `high`. `off` sends `thinking.type: "disabled"`; `minimal`/`low` map to low, `medium`/`high`/`adaptive` to high, `xhigh`/`max` to max. Kimi Code refs also include `kimi/kimi-for-coding` and `kimi/kimi-for-coding-highspeed`.                                                                                           |
+| Kimi Code K3 (`kimi/k3`, `kimi/k3-256k`)                                        | Full ladder; default `high`. `off` sends `thinking.type: "disabled"`; `minimal`/`low` map to low, `medium`/`high`/`adaptive` to high, `xhigh`/`max` to max.                                                                                                                                                                                    |
+| Kimi Code K3.1 Pro, K3.2 Flash, and K2.8 Preview (`kimi/kimi-for-coding`)       | `minimal` through `max`, default `high`, with the same mapping as Kimi Code K3. Always thinks, so `off` is not offered.                                                                                                                                                                                                                        |
+| Kimi Code K2.7 HighSpeed (`kimi/kimi-for-coding-highspeed`)                     | Always thinks; exposes only `on`.                                                                                                                                                                                                                                                                                                              |
 | Kimi K2.7 Code (`moonshot/kimi-k2.7-code`, `moonshot/kimi-k2.7-code-highspeed`) | Always thinks; exposes only `on`.                                                                                                                                                                                                                                                                                                              |
 | Other `moonshot/*`                                                              | `off` sends `thinking: { type: "disabled" }`; any other level sends `thinking: { type: "enabled" }`. With K2 thinking enabled, OpenClaw normalizes `tool_choice` to `auto` unless it is `auto` or `none`.                                                                                                                                      |
 
@@ -62,8 +64,6 @@ Levels such as `xhigh` and `max` need a declaration before the CLI accepts them.
 
 - `compat.supportedReasoningEfforts`: the endpoint's accepted values. Requested efforts are clamped to this list.
 - `compat.reasoningEffortMap` or `thinkingLevelMap`: maps thinking levels to those values.
-
-These declarations take precedence over live catalog data.
 
 `/think off` omits the effort on unknown Completions and Responses routes, which leaves the server's own default in effect. If the endpoint accepts `none` to disable thinking, declare it:
 
@@ -122,8 +122,7 @@ If the model default does not take effect, send `/think default` to clear a save
 
 ## Application by agent
 
-- **Embedded OpenClaw**: the resolved level goes to the in-process agent runtime.
-- **Claude CLI backend**: levels map to Claude Code `--effort` and a matching `MAX_THINKING_TOKENS`, used only by models that allow fixed budgets. `adaptive` removes both and leaves thinking to Claude Code's own settings. See [CLI backends](/gateway/cli-backends).
+On the Claude CLI backend, levels map to Claude Code `--effort`. `adaptive` leaves thinking to Claude Code's own settings. See [CLI backends](/gateway/cli-backends).
 
 ## Fast mode (/fast)
 
@@ -197,26 +196,18 @@ Levels: `on|off|stream`. Alias: `/reason`. `/reasoning` with no argument shows t
 | `stream` | Reasoning streams while the reply generates, where the channel supports it; the final answer omits it | Shown during generation, hidden when the run ends |
 | `off`    | Hidden                                                                                                | Hidden                                            |
 
-Malformed `<think>` tags from local models stay hidden, unless the whole reply is wrapped in one unclosed tag and would otherwise be empty; then OpenClaw delivers the text without the tag. If a reply hits its output token limit before any visible answer, OpenClaw reports that instead of showing unfinished reasoning.
-
-## Related
-
-- [Elevated mode](/tools/elevated)
-- [Slash commands](/tools/slash-commands) — changing the thinking level mid-session
-- [Configuration reference](/gateway/configuration-reference) — where the thinking defaults are configured
+If a reply hits its output token limit before any visible answer, OpenClaw reports that instead of showing unfinished reasoning.
 
 ## Heartbeats
 
-- The heartbeat check body is the configured heartbeat prompt (default: `Follow the heartbeat monitor scratch context when provided. Recurring tasks are automations; create or change their schedules with the automations tool, not heartbeat scratch. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply NO_REPLY.`). Inline directives apply as usual, but avoid changing session defaults from heartbeats.
-- Reasoning payloads stay internal. A reasoning-only heartbeat result produces no alert.
+Directives in a [heartbeat](/gateway/heartbeat) prompt apply as usual. Avoid changing session defaults from a heartbeat. A heartbeat that produces only reasoning sends no alert.
 
 ## Web chat UI
 
 - Changing the model, thinking level, or fast mode of an existing session needs `operator.write`, not administrator access.
-- You can change these controls during a reply. Changes apply to later turns, including queued messages that have not started. Explicit per-message overrides keep their precedence.
+- You can change these controls during a reply. Changes apply to later turns, including queued messages that have not started.
 - The thinking selector shows the session override, or the inherited default when none is stored. Selecting a level saves an override immediately. Send `/think default` to return to inheritance.
-- A message sent while picker changes are saving waits for them. If a change fails, the message stays unsent.
-- `/think:<level>` updates the same stored level.
+- If a picker change fails to save, a message sent with it stays unsent.
 
 ## Provider profiles
 
@@ -226,5 +217,11 @@ For plugin authors:
 - Each level has a stored `id` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `adaptive`, `max`, or `ultra`) and an optional display `label`. Binary providers use `{ id: "low", label: "on" }`.
 - Profile hooks receive merged catalog facts when available: `reasoning`, `thinkingLevelMap`, `compat.thinkingFormat`, `compat.supportsReasoningEffort`, and `compat.supportedReasoningEfforts`. Expose custom levels only when the request contract supports them. A `null` entry in `thinkingLevelMap` removes that level.
 - Tool plugins validate an explicit override with `api.runtime.agent.resolveThinkingPolicy({ provider, model, agentRuntime })` plus `api.runtime.agent.normalizeThinkingLevel(...)`. Pass `agentRuntime` when the tool owns the execution path, and `catalog` so custom `compat.supportedReasoningEfforts` count.
-- The legacy hooks `supportsXHighThinking`, `isBinaryThinking`, and `resolveDefaultThinkingLevel` remain as compatibility adapters. Use `resolveThinkingProfile` for new level sets.
+- The hooks `supportsXHighThinking`, `isBinaryThinking`, and `resolveDefaultThinkingLevel` are legacy. Use `resolveThinkingProfile`.
 - Gateway rows and defaults expose `thinkingLevels`, `thinkingDefault`, and `thinkingOptions` (a legacy label list) for ACP and chat clients.
+
+## Related
+
+- [Elevated mode](/tools/elevated)
+- [Slash commands](/tools/slash-commands) — changing the thinking level mid-session
+- [Configuration reference](/gateway/configuration-reference) — where the thinking defaults are configured

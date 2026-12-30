@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   jsonLastStringValue,
@@ -13,9 +14,18 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import {
+  resolveHistoryMessageSequence,
+  resolveVisibleHistoryProjection,
+} from "./session-accessor.sqlite-history-projection.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
+import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { createTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
+import {
+  createTranscriptEntryAnchor,
+  stampCommittedTranscriptEntryAnchor,
+} from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
@@ -157,6 +167,11 @@ export function readTranscriptMirrorFacts(
         }
       }
       const accountBytes = createMirrorReadBudget(params.maxMessageBytes);
+      const pendingAnchors: Array<{
+        idempotencyKey: string;
+        anchor: TranscriptEntryAnchor;
+        committed: { timestamp: string; message: unknown } | undefined;
+      }> = [];
       const payloadBytes = transcriptEventReadBytesSql("event");
       const payload = transcriptEventJsonSql(database.db, "event");
       const events = db
@@ -274,7 +289,7 @@ export function readTranscriptMirrorFacts(
             continue;
           }
           facts.existingIdempotencyKeys.add(idempotencyKey);
-          const anchor = projection.anchorsReady
+          const entryAnchor = projection.anchorsReady
             ? createTranscriptEntryAnchor({
                 database,
                 resolved,
@@ -282,8 +297,13 @@ export function readTranscriptMirrorFacts(
                 row,
               })
             : undefined;
-          if (anchor) {
-            facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor);
+          const timestamp = asOptionalRecord(event)?.timestamp;
+          if (entryAnchor) {
+            pendingAnchors.push({
+              idempotencyKey,
+              anchor: entryAnchor,
+              committed: typeof timestamp === "string" ? { timestamp, message } : undefined,
+            });
           }
           if (exceedsBudget) {
             facts.messagesByIdempotencyKey.delete(idempotencyKey);
@@ -292,6 +312,36 @@ export function readTranscriptMirrorFacts(
           }
         }
       }
+      const stamped = pendingAnchors.some(({ committed }) => committed)
+        ? readCurrentProjectionSnapshot(database, resolved, (current) => {
+            const visible = resolveVisibleMessagePositions(current);
+            const history = resolveVisibleHistoryProjection(current);
+            const displaySeqOf = (anchor: TranscriptEntryAnchor) =>
+              resolveHistoryMessageSequence(visible, history, anchor.activeMessagePosition);
+            return pendingAnchors.map(({ anchor, committed }) =>
+              committed
+                ? stampCommittedTranscriptEntryAnchor(
+                    database,
+                    resolved,
+                    anchor,
+                    committed,
+                    displaySeqOf,
+                  )
+                : anchor,
+            );
+          })
+        : undefined;
+      pendingAnchors.forEach(({ idempotencyKey, anchor, committed }, index) => {
+        const value =
+          stamped?.kind === "value"
+            ? stamped.value[index]
+            : committed
+              ? stampCommittedTranscriptEntryAnchor(database, resolved, anchor, committed, null)
+              : anchor;
+        if (value) {
+          facts.anchorsByIdempotencyKey.set(idempotencyKey, value);
+        }
+      });
       return facts;
     },
     {

@@ -22,6 +22,7 @@ const log = createSubsystemLogger("state/lease");
 export async function acquireOpenClawStateLease(params: {
   label: string;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   assertCurrent(): void;
   prepare?(this: void): void;
@@ -152,6 +153,7 @@ export async function acquireOpenClawStateLease(params: {
           `Waiting for ${params.label} held by ${outcome.holder.owner}; current lease ${expiry}.`,
         );
       }
+      params.onHeld?.(now - startedAt);
       attempt += 1;
       try {
         await sleepWithAbort(

@@ -4,10 +4,16 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
+import {
+  resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryFields,
+} from "../delivery-defaults.js";
+import { cronChatTarget } from "../delivery-target-validation.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
@@ -15,6 +21,7 @@ import {
   MAX_ACTIVE_PLUGIN_COMMAND_SCHEDULES_PER_PARENT,
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
+import { CRON_CREATOR_CHANNEL_RECOVERY } from "../scheduled-tool-policy.js";
 import { declarativeFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
@@ -37,8 +44,13 @@ import {
 } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
+import { type CronCreatorChannelCheck, resolveCronCreatorReauthorization } from "../tools-allow.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
-import type { CronJobMutation, CronJobMutationPlan } from "./job-mutations.types.js";
+import type {
+  CronJobMutation,
+  CronJobMutationPlan,
+  CronJobMutationSnapshot,
+} from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
 
@@ -64,7 +76,55 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number };
+> & {
+  nowMs: number;
+  requireCreatorChannels?: (jobId: string, check: CronCreatorChannelCheck) => void;
+  checkDeclarationMatch?: (job: CronStoredJob) => void;
+};
+
+export function createCronCreatorChannelGuard(
+  snapshot: CronJobMutationSnapshot,
+  isAvailable: (agentId: string) => boolean,
+) {
+  const available = createCronCreatorAgentCheck(
+    snapshot.scheduler?.config.defaultAgentId,
+    isAvailable,
+  );
+  return (jobId: string, check: CronCreatorChannelCheck) => {
+    const confirmed = snapshot.confirmedChannels?.get(jobId);
+    if (check.turnAccountId && confirmed?.turnAccountId !== check.turnAccountId) {
+      throw new TypeError(
+        "This automation needs its creator channel or a route that supports its scheduled account. Set delivery.channel and delivery.to, or choose a conversation on a channel where that account is configured. No changes were saved.",
+      );
+    }
+    if (!isDeepStrictEqual(confirmed, check) || !available(check)) {
+      throw cronCreatorChannelRequiredError();
+    }
+  };
+}
+
+function creatorRequirements(job: CronStoredJob, snapshot: CronJobMutationContext) {
+  return resolveCronCreatorReauthorization(job, () => {
+    const defaults = resolveCronDeliveryDefaultsScope(
+      snapshot.cronConfig,
+      job,
+      snapshot.defaultAgentId,
+    );
+    if (!defaults.agentId) {
+      return undefined;
+    }
+    return {
+      agentId: defaults.agentId,
+      route: cronChatTarget(job, resolveCronDeliveryFields(job, defaults)),
+    };
+  });
+}
+
+function cronCreatorChannelRequiredError() {
+  return new TypeError(
+    `This automation needs its creator channel. No changes were saved. ${CRON_CREATOR_CHANNEL_RECOVERY}`,
+  );
+}
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
   const {
@@ -270,6 +330,7 @@ export function planCronJobMutation(
         );
       }
       if (previousJob) {
+        snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
         applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
@@ -278,9 +339,7 @@ export function planCronJobMutation(
           nowMs: now,
         });
         prepareDelivery?.(previousJob, nextJob);
-        if (options.clearFailureAlertAccount && nextJob.failureAlert) {
-          delete nextJob.failureAlert.accountId;
-        }
+        Object.assign(nextJob, options.declaredAlert);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
           job: nextJob,
@@ -454,6 +513,10 @@ export function planCronJobMutation(
         nextJob,
         now,
         schedulingInputsRequested:
+          mutation.patch.sessionTarget !== undefined ||
+          "sessionKey" in mutation.patch ||
+          "agentId" in mutation.patch ||
+          mutation.patch.payload !== undefined ||
           mutation.patch.schedule !== undefined ||
           options.streamSandbox !== undefined ||
           mutation.patch.enabled !== undefined ||
@@ -526,6 +589,22 @@ export function planCronJobMutation(
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
     if (!options.requireOwnerReauthorization && !changedOwner) {
+      // An unchanged requirement lets the owner edit a blocked job. Changing
+      // the script owner or target conversation requires fresh evidence.
+      const required = nextJob.enabled && creatorRequirements(nextJob, snapshot);
+      if (
+        required &&
+        (previousJob
+          ? !previousJob.enabled ||
+            explicitlyMutatesToolsAllow ||
+            !isDeepStrictEqual(required, creatorRequirements(previousJob, snapshot))
+          : required !== true && required.turnAccountId)
+      ) {
+        if (required === true || !snapshot.requireCreatorChannels) {
+          throw cronCreatorChannelRequiredError();
+        }
+        snapshot.requireCreatorChannels(nextJob.id, required);
+      }
       if (
         previousJob?.ownerTransferPending &&
         options.operatorSourceCaptured &&

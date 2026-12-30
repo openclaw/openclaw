@@ -49,10 +49,13 @@ import {
   resolveCronDeliverySessionKey,
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
-import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
+import {
+  cronJobNeedsCreatorReauthorization,
+  cronJobUsesToolRuntime,
+} from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
@@ -302,7 +305,15 @@ export async function assertValidCronSessionTarget(
 
 export async function captureCronCreatorSession(
   job: CronJobCreate &
-    Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
+    Pick<
+      CronStoredJob,
+      | "operatorSource"
+      | "streamOperatorSource"
+      | "requiresOperatorSource"
+      | "openClawIdSuspension"
+      | "scheduledToolPolicy"
+      | "toolsAllowProvenance"
+    >,
   callerScope: CronCallerScope | undefined,
   caller: Pick<
     GatewayRequestHandlerOptions,
@@ -314,6 +325,7 @@ export async function captureCronCreatorSession(
     scriptExecutionUnchanged?: true;
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
     executionParent?: CronStoredJob["owner"];
+    previousJob?: CronStoredJob;
   },
   cfg: OpenClawConfig,
 ) {
@@ -326,10 +338,26 @@ export async function captureCronCreatorSession(
     (job.payload.kind === "agentTurn" ||
       job.payload.kind === "script" ||
       job.payload.kind === "command");
+  const directGatewayRequester =
+    !caller.client?.internal?.syntheticClient &&
+    !caller.client?.internal?.agentRuntimeIdentity &&
+    !caller.client?.internal?.agentToolCaller &&
+    Boolean(caller.client?.connId) &&
+    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
+  const previous = caller.previousJob;
+  const reportingOnly =
+    directGatewayRequester &&
+    previous?.sessionTarget === "isolated" &&
+    job.sessionTarget === "isolated" &&
+    job.payload.kind === "agentTurn" &&
+    job.agentId &&
+    previous.agentId === job.agentId &&
+    previous.sessionKey === job.sessionKey &&
+    resolveAgentIdFromSessionKey(job.sessionKey, job.agentId) !== job.agentId;
   const sessionKey =
     caller.executionParent?.sessionKey ??
     callerScope?.sessionKey ??
-    (hasConversationResult ? job.sessionKey : undefined);
+    (hasConversationResult && !reportingOnly ? job.sessionKey : undefined);
   const agentId = caller.executionParent?.agentId ?? callerScope?.agentId ?? job.agentId;
   const loaded = sessionKey
     ? await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey, agentId })
@@ -356,12 +384,6 @@ export async function captureCronCreatorSession(
         callerScope.agentId,
       )
     : legacyActor;
-  const directGatewayRequester =
-    !caller.client?.internal?.syntheticClient &&
-    !caller.client?.internal?.agentRuntimeIdentity &&
-    !caller.client?.internal?.agentToolCaller &&
-    Boolean(caller.client?.connId) &&
-    readGatewayDeviceSourceAuthority(caller.hasCurrentClientAuthority) !== undefined;
   const directControlUi =
     directGatewayRequester && caller.client?.internal?.authenticatedControlUi === true;
   const admittedToolCaller = Boolean(
@@ -396,6 +418,20 @@ export async function captureCronCreatorSession(
       });
     }
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
+    if (
+      independent &&
+      !scriptCopy &&
+      !job.openClawIdSuspension &&
+      job.payload.kind === "agentTurn" &&
+      job.operatorSource?.source.kind === "gateway" &&
+      operatorAuthority?.channelOwner &&
+      !operatorAuthority.recoverySnapshot &&
+      cronJobNeedsCreatorReauthorization({ job })
+    ) {
+      throw new TypeError(
+        operatorRefusalText("automation-channel-and-gateway", "renew this automation"),
+      );
+    }
     if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;
       if (

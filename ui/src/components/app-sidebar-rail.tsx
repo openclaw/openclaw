@@ -49,7 +49,7 @@ const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
   export: "PortalPinLink",
 });
 
-type SidebarZone = ReturnType<AppSidebarRenderHost["reconciledSidebarZone"]>;
+type SidebarZone = ReturnType<AppSidebarRenderHost["sidebarZone"]>;
 type RailPinTouchPress = {
   pointerId: number;
   x: number;
@@ -163,7 +163,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     }
   }
 
-  const zone = createMemo(() => host.reconciledSidebarZone());
+  const zone = () => host.sidebarZone();
   const pins = createMemo(() =>
     zone().sidebarEntries.filter((entry) => !entry.startsWith("session:")),
   );
@@ -481,7 +481,7 @@ function renderRailPin(
             draggable="false"
             href={host.sidebarSessionHref(row())}
             aria-label={label()}
-            aria-current={row().active ? "page" : undefined}
+            aria-current={host.routeFlags[row().key]?.active ? "page" : undefined}
             onClick={(event) =>
               handleNavigationClick(event, () => host.selectSession(row().key, undefined, row()))
             }
@@ -622,6 +622,8 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
   const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(props.session.yieldWaitReasons));
   const awaitingMessage = () =>
     !ownRunActive() && props.session.yieldWaitReasons?.includes("message");
+  const running = () =>
+    ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()));
   const runningLabel = () => {
     const label = waitLabel();
     return !ownRunActive() && label ? t(label) : undefined;
@@ -645,12 +647,14 @@ function RailSessionGlyph(props: { session: SidebarRecentSession; label: string 
           </span>
         )
       }
-      running={
-        ownRunActive() || (!awaitingMessage() && (Boolean(waitLabel()) || subagentsWorking()))
-      }
+      running={running()}
       runningLabel={runningLabel()}
       queued={ownRunActive() && props.session.status === "queued" && !subagentsWorking()}
-      badge={props.session.unread ? renderSessionUnreadBadge() : undefined}
+      badge={
+        props.session.unread && !ownRunActive() && (awaitingMessage() || !waitLabel())
+          ? renderSessionUnreadBadge()
+          : undefined
+      }
     />
   );
 }

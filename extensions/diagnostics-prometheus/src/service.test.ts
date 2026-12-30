@@ -126,6 +126,66 @@ openclaw_tool_catalog_tools_total{mode="code-mode",source="client"} 22`);
     expectExcludes(rendered, "private detail");
   });
 
+  it("separates recap calls from ordinary calls to the same model without hiding errors", () => {
+    using metrics = createMetricsHarness();
+    const call = {
+      runId: "run",
+      callId: "call",
+      provider: "test",
+      model: "small",
+      durationMs: 20_000,
+    };
+    const error = {
+      ...call,
+      type: "model.call.error",
+      errorCategory: "AbortError",
+      failureKind: "aborted",
+    } as const;
+    metrics.record(error);
+    metrics.record({ ...error, purpose: "session-activity-summary" });
+    metrics.record({ ...call, type: "model.call.completed", purpose: "session-activity-summary" });
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_model_call_total",
+      "openclaw_model_call_duration_seconds_count",
+    ]) {
+      expectMetrics(
+        rendered,
+      )(`${metric}{api="unknown",error_category="AbortError",model="small",observation_unit="request",outcome="error",provider="test",transport="unknown"} 1
+${metric}{api="unknown",error_category="AbortError",model="small",observation_unit="request",outcome="error",provider="test",purpose="session-activity-summary",transport="unknown"} 1
+${metric}{api="unknown",error_category="none",model="small",observation_unit="request",outcome="completed",provider="test",purpose="session-activity-summary",transport="unknown"} 1`);
+    }
+  });
+
+  it("keeps the last ordinary model-call slot available after recording a recap", () => {
+    using metrics = createMetricsHarness();
+    const call = {
+      type: "model.call.completed",
+      runId: "run",
+      callId: "call",
+      provider: "test",
+      model: "shared",
+      durationMs: 1,
+    } as const;
+    for (let i = 0; i < 127; i++) {
+      metrics.record({ ...call, model: `model-${i}` });
+    }
+    metrics.record({ ...call, purpose: "session-activity-summary" });
+    metrics.record(call);
+    const rendered = metrics.render();
+    for (const metric of [
+      "openclaw_model_call_total",
+      "openclaw_model_call_duration_seconds_count",
+    ]) {
+      const samples = rendered
+        .split("\n")
+        .filter((line) => line.startsWith(`${metric}{`) && line.includes('model="shared"'));
+      expect(samples).toHaveLength(2);
+      expect(samples.filter((line) => !line.includes("purpose="))).toHaveLength(1);
+    }
+    expectExcludes(rendered, "openclaw_prometheus_series_dropped_total");
+  });
+
   it("distinguishes long runs through one hour without changing shorter-duration histograms", () => {
     using metrics = createMetricsHarness();
     for (const durationMs of [30_000, 120_000, 900_000, 1_800_000, 3_600_000, 3_600_001]) {
@@ -306,6 +366,32 @@ openclaw_gateway_rpc_handler_heap_delta_exclusive_total{method="sessions.history
 openclaw_gateway_rpc_handler_seconds_count{method="sessions.history"} 3
 openclaw_gateway_rpc_first_response_seconds_count{method="sessions.history"} 1
 openclaw_gateway_rpc_outcomes_total{outcome="ok",phase="response"} 1`);
+    expect(rendered).not.toContain("private-untrusted");
+  });
+
+  it("counts sent error responses by method and error code", () => {
+    using metrics = createMetricsHarness();
+    const failure = {
+      type: "gateway.rpc",
+      method: "sessions.create",
+      phase: "response",
+      outcome: "error",
+      durationMs: 5,
+      errorCode: "UNAVAILABLE",
+    } as const;
+    metrics.record(failure);
+    metrics.record(failure);
+    metrics.record({ ...failure, method: "other", errorCode: "INVALID_REQUEST" });
+    metrics.record({ ...failure, method: "sessions.dispatch", firstResponse: false });
+    metrics.record({ ...failure, outcome: "ok", errorCode: undefined });
+    metrics.record({ ...failure, outcome: "unavailable", errorCode: undefined });
+    metrics.record({ ...failure, method: "private-untrusted" }, untrusted);
+    const rendered = metrics.render();
+    expectMetrics(rendered)(`# TYPE openclaw_gateway_rpc_failures_total counter
+openclaw_gateway_rpc_failures_total{error_code="UNAVAILABLE",method="sessions.create"} 2
+openclaw_gateway_rpc_failures_total{error_code="INVALID_REQUEST",method="other"} 1
+openclaw_gateway_rpc_failures_total{error_code="UNAVAILABLE",method="sessions.dispatch"} 1`);
+    expect(rendered.match(/^openclaw_gateway_rpc_failures_total\{/gm)).toHaveLength(3);
     expect(rendered).not.toContain("private-untrusted");
   });
 
@@ -880,6 +966,13 @@ describe("RPC attribution", () => {
     using metrics = createMetricsHarness();
     for (const query of [
       { shape: "cursor", limitBucket: "<=20", outcome: "delta", source: "wire" },
+      {
+        shape: "receipt",
+        limitBucket: "<=200",
+        outcome: "reset",
+        resetReason: "transcript-edit",
+        source: "wire",
+      },
     ] as const) {
       const event = {
         type: "gateway.rpc",
@@ -900,7 +993,10 @@ describe("RPC attribution", () => {
       );
     }
     expect(metrics.render()).toContain(
-      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 1276\n',
+      'openclaw_gateway_rpc_response_bytes_sum{method="chat.history"} 2552\n',
+    );
+    expect(metrics.render()).toContain(
+      'openclaw_chat_history_resets_total{reason="transcript-edit",shape="receipt"} 1\n',
     );
   });
 });

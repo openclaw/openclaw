@@ -143,7 +143,7 @@ function readOllamaHostname(baseUrl: string): string | undefined {
   return host?.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
-function hasExplicitRemoteOllamaApiProvider(
+export function hasExplicitRemoteOllamaApiProvider(
   providers: Record<string, Partial<ModelProviderConfig> | undefined> | undefined,
 ): boolean {
   if (!providers) {
@@ -171,7 +171,7 @@ export function shouldUseSyntheticOllamaAuth(
   if (
     coerceSecretRef(providerConfig?.apiKey) ||
     (apiKey && !isOllamaApiKeyMarker(apiKey)) ||
-    !hasMeaningfulExplicitOllamaConfig(providerConfig)
+    (apiKey !== OLLAMA_DEFAULT_API_KEY && !hasMeaningfulExplicitOllamaConfig(providerConfig))
   ) {
     return false;
   }

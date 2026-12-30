@@ -40,6 +40,20 @@ function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
   }
 }
 
+function lowerBound(offsets: readonly number[], target: number, from = 0): number {
+  let low = from;
+  let high = offsets.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (offsets[mid]! < target) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean | undefined) {
   const { text, tokens } = row;
   const maxStart = Math.max(0, tokens.length - SESSION_SEARCH_SNIPPET_TOKENS);
@@ -54,12 +68,15 @@ function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean |
     let bestScore = -1;
     for (const start of candidates) {
       const end = start + SESSION_SEARCH_SNIPPET_TOKENS;
-      const score = row.matches.reduce((sum, matches, index) => {
-        const count = matches.filter(
-          (offset) => offset >= start && offset + phrases[index]!.terms.length <= end,
-        ).length;
-        return sum + (count > 0 ? 1000 + count : 0);
-      }, 0);
+      let score = 0;
+      for (let i = 0; i < row.matches.length; i++) {
+        const matches = row.matches[i]!;
+        const first = lowerBound(matches, start);
+        const after = lowerBound(matches, end - phrases[i]!.terms.length + 1, first);
+        if (after > first) {
+          score += 1000 + (after - first);
+        }
+      }
       if (score > bestScore) {
         bestScore = score;
         bestStart = start;

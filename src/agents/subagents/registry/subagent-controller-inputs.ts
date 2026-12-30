@@ -1,4 +1,6 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../../sessions/session-controller.contracts.js";
+import { waitForSessionControllerSettlement } from "../../../sessions/session-controller.lifecycle-observation.js";
 import {
   abortSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
@@ -12,7 +14,7 @@ import {
 } from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
+import { prepareRequesterSettleWakeBatchKey } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
@@ -61,12 +63,35 @@ function* subagentControllerInputs(
       member.requesterSettleWake.rearmGeneration === wake?.rearmGeneration
     );
   });
-  const belongsToBatch = batchRunIds?.includes(entry.runId) === true;
+  const batchKey = batchRunIds?.includes(entry.runId)
+    ? prepareRequesterSettleWakeBatchKey({
+        requesterSessionKey: entry.requesterSessionKey,
+        batchRunIds,
+        rearmGeneration: wake?.rearmGeneration,
+        pause,
+      })
+    : undefined;
+  const recordedKey = batchKey?.(entry.requesterAgentId);
+  const resolvedKey =
+    requesterAgentId === entry.requesterAgentId ? recordedKey : batchKey?.(requesterAgentId);
+  const targetKey = (agentId?: string) =>
+    agentId === requesterAgentId ? resolvedKey : batchKey?.(agentId);
   for (const mailbox of sessionControllerMailboxes()) {
-    for (const input of mailbox.entries.slice()) {
+    for (const input of mailbox.entries) {
+      const { sourceTurnId } = input;
+      if (input.phase === "consumed" || sourceTurnId === undefined) {
+        continue;
+      }
       const sourceTarget = input.target ?? mailbox.owner.target;
       if (
         !sourceTarget ||
+        (sourceTurnId !== completionId &&
+          sourceTurnId !== correctionId &&
+          sourceTurnId !== recordedKey &&
+          sourceTurnId !== targetKey(sourceTarget.agentId)) ||
+        (entry.requesterStorePath &&
+          (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) !==
+            entry.requesterStorePath) ||
         !sourceTarget.aliases.some((alias) =>
           matchesSubagentChildSessionOwner(
             { childSessionKey: entry.requesterSessionKey, childAgentId: requesterAgentId },
@@ -77,29 +102,7 @@ function* subagentControllerInputs(
       ) {
         continue;
       }
-      const batchIds = belongsToBatch
-        ? [entry.requesterAgentId, sourceTarget.agentId].map(
-            (batchRequesterAgentId) =>
-              buildRequesterSettleWakeIdentity({
-                requesterSessionKey: entry.requesterSessionKey,
-                requesterAgentId: batchRequesterAgentId,
-                batchRunIds: batchRunIds!,
-                rearmGeneration: wake?.rearmGeneration,
-                pause,
-              }).batchKey,
-          )
-        : [];
-      if (
-        (!entry.requesterStorePath ||
-          (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) ===
-            entry.requesterStorePath) &&
-        input.phase !== "consumed" &&
-        (input.sourceTurnId === completionId ||
-          (correctionId !== undefined && input.sourceTurnId === correctionId) ||
-          (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
-      ) {
-        yield input;
-      }
+      yield input;
     }
   }
 }
@@ -227,9 +230,23 @@ export function captureSubagentControllerInputRetirement(entry: SubagentRunRecor
   };
 }
 
+export async function cancelClaimedSubagentControllerInputs(
+  entries: readonly SubagentRunRecord[],
+): Promise<void> {
+  const claimed = entries.flatMap((entry) => [...subagentControllerInputs(entry)]);
+  for (const input of claimed) {
+    abortSessionControllerInput(input, new Error("Subagent obligation retired"));
+  }
+  await waitForSessionControllerSettlement(
+    Promise.allSettled(claimed.map((input) => input.settlement.promise)).then(() => undefined),
+    SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+  );
+}
+
 export function retireSubagentCompletionControllerInput(entry: SubagentRunRecord): void {
   const completionId = subagentCompletionSourceId(entry);
-  for (const input of subagentControllerInputs(entry)) {
+  const inputs = [...subagentControllerInputs(entry)];
+  for (const input of inputs) {
     if (input.sourceTurnId === completionId && !input.claim) {
       abortSessionControllerInput(input, new Error("Subagent completion delivery settled"));
     }

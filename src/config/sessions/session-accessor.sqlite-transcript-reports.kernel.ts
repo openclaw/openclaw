@@ -25,13 +25,15 @@ import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { projectSessionUsageSnapshot } from "./session-entry-usage.js";
 import {
   hasSettledTranscriptAssistant,
+  readCustomReportRunId,
   selectTranscriptReport,
 } from "./session-transcript-report-policy.js";
 import {
+  readIndexedTranscriptReport,
   readTranscriptReportNavigation,
   readTranscriptReportEvent,
-  readUnconditionalReportParent,
 } from "./session-transcript-report-read.js";
+import type { TranscriptReportRunIndex } from "./session-transcript-report-runs.js";
 import { applyAssistantDeliveryDirectives } from "./transcript-assistant-delivery.js";
 import { SessionTranscriptWriterClaimReboundError } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -47,31 +49,44 @@ export function prepareTranscriptReportSelection(
   resolved: ResolvedTranscriptScope,
   selection: TranscriptReportSelection,
   generation?: string | null,
+  recordRuns?: (index: TranscriptReportRunIndex) => void,
 ): PreparedTranscriptReport {
-  if (selection.kind === "custom" && selection.customTypes.length === 0) {
-    const appendParentId = readUnconditionalReportParent(database, resolved.sessionId);
-    if (appendParentId !== undefined) {
-      return { appendParentId, suppressed: false, latest: undefined };
-    }
-  }
   const runId = selection.kind === "custom" ? selection.customRunId : undefined;
   const ids = generation && runId ? reportRunIds(database.db) : undefined;
-  return selectTranscriptReport(
-    readTranscriptReportNavigation(database, resolved.sessionId).facts(),
-    (seq) => {
-      const key = ids && JSON.stringify([resolved.sessionId, generation, seq]);
-      const known = key ? ids?.get(key) : undefined;
-      if (known !== undefined && known !== runId) {
-        return undefined;
-      }
-      const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
-      const stored = asOptionalRecord(event?.details)?.runId;
-      if (key && key.length <= 1024 && typeof stored === "string" && stored.length <= 256) {
-        ids?.set(key, stored);
-      }
-      return event;
-    },
-    selection,
+  const cacheKey = (seq: number) => ids && JSON.stringify([resolved.sessionId, generation, seq]);
+  const loadEvent = (seq: number, key: string | undefined) => {
+    const event = readTranscriptReportEvent(database, resolved.sessionId, seq);
+    const stored = readCustomReportRunId(event);
+    if (key && key.length <= 1024 && stored !== undefined && stored.length <= 256) {
+      ids?.set(key, stored);
+    }
+    return { event, stored };
+  };
+  const readEvent = (seq: number) => {
+    const key = cacheKey(seq);
+    const known = key ? ids?.get(key) : undefined;
+    if (known !== undefined && known !== runId) {
+      return undefined;
+    }
+    return loadEvent(seq, key).event;
+  };
+  const readRunId = (seq: number) => {
+    const key = cacheKey(seq);
+    return (key ? ids?.get(key) : undefined) ?? loadEvent(seq, key).stored;
+  };
+  return (
+    (selection.kind === "custom"
+      ? readIndexedTranscriptReport(database, resolved.sessionId, selection, readEvent, {
+          generation,
+          readRunId,
+          record: recordRuns,
+        })
+      : undefined) ??
+    selectTranscriptReport(
+      readTranscriptReportNavigation(database, resolved.sessionId).facts(),
+      readEvent,
+      selection,
+    )
   );
 }
 
@@ -103,7 +118,11 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   ) {
     return { skipped: true };
   }
-  if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
+  if (
+    entry.activeWriterRunId !== undefined &&
+    entry.activeWriterRunId !== partial.runId &&
+    entry.activeWriterRunId !== partial.previousWriterRunId
+  ) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
   const committed = appendTranscriptMessageInTransaction(

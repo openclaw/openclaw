@@ -11,12 +11,10 @@ title: "Audit history"
 
 # Audit history
 
-The Gateway keeps a bounded, metadata-only audit ledger in its state database. It
-answers questions such as which agent ran, which tool actions a run executed, and how
-each one ended. With message auditing enabled, it also records whether an inbound message
-reached dispatch and whether an outbound message was delivered.
+The Gateway keeps a record of which agents ran, which tools they used, and how each
+action ended. It can also record whether messages were received and delivered.
 
-The ledger never stores prompts, message bodies, tool arguments, tool results,
+It never stores prompts, message bodies, tool arguments, tool results,
 attachments, filenames, URLs, command output, or raw error text.
 
 ## Choose the right audit view
@@ -40,12 +38,10 @@ that collection was enabled at the time.
 | Tool actions | `tool.action.started`, `tool.action.finished`                                      | on      |
 | Messages     | `message.inbound.processed`, `message.outbound.{queued,platform-started,finished}` | off     |
 
-Every record carries a stable event id, a sequence, a timestamp, actor, action, status,
-`schemaVersion: 1`, and `redaction: "metadata_only"`. See [Audit records](/cli/audit) for
-the full field reference and query filters.
+See [Audit records](/cli/audit) for the fields and query filters.
 
-Settings under [`logging.audit`](/gateway/config-observability#audit) apply to later
-events without restarting the Gateway:
+Settings under [`logging.audit`](/gateway/config-observability#audit) apply to new events
+without a Gateway restart:
 
 | Key                               | Default | Effect                                                     |
 | --------------------------------- | ------- | ---------------------------------------------------------- |
@@ -85,15 +81,9 @@ openclaw config set logging.audit.executionIdentity true
 Setting it to `false` stops new contexts at once. Retained contexts stay inspectable until
 their 30-day expiry. Enabling it does not backfill earlier activity.
 
-Each admitted turn gets a new `executionId` and an immutable `contextId`. A `runId` is only
-a correlation and can match several executions. A restart resume is a new turn with its own
-evidence. The result states the evidence for:
-
-- trust domain, invoker, and ingress;
-- agent principal, agent definition, and runtime instance;
-- represented subject and sponsor;
-- applicable grants and assurance evidence;
-- parent or child lineage when available.
+Each turn gets its own `executionId`. A `runId` can match several executions. The result
+shows who or what started the turn, how it arrived, which agent ran, on whose behalf, which
+grants applied, and any parent or child run.
 
 Query with `audit.run.inspect` or
 [`openclaw audit --execution <id> --explain`](/cli/audit). Diagnostic states:
@@ -125,10 +115,10 @@ Receipts explain recorded decisions. Their coverage says how strong the evidence
 | `attribution-only` | The result was observed. It does not prove authorization.       |
 | `unknown`          | Evidence is missing, mixed, or inconsistent.                    |
 
-- Run admission reports outcome `not-applicable`: it explains admission and enforces nothing. Cron lifecycle receipts are `attribution-only`.
+- Run admission reports outcome `not-applicable`. Cron receipts are `attribution-only`.
 - Channel admission is `enforced` only when every contributing decision checked the participant. Open or wildcard policy is `attribution-only`.
 - A `before_tool_call` block, and a hook error that blocks execution, are enforced plugin gates.
-- For plugin-owned node actions, the Gateway checks are enforced, but a node-reported success is attribution-only. If the plugin never calls the node callback, the action is unknown with `node.action_callback` missing.
+- For plugin-owned node actions, the Gateway checks are enforced, but a node-reported success is attribution-only.
 - Outbound delivery appears as `queued`, `platform-started`, `delivered`, `failed`, `unknown`, or `suppressed`.
 - Session-tool denials and results are shown as an unverified `decision.record`. A **Recorded authority subject** is a pseudonym, not proof of intent or approval.
 
@@ -192,6 +182,103 @@ The ledger is best-effort. It shows what was recorded, not everything that happe
 This is not a lossless compliance archive. If you need one, use an external system fed by
 [OpenTelemetry](/gateway/opentelemetry) or channel-level tooling.
 
+## Detecting audit degradation
+
+The existing diagnostics exporters report process-wide `audit.health` snapshots.
+This internal diagnostic event contains only aggregate counts and ages. It adds
+no audit rows, identifiers, content, collection opt-ins, or authorization evidence.
+Enable the [OpenTelemetry](/gateway/opentelemetry) or
+[Prometheus](/gateway/prometheus) metrics exporter to see these series. If you
+installed the exporter separately, update it to a version that supports audit
+health. Updating the Gateway alone does not add these series to an older exporter.
+
+Snapshots coalesce changes after the current call stack. The existing Gateway
+diagnostics heartbeat also samples idle or blocked writers. Delivery is
+asynchronous: exporter callbacks do not run inside audit admission. Disabling
+diagnostics stops emission, not audit collection. Re-enabling diagnostics can
+report the process's accumulated counts on its next sample. The diagnostic
+queue and exporter can themselves lose observations; missing metrics do not
+prove a healthy writer.
+
+### Count queue dispositions, not database rows
+
+`openclaw.audit.writer.rows` (Prometheus:
+`openclaw_audit_writer_rows_total`) has a fixed `outcome` label:
+
+- `accepted`: row units admitted to the in-memory writer queue.
+- `rejected_full`, `rejected_stopped`, `rejected_invalid`: row units refused
+  at queue admission.
+- `acknowledged`: row units removed after a successful worker response.
+  Duplicate, no-op, and retention-expired writes can acknowledge without adding
+  a retained row.
+- `failed`: row units removed after a returned error, with no preceding
+  unknown worker outcome for that queued request.
+- `unconfirmed`: row units removed without a confirmed result, including
+  exhausted unknown-outcome retries, an absent worker result, or a returned
+  error or shutdown abandonment after an earlier unknown attempt.
+- `shutdown`: row units abandoned at shutdown without awaiting another
+  attempt and without a preceding unknown outcome. Submitted operations remain
+  joined and are accounted from their actual result; they are not counted as
+  discarded waiting work.
+
+One row unit is one request except a paired run, which costs two. These are
+the writer's 4,096-unit capacity units, not physical rows across audit companion
+tables, globally unique events, or a completeness denominator. Batches contain
+up to 32 **requests**. Internal replay retains the admission and accounts its
+terminal disposition once. A caller offering the same logical source again is
+another admission; storage deduplication remains independent.
+
+Collection-ineligible inputs are excluded. Buffered run starts have not entered
+the writer queue and are reported separately. A terminal pair rejected by the
+writer can leave its start buffered for a later offer, so a rejection count is
+not a count of permanently lost logical records.
+
+Counters are cumulative and non-durable within one process. They reset when
+that process restarts. Repeated snapshots and same-meter OTEL service restarts
+do not recount them. A newly started exporter can receive the existing process
+total; it is not a count of activity only since that exporter started. On graceful
+Gateway shutdown, exporters can observe the settled queue before they stop. This
+does not guarantee a final Prometheus scrape or collector delivery. An abrupt
+exit can lose both audit evidence and unsampled health increments.
+
+### Backlog and uncertainty
+
+The exporters also expose current pending requests and row units, in-flight row
+units, retrying writers, buffered run starts, pending run terminals, and the
+oldest pending and buffered-start ages. In-flight units are a subset of pending
+units, not an additional backlog. Ages use a monotonic clock and reset to zero
+when their population is empty. They are observation-time backlog ages, not
+database commit latency or evidence that an individual execution is missing.
+
+Retry schedules include maintenance backoff. Unknown-outcome counts measure
+worker attempts, not lost records. Maintenance-error counts remain separate
+from activity-write dispositions. Use the existing worker-request timing
+metrics for the `audit.writer.process` operation rather than interpreting
+queue age as worker execution duration.
+
+For operations:
+
+- Alert on increases in rejected, failed, unconfirmed, or shutdown dispositions
+  according to the installation's evidence requirements; do not add these
+  populations together as confirmed data loss.
+- A growing oldest-pending age with pending rows identifies delayed settlement.
+  Pair it with retries, worker timing, and Gateway responsiveness to investigate
+  contention or storage trouble.
+- Backlog returning to zero establishes queue recovery, not restoration of
+  previously abandoned evidence.
+- A long-lived buffered start can simply be a running agent. Do not alert on
+  its age alone as a writer failure.
+- Check collection settings, retention, and the inspector's existing
+  unknown/unsupported states before explaining an empty audit query. Aggregate
+  process metrics cannot identify why one execution lacks a row.
+
+Choose thresholds from a same-workload baseline and the operator's acceptable
+evidence delay. Fault tests should compare independent database/public-read
+results with these signals, confirm the injected fault, and measure detection
+and recovery. A failed setup or unobserved fault is not a successful test.
+External traces and metrics do not turn the best-effort ledger into a lossless
+archive.
+
 ## Storage, retention, and migration
 
 By default, audit data lives in SQLite at `state/openclaw.sqlite` under the state
@@ -208,17 +295,14 @@ directory. With a PostgreSQL `state` engine (`database.families.state.engine`, o
 | Terminal approvals (`operator_approvals`)           | 30 days   | -                                       |
 | Administrative change history                       | -         | Latest 50,000 entries per journal scope |
 
-Queries never return data past a 30-day limit, even before it is pruned. Administrative change history has no age limit. Pruning continues
-when collection is disabled. Just after expiry, a run can show as `unsupported`, then as
-`unknown` after cleanup.
+Queries never return data older than its limit. Old data is removed even when collection is
+off.
 
 Upgrade and downgrade:
 
-- Upgrading from the earlier run/tool-only ledger migrates the schema at startup (or with `openclaw doctor --fix`) and keeps existing rows.
-- The identity, progress, and decision tables are created on first use without a schema version bump. Older builds ignore them.
+- Upgrading migrates the ledger at startup, or with `openclaw doctor --fix`, and keeps existing rows.
 - Older readers show decision receipts that contain a recorded authority subject as corrupt or unknown. Upgrading again restores access.
 - An older build can still refuse to open a database with a newer schema version.
-- Task and flow lifecycle bindings are retired. Their existing rows are kept but no longer inspected. Cron runs stay linked through `cron_run_receipts`.
 
 See the [versioning contract](/reference/database-schemas/versioning).
 

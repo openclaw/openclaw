@@ -144,7 +144,7 @@ function DraftAgentSelect(props: {
           identityTargetsRef: (read) => {
             props.page().readAgentIdentityTargets = read;
           },
-          onIdentityTargetsChange: () => props.page().changed(),
+          onIdentityTargetsChange: () => props.page().ensureAgentIdentities(),
         }}
       />
     </Show>

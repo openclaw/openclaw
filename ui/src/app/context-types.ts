@@ -77,6 +77,11 @@ export type ApplicationNavigationOptions = Partial<
   Pick<RouteLocation, "pathname" | "search" | "hash">
 >;
 
+export type CanonicalHistoryWrite = {
+  readonly source: Readonly<RouteLocation>;
+  readonly destination: Readonly<RouteLocation>;
+};
+
 export type MountedApplicationShell = {
   readonly element: HTMLElement;
   readonly routeOutlet?: ControlUiReadinessOutlet;
@@ -119,6 +124,12 @@ export type ApplicationChatAttachmentHandoff = {
   dispose(): void;
 };
 
+type UnreadBadgeReporter = {
+  /** Whether this window supplies the app badge; other native windows leave counting off. */
+  readonly active: boolean;
+  report(sidebar: { readonly isConnected: boolean }): void;
+};
+
 export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly basePath: string;
   readonly resourceBasePath: string;
@@ -131,7 +142,9 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly gateway: ApplicationGateway;
   readonly connectionBootstrap: ConnectionBootstrapCoordinator;
   readonly agents: AgentCapability;
-  readonly offlineSessionDefaults?: Pick<AgentsListResult, "mainKey" | "scope"> | null;
+  readonly offlineSessionDefaults?:
+    | (Pick<AgentsListResult, "mainKey" | "scope"> & { homeRequiresConfirmation?: boolean })
+    | null;
   readonly agentIdentity: AgentIdentityCapability;
   readonly agentSelection: AgentSelectionCapability;
   readonly settingsAgentSelection: AgentSelectionCapability;
@@ -151,6 +164,8 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
   readonly nativeChatDrafts: NativeChatDrafts;
   readonly nativeConversation?: NativeConversationBridge | null;
   readonly nativeDeviceSettings: NativeDeviceSettingsCapability | null;
+  /** Present once the native gateway reporter module starts. */
+  unreadBadge?: UnreadBadgeReporter;
   readonly nativeNotifications: NativeNotificationsCapability | null;
   readonly webPush: WebPushCapability;
   readonly chatSubmissions: ApplicationChatSubmissions;
@@ -160,7 +175,12 @@ export type ApplicationContext<TRouteId extends string = RouteId> = {
     routeId: TRouteId,
     options?: ApplicationNavigationOptions,
   ) => Promise<void>;
-  readonly replace: (routeId: TRouteId, options?: ApplicationNavigationOptions) => void;
+  readonly canonicalHistoryWrite?: CanonicalHistoryWrite;
+  readonly replace: (
+    routeId: TRouteId,
+    options?: ApplicationNavigationOptions,
+    canonicalSource?: Readonly<RouteLocation>,
+  ) => void;
   readonly revalidate: (routeId?: TRouteId) => Promise<void>;
   readonly preload: (routeId: TRouteId) => Promise<void>;
 };

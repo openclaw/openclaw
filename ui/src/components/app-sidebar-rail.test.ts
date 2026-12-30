@@ -131,7 +131,7 @@ async function seed(sidebar: Sidebar, rows: Parameters<Sidebar["pinnedSessions"]
   await sidebar.updateComplete;
 }
 function cachedPin(key: string, label = "Saved title") {
-  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] }, "");
+  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] });
 }
 async function pinLookup(key = "agent:other:unloaded", fallback = false) {
   const base = await fixture();
@@ -385,6 +385,33 @@ describe("personal navigation rail", () => {
     expect(
       rail(sidebar, "session-rail:agent:main:mine")!.querySelector(".session-glyph__ring"),
     ).toBeNull();
+  });
+
+  it("marks a shortcut unread only once nothing is due to wake its agent", async () => {
+    const key = "agent:main:mine";
+    const { sidebar, publish } = await fixture({ sidebarEntries: [`session-rail:${key}`] });
+    for (const [yieldWaitReasons, labels] of [
+      [["background-command"], ["Waiting for a background command"]],
+      [["children"], ["Waiting for subagents"]],
+      [["message"], ["Waiting for a message", "Unread"]],
+      [undefined, ["Unread"]],
+    ] as const) {
+      publish(
+        {
+          status: "done",
+          unread: true,
+          hasActiveRun: false,
+          yieldWaitReasons: yieldWaitReasons && [...yieldWaitReasons],
+        },
+        key,
+      );
+      await sidebar.updateComplete;
+      expect(
+        [...rail(sidebar, `session-rail:${key}`)!.querySelectorAll('[role="img"]')].map((element) =>
+          element.getAttribute("aria-label"),
+        ),
+      ).toEqual(labels);
+    }
   });
 
   it("supports native page drop, direct pin reordering, and context-menu unpin with unloaded refs retained", async () => {

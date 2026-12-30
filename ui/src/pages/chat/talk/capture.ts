@@ -77,7 +77,11 @@ async function openRealtimeTalkMedia(
     if (kind === "audioinput" && (!errorName || errorName === "AbortError")) {
       throw error;
     }
-    if (deviceId && errorName === "OverconstrainedError") {
+    if (
+      deviceId &&
+      (errorName === "OverconstrainedError" ||
+        (kind === "audioinput" && errorName === "NotReadableError"))
+    ) {
       throw kind === "audioinput"
         ? new RealtimeTalkSelectedMicrophoneError()
         : new Error(t("chat.composer.selectedCameraUnavailable"));

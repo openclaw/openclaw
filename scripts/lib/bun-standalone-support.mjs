@@ -176,6 +176,37 @@ function stageSupportRuntime({
   fs.chmodSync(executable, fs.statSync(bunExecutable).mode & 0o777);
 }
 
+const COMPILER_CRASH_SIGNALS = new Set([
+  "SIGABRT",
+  "SIGBUS",
+  "SIGFPE",
+  "SIGILL",
+  "SIGSEGV",
+  "SIGTRAP",
+]);
+const MAX_COMPILE_ATTEMPTS = 3;
+
+// Bun 1.5.0 can crash while compiling ahead of time; the same input compiles on another run.
+function runStandaloneCompiler({ bunExecutable, driver, cwd, flavor }) {
+  for (let attempt = 1; ; attempt += 1) {
+    const compiled = spawnSync(bunExecutable, [driver], { stdio: "inherit", cwd });
+    if (compiled.error) {
+      throw compiled.error;
+    }
+    if (compiled.status === 0) {
+      return;
+    }
+    if (!COMPILER_CRASH_SIGNALS.has(compiled.signal) || attempt === MAX_COMPILE_ATTEMPTS) {
+      throw new Error(
+        `Standalone ${flavor} compilation failed (${compiled.signal ?? compiled.status})`,
+      );
+    }
+    console.warn(
+      `Bun crashed with ${compiled.signal} during ${flavor} compilation. Starting attempt ${attempt + 1} of ${MAX_COMPILE_ATTEMPTS}.`,
+    );
+  }
+}
+
 /**
  * Compile both flavors from one frozen module graph before publishing either.
  * @param {{runtimeRoot: string, outputRoot: string, destination: string, supportDestination?: string, mode: BuildInfo["mode"], compileFlags: string[],
@@ -321,18 +352,12 @@ export async function compileStandaloneArtifacts({
           `const result = await Bun.build(${JSON.stringify(options)});\nfor (const log of result.logs) console.error(log);\nif (!result.success) process.exit(1);\n`,
         );
         try {
-          const compiled = spawnSync(bunExecutable, [driver], {
-            stdio: "inherit",
+          runStandaloneCompiler({
+            bunExecutable,
+            driver,
             cwd: compileCwd,
+            flavor: artifact.flavor,
           });
-          if (compiled.error) {
-            throw compiled.error;
-          }
-          if (compiled.status !== 0) {
-            throw new Error(
-              `Standalone ${artifact.flavor} compilation failed (${compiled.status})`,
-            );
-          }
         } finally {
           fs.unlinkSync(driver);
         }

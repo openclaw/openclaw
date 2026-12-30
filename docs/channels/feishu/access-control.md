@@ -8,7 +8,7 @@ title: "Feishu access control"
 sidebarTitle: "Access control"
 ---
 
-Who can talk to the Feishu bot, the group configuration examples that express those rules, and how to look up the IDs they need.
+Decide who can talk to the Feishu bot, and look up the IDs you need.
 
 ## Access control
 
@@ -25,11 +25,8 @@ openclaw pairing approve feishu <CODE>
 
 ### Owner requests after a restart
 
-A Feishu sender whose Open ID is listed in `commands.ownerAllowFrom` can resume interrupted work
-after a Gateway restart without linking a personal profile. OpenClaw saves the
-original sender and checks that the same account is still configured as an owner
-before continuing. Missing requester information still requires a new message.
-See [Restart recovery](/gateway/restart-recovery).
+Work requested by a sender whose Open ID is in `commands.ownerAllowFrom` can resume
+after a Gateway restart without a linked personal profile. See [Restart recovery](/gateway/restart-recovery).
 
 ### Group chats
 
@@ -40,11 +37,6 @@ See [Restart recovery](/gateway/restart-recovery).
 - Default: @mention required, except when the effective group policy is `"open"`; there it defaults to `false` so messages that cannot carry mentions (for example images) still reach the agent.
 - Set `true` or `false` explicitly to override; per-group override: `channels.feishu.groups.<chat_id>.requireMention`.
 - Broadcast-only `@all` and `@_all` are not treated as bot mentions. A message that mentions both `@all` and the bot directly still counts as a bot mention.
-
-Mentions of other people stay readable in the text sent to the agent,
-including when consecutive messages are combined.
-The receiving bot's own mention is kept as well. Command matching ignores addressing
-without removing it from the agent's context.
 
 If a card action cannot resolve whether its chat is a DM or a group, OpenClaw sends
 a refusal to the same chat. Click again later.
@@ -64,7 +56,7 @@ context; it does not erase the session transcript.
 Set `requireMentionInBotThreads: false` to accept messages without an @mention in
 threads or topics whose root message was sent by this bot. Set it to `true` to
 require an @mention in those threads, even when `requireMention` is `false`.
-Omitting the setting preserves the existing mention behavior.
+If you omit it, `requireMention` applies.
 
 ```json5
 {
@@ -79,15 +71,12 @@ Omitting the setting preserves the existing mention behavior.
 
 Configure the setting at `channels.feishu`, under `accounts.<id>`, or under
 `groups.<chat_id>`. The selected group entry takes precedence over the account
-setting, which takes precedence over the top-level setting. `groups["*"]` supplies
-the group entry when no exact group entry exists, matching `requireMention`.
+setting, which takes precedence over the top-level setting. `groups["*"]` applies
+when no exact group entry exists.
 
-This applies only to actual threads and topics owned by the current bot. Ordinary
-quoted replies, threads started by someone else, and roots that cannot be read or
-verified keep the regular mention policy. Group access, sender allowlists, and
-bot-message restrictions still apply. Receiving unmentioned group messages also
-requires the app's `im:message.group_msg` scope and group message event delivery;
-this setting does not change which events Feishu sends.
+Quoted replies and threads started by someone else keep the regular mention policy.
+Receiving unmentioned group messages also requires the app's `im:message.group_msg`
+scope and group message event delivery.
 
 ## Group configuration examples
 
@@ -130,7 +119,7 @@ this setting does not change which events Feishu sends.
 }
 ```
 
-In `allowlist` mode, you can also admit a group by adding an explicit `groups.<chat_id>` entry. Explicit entries do not override `groupPolicy: "disabled"`. Wildcard defaults under `groups.*` configure matching groups, but they do not admit groups by themselves.
+You can also admit a group with an explicit `groups.<chat_id>` entry. A `groups["*"]` entry sets defaults but does not admit groups.
 
 ```json5
 {

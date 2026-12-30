@@ -2,9 +2,9 @@ import type { Static } from "typebox";
 import type { GatewayCompletionRouteSchema } from "../../../packages/gateway-protocol/src/schema/model-runtime-options.js";
 import { resolveModelRuntimeRoute } from "../../../src/shared/model-runtime-route.js";
 import { t } from "../i18n/index.ts";
-import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.ts";
+import { registerModelRoutesEnglish } from "../i18n/locales/en-model-routes.ts";
 
-registerModelControlsEnglish();
+registerModelRoutesEnglish();
 
 const AGENT_RUNTIME_LABELS = new Map([
   ["acp-vibe", "Vibe"],

@@ -1,9 +1,11 @@
 import "./get-reply-run.runtime-mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { bindCommandOwnerAuthority } from "../command-owner-authority.js";
+import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { runReplyAgent } from "./agent-runner-run.js";
 import { runPreparedReply } from "./get-reply-run.js";
 import {
@@ -40,6 +42,61 @@ describe("runPreparedReply owner decision", () => {
       operation.complete();
     }
   });
+
+  it.each([
+    [
+      "discord",
+      "direct",
+      "operator.read",
+      "https://gateway.example",
+      " [View logs](<https://gateway.example/control/logs>)",
+    ],
+    [
+      "signal",
+      "direct",
+      "operator.admin",
+      "https://gateway.example",
+      " View logs: https://gateway.example/control/logs",
+    ],
+    ["discord", "direct", "operator.sessions.read", "https://gateway.example", ""],
+    ["discord", "channel", "operator.admin", "https://gateway.example", ""],
+    ["discord", "direct", "operator.read", "https://127.0.0.1", ""],
+    ["discord", "direct", "operator.read", undefined, ""],
+  ] as const)(
+    "prepares unknown failure recovery for %s %s with %s at %s",
+    async (channel, chatType, scope, publicOrigin, action) => {
+      const params = baseParams({
+        ...createPreparedReplyTurn("What happened?", {
+          Provider: channel,
+          Surface: channel,
+          OriginatingChannel: channel,
+          OriginatingTo: "123",
+          ChatType: chatType,
+        }),
+        cfg: { gateway: { publicOrigin, controlUi: { basePath: "/control" } } },
+        opts: {
+          providerNoticeDeliveryChannel: channel,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "reader",
+            canonicalIdentity: { profileId: "reader" },
+            scopes: [scope],
+            channelRecoverySource: { reference: { version: 1, id: "linked-source" } },
+          }),
+        },
+      });
+      params.command = { ...params.command, channel, surface: channel };
+      vi.mocked(runReplyAgent).mockResolvedValueOnce(
+        buildTerminalAgentRunFailureReplyPayload({
+          replyExpectation: "required",
+          visibleReplyDelivered: false,
+        }),
+      );
+      expect(await runPreparedReply(params)).toMatchObject({
+        isError: true,
+        text: "OpenClaw couldn’t finish this reply." + action,
+      });
+    },
+  );
 
   it.each([
     { name: "same-chat authorized source", destination: "telegram", authorized: true },

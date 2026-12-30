@@ -94,6 +94,67 @@ it("omits Ergo effort on a bare request, including an opaque deployment", async 
   expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["low", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends GPT %s to Converse as %s", async (reasoning, effort) => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
+it.each([
+  ["us.openai.gpt-6.2-sol", "high", "low", "low"],
+  ["us.openai.gpt-6.2-sol", "max", "medium", "medium"],
+  ["global.openai.gpt-5.6-sol", "high", "none", "none"],
+  ["us.openai.gpt-6.2-sol", "high", "none", "low"],
+] as const)("maps %s effort %s → %s to %s", async (id, reasoning, mapped, effort) => {
+  const model = bedrockModel({ id, thinkingLevelMap: { [reasoning]: mapped } });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
+it("uses the declared GPT backing model for an opaque inference profile", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    params: { canonicalModelId: "openai.gpt-6.1-sol" },
+  });
+  const payload = await capturePayload(model, userContext(), { reasoning: "high" });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "high" } });
+});
+
+it("leaves a bare GPT request unchanged", async () => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
+it.each(["global.openai.gpt-5.6-sol", "us.openai.gpt-6-sol", "openai.gpt-6-luna"])(
+  "disables native reasoning for %s when thinking is off",
+  async (id) => {
+    const payload = await capturePayload(bedrockModel({ id }), userContext(), { reasoning: "off" });
+    expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "none" } });
+  },
+);
+
+it.each([
+  { id: "openai.gpt-oss-120b-1:0" },
+  { id: "us.openai.gpt-5.4" },
+  { id: "us-gov.openai.gpt-5.6-terra" },
+  { id: "us.openai.gpt-6.2-sol", reasoning: false },
+  { id: "us.openai.gpt-6.2-sol", params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
+])("does not set GPT effort for %j", async (overrides) => {
+  const payload = await capturePayload(bedrockModel(overrides), userContext(), {
+    reasoning: "high",
+  });
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {
@@ -294,6 +355,8 @@ describe("Bedrock thinking request composition", () => {
   it.each([
     ["profile default", profile, {}, 128_000, "medium"],
     ["Opus 5 default", opus, {}, 128_000, "high"],
+    ["Opus 5.6", claudeModel("global.anthropic.claude-opus-5-6"), {}, 128_000, "medium"],
+    ["Sonnet 5.6", claudeModel("global.anthropic.claude-sonnet-5-6"), {}, 128_000, "medium"],
     ["Sonnet 5 explicit off", sonnet, { reasoning: "off" }, 128_000, "low"],
     ["legacy budget exhausted", legacy, { reasoning: "minimal" }, 1024, undefined],
     ["explicit request cap", adaptive, { reasoning: "high", maxTokens: 32_000 }, 32_000, "high"],
@@ -509,6 +572,54 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
+  const gpt = "us.openai.gpt-6.2-sol";
+  const opaque = { reasoningContent: { redactedContent: Uint8Array.of(1, 2, 3) } };
+  const use = { toolUse: { toolUseId: "lookup", name: "read", input: {} } };
+  it.each([
+    { id: gpt, signature: "AQID", expected: [opaque, use] },
+    { id: "eu.openai.gpt-6.1-sol-v1:0", signature: "AQID", expected: [opaque, use] },
+    { id: opaqueProfile, signature: "AQID", expected: [opaque, use] },
+    { id: gpt, signature: "", expected: [use] },
+    { id: gpt, signature: "bad!", expected: [use] },
+    { id: "openai.gpt-oss-120b-1:0", signature: "AQID", expected: [use] },
+    { id: "amazon.nova-micro-v1:0", signature: "AQID", expected: [use] },
+  ])(
+    "replays stored reasoning before tools for $id ($signature)",
+    async ({ id, signature, expected }) => {
+      const model = bedrockModel({
+        id,
+        params: id === opaqueProfile ? { canonicalModelId: gpt } : undefined,
+      });
+      const messages: Context["messages"] = [
+        ...userContext().messages,
+        {
+          ...replayAssistant<AssistantMessage["content"][number]>(id, [
+            { type: "thinking", thinking: "", redacted: true, thinkingSignature: signature },
+            { type: "toolCall", id: "lookup", name: "read", arguments: {} },
+          ]),
+          usage: createZeroUsageFixture(),
+          stopReason: "toolUse",
+          timestamp: 1,
+        },
+        toolResult("lookup", [textBlock("done")], "read", false, 2),
+      ];
+      const replay = await captureMessages(model, { messages, tools: [readTool] });
+      expect(replay[1]?.content).toEqual(expected);
+      if (id === gpt && signature === "AQID") {
+        const textReplay = await capturePayload(model, { messages });
+        expect(textReplay.toolConfig).toBeUndefined();
+        expect(textReplay.messages?.[1]?.content).toEqual([
+          opaque,
+          wireText("[Assistant tool call]: read({})"),
+        ]);
+        expect(textReplay.messages?.[2]?.content).toEqual([
+          wireText("[Tool result: read]:"),
+          wireText("done"),
+        ]);
+      }
+    },
+  );
+
   const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
   const signatureOnly = {
@@ -626,6 +737,8 @@ describe("Bedrock prompt cache ownership", () => {
     "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
     "us-gov.anthropic.claude-sonnet-5-5",
     "global.anthropic.claude-opus-5",
+    "global.anthropic.claude-opus-5-6",
+    "global.anthropic.claude-sonnet-5-6",
     "us.anthropic.claude-opus-4.8-v1:0",
   ])("keeps the regional wire ID and native long checkpoints for %s", async (id) => {
     vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);

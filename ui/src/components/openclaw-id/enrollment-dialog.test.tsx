@@ -9,6 +9,7 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import "../modal-dialog.tsx";
 import { showEnrollmentDialog } from "./enrollment-dialog.tsx";
 
 let finish: () => void;
@@ -27,10 +28,14 @@ const device = () => ({
   expiresAtMs: Date.now() + 60_000,
   role: "owner",
 });
-function open(pending: ReturnType<typeof device> | null) {
+function prepare(pending: ReturnType<typeof device> | null) {
   const request = createGatewayRequestMock(() => ({ pending }));
   const client = createTestGatewayClient(request);
   const { gateway, update } = createGatewayHarness(client);
+  return { request, client, gateway, update, close: () => click("Close") };
+}
+function open(pending: ReturnType<typeof device> | null) {
+  const { request, client, gateway, update } = prepare(pending);
   const result = showEnrollmentDialog({ gateway, client, revision: gateway.connectionRevision });
   return { request, gateway, update, result };
 }
@@ -104,13 +109,106 @@ it("never displays request errors or reuses consent after a failed approval", as
   expect(button("Approve device")?.disabled).toBe(true);
 });
 
-it("does not offer approval for an expired request", async () => {
-  const pending = { ...device(), expiresAtMs: Date.now() - 1 };
+it("waits for the new device when the owner approves first, then finishes on its own", async () => {
+  const pending = device();
   const { request } = open(pending);
-  await shows("request expired");
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const approval = Promise.withResolvers<{ ok: boolean }>();
+  request.mockReturnValueOnce(approval.promise);
+  click("Approve device");
+  await shows("Waiting for the new device to confirm the same code");
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Refresh")?.disabled).toBe(true);
+  expect(button("Approve device")).toBeUndefined();
+  approval.resolve({ ok: true });
+  await shows("Device approved");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("asks the owner to approve again when their approval expires before the request", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  click("Approve device");
+  await shows("Your approval expired");
+  await shows(pending.code);
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(document.body.textContent).not.toContain("Your approval expired");
+});
+
+it("does not ask to approve again when a different request replaced the expired one", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const next = { ...device(), operationId: "next", code: "WXYZ-6789" };
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  request.mockResolvedValueOnce({ pending: next });
+  click("Approve device");
+  await shows(next.code);
+  expect(document.body.textContent).not.toContain("Your approval expired");
+  expect(button("Approve device")?.disabled).toBe(true);
+});
+
+it("retires a request that expires while it is open", async () => {
+  vi.useFakeTimers();
+  try {
+    const pending = device();
+    open(pending);
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    expect(document.body.textContent).toContain(pending.code);
+    await vi.advanceTimersByTimeAsync(60_000);
+    flush();
+    expect(document.body.textContent).toContain("request expired");
+    expect(document.body.textContent).not.toContain(pending.code);
+    expect(button("Approve device")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("asks to check the clock when a live request already looks expired here", async () => {
+  const pending = { ...device(), expiresAtMs: Date.now() - 60_000 };
+  const { request } = open(pending);
+  await shows("Check that its date and time are right");
   expect(document.body.textContent).not.toContain(pending.code);
   expect(button("Approve device")).toBeUndefined();
+  const live = device();
+  request.mockResolvedValueOnce({ pending: live });
+  click("Refresh");
+  await shows(live.code);
+});
+
+it("never shows another request in place of the one that was chosen", async () => {
+  const { request, client, gateway, close } = prepare({ ...device(), operationId: "other" });
+  void showEnrollmentDialog({
+    gateway,
+    client,
+    revision: gateway.connectionRevision,
+    operationId: "private-operation",
+  });
+  await shows("That request has changed");
+  expect(document.body.textContent).not.toContain("ABCD-2345");
+  expect(button("Approve device")).toBeUndefined();
   expect(request).toHaveBeenCalledOnce();
+  close();
 });
 
 it("retires the dialog and ignores late proof on a replacement connection", async () => {

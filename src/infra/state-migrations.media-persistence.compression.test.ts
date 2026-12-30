@@ -1,5 +1,5 @@
-import { afterEach, expect, it } from "vitest";
-import { makeTempDir } from "../../test/helpers/temp-dir.js";
+import { expect, it } from "vitest";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -10,19 +10,12 @@ import { prepareTrajectoryPayload, readTrajectoryPayload } from "../trajectory/r
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
-import {
-  cleanupMediaPersistenceFixtures,
-  createLegacyDatabaseFixture,
-} from "./state-migrations.media-persistence.test-support.js";
+import { createLegacyDatabaseFixture } from "./state-migrations.media-persistence.test-support.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  cleanupMediaPersistenceFixtures(tempDirs);
-});
+const tempDirs = useAgentDatabaseDirectories();
 
 it("repairs mixed trajectory storage and preserves the exact representation of unchanged rows", async () => {
-  const env = { OPENCLAW_STATE_DIR: makeTempDir(tempDirs, "media-trajectory-compression-") };
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("media-trajectory-compression-") };
   const pathname = createLegacyDatabaseFixture({
     env,
     schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,

@@ -1,9 +1,13 @@
 import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
-import "../../components/modal-dialog.tsx";
+import { ShellComponentBoundary } from "../../app/app-shell-component-boundary.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { LazyViewError } from "../../components/solid/lazy-view-error.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
+
+const ModalDialog = lazy(() => import("../../components/modal-dialog.tsx"), {
+  export: "ModalDialog",
+});
 
 const Content = lazy(() => import("./connect-machine-dialog-content.tsx"), {
   export: "ConnectMachineDialogContent",
@@ -21,39 +25,45 @@ export function ConnectMachineDialog(props: ReturnType<ConnectMachineSetupState[
       : undefined;
   return (
     <Show when={props.open}>
-      <openclaw-modal-dialog
-        class="connect-machine-dialog"
+      <ShellComponentBoundary
         label={t("newSession.connectMachineTitle")}
-        description={description()}
-        onModal-cancel={() => props.onClose()}
+        onClose={props.onClose}
+        showLoading
       >
-        <section class="oc-dialog">
-          <DialogHeader
-            title={t("newSession.connectMachineTitle")}
-            description={description() ? <p>{description()}</p> : undefined}
-            onClose={() => props.onClose()}
-          />
-          <Errored
-            fallback={(error, reset) => (
-              <div class="oc-dialog__body connect-machine-dialog__body">
-                <LazyViewError error={error()} onRetry={() => reset()} inline />
-              </div>
-            )}
-          >
-            <Loading
-              fallback={
+        <ModalDialog
+          class="connect-machine-dialog"
+          label={t("newSession.connectMachineTitle")}
+          description={description()}
+          onModal-cancel={() => props.onClose()}
+        >
+          <section class="oc-dialog">
+            <DialogHeader
+              title={t("newSession.connectMachineTitle")}
+              description={description() ? <p>{description()}</p> : undefined}
+              onClose={() => props.onClose()}
+            />
+            <Errored
+              fallback={(error, reset) => (
                 <div class="oc-dialog__body connect-machine-dialog__body">
-                  <p class="connect-machine-dialog__status" role="status">
-                    {t("newSession.connectMachineGenerating")}
-                  </p>
+                  <LazyViewError error={error()} onRetry={() => reset()} inline />
                 </div>
-              }
+              )}
             >
-              <Content {...props} onContentMount={mountContent} />
-            </Loading>
-          </Errored>
-        </section>
-      </openclaw-modal-dialog>
+              <Loading
+                fallback={
+                  <div class="oc-dialog__body connect-machine-dialog__body">
+                    <p class="connect-machine-dialog__status" role="status">
+                      {t("newSession.connectMachineGenerating")}
+                    </p>
+                  </div>
+                }
+              >
+                <Content {...props} onContentMount={mountContent} />
+              </Loading>
+            </Errored>
+          </section>
+        </ModalDialog>
+      </ShellComponentBoundary>
     </Show>
   );
 }

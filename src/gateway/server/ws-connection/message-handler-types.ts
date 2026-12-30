@@ -85,7 +85,7 @@ export type GatewayWsMessageHandlerParams = {
   buildRequestContext: () => GatewayRequestContext;
   nodeLifecycleDispatch: GatewayNodeLifecycleDispatchTracker;
   refreshHealthSnapshot: GatewayRequestContext["refreshHealthSnapshot"];
-  send: (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => WsSendResult;
+  send: (obj: unknown, observeWrite?: GatewayFrameWriteObserver, method?: string) => WsSendResult;
   close: (code?: number, reason?: string) => void;
   isClosed: () => boolean;
   clearHandshakeTimer: () => void;
@@ -207,7 +207,13 @@ export type DeviceAuthorizedGatewayConnect = AuthenticatedGatewayConnect & {
     subject: import("../../operator-role-enforcement.js").OperatorRoleSubject,
     isSubjectCurrent: () => boolean,
     finalScopes?: string[],
-  ) => Promise<Pick<DeviceAuthorizedGatewayConnect, "deviceToken" | "bootstrapDeviceTokens">>;
+  ) => Promise<
+    Pick<
+      DeviceAuthorizedGatewayConnect,
+      "deviceToken" | "bootstrapDeviceTokens" | "keepsPersonalDeviceToken"
+    >
+  >;
+  keepsPersonalDeviceToken?: boolean;
   deviceToken: DeviceAuthToken | null;
   bootstrapDeviceTokens: Array<{
     deviceToken: string;

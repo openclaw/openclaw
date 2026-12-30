@@ -3,6 +3,7 @@ import type { WorktreesBranchesResult } from "../../../../packages/gateway-proto
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayAgentRow } from "../../api/types.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import { DraftCloudMachineState } from "./draft-cloud-machine-state.ts";
@@ -52,7 +53,7 @@ const repositoryReady = (state: Place, kind = "git") =>
 const emptyWorkspace = {
   agentId: "main",
   message: "",
-  titleSource: "Start empty",
+  titleSource: "Start an empty workspace",
   worktree: true,
   worktreeSource: "empty",
 };
@@ -330,11 +331,13 @@ describe("DraftPlaceState repository selection", () => {
     state.modelControl.load(context, "main", true, { agent: state.selectedAgent() });
     state.adoptAgentDefaults();
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.modelControl.invalidate();
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });
     expect(state.modelControl.modelForSubmission()).toBe("example/second");
     Object.assign(context.gateway.snapshot, { hello: { ...context.gateway.snapshot.hello } });
+    invalidateModelCatalogCache(context.gateway.snapshot.client!);
     state.invalidateGatewayDiscovery(false);
     state.adoptAgentDefaults();
     await loadModelCatalog(context.gateway.snapshot.client!, { agentId: "main" });
@@ -409,7 +412,7 @@ describe("DraftPlaceState repository selection", () => {
       });
       if (!explicitFolder) {
         expect(state.placementPreferenceReady).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       }
       discovery.resolve({
         repositoryStatus: explicitFolder ? "not_git" : "git",
@@ -421,9 +424,11 @@ describe("DraftPlaceState repository selection", () => {
       if (explicitFolder) {
         state.selectNewWorkspace();
         expect(state.freshWorkspace).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       } else {
-        expect(createParams(state, "Start empty")).not.toHaveProperty("worktreeBaseRef");
+        expect(createParams(state, "Start an empty workspace")).not.toHaveProperty(
+          "worktreeBaseRef",
+        );
       }
     },
   );
@@ -473,7 +478,7 @@ describe("DraftPlaceState repository selection", () => {
       expect(state).toMatchObject({ freshWorkspace: true, placementPreferenceReady: true });
       discovery.resolve(GIT);
       await repositoryReady(state);
-      expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+      expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
     },
   );
 

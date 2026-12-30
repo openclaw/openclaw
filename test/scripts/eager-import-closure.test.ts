@@ -112,6 +112,15 @@ it("keeps packaged scripts closed over runtime imports", () => {
   ).toEqual([]);
 });
 
+it("keeps local host scheduling out of Vitest compiler startup", () => {
+  const files = collectRuntimeImportClosure(
+    process.cwd(),
+    ["scripts/lib/vitest-worker-run.mts", "scripts/lib/vitest-worker-compiler.mts"],
+    { includeDynamicImports: false },
+  );
+  expect(files).not.toContain("scripts/lib/vitest-local-scheduling.mts");
+});
+
 it("keeps update lease payload schemas out of Gateway ownership checks", () => {
   const files = collectRuntimeImportClosure(process.cwd(), [
     "src/infra/gateway-state-owner-heartbeat.runtime.ts",
@@ -387,6 +396,51 @@ itPosix.each(["empty", "legacy", "outdated"])(
   },
 );
 
+function wrapperGitSource() {
+  return readFileSync("scripts/pr", "utf8")
+    .split("<<'EOF_WRAPPER_GIT'\n")[1]!
+    .split("\nEOF_WRAPPER_GIT")[0]!;
+}
+
+itPosix("distinguishes a pre-helper anchor from a missing or shadowed cache helper", () => {
+  const { root, canonical, env, git } = wrapperFixture();
+  git(root, "init", canonical);
+  const helper = join(canonical, "scripts/pr-lib/cache-lifetime.mjs");
+  const input = wrapperGitSource();
+  writeFixture(canonical, { "scripts/pr": "wrapper", [wrapperInventory]: "scripts/pr\n" });
+  const verify = (tree: string, components = ["scripts/pr", "scripts/pr-lib"]) =>
+    run(
+      resolveTestNodeExecPath(),
+      [
+        "--input-type=module",
+        "-",
+        "git",
+        "handoff-verify",
+        canonical,
+        tree,
+        canonical,
+        ...components,
+      ],
+      { input, env },
+    );
+  git(canonical, "add", "scripts");
+  const legacy = git(canonical, "write-tree");
+  expectResult(verify(legacy), { status: 0, stdout: "absent" });
+  expectResult(verify(legacy, ["scripts/pr-lib"]), { status: 1 });
+  writeFileSync(helper, "wrapper");
+  expectResult(verify(legacy), { status: 1 });
+  git(canonical, "add", "scripts");
+  const current = git(canonical, "write-tree");
+  expectResult(verify(current), { status: 0, stdout: "present" });
+  writeFileSync(helper, "different");
+  expectResult(verify(current), { status: 1 });
+  rmSync(helper);
+  expectResult(verify(current), { status: 1 });
+  symlinkSync("../pr", helper);
+  expectResult(verify(current), { status: 1 });
+  expectResult(verify(legacy), { status: 1 });
+});
+
 itPosix.each([
   { manifest: false, bootstrap: true },
   { manifest: true, bootstrap: true },
@@ -431,9 +485,6 @@ itPosix.each([
     git(canonical, "add", ".");
     git(canonical, "commit", "-m", "test: current bootstrap authority");
     git(canonical, "push", "-u", "origin", "main");
-    const producer = readFileSync("scripts/pr", "utf8")
-      .split("<<'EOF_WRAPPER_GIT'\n")[1]!
-      .split("\nEOF_WRAPPER_GIT")[0]!;
     const admitted = run(
       resolveTestNodeExecPath(),
       [
@@ -447,7 +498,7 @@ itPosix.each([
         "",
         "refs/remotes/origin/main",
       ],
-      { input: producer, env },
+      { input: wrapperGitSource(), env },
     );
     expectResult(admitted, { status: 0 });
     const binding = admitted.stdout.trim();
@@ -464,6 +515,10 @@ itPosix.each([
     git(canonical, "checkout", "-b", "parked");
     writeFileSync(wrapper, `${readFileSync(wrapper, "utf8")}# parked\n`);
     git(canonical, "commit", "-am", "test: park canonical wrapper");
+    if (!bootstrap) {
+      const helper = "scripts/pr-lib/cache-lifetime.mjs";
+      writeFileSync(join(canonical, helper), readFileSync(helper));
+    }
     linkPrWrapperDependencies(canonical);
     if (manifest) {
       replaceFsSafe(root, canonical, {

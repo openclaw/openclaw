@@ -19,6 +19,7 @@ import {
   deleteStagedWorkerWorkspaceResult,
   deleteWorkerWorkspaceResultCleanupRefs,
   hasWorkerWorkspaceResultRef,
+  markWorkerWorkspaceResultReplaced,
   moveStagedWorkerWorkspaceResultToCleanup,
   preparedWorkerWorkspaceResultRef,
   restoreStagedWorkerWorkspaceResultFromCleanup,
@@ -159,6 +160,60 @@ it("shares ref serialization and deferred retention between snapshots and result
   expect(await requireGit(root, ["for-each-ref", "--format=%(refname)", "refs/openclaw/"])).toBe(
     "",
   );
+});
+
+it("expires only replaced conflict versions during worktree cleanup", async () => {
+  const root = await repository();
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
+  const worktree = await service.create({ repoRoot: root, name: "chat", baseRef: "HEAD" });
+  const tree = await requireGit(root, ["rev-parse", "HEAD^{tree}"]);
+  const date = "1970-01-01T00:00:00Z";
+  const result = await requireGit(root, ["commit-tree", tree, "-m", "result"], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "OpenClaw",
+      GIT_AUTHOR_EMAIL: "openclaw@localhost",
+      GIT_COMMITTER_NAME: "OpenClaw",
+      GIT_COMMITTER_EMAIL: "openclaw@localhost",
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+    },
+  });
+  const expired = workerWorkspaceResultRef("replaced-long-ago");
+  const recent = workerWorkspaceResultRef("replaced-recently");
+  const live = workerWorkspaceResultRef("live-conflict");
+  const unfinished = workerWorkspaceResultRef("unfinished-save");
+  const kept = [
+    recent,
+    live,
+    unfinished,
+    preparedWorkerWorkspaceResultRef(unfinished),
+    cleanupWorkerWorkspaceResultRef(unfinished),
+  ];
+  for (const ref of [expired, ...kept]) {
+    await requireGit(root, ["update-ref", ref, result]);
+  }
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(now - SNAPSHOT_RETENTION_MS - 60_000);
+  await markWorkerWorkspaceResultReplaced({ root: worktree.path, stagedResultRef: expired });
+  clock.mockReturnValue(now - SNAPSHOT_RETENTION_MS + 60_000);
+  await markWorkerWorkspaceResultReplaced({ root: worktree.path, stagedResultRef: recent });
+  clock.mockRestore();
+
+  await service.gc();
+
+  const remaining = await requireGit(root, [
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/openclaw/",
+  ]);
+  expect(remaining.split("\n").filter((ref) => !ref.includes("/worker-result-replaced/"))).toEqual(
+    kept.toSorted(),
+  );
+  expect(remaining).toContain("/replaced-recently");
+  expect(remaining).not.toContain("replaced-long-ago");
 });
 
 it.each([false, true])(

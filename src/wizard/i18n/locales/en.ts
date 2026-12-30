@@ -338,6 +338,11 @@ export const en = {
       laneCustomLabel: "Custom setup",
       laneCustomHint: "Walk through every setup option.",
       quickstartKeepRunningQuestion: "Keep OpenClaw running in the background?",
+      quickstartKeepRunningTitle: "Background service",
+      quickstartKeepRunningDetailsForeground:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
+      quickstartKeepRunningDetails:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with the command below.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
@@ -362,6 +367,8 @@ export const en = {
       browserHandoffContinuing: "Dashboard connected — continuing in your browser.",
       browserHandoffCopy:
         "Open this URL in your browser:\n\n{url}\n\nWaiting for the dashboard to connect…",
+      browserHandoffCopyTerminal:
+        "Open this URL in your browser:\n\n{url}\n\nWaiting up to {duration} for the dashboard, then setup continues in this terminal.",
       browserHandoffOpening: "Opening the Control UI dashboard and waiting for it to connect…",
       browserHandoffReady: "Your browser is ready — I'll be in Settings.",
       browserHandoffTitle: "Continue in your browser",
@@ -394,13 +401,29 @@ export const en = {
       failureAuth: "Authentication failed. Sign in again or check the key.",
       failureBilling: "Billing is not active for this model or account.",
       failureFormat: "The model did not return a usable reply.",
-      failureRateLimit: "The provider is rate-limiting requests. Try again shortly.",
+      failureRateLimit: "The provider is limiting requests.",
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
       savedSignInModel:
         "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
+      savedSignInModelNotFound:
+        'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
+      howToStart: "Do you already pay for an AI subscription?",
+      howToStartSubscription: "Yes, use my subscription",
+      howToStartSubscriptionHint: "ChatGPT, Claude, Copilot and others",
+      howToStartFree: "No, start free",
+      howToStartFreeHint: "{provider} sign-in, no card needed",
+      howToStartApiKey: "I have an API key",
+      howToStartLocal: "Run a model on this computer",
+      howToStartSkip: "Skip for now",
+      freeStartTitle: "Start free",
+      freeStartDetails:
+        "You will sign in to {provider} in your browser. No card is needed.\nFree models have a daily limit, and some may use your messages for training. Avoid sending anything private.\nYou can connect a subscription or another provider at any time.",
+      savedFreeSignIn: "You already signed in to {provider}. How do you want to continue?",
+      savedFreeSignInCheck: "Reuse my existing account",
+      savedFreeSignInNew: "Sign in with a different account",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -714,12 +737,26 @@ export const en = {
       allowFromPrompt: "Telegram allowFrom (numeric sender id)",
       allowlistTitle: "Telegram allowlist",
       botToken: "Telegram bot token",
+      linkCheckFailed:
+        "Telegram couldn't check for your message: {reason}\nIf it asks you to wait, wait before trying again. If another program is using this bot, stop it first. You can also skip and use a pairing code later.",
+      linkConfirm:
+        "That was {account}. Is this your own account? Only it will be able to DM @{bot}. It can also use the bot in groups, and open and control OpenClaw from Telegram if your Gateway has a public HTTPS address.",
+      linkNoReply: "No valid reply from Telegram.",
+      linkNotSeen:
+        "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",
+      linkOffer: "Connect your own Telegram account to @{bot} now?",
+      linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
+      linkPairedUnknown:
+        "OpenClaw couldn't check who is already paired: {reason}\nSetup will continue without connecting your account. Run `openclaw doctor` afterwards, then DM your bot for a pairing code.",
+      linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
+      linkQueueFull:
+        "Too many messages are already waiting for this bot, so yours can't be seen yet.",
+      linkTapped: "I tapped Start",
+      linkTitle: "Connect your Telegram account",
       tokenEnvPrompt: "TELEGRAM_BOT_TOKEN detected. Use env var?",
-      tokenEnvTip: "Tip: you can also set TELEGRAM_BOT_TOKEN in your env.",
-      tokenHelpCopyToken: "3) Copy the token (looks like 123456:ABC...)",
-      tokenHelpNewBot: "2) Run /newbot (or /mybots)",
-      tokenHelpOpenBotFather: "1) Open Telegram and chat with @BotFather",
-      tokenHelpWebApp: "Prefer a UI? BotFather's web app: {url} (create a bot, copy its token)",
+      tokenHelpCreate: "2) Create a bot, copy its token and paste it here",
+      tokenHelpNewBot: "Prefer chat? Send /newbot to @BotFather",
+      tokenHelpOpenBotFather: "1) Open BotFather: {url}",
       tokenInputPrompt: "Enter Telegram bot token",
       tokenKeepPrompt: "Telegram token already configured. Keep it?",
       userIdHelpGetUpdates:

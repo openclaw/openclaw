@@ -265,6 +265,35 @@ describe("fal video generation provider", () => {
         generate_audio: true,
       },
     })),
+    ...(
+      [
+        ["2.0/mini", "1080P", "720p", "15"],
+        ["2.0/us", "4K", "4k", "15"],
+        ["2.5", "4K", "4k", "30"],
+        ["2.5/flash", "1080P", "720p", "30"],
+        ["2.5/us", "4K", "4k", "30"],
+        ["2.6", "480P", "720p", "30"],
+        ["2.6/flash", "1080P", "1080p", "30"],
+      ] as const
+    ).flatMap(([version, resolution, sentResolution, sentDuration]) =>
+      ["text-to-video", "image-to-video"].map((mode) => {
+        const image = mode === "image-to-video";
+        const fixedFraming = image && !version.startsWith("2.0");
+        return {
+          model: `bytedance/seedance-${version}/${mode}`,
+          image,
+          ignored: fixedFraming ? ["size", "aspectRatio"] : ["size"],
+          resolution,
+          durationSeconds: 30,
+          controls: {
+            ...(fixedFraming ? {} : { aspect_ratio: "16:9" }),
+            resolution: sentResolution,
+            duration: sentDuration,
+            generate_audio: true,
+          },
+        };
+      }),
+    ),
   ])(
     "maps supported controls and reports ignored overrides for $model",
     async ({ model, ignored, controls, image, resolution = "480P", durationSeconds = 8 }) => {
@@ -455,14 +484,29 @@ describe("fal video generation provider", () => {
     await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
   });
 
-  it.each([{}, { status: "ALMOST_DONE" }])("rejects status %j immediately", async (response) => {
+  it.each([
+    [{}, "fal video generation response malformed"],
+    [{ status: "ALMOST_DONE" }, "fal video generation response malformed"],
+    [{ status: "COMPLETED", error: "The image link has expired." }, "The image link has expired."],
+  ])("rejects status %j immediately", async (response, message) => {
     mockFalProviderRuntime();
     fetchGuardMock
       .mockResolvedValueOnce(releasedJson(queueSubmission))
       .mockResolvedValueOnce(releasedJson(response));
 
-    await expect(generateVideo()).rejects.toThrow("fal video generation response malformed");
+    await expect(generateVideo()).rejects.toThrow(message);
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the submitted request when a status check times out", async () => {
+    mockFalProviderRuntime();
+    fetchGuardMock
+      .mockResolvedValueOnce(releasedJson(queueSubmission))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"));
+
+    await expect(generateVideo()).rejects.toThrow(
+      "fal video generation request req-123: request timed out (last status: unknown)",
+    );
   });
 
   it("caps oversized fal queue operation deadlines", async () => {
@@ -478,7 +522,7 @@ describe("fal video generation provider", () => {
 
     await expectRejected(
       { timeoutMs: Number.MAX_SAFE_INTEGER },
-      "fal video generation did not finish in time (last status: IN_PROGRESS)",
+      "fal video generation request req-123 did not finish in time (last status: IN_PROGRESS)",
     );
     expect(fetchGuardMock).toHaveBeenCalledTimes(2);
   });
@@ -537,11 +581,15 @@ describe("fal video generation provider", () => {
     },
   );
 
-  it("submits Seedance 2 reference-to-video requests with image, video, and audio URLs", async () => {
+  it.each([
+    referenceModel,
+    "bytedance/seedance-2.0/mini/reference-to-video",
+    "bytedance/seedance-2.5/flash/reference-to-video",
+  ])("submits image, video, and audio URLs to %s", async (model) => {
     mockCompletedFalVideoJob(releasedVideo(), { seed: 1234 });
 
     const result = await generateVideo({
-      model: referenceModel,
+      model,
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       durationSeconds: 8,
       aspectRatio: "9:16",
@@ -561,7 +609,7 @@ describe("fal video generation provider", () => {
       ],
     });
 
-    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${referenceModel}`);
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
     expect(getSubmitBody()).toEqual({
       prompt: "Blend @Image1, @Image2, @Video1, @Video2, and @Audio1 into one short film",
       image_urls: [

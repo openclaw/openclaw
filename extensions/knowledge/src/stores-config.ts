@@ -23,6 +23,7 @@ export const PluginConfig = Type.Object(
   {
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
     writesEnabled: Type.Optional(Type.Boolean({ default: true })),
+    memoryImportId: Type.Optional(Type.String({ pattern: "^[a-f0-9-]{36}$" })),
     stores: Type.Optional(StoresSection),
     pageBudgets: Type.Optional(
       Type.Object(

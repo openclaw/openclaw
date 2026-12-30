@@ -138,6 +138,30 @@ describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "preserves execute-only ancestor traversal in admitted mounted listings",
+    async () => {
+      const team = path.join(workspaceDir, "team");
+      await fs.mkdir(path.join(team, "inbox"), { recursive: true });
+      await fs.writeFile(path.join(team, "inbox/note.txt"), "ok");
+      await fs.chmod(team, 0o111);
+      try {
+        const bridge = createBridge();
+        const expectedPolicyPath = await bridge.resolveReadPolicyPath!({
+          filePath: "team/inbox",
+        });
+        await expect(
+          bridge.copySourceAdmission!.readDirectory({
+            filePath: "team/inbox",
+            expectedPolicyPath,
+          }),
+        ).resolves.toEqual([{ name: "note.txt", isDirectory: false, isFile: true }]);
+      } finally {
+        await fs.chmod(team, 0o755);
+      }
+    },
+  );
+
   it("streams a large file through pinned copy", async () => {
     const destinationPath = path.join(workspaceDir, "real/nested/large-copy.bin");
     const largeFileBytes = 64 * 1024 * 1024 + 17;

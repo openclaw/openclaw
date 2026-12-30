@@ -1,4 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveToolUseId } from "../chat/tool-content.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
+import {
+  isSubagentCoordinationInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
@@ -12,6 +18,7 @@ import {
 } from "../shared/chat-message-content.js";
 import { type ContextHandoffFact, readContextHandoffFact } from "../shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
+import { resolveAnsweringRunId } from "../shared/session-send-input.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   extractAssistantTextForSilentCheck,
@@ -20,6 +27,7 @@ import {
   isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
+  isLegacySessionsSendFailureNoticeMessage,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -178,9 +186,56 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
+/**
+ * Returns the run that answers a visible message another session sent with `sessions_send`.
+ * Chats hide messages from a chat's own subagents and old delivery failure notices.
+ */
+export function readSessionSendInputRunId(
+  value: unknown,
+  isSubagentSession?: (sessionKey: string) => boolean,
+): string | undefined {
+  const message = asOptionalRecord(value);
+  const provenance = normalizeInputProvenance(message?.provenance);
+  // Chat display projects these inputs as assistant rows, so the role does not identify them.
+  if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
+    return undefined;
+  }
+  const source = provenance.sourceSessionKey;
+  if (
+    !message ||
+    message.display === false ||
+    isLegacySessionsSendFailureNoticeMessage(message) ||
+    isSubagentCoordinationInputProvenance(provenance) ||
+    (source && isSubagentSession?.(source))
+  ) {
+    return undefined;
+  }
+  const metadata = asOptionalRecord(message["__openclaw"]);
+  return resolveAnsweringRunId(metadata, message.idempotencyKey ?? metadata?.idempotencyKey);
+}
+
+/** Returns the tools a row starts, or the tools whose results it carries. */
+export function readToolUseIds(value: unknown): { calls: string[]; results: string[] } {
+  const message = asOptionalRecord(value);
+  const isResult = message?.role === "toolResult" || message?.role === "tool";
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const blocks = isResult ? [message] : content.filter(isChatHistoryToolActivityBlock);
+  const ids = blocks.flatMap((block) => {
+    const record = asOptionalRecord(block);
+    return (record && resolveToolUseId(record)) ?? [];
+  });
+  return message?.role === "assistant" ? { calls: ids, results: [] } : { calls: [], results: ids };
+}
+
+/**
+ * Marks the activity of silent runs so chats can hide it. Work that starts after another session's
+ * message in its run stays unmarked; `sessionSendRuns` holds runs whose message is on an older page, with the tools started since.
+ */
 export function markSilentTurnActivity(
   messages: unknown[],
   keepActivityFor?: ReadonlySet<string>,
+  sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>,
+  isSubagentSession?: (sessionKey: string) => boolean,
 ): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
@@ -197,22 +252,41 @@ export function markSilentTurnActivity(
       }
     }
   }
+  const isSilent = (runId: string) =>
+    turns.outcome(runId) === "silent" && !keepActivityFor?.has(runId);
+  const callsAfterSend = new Map<string, Set<string>>();
+  sessionSendRuns?.forEach((calls, runId) => callsAfterSend.set(runId, new Set(calls)));
   return mapChatDisplayMessages(messages, (message) => {
+    const sentRunId = readSessionSendInputRunId(message, isSubagentSession);
+    if (sentRunId) {
+      if (!callsAfterSend.has(sentRunId)) {
+        callsAfterSend.set(sentRunId, new Set());
+      }
+      return message;
+    }
     const runId = chatTurnRunId(message);
     const handoff = runId && handoffs.get(runId);
     if (handoff) {
       const fallback = readModelFallbackNotice(message);
-      if (fallback?.runId === runId && fallback.toModel === handoff.route) {
+      if (
+        fallback?.toModel === handoff.route &&
+        matchesPersistedClientRunId(fallback.runId, runId)
+      ) {
         return attachOpenClawTranscriptMeta(message, {
           contextHandoff: { omitted: handoff.omitted, previousModel: handoff.previousModel },
         });
       }
     }
-    return runId &&
-      turns.outcome(runId) === "silent" &&
-      !keepActivityFor?.has(runId) &&
-      isChatTurnActivity(message)
-      ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
-      : message;
+    if (!runId || !isSilent(runId) || !isChatTurnActivity(message)) {
+      return message;
+    }
+    const started = callsAfterSend.get(runId);
+    const { calls, results } = readToolUseIds(message);
+    calls.forEach((id) => started?.add(id));
+    // Imported rows can arrive already marked, before their session message is known.
+    return attachOpenClawTranscriptMeta(message, {
+      silentTurnActivity:
+        !started || (results.length > 0 && !results.some((id) => started.has(id))),
+    });
   });
 }

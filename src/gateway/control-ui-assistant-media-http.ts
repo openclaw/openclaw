@@ -64,7 +64,9 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
+  isOpenClawIdBrowserChannelRequest,
 } from "./ingress-attribution.js";
+import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import { projectPendingInputMessage } from "./server-methods/chat-pending-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -290,7 +292,9 @@ export async function handleControlUiAssistantMediaRequest(
     respondControlUiNotFound(res);
     return true;
   }
-  const needsAuthentication = Boolean(ingress) || isMetaRequest || !ticketCandidate;
+  const browserChannel = isOpenClawIdBrowserChannelRequest(req);
+  const connectionBound = Boolean(ingress) || browserChannel;
+  const needsAuthentication = connectionBound || isMetaRequest || !ticketCandidate;
   const requestAuth = needsAuthentication
     ? await authorizeControlUiReadRequestOrReply({
         ...opts,
@@ -305,9 +309,14 @@ export async function handleControlUiAssistantMediaRequest(
     return true;
   }
   if (
-    ingress &&
+    connectionBound &&
     ticketCandidate &&
-    ticketCandidate.reader.profileId !== requestAuth?.authenticatedUserProfile?.profileId
+    (ticketCandidate.reader.profileId !== requestAuth?.authenticatedUserProfile?.profileId ||
+      (browserChannel &&
+        !isSameOpenClawIdTunnelPrincipal(
+          ticketCandidate.reader.openclawIdPrincipal,
+          requestAuth?.openclawIdPrincipal,
+        )))
   ) {
     respondControlUiNotFound(res);
     return true;
@@ -342,7 +351,7 @@ export async function handleControlUiAssistantMediaRequest(
   const policy = await resolveAssistantMediaPolicy({
     ...policyParams,
     requestAuth: requestAuth ?? undefined,
-    reader: isMetaRequest || ingress ? undefined : ticketCandidate?.reader,
+    reader: isMetaRequest || connectionBound ? undefined : ticketCandidate?.reader,
   });
   if (!policy) {
     respondControlUiNotFound(res);

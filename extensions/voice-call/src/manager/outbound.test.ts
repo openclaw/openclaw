@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -129,6 +130,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("persists the placing sender's non-owner ceiling before dialing", async () => {
+  const { place } = dial({});
+  const callId = expectPlaced(await place({ senderIsOwner: false }));
+  expect(persist.mock.calls[0]?.[1]).toMatchObject({ callId, metadata: { senderIsOwner: false } });
+});
+
 it.each([
   ["a callee turn of a group-placed call", "outbound", "agent:main:telegram:group:-1"],
   ["a callee turn of an inbound call", "inbound", undefined],
@@ -152,6 +159,8 @@ it.each([
     // Another turn of the same session that is not answering that call keeps today's policy.
     const sameSession = ctx.activeCalls.get(await placed({ requesterSessionKey: callee }));
 
+    expect(nested?.metadata?.senderIsOwner).toBe(direction === "inbound" ? false : undefined);
+    expect(sameSession?.metadata?.senderIsOwner).toBeUndefined();
     expect(nested?.metadata?.requesterSessionKey).toBe(callee);
     expect(nested?.metadata?.originRequesterSessionKey).toBe(origin);
     expect(sameSession?.metadata?.originRequesterSessionKey).toBeUndefined();
@@ -307,6 +316,52 @@ it("reports telephony queue overflow without starting a silent listening turn", 
   expect(startListening).not.toHaveBeenCalled();
   expect(ctx.activeTurnCalls.size).toBe(0);
   expect(call.state).toBe("listening");
+});
+
+it("starts the response budget only after interrupted prompt and listening setup settle", async () => {
+  const playback = createDeferred<{ interrupted: true }>();
+  const listening = createDeferred<void>();
+  const promptStarted = createDeferred<void>();
+  const listeningStarted = createDeferred<void>();
+  const startListening = vi.fn(async () => {
+    listeningStarted.resolve();
+    await listening.promise;
+  });
+  const { call, ctx } = connected(
+    {
+      name: "twilio",
+      isConversationStreamConnectEnabled: () => true,
+      playTts: vi.fn(() => {
+        promptStarted.resolve();
+        return playback.promise;
+      }),
+      startListening,
+      stopListening: vi.fn(async () => {}),
+    },
+    { streaming: { enabled: true } },
+  );
+  timers.waitForFinalTranscript.mockResolvedValueOnce("Caller answer.");
+  const continuation = continueCall(ctx as never, "call-1", "A question.");
+  try {
+    await promptStarted.promise;
+    expect(timers.waitForFinalTranscript).not.toHaveBeenCalled();
+    playback.resolve({ interrupted: true });
+    await Promise.race([listeningStarted.promise, continuation]);
+    expect(startListening).toHaveBeenCalledOnce();
+    expect(call.state).toBe("listening");
+    expect(call.transcript).toEqual([]);
+    expect(timers.waitForFinalTranscript).not.toHaveBeenCalled();
+    listening.resolve();
+    expect(await continuation).toEqual({ success: true, transcript: "Caller answer." });
+    expect(timers.waitForFinalTranscript).toHaveBeenCalledWith(ctx, "call-1", expect.any(String));
+    expect(startListening).toHaveBeenCalledWith(
+      expect.objectContaining({ turnToken: timers.waitForFinalTranscript.mock.calls[0]?.[2] }),
+    );
+  } finally {
+    playback.resolve({ interrupted: true });
+    listening.resolve();
+    await continuation;
+  }
 });
 
 it.each([
