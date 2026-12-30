@@ -2058,11 +2058,16 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it.each(["slow response", "no response", "abort"] as const)(
+  it.each(["slow response", "no response", "abort", "paged no response"] as const)(
     "returns queued thread context after %s",
     async (scenario) => {
       const { storePath } = storeFixture.makeTmpStorePath();
-      const thread = { "slow response": 735, "no response": 736, abort: 737 }[scenario];
+      const thread = {
+        "slow response": 735,
+        "no response": 736,
+        abort: 737,
+        "paged no response": 738,
+      }[scenario];
       const root = { text: "Deployment context", user: "U1", ts: `${thread}.000` };
       const reply = { text: "Use port 3000", user: "U1", ts: `${thread}.100` };
       const corrected = "Use port 4000 <@UQUEUEDMENTION>";
@@ -2075,10 +2080,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       let signal: AbortSignal | undefined;
       const response = () =>
         Response.json({ ok: true, ...slackReply([root, { ...reply, text: corrected }]) });
-      const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
+      const fetch: typeof globalThis.fetch = async (url, init) => {
         assert(typeof init?.body === "string");
         const fields = new URLSearchParams(init.body);
-        if (String(url).endsWith("/users.info")) {
+        const requestUrl = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+        if (requestUrl.endsWith("/users.info")) {
           profileLookups += queued ? 1 : 0;
           return Response.json({
             ok: true,
@@ -2091,28 +2097,46 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             ...slackReply(fields.get("limit") === "1" ? [root] : [root, reply]),
           });
         }
-        expect(String(url)).toMatch(/\/conversations\.replies$/);
+        expect(requestUrl).toMatch(/\/conversations\.replies$/);
         attempts += 1;
         const transportSignal = init.signal;
         assert(transportSignal);
         signal = transportSignal;
-        const abort = () => pending.reject(transportSignal.reason);
+        const firstPage = scenario === "paged no response" && !fields.get("cursor");
+        const request = firstPage ? createDeferred<Response>() : pending;
+        if (scenario === "paged no response") {
+          expect(fields.get("cursor")).toBe(attempts === 1 ? null : "next-page");
+        }
+        const abort = () => request.reject(transportSignal.reason);
         transportSignal.addEventListener("abort", abort, { once: true });
         const timer =
-          scenario === "slow response"
-            ? setTimeout(() => pending.resolve(response()), 2_000)
+          scenario === "slow response" || firstPage
+            ? setTimeout(
+                () =>
+                  request.resolve(
+                    firstPage
+                      ? Response.json({
+                          ok: true,
+                          messages: [root],
+                          has_more: true,
+                          response_metadata: { next_cursor: "next-page" },
+                        })
+                      : response(),
+                  ),
+                2_000,
+              )
             : undefined;
         if (scenario === "abort") {
           controller.abort(cancellation);
         }
-        return pending.promise.finally(() => {
+        return request.promise.finally(() => {
           clearTimeout(timer);
           transportSignal.removeEventListener("abort", abort);
         });
       };
       const ctx = createInboundSlackCtx({
         cfg: slackConfig({}, { session: { store: storePath } }),
-        app: createLookupApp(fetch),
+        app: createLookupApp(fetch, { slackApiUrl: "https://slack.example.test/api/" }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const prepared = await prepareInbound(ctx, {
@@ -2125,6 +2149,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(captured).toContain(reply.text);
       const lookupTimeout = resolveSlackLookupClientOptions().timeout;
       assert(typeof lookupTimeout === "number" && lookupTimeout > 2_000);
+      const defaultFetch =
+        scenario === "paged no response"
+          ? vi
+              .spyOn(await import("openclaw/plugin-sdk/fetch-runtime"), "resolveFetch")
+              .mockReturnValue(fetch)
+          : undefined;
+      if (defaultFetch) {
+        assert(ctx.app.webClientOptions);
+        delete ctx.app.webClientOptions.fetch;
+      }
+      const observationTimeout =
+        lookupTimeout + (scenario === "paged no response" ? 2 * 2_000 : 2_000);
       const filter = vi
         .spyOn(
           await import("openclaw/plugin-sdk/session-transcript-runtime"),
@@ -2151,10 +2187,10 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         const observed = Promise.race([
           refresh,
           new Promise<{ status: string }>((resolve) => {
-            guard = setTimeout(() => resolve({ status: "stalled" }), lookupTimeout + 2_000);
+            guard = setTimeout(() => resolve({ status: "stalled" }), observationTimeout);
           }),
         ]);
-        await vi.advanceTimersByTimeAsync(lookupTimeout + 2_000);
+        await vi.advanceTimersByTimeAsync(observationTimeout);
         expect(await observed).toEqual(
           scenario === "abort"
             ? { status: "aborted", elapsed: 0 }
@@ -2167,9 +2203,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
                     : captured,
               },
         );
-        expect(attempts).toBe(1);
+        expect(attempts).toBe(scenario === "paged no response" ? 2 : 1);
+        if (defaultFetch) {
+          expect(defaultFetch).toHaveBeenCalled();
+          expect(ctx.app.webClientOptions?.fetch).toBeUndefined();
+        }
         expect(profileLookups).toBe(0);
-        if (scenario === "no response") {
+        if (scenario === "no response" || scenario === "paged no response") {
           expect(signal?.aborted).toBe(true);
         } else if (scenario === "abort") {
           expect(signal?.reason).toBe(cancellation);
@@ -2183,6 +2223,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         vi.clearAllTimers();
         vi.useRealTimers();
         filter.mockRestore();
+        defaultFetch?.mockRestore();
       }
     },
   );

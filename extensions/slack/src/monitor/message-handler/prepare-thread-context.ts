@@ -1,3 +1,4 @@
+import { WebClient } from "@slack/web-api";
 import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-inbound";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -15,7 +16,7 @@ import {
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
-import { createSlackLookupClient } from "../../client.js";
+import { resolveSlackLookupClientOptions, SLACK_READ_TIMEOUT_MS } from "../../client-options.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { resolveSlackUserAllowed } from "../allow-list.js";
 import type { SlackMonitorContext } from "../context.js";
@@ -505,22 +506,32 @@ export async function resolveSlackThreadContextData(params: {
             let latestHistory: SlackThreadStarter[] = [];
             const token = threadClient.token?.trim();
             if (token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)) {
-              const slackFetch = params.ctx.app.webClientOptions?.fetch;
-              const client = createSlackLookupClient(token, {
-                fetch: slackFetch
-                  ? (input, init) =>
-                      slackFetch(input, {
-                        ...init,
-                        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                      })
-                  : undefined,
+              const refreshSignal = AbortSignal.any([
+                signal,
+                AbortSignal.timeout(SLACK_READ_TIMEOUT_MS),
+              ]);
+              const options = resolveSlackLookupClientOptions({
+                fetch: params.ctx.app.webClientOptions?.fetch,
                 slackApiUrl: threadClient.slackApiUrl,
                 teamId: params.eventScope?.teamId ?? params.ctx.teamId,
               });
-              latestHistory = await racePromiseWithAbortSignal(
-                () => readThreadHistory(() => signal.throwIfAborted(), client),
-                signal,
-              ).catch(() => []);
+              const slackFetch = options.fetch;
+              if (slackFetch) {
+                const client = new WebClient(token, {
+                  ...options,
+                  fetch: (input, init) =>
+                    slackFetch(input, {
+                      ...init,
+                      signal: init?.signal
+                        ? AbortSignal.any([refreshSignal, init.signal])
+                        : refreshSignal,
+                    }),
+                });
+                latestHistory = await racePromiseWithAbortSignal(
+                  () => readThreadHistory(() => refreshSignal.throwIfAborted(), client),
+                  refreshSignal,
+                ).catch(() => []);
+              }
             }
             signal.throwIfAborted();
             const latestById = new Map(latestHistory.map((entry) => [entry.ts, entry]));

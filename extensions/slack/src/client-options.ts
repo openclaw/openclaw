@@ -32,7 +32,7 @@ export const SLACK_WRITE_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
 };
 
-const SLACK_READ_TIMEOUT_MS = 30_000;
+export const SLACK_READ_TIMEOUT_MS = 30_000;
 
 const SLACK_LOOKUP_RETRY_OPTIONS: RetryOptions = {
   retries: 0,
