@@ -21,7 +21,7 @@ export async function admitGroupSender(
   ctx: FinalizedMsgContext,
 ): Promise<boolean> {
   const channel = normalizeLowercaseStringOrEmpty(ctx.Provider ?? ctx.Surface);
-  const root = cfg.channels?.qqbot as ChannelSettings | undefined;
+  const root: ChannelSettings | undefined = cfg.channels?.qqbot;
   if (channel !== "qqbot" || !root || ctx.ChatType === "direct") {
     return true;
   }
@@ -49,5 +49,9 @@ export async function admitGroupSender(
   }
   ctx.agentText = ctx.rawText?.trimStart().startsWith("/") ? ctx.rawText : ctx.Body;
   ctx.BodyForAgent = ctx.agentText;
+  if (ctx.CommandInterpretationSuppressed !== true) {
+    ctx.CommandAuthorized = true;
+    ctx.CommandTurn = { ...ctx.CommandTurn, authorized: true };
+  }
   return true;
 }

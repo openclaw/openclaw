@@ -50,6 +50,22 @@ describe("groupSenderAllowFrom", () => {
   });
 
   it.each([
+    [list, {}, true],
+    [list, { CommandInterpretationSuppressed: true }, false],
+    [list, { SenderId: "S1" }, false],
+    [list, { ChatType: "direct" }, false],
+    [{}, {}, false],
+  ])("with %j and %j allows commands: %s", async (channel, message, expected) => {
+    const { ctx } = await admit(channel, {
+      RawBody: "/stop",
+      CommandSource: "text",
+      CommandAuthorized: false,
+      ...message,
+    });
+    expect([ctx.CommandAuthorized, ctx.CommandTurn.authorized]).toEqual([expected, expected]);
+  });
+
+  it.each([
     ["hi", "[M1] hi"],
     ["/status", "/status"],
   ])("gives the agent no earlier group messages with %s", async (RawBody, expected) => {

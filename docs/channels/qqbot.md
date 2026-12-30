@@ -172,7 +172,8 @@ Notes:
   `groupPolicy` (`open` | `allowlist` | `disabled`) controls whether the list
   applies. Without `groupPolicy`, the list applies once it has an entry; without
   any entry, the bot answers in every group.
-- `groupSenderAllowFrom` lists the people who can use the bot in those groups.
+- `groupSenderAllowFrom` lists the people who can use the bot in those groups,
+  including commands such as `/stop`. It doesn't let them approve requests.
   The bot ignores everyone else there, except for `/bot-help`, `/bot-ping` and
   `/bot-version`. An empty list lets no one in. While it's set, the bot
   no longer adds earlier group messages to the current one. Each account needs
