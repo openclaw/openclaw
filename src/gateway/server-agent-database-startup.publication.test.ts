@@ -447,7 +447,7 @@ async function withInheritedProjection(
             if (interruptProjection) {
               interruptProjection = false;
               return unblock.promise.then(() => {
-                throw new Error("projection interrupted before grace");
+                throw new Error("configured projection interrupted");
               });
             }
           }
@@ -654,7 +654,7 @@ it.for(["shared", "unrelated"] as const)(
         );
         if (earlyFailure) {
           await releaseProjection();
-          expect(admission()?.reason).toContain("projection interrupted before grace");
+          expect(admission()?.reason).toContain("configured projection interrupted");
         } else {
           await releaseStartup();
           await stall();
@@ -688,73 +688,96 @@ async function expectDispatch(signal: AbortSignal, agentId: string) {
   }
 }
 
-it("holds a finished projection behind an independent profile update until admission commits", async ({
-  signal,
-}) => {
-  const refresh = vi.spyOn(configuredRefresh, "refreshPreparedModelRuntimeSnapshotsNow");
-  const updating = createDeferredCore();
-  let watching = false;
-  await withInheritedProjection(
-    signal,
-    {
-      deferred: "first",
-      onProjection: (dir) => {
-        if (watching && dir === fixture.state.agentDir("observer")) {
-          updating.resolve();
-        }
+it.for(["commits", "fails"] as const)(
+  "settles an independent profile when deferred admission %s",
+  async (outcome, { signal }) => {
+    const reject = outcome === "fails";
+    const deferred = reject ? "second" : "first";
+    const refresh = vi.spyOn(configuredRefresh, "refreshPreparedModelRuntimeSnapshotsNow");
+    const updating = createDeferredCore();
+    let watching = false;
+    await withInheritedProjection(
+      signal,
+      {
+        deferred,
+        earlyFailure: reject,
+        onProjection: (dir) => {
+          if (watching && dir === fixture.state.agentDir("observer")) {
+            updating.resolve();
+          }
+        },
       },
-    },
-    async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
-      await releaseStartup();
-      expect(snapshot("observer")).toBeDefined();
-      expect(snapshot("first")).toBeUndefined();
-      const hold = createDeferredCore();
-      const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
-        path.join(fixture.state.agentDir("observer"), "models.json"),
-        () => hold.promise,
-      );
-      watching = true;
-      let settled = false;
-      let independent: Promise<void> | undefined;
-      let finishing: Promise<void> | undefined;
-      try {
-        independent = profile("observer").finally(() => {
-          settled = true;
-        });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            updating.promise,
-            independent,
-            "expected a blocked profile publication",
-          ),
-          signal,
+      async ({ releaseStartup, profile, releaseProjection, snapshot, admission }) => {
+        await releaseStartup();
+        expect(snapshot("observer")).toBeDefined();
+        expect(snapshot(deferred)).toBeUndefined();
+        const hold = createDeferredCore();
+        const writer = modelsJsonState.MODELS_JSON_STATE.writeQueue.enqueue(
+          path.join(fixture.state.agentDir("observer"), "models.json"),
+          () => hold.promise,
         );
-        const index = refresh.mock.calls.findIndex(
-          ([, options]) => options.startup === "background",
-        );
-        const batch = refresh.mock.results[index];
-        if (batch?.type !== "return") {
-          throw new Error("expected a background configuration batch");
+        watching = true;
+        let settled = false;
+        let independent: Promise<void> | undefined;
+        let finishing: Promise<void> | undefined;
+        try {
+          independent = profile("observer").finally(() => {
+            settled = true;
+          });
+          await withinTest(
+            awaitGateBeforeSettlement(
+              updating.promise,
+              independent,
+              "expected a blocked profile publication",
+            ),
+            signal,
+          );
+          const index = refresh.mock.calls.findIndex(
+            ([, options]) => options.startup === "background",
+          );
+          const batch = refresh.mock.results[index];
+          if (batch?.type !== "return") {
+            throw new Error("expected a background configuration batch");
+          }
+          finishing = releaseProjection();
+          void finishing.catch(() => {});
+          if (reject) {
+            await finishing;
+            expect(admission()?.code).toBe("agent-database-inspection-failed");
+            expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+              degraded: true,
+              pendingAgents: ["observer"],
+            });
+          } else {
+            await withinTest(batch.value, signal);
+            await nextEventLoopTurn();
+            expect(admission()?.code).toBe("agent-database-inspection-pending");
+            expect(snapshot("second")).toBeDefined();
+          }
+          expect(settled).toBe(false);
+          expect(snapshot(deferred)).toBeUndefined();
+        } finally {
+          hold.resolve();
+          await Promise.allSettled([writer, independent, finishing]);
         }
-        finishing = releaseProjection();
-        void finishing.catch(() => {});
-        await withinTest(batch.value, signal);
-        await nextEventLoopTurn();
-        expect(settled).toBe(false);
-        expect(admission()?.code).toBe("agent-database-inspection-pending");
-        expect(snapshot("second")).toBeDefined();
-        expect(snapshot("first")).toBeUndefined();
-      } finally {
-        hold.resolve();
-        await Promise.allSettled([writer, independent, finishing]);
-      }
-      await Promise.all([writer, independent, finishing]);
-      expect(admission()).toBeUndefined();
-      expect(snapshot("first")).toBeDefined();
-      expect(snapshot("observer")).toBeDefined();
-    },
-  );
-});
+        await Promise.all([writer, independent, finishing]);
+        expect(getPreparedModelRuntimeStartupStatus()).toEqual({
+          degraded: false,
+          pendingAgents: [],
+        });
+        if (reject) {
+          expect(admission()?.code).toBe("agent-database-inspection-failed");
+          expect(snapshot(deferred)).toBeUndefined();
+        } else {
+          expect(admission()).toBeUndefined();
+          expect(snapshot(deferred)).toBeDefined();
+        }
+        expect(snapshot("observer")).toBeDefined();
+        await expectDispatch(signal, "observer");
+      },
+    );
+  },
+);
 
 it("settles an independent profile queued during failed admission replay", async ({ signal }) => {
   let duringReplay: (() => void) | undefined;
@@ -906,10 +929,12 @@ it.for(["projection", "profile"] as const)(
         expect(await pending).toBe(false);
         expect(admission()?.reason).toContain(
           earlyFailure
-            ? "projection interrupted before grace"
+            ? "configured projection interrupted"
             : "deferred profile projection interrupted",
         );
         if (earlyFailure) {
+          await expectDispatch(signal, "observer");
+          expect(snapshot("observer")).toBeDefined();
           await profile("observer");
         } else {
           expect(snapshot("second")).toBeDefined();

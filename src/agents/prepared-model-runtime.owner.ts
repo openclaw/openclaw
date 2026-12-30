@@ -497,6 +497,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     progress?: {
       onStage: (stage: string) => void;
       onPublished: () => void;
+      retainReadyOnFailure: () => boolean;
       admission?: { agentIds: ReadonlySet<string>; staged: Array<() => void> };
     };
     acquisitionSignal?: AbortSignal;
@@ -657,7 +658,11 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       if (!candidate.isCurrent()) {
         continue;
       }
-      if (progress && candidate.owner.snapshot && !candidate.owner.needsRefresh) {
+      if (
+        progress?.retainReadyOnFailure() &&
+        candidate.owner.snapshot &&
+        !candidate.owner.needsRefresh
+      ) {
         continue;
       }
       candidate.owner.needsRefresh = true;

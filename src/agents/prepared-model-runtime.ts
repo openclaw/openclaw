@@ -741,7 +741,12 @@ async function drainPendingAuthMutations(
         ...(includeCredentialProviders ? { includeCredentialProviders: true } : {}),
         selectPluginGeneration: reuseGenerations ? (owner) => owner.pluginGeneration : undefined,
       }),
-    publishOwners: (publishedOwners) => replyDispatchPublication.replace(publishedOwners),
+    publishOwners: (publishedOwners) => {
+      replyDispatchPublication.replace(publishedOwners);
+      if (!pendingModelRuntimeReplacement) {
+        PreparedModelRuntimeStartup.settleRemaining(owners.values());
+      }
+    },
     commit,
     onOwnerFailure: (error) => {
       const refreshError = toStringifiedError(error);

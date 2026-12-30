@@ -1,5 +1,8 @@
 import { createDeferredCore } from "../shared/deferred.js";
-import { setPreparedModelRuntimeStartupStatus } from "./prepared-model-runtime.startup-status.js";
+import {
+  getPreparedModelRuntimeStartupStatus,
+  setPreparedModelRuntimeStartupStatus,
+} from "./prepared-model-runtime.startup-status.js";
 import type {
   PreparedModelRuntimeOwner,
   PreparedModelRuntimeReplacement,
@@ -29,6 +32,7 @@ export class PreparedModelRuntimeStartup {
       this.update();
     },
     onPublished: () => this.update("publish"),
+    retainReadyOnFailure: () => !this.host.background || this.host.replacement.degraded === true,
   };
 
   update(event: "stage" | "publish" | "rejected" = "stage"): void {
@@ -39,9 +43,31 @@ export class PreparedModelRuntimeStartup {
     if (!current && !settling) {
       return;
     }
+    const ready = PreparedModelRuntimeStartup.record(
+      this.host.owners(),
+      { stage: this.#stage, degraded: this.host.replacement.degraded === true },
+      settling,
+    );
+    if (current && event !== "stage" && this.host.replacement.degraded) {
+      this.host.publish(ready);
+    }
+  }
+
+  static settleRemaining(owners: Iterable<PreparedModelRuntimeOwner>): void {
+    const status = getPreparedModelRuntimeStartupStatus();
+    if (status?.degraded) {
+      PreparedModelRuntimeStartup.record(owners, status, true);
+    }
+  }
+
+  private static record(
+    owners: Iterable<PreparedModelRuntimeOwner>,
+    status: { stage?: string; degraded: boolean },
+    settling: boolean,
+  ) {
     const pendingAgents: string[] = [];
     const ready: PreparedModelRuntimeOwner[] = [];
-    for (const owner of this.host.owners()) {
+    for (const owner of owners) {
       if (owner.provenance !== "configured") {
         continue;
       }
@@ -51,18 +77,12 @@ export class PreparedModelRuntimeStartup {
         ready.push(owner);
       }
     }
-    if (settling && pendingAgents.length === 0) {
-      this.complete();
-    } else {
-      setPreparedModelRuntimeStartupStatus({
-        degraded: this.host.replacement.degraded === true,
-        pendingAgents,
-        stage: this.#stage,
-      });
-    }
-    if (current && event !== "stage" && this.host.replacement.degraded) {
-      this.host.publish(ready);
-    }
+    setPreparedModelRuntimeStartupStatus(
+      settling && pendingAgents.length === 0
+        ? { degraded: false, pendingAgents }
+        : { ...status, pendingAgents },
+    );
+    return ready;
   }
 
   complete(): void {
