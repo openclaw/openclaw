@@ -394,6 +394,7 @@ describe("runMessageAction plugin dispatch", () => {
       ["scalar", "MEDIA: ./chart.txt", { media: "./chart.txt" }],
       ["sandbox-relative", "MEDIA: ./chart.txt", { media: "/sandbox/chart.txt" }],
       ["sandbox-bare", "MEDIA: chart.txt", { media: "/sandbox/chart.txt" }],
+      ["single-item array", 'MEDIA: ["/sandbox/chart.txt"]', { media: "/sandbox/chart.txt" }],
       ["attachment", "**MEDIA: ./chart.txt**", { attachments: [{ path: "./chart.txt" }] }],
       ["media list", "__MEDIA: ./chart.txt__", { mediaUrls: ["./chart.txt"] }],
       ["code span", "`MEDIA: /sandbox/chart.txt`", { media: "/sandbox/chart.txt" }],
@@ -426,20 +427,49 @@ describe("runMessageAction plugin dispatch", () => {
       });
     });
 
-    it("removes a quoted list only when both sandbox files are attached", async () => {
+    const pair = ["chart.txt", "report.pdf"] as const;
+    it.each([
+      ['MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]', pair],
+      ["MEDIA: /sandbox/chart.txt /sandbox/report.pdf", pair],
+      ["MEDIA: /sandbox/chart.txt, /sandbox/report.pdf", pair],
+      ["MEDIA: file:///sandbox/chart.txt ./report.pdf", pair],
+      ["MEDIA: docs/chart.txt docs/report.pdf", ["docs/chart.txt", "docs/report.pdf"]],
+      ['MEDIA: "chart.txt" "report.pdf"', pair],
+      ["MEDIA: 'chart.txt', 'report.pdf'", pair],
+      ["**MEDIA: ./chart.txt ./report.pdf**", pair],
+      ["`MEDIA: /sandbox/chart.txt /sandbox/report.pdf`", pair],
+      ["MEDIA: `/sandbox/chart.txt` `/sandbox/report.pdf`", pair],
+      ["MEDIA: `/sandbox/chart.txt /sandbox/report.pdf`", pair],
+      ["MEDIA: /sandbox/my chart.txt /sandbox/report.pdf", ["my chart.txt", "report.pdf"]],
+      ['MEDIA: "/sandbox/chart,final.txt" /sandbox/report.pdf', ["chart,final.txt", "report.pdf"]],
+      ["MEDIA: chart.txt report.pdf", ["chart.txt report.pdf"]],
+    ] as const)("removes complete attached references in %s", async (marker, files) => {
       registerGatewayChat();
       mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
       await gatewaySend(
         {
-          message: 'Caption\nMEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]',
-          mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"],
+          message: `Caption\n${marker}`,
+          mediaUrls: files.map((name) => `/sandbox/${name}`),
         },
         { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
       );
       expect(gatewayMessageParams()).toMatchObject({
         message: "Caption",
-        mediaUrls: ["/host-mirror/chart.txt", "/host-mirror/report.pdf"],
+        mediaUrls: files.map((name) => `/host-mirror/${name}`),
       });
+    });
+
+    it.each([
+      "MEDIA: chart.txt report.pdf",
+      "MEDIA: /sandbox/chart.txt /sandbox/report.pdf for details",
+    ])("keeps %s when a full parsed filename is not attached", async (message) => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
+      await gatewaySend(
+        { message, mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams().message).toBe(message);
     });
 
     it("keeps an explicitly selected message empty without reviving its unused caption", async () => {
@@ -511,6 +541,17 @@ describe("runMessageAction plugin dispatch", () => {
       ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
       ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
       ["mixed list", `MEDIA: ["${photo}", "./other.png"]`, photo],
+      ["unattached array", `MEDIA: ["${photo}"]`, undefined],
+      ["unquoted array", `MEDIA: [${photo}]`, photo],
+      ["dangling array comma", `MEDIA: ["${photo}",]`, photo],
+      ["mixed paths", `MEDIA: ${photo} ./other.png`, photo],
+      ["rejected path", `MEDIA: ${photo} ../other.png`, photo],
+      ["extra delimiter", `MEDIA: ${photo},, ${photo}`, photo],
+      ["dangling delimiter", `MEDIA: ${photo} ${photo},`, photo],
+      ["unclosed quote", `MEDIA: ${photo} "${photo}`, photo],
+      ["unclosed code span", `MEDIA: \`${photo} ${photo}`, photo],
+      ["trailing punctuation", `MEDIA: ${photo} ${photo})`, photo],
+      ["trailing list prose", `MEDIA: ${photo} ${photo} for details`, photo],
       ["rejected list", `MEDIA: ["${photo}", "../other.png"]`, photo],
       ["empty member", `MEDIA: ["${photo}", ""]`, photo],
       ["invalid member", `MEDIA: ["${photo}", "not a file"]`, photo],

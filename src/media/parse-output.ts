@@ -511,10 +511,40 @@ function parseMediaReferences(
       invalidParts.length = 0;
     }
   }
-  const exactList =
-    quotedList?.exact &&
-    quotedList.tokens.every((part, index) => part.slice(1, -1) === media[index]);
-  return { media, rejected, invalidParts, looksLikeLocalPath, exactList };
+  return { media, rejected, invalidParts, looksLikeLocalPath, parts, quotedList };
+}
+
+function isExactMediaDirective(
+  source: string,
+  payload: string,
+  { media, parts, quotedList }: ReturnType<typeof parseMediaReferences>,
+): boolean {
+  if (quotedList) {
+    return (
+      source === payload.trim() &&
+      quotedList.exact &&
+      parts.every((part, index) => part.slice(1, -1) === media[index])
+    );
+  }
+  if (media.length === 1) {
+    return (
+      media[0] === (unwrapQuoted(source) ?? source) ||
+      (source.startsWith("[") && source === JSON.stringify(media))
+    );
+  }
+  if (!media.length || parts.length !== media.length) {
+    return false;
+  }
+  const leadingTick = source.startsWith("`");
+  const matches = (wholeSpan: boolean) =>
+    parts.every((part, index) => {
+      const last = index === parts.length - 1;
+      const stripSuffix = last ? wholeSpan : part.endsWith(",");
+      const token = stripSuffix ? part.slice(0, -1) : part;
+      const raw = leadingTick && !wholeSpan && index === 0 ? "`" + token : token;
+      return raw.trim() === raw && (unwrapQuoted(raw) ?? raw) === media[index];
+    });
+  return matches(false) || (leadingTick && source.endsWith("`") && matches(true));
 }
 
 function cleanLineText(
@@ -863,10 +893,11 @@ export function splitMediaOutput(
     const references = parseMediaReferences(payload);
     if (extractMediaDirectives === "exact") {
       const source = directive.slice(directive.indexOf(":") + 1).trim();
-      const exact = references.exactList
-        ? source === payload.trim()
-        : references.media.length === 1 && references.media[0] === (unwrapQuoted(source) ?? source);
-      if (references.rejected || references.invalidParts.length || !exact) {
+      if (
+        references.rejected ||
+        references.invalidParts.length ||
+        !isExactMediaDirective(source, payload, references)
+      ) {
         return { text: raw };
       }
     }

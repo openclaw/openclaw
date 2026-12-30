@@ -124,6 +124,13 @@ it("delivers only the staged sandbox attachment through message.action", async (
         [chart, report],
       ],
       [
+        "unquoted-list",
+        "MEDIA: /sandbox/chart.txt /sandbox/report.pdf",
+        { mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        [chart, report],
+      ],
+      ["single-item-array", 'MEDIA: ["/sandbox/chart.txt"]', { media: "/sandbox/chart.txt" }],
+      [
         "unused-caption",
         "MEDIA: /sandbox/chart.txt",
         { media: "/sandbox/chart.txt", caption: "Unused caption" },
