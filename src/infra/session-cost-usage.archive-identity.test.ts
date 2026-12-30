@@ -1536,6 +1536,144 @@ describe("usage archive identity", () => {
     ]);
   });
 
+  it.for(["expired", "disappeared", "superseded"] as const)(
+    "reports archive coverage after two budget yields (%s)",
+    async (loss) => {
+      const pairs = new Map<string, { manager: SessionManager; sourcePath: string }>();
+      for (let i = 0; i < 3; i++) {
+        const { manager, sessionFile } = await archiveFixture();
+        manager.appendMessage(assistant(29));
+        const sourcePath = await writeArchive(manager, {
+          reason: "deleted",
+          mtime: archiveTime + 1000,
+        });
+        pairs.set(sessionFile, { manager, sourcePath });
+      }
+      const worker = await import("./session-cost-usage-worker-runtime.js");
+      const run = worker.runUsageCostWorker;
+      const spy = vi.spyOn(worker, "runUsageCostWorker");
+      let selector = "";
+      let primary = "";
+      const joined: ReturnType<typeof cachedSessions>[] = [];
+      const single: ReturnType<typeof sessionSummary>[] = [];
+      const lane = costRefreshLane.pool.run;
+      using _ =
+        loss === "disappeared"
+          ? vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+              lane(input, {
+                ...options,
+                onRequest: async (value, context) => {
+                  if (
+                    isRecord(value) &&
+                    value.kind === "refresh-session" &&
+                    isRecord(value.input) &&
+                    (value.input.sourcePath ?? value.input.sessionFile) === selector
+                  ) {
+                    await fs.unlink(selector);
+                  }
+                  return options.onRequest!(value, context);
+                },
+              }),
+            )
+          : undefined;
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected targeted refresh");
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (result.kind !== "refresh" || result.remainingFiles?.length !== 2) {
+          throw new Error("Expected two deferred archives");
+        }
+        selector = result.remainingFiles[0]!.sessionFile;
+        const { manager, sourcePath } = expectDefined(pairs.get(selector), "deferred archive");
+        expect(result.remainingFiles[0]).toMatchObject({ sourcePath });
+        // The larger, uncompressed primary wins selection but sorts behind its sibling.
+        primary = path.join(state.sessionsDir(), manager.getSessionId() + ".jsonl");
+        await fs.writeFile(primary, serialize(manager));
+        if (loss === "disappeared") {
+          await fs.unlink(selector);
+        }
+        return result;
+      });
+      spy.mockImplementationOnce(async (prepared, operation, wait) => {
+        if (operation.kind !== "refresh") {
+          throw new Error("Expected deferred refresh");
+        }
+        const { sourcePath, manager } = expectDefined(pairs.get(selector), "previous winner");
+        if (loss === "superseded") {
+          const captured = Promise.withResolvers<void>();
+          const read = sessionSummary({
+            ...main,
+            sessionFile: sourcePath,
+            onSourceCaptured: captured.resolve,
+          });
+          single.push(read);
+          await Promise.race([captured.promise, read]);
+          joined.push(
+            cachedSessions({
+              ...main,
+              sessions: [{ sessionId: manager.getSessionId(), sessionFile: sourcePath }],
+            }),
+          );
+        }
+        const result = await run(prepared, { ...operation, maxFiles: 1 }, wait);
+        if (loss === "superseded") {
+          await fs.rm(sourcePath);
+          return result;
+        }
+        await fs.rm(primary);
+        await fs.rm(sourcePath);
+        if (loss === "disappeared") {
+          expect(await writeArchive(manager)).toBe(selector);
+        } else {
+          await fs.rm(selector);
+        }
+        return result;
+      });
+      await withWork(async (work) => {
+        const report = await work.track(() => {
+          requestCostUsageCacheRefresh({
+            ...main,
+            storePath: path.join(state.sessionsDir(), "sessions.json"),
+            sessionFiles: [...pairs.keys()],
+            coalesce: true,
+          });
+          return loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false });
+        });
+        expect(spy.mock.settledResults[1]).toMatchObject({
+          type: "fulfilled",
+          value: {
+            remainingFiles: [{ sessionFile: selector, sourcePath: primary }],
+            ...(loss === "disappeared" ? { missingArchivePaths: new Set([selector]) } : {}),
+          },
+        });
+        if (loss === "superseded") {
+          expect(await Promise.all(single)).toEqual([null]);
+          expect(await Promise.all(joined)).toMatchObject([
+            { summaries: [null], cacheStatus: { status: "partial" } },
+          ]);
+          expect(report.totals.totalTokens).toBe(138);
+          expect(report.cacheStatus?.status).toBe("fresh");
+          await work.runWhenIdle(() => undefined);
+          expect(spy.mock.calls.filter(([, op]) => op.kind === "refresh")).toHaveLength(3);
+          return;
+        }
+        expect(spy.mock.settledResults[2]).toMatchObject({
+          type: "fulfilled",
+          value:
+            loss === "disappeared"
+              ? { disappearedDuringScan: [selector], missingArchivePaths: new Set([primary]) }
+              : {
+                  missingTranscripts: [selector],
+                  missingArchivePaths: new Set([selector, primary]),
+                },
+        });
+        expect(report.totals.totalTokens).toBe(92);
+        expect(report.cacheStatus?.status).toBe("partial");
+      });
+    },
+  );
+
   const retentionChanges = [
     "selector",
     "winner",
@@ -1693,6 +1831,7 @@ describe("usage archive identity", () => {
           value: {
             kind: "refresh",
             missingArchivePaths: new Set([removed]),
+            survivingArchives: new Set([lostWinner ? selector : pair.sourcePath]),
             archiveSources: lostWinner ? new Map() : new Map([[selector, pair.sourcePath]]),
           },
         });

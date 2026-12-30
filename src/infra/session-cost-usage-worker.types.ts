@@ -152,6 +152,7 @@ export type UsageCostWorkerResult =
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
       remainingReportBytes?: number;
+      missingSessionIndexes?: number[];
     }
   | {
       kind: "overview";
@@ -169,6 +170,7 @@ export type UsageCostWorkerResult =
       missingTranscripts?: string[];
       archiveSources?: Map<string, string>;
       missingArchivePaths?: Set<string>;
+      survivingArchives?: Set<string>;
       disappearedDuringScan?: string[];
       forkRecount?: string[];
       unreadableSelectors?: string[];

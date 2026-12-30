@@ -424,7 +424,7 @@ export async function executeUsageCostWorker(
     });
   }
   if (operation.kind === "sessions") {
-    return projectUsageCostSessionsInWorker({
+    const result = await projectUsageCostSessionsInWorker({
       operation,
       sessionPaths: sessionPaths ?? [],
       access,
@@ -438,6 +438,12 @@ export async function executeUsageCostWorker(
       },
       throwIfCancelled: checkProgress,
     });
+    if (result.kind === "sessions" && sessionPaths?.includes(undefined)) {
+      result.missingSessionIndexes = sessionPaths.flatMap((file, index) =>
+        file === undefined ? [index] : [],
+      );
+    }
+    return result;
   }
 
   const readPage = (scope: UsageCostRollupPageScope) =>
@@ -1402,6 +1408,7 @@ export async function executeUsageCostWorker(
   const missingTranscripts: string[] = [];
   const unreadableSelectors: string[] = [];
   const archiveSources = new Map<string, string>();
+  const survivingArchives = new Set<string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
     const displaced = new Set<string>();
@@ -1435,11 +1442,14 @@ export async function executeUsageCostWorker(
       }
       if (unreadableRollups.has(file.filePath)) {
         unreadableSelectors.push(sessionFile);
-      } else if (
-        winner.sourcePath !== sessionFile &&
-        disappearedDuringScan.has(winner.sourcePath)
-      ) {
-        displaced.add(sessionFile);
+      } else if (disappearedDuringScan.has(winner.sourcePath)) {
+        if (winner.sourcePath !== sessionFile) {
+          displaced.add(sessionFile);
+        }
+      } else if (missingArchivePaths.size && operation.deferredArchives?.has(sessionFile)) {
+        // A new request may already be queued for the missing path by the time
+        // readers hear about this scan. Report the actual winner independently.
+        survivingArchives.add(winner.sourcePath);
       }
     }
     if (displaced.size) {
@@ -1470,6 +1480,7 @@ export async function executeUsageCostWorker(
     ...(missingTranscripts.length ? { missingTranscripts } : {}),
     ...(archiveSources.size || missingArchivePaths.size ? { archiveSources } : {}),
     ...(missingArchivePaths.size ? { missingArchivePaths } : {}),
+    ...(survivingArchives.size ? { survivingArchives } : {}),
     ...(unreadableSelectors.length ? { unreadableSelectors } : {}),
     ...(unreadable.size
       ? {

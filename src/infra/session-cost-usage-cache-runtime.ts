@@ -130,6 +130,7 @@ type UsageCostRefreshBatch = Map<string, UsageCostRefreshWindow | null | undefin
 type UsageCostPublicationSources = {
   unreadable?: Set<string>;
   archives?: ReadonlyMap<string, string>;
+  survivors?: ReadonlySet<string>;
   missingPaths?: ReadonlySet<string>;
 };
 
@@ -269,7 +270,28 @@ function collectMissingTranscripts() {
     }
     record(error.sessionFiles);
   };
-  return { missing, archives, handleMissing, record };
+  function filterMissing(
+    result: Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
+    paths: readonly string[] | undefined,
+    discover = false,
+  ) {
+    // A later yield may supersede an archive while a reader waits for it. The
+    // final exact lookup still sees its expiry, even in a nested report read.
+    if (result.kind === "sessions" && paths && archives.size) {
+      for (const index of result.missingSessionIndexes ?? []) {
+        const file = paths[index];
+        if (file && archives.has(file)) {
+          missing.set(file, missing.get(file) ?? "missing");
+        }
+      }
+    }
+    if (missing.size) {
+      result.staleSessionFiles = result.staleSessionFiles.filter(
+        (file) => !missing.has(file) || (discover && missing.get(file) === "missing"),
+      );
+    }
+  }
+  return { missing, archives, handleMissing, record, filterMissing };
 }
 
 function usagePublicationFiles(
@@ -351,16 +373,21 @@ async function flushPendingUsageCostRefresh(
   const selectors = repairFiles ? new Set(repairFiles) : requestedPaths;
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
-  const missingArchivePaths = new Set<string>();
-  const hasSurvivingArchiveAlias = (file: string) =>
-    missingArchivePaths.has(file) && aliases(file).some((name) => !missingArchivePaths.has(name));
+  // Keep exact paths missing even when a sibling covers the report. Historical
+  // selections alone never prove that a replacement finished scanning.
+  const missingArchivePaths = new Map<string, string | undefined>();
   const clearLoss = (file: string, publication: "pending" | "published") => {
     if (publication === "published") {
       missingArchivePaths.delete(file);
     }
     for (const name of aliases(file)) {
-      if (name !== file && requestedPaths?.has(name) && missingArchivePaths.has(name)) {
-        continue;
+      if (name !== file && missingArchivePaths.has(name)) {
+        if (publication === "published") {
+          missingArchivePaths.set(name, file);
+        }
+        if (requestedPaths?.has(name)) {
+          continue;
+        }
       }
       if (publication === "published" || lost.get(name) === "missing") {
         lost.delete(name);
@@ -389,23 +416,30 @@ async function flushPendingUsageCostRefresh(
   function recordLoss(
     files: string[],
     source: UsageCostRefreshState,
-    { unreadable, archives: selected, missingPaths }: UsageCostPublicationSources,
+    { unreadable, archives: selected, missingPaths, survivors }: UsageCostPublicationSources,
   ) {
     linkArchives(selected);
     for (const absent of missingPaths ?? []) {
-      missingArchivePaths.add(absent);
+      missingArchivePaths.set(absent, undefined);
       if (requestedPaths?.has(absent)) {
         lost.set(absent, lost.get(absent) ?? "missing");
       }
     }
+    for (const survivor of survivors ?? []) {
+      clearLoss(survivor, "published");
+    }
     for (const file of files) {
-      if (!unreadable?.has(file) && hasSurvivingArchiveAlias(file)) {
+      const survivor = missingArchivePaths.get(file);
+      if (survivor !== undefined && !unreadable?.has(file) && !missingArchivePaths.has(survivor)) {
         continue;
       }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
-        missingArchivePaths.add(file);
+        missingArchivePaths.set(file, undefined);
       }
       for (const name of aliases(file)) {
+        if (missingArchivePaths.has(name)) {
+          missingArchivePaths.set(name, undefined);
+        }
         if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
           lost.set(name, unreadable?.has(file) ? "unreadable" : "missing");
         }
@@ -723,13 +757,11 @@ export async function runUsageReportAfterRefresh<
   const read = async (first: boolean) => {
     const result = await run();
     signal?.throwIfAborted();
-    const { missing } = losses;
-    if (missing.size > 0) {
-      const discovered = first && result.kind === "summary" && !prepared.memory;
-      result.staleSessionFiles = result.staleSessionFiles.filter(
-        (file) => !missing.has(file) || (discovered && missing.get(file) === "missing"),
-      );
-    }
+    losses.filterMissing(
+      result,
+      params.sessionFiles,
+      first && result.kind === "summary" && !prepared.memory,
+    );
     return result;
   };
   await flushPendingUsageCostRefresh(prepared, losses, {
@@ -808,8 +840,9 @@ export async function loadCapturedSessionCostSummariesFromCache(
   const { databasePath, storePath } = prepared.location;
   const losses = collectMissingTranscripts();
   const { missing } = losses;
+  const sessionFiles = params.sessions.map((session) => session.sessionFile);
   await flushPendingUsageCostRefresh(prepared, losses, {
-    sessionFiles: params.sessions.map((session) => session.sessionFile),
+    sessionFiles,
     maxPublicationWaitMs: params.maxPublicationWaitMs,
   });
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
@@ -829,9 +862,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
   }
-  if (missing.size > 0) {
-    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
-  }
+  losses.filterMissing(result, sessionFiles);
   const { cacheStatus, staleSessionFiles } = result;
   const refreshRequested =
     params.requestRefresh !== false &&
@@ -1320,9 +1351,10 @@ async function runQueuedUsageCostRefresh(
               missing.push(...files);
               state.fullRefreshRequested = true;
             },
-            onArchiveSources: (archives, missingPaths) => {
+            onArchiveSources: (archives, missingPaths, survivors) => {
               sources.archives = archives;
               sources.missingPaths = missingPaths;
+              sources.survivors = survivors;
             },
             onUnreadableTranscripts: (files, selectors = files) => {
               if (files.length) {
