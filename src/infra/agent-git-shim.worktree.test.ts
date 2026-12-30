@@ -126,6 +126,19 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     const privateFile = await fs.stat(path.join(root, "private", "kept"));
     expect(privateFile.mode & 0o777).toBe(0o600);
 
+    const shared = path.join(root, "shared");
+    await fs.mkdir(shared);
+    await fs.chmod(shared, 0o2755);
+    expect(agentGit("worktree", "add", "--detach", "../shared/copy", second).status).toBe(0);
+    expect((await fs.stat(path.join(shared, "copy"))).mode & 0o2000).toBe(0o2000);
+
+    await fs.writeFile(path.join(template, "kept"), "kept\r\n");
+    git(template, "-c", "core.autocrlf=true", "add", "kept");
+    expect(agentGit("worktree", "add", "--detach", "../stale", second).status).toBe(0);
+    expect(await fs.readFile(path.join(root, "stale", "kept"), "utf8")).toBe("kept\n");
+    await fs.writeFile(path.join(template, "kept"), "kept\n");
+    git(template, "add", "kept");
+
     await fs.writeFile(path.join(repo, ".gitattributes"), "kept text eol=crlf\n");
     git(repo, "add", ".gitattributes");
     git(repo, "commit", "-qm", "line endings");
@@ -138,14 +151,35 @@ it("adds worktrees from a managed Btrfs template", (context) =>
       expect(await fs.readFile(path.join(root, name ?? "", "kept"), "utf8")).toBe("kept\r\n");
     }
 
-    git(repo, "config", "filter.stop.smudge", "kill -TERM $(ps -o ppid= -p $PPID)");
+    const stop = path.join(root, "stop");
+    await fs.writeFile(
+      stop,
+      `#!/bin/sh
+pid=$PPID
+while [ "$pid" -gt 1 ]; do
+  case $(ps -o args= -p "$pid") in *"${shim} "*) kill -TERM "$pid"; exit 0 ;; esac
+  pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+done
+exit 1
+`,
+      { mode: 0o755 },
+    );
     await fs.writeFile(path.join(repo, ".gitattributes"), "kept filter=stop\n");
     git(repo, "commit", "-qam", "filter");
-    const interrupted = agentGit("worktree", "add", "-b", "stopped", "../stopped", "HEAD");
-    expect(interrupted.status, interrupted.output).toBe(1);
-    await expect(fs.stat(path.join(root, "stopped"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(git(repo, "worktree", "list")).not.toContain("stopped");
+    const expectStopped = async (name: string) => {
+      const interrupted = agentGit("worktree", "add", "-b", name, `../${name}`, "HEAD");
+      expect(interrupted.status, interrupted.output).toBe(1);
+      await expect(fs.stat(path.join(root, name))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(git(repo, "worktree", "list")).not.toContain(name);
+    };
+    git(repo, "config", "filter.stop.smudge", stop);
+    await expectStopped("during-files");
     git(repo, "config", "--remove-section", "filter.stop");
+    const hook = path.join(repo, ".git", "hooks", "reference-transaction");
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    await fs.copyFile(stop, hook);
+    await expectStopped("during-registration");
+    await fs.rm(hook);
 
     const missingTree = git(repo, "commit-tree", `${second}^{tree}`, "-m", "unreadable");
     const tree = git(repo, "rev-parse", `${second}:`);

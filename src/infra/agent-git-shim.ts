@@ -1293,14 +1293,18 @@ worktree_template() {
   esac
 }
 compatible_worktree() {
-  # Git created the destination with the caller's umask; a snapshot keeps the template's modes.
-  [ "$(command -p stat -c %a "$template")" = "$(command -p stat -c %a "$worktree_path")" ] || return 1
+  # Git created the destination with the caller's owner, mode and ACL; a snapshot keeps the template's.
+  template_access=$(command -p ls -ldn "$template" | command -p awk '{ print $1, $3, $4 }')
+  worktree_access=$(command -p ls -ldn "$worktree_path" | command -p awk '{ print $1, $3, $4 }')
+  case $template_access in *+*) return 1 ;; "$worktree_access") ;; *) return 1 ;; esac
+  # A template can predate a removed line-ending setting.
+  "$git" -C "$template" ls-files --eol -- ':(glob)*' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)' && return 1
   [ ! -s "$common/info/attributes" ] || return 1
   for attributes in GIT_ATTR_GLOBAL GIT_ATTR_SYSTEM; do
     attributes=$("$git" -C "$worktree_path" var "$attributes" 2>/dev/null)
     case $?:$attributes in 0:?*) [ ! -s "$attributes" ] || return 1 ;; 1:) ;; *) return 1 ;; esac
   done
-  worktree_settings=$("$git" -C "$worktree_path" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol)|filter[.].*)$' 2>/dev/null)
+  worktree_settings=$("$git" -C "$worktree_path" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)|filter[.].*)$' 2>/dev/null)
   case $worktree_settings in
     '') ;;
     *core.*) return 1 ;;
@@ -1348,9 +1352,12 @@ add_worktree() {
   worktree_snapshot=$worktree_path.openclaw-$$
   [ ! -e "$worktree_snapshot" ] || exit 1
   trap discard_worktree 0
-  trap 'exit 1' HUP INT TERM
+  worktree_stopped=
+  trap 'worktree_stopped=1' HUP INT TERM
   "$git" "$@" || exit "$?"
   worktree_added=1
+  trap 'exit 1' HUP INT TERM
+  [ -z "$worktree_stopped" ] || exit 1
   fill_worktree
   "$git" -C "$worktree_path" reset --hard --no-recurse-submodules $worktree_quiet &&
     "$git" -C "$worktree_path" clean -ffdxq || exit "$?"
