@@ -288,7 +288,7 @@ export async function runChannelLogout(
       throw error;
     }
     runtime.log(
-      `Local logout will clear auth for ${channelId}/${accountId}, but the running gateway did not stop it: ${formatErrorMessage(error)}`,
+      `The running gateway could not log out ${channelId}/${accountId}, so trying local logout instead: ${formatErrorMessage(error)}`,
     );
     result = null;
   }
