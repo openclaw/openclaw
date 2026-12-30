@@ -196,6 +196,54 @@ describe("backup traversal", () => {
     },
   );
 
+  it.runIf(process.platform === "linux").each(["present", "dangling", "linked parent"])(
+    "omits only the workspace linked to a non-UTF-8 path (%s)",
+    async (link) => {
+      await withBackupFixture({}, async (state) => {
+        const workspace = rawName(state.stateDir);
+        const parent = link === "linked parent" ? state.path("parent") : state.root;
+        if (link === "linked parent") {
+          await fs.symlink(state.stateDir, parent);
+        }
+        const alias = path.join(parent, "workspace-link");
+        if (link !== "dangling") {
+          await fs.mkdir(workspace);
+          await fs.writeFile(rawName(state.stateDir, "/workspace-only.txt"), "omit");
+        }
+        await fs.symlink(workspace, alias);
+        await fs.mkdir(workspace.toString());
+        await fs.writeFile(path.join(workspace.toString(), "keep.txt"), "keep");
+        await state.writeConfig({ agents: { entries: { main: { workspace: alias } } } });
+
+        const result = await createVerifiedBackup(state, { includeWorkspace: false });
+        const entries = await listArchiveEntryDetails(result.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/caf\uFFFD/keep.txt"))).toBe(true);
+        expect(entries.some((entry) => entry.path.endsWith("/workspace-only.txt"))).toBe(false);
+        expect(entries.some((entry) => entry.path.endsWith("/workspace-link"))).toBe(false);
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "refuses to substitute a different folder for an included non-UTF-8 workspace target",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const workspace = rawName(state.root);
+        const alias = state.path("workspace-link");
+        await fs.mkdir(workspace);
+        await fs.symlink(workspace, alias);
+        await fs.mkdir(workspace.toString());
+        await fs.writeFile(path.join(workspace.toString(), "wrong.txt"), "wrong");
+        await state.writeConfig({ agents: { entries: { main: { workspace: alias } } } });
+
+        await expect(createVerifiedBackup(state, { includeWorkspace: true })).rejects.toThrow(
+          /workspace-link.*invalid UTF-8/u,
+        );
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "skips a non-UTF-8 temporary file without confusing it with a protected config",
     async () => {

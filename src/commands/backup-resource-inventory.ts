@@ -67,6 +67,7 @@ export type BackupResourcePlan = BackupResourcePolicy &
   Readonly<{
     protectedPaths: readonly string[];
     excludedPaths: readonly string[];
+    excludedRawPaths: readonly Buffer[];
     pluginResourceRoots: readonly string[];
   }>;
 
@@ -176,6 +177,7 @@ export async function createBackupResourcePlan(params: {
   oauthDirs: readonly string[];
   workspaceDirs: readonly string[];
   excludedWorkspaceDirs: readonly string[];
+  excludedRawPaths?: readonly Buffer[];
   excludedWorktreeTemplateDirs?: readonly string[];
   excludedMigrationBackupPaths?: readonly string[];
   agentRoots: readonly BackupAgentRoot[];
@@ -273,6 +275,7 @@ export async function createBackupResourcePlan(params: {
     regenerableRoots: uniqueRegenerableRoots,
     protectedPaths,
     excludedPaths,
+    excludedRawPaths: params.excludedRawPaths ?? [],
     pluginResourceRoots,
   };
   return { ...resources, ...createBackupPathPolicy(resources) };
@@ -284,9 +287,15 @@ function createBackupPathPolicy({
   regenerableRoots,
   protectedPaths,
   excludedPaths,
+  excludedRawPaths,
 }: Pick<
   BackupResourcePlan,
-  "stateDir" | "agentRoots" | "regenerableRoots" | "protectedPaths" | "excludedPaths"
+  | "stateDir"
+  | "agentRoots"
+  | "regenerableRoots"
+  | "protectedPaths"
+  | "excludedPaths"
+  | "excludedRawPaths"
 >): BackupResourcePolicy {
   const isIncludedByOwner = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
@@ -308,7 +317,9 @@ function createBackupPathPolicy({
   const isIncluded = (sourcePath: BackupSourcePath): boolean => {
     if (typeof sourcePath !== "string") {
       return (
-        isIncludedByOwner(sourcePath.parent) && !isUpdateCapturePath(sourcePath.path, stateDir)
+        isIncludedByOwner(sourcePath.parent) &&
+        !isUpdateCapturePath(sourcePath.path, stateDir) &&
+        !excludedRawPaths.some((target) => target.equals(sourcePath.path))
       );
     }
     const candidate = path.resolve(sourcePath);
