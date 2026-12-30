@@ -211,11 +211,11 @@ export function createExecApprovalHandlers(
         const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
         const shellReview =
           host === "gateway" && effectiveCommandArgv && p.resolvedPath && warningText;
-        const maskedPayload = maskExecApprovalCommand(
-          effectiveCommandText,
-          approvalContext.plan?.argv,
-        );
-        const maskedCommand = shellReview ? `${maskedPayload}  —  ${shellReview}` : maskedPayload;
+        const includesInvocation =
+          shellReview && shellReview.includes(JSON.stringify(effectiveCommandArgv));
+        const maskedCommand = includesInvocation
+          ? shellReview
+          : maskExecApprovalCommand(effectiveCommandText, approvalContext.plan?.argv);
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay
@@ -317,7 +317,10 @@ export function createExecApprovalHandlers(
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
-          warningText: warningText ? sanitizeExecApprovalWarningText(warningText) : null,
+          warningText:
+            warningText && !includesInvocation
+              ? sanitizeExecApprovalWarningText(warningText)
+              : null,
           scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
           commandAnalysis,
           commandSpans,

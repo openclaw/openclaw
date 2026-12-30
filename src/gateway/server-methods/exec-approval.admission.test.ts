@@ -15,6 +15,52 @@ import {
 } from "./exec-approval.test-support.js";
 
 describe("exec approval admission", () => {
+  function privateShellRequest(command: string) {
+    const shell = "/tools/bash";
+    const commandArgv = [shell, "-c", 'eval "$OPENCLAW_EXEC_SCRIPT"'];
+    const script = command.replace("hunter2", "***");
+    return {
+      host: "gateway",
+      command,
+      commandArgv,
+      resolvedPath: shell,
+      cwd: "/work",
+      warningText: `Shell ${JSON.stringify(commandArgv)}. Working directory "/work". Script ${JSON.stringify(script)}.`,
+      nodeId: undefined,
+      systemRunPlan: undefined,
+    };
+  }
+
+  it("admits one complete masked private shell display", async (testContext) => {
+    const params = privateShellRequest(`PGPASSWORD=hunter2 echo ${"x".repeat(9 * 1024)}`);
+    const { request } = await requestExecApprovalForTest(testContext, params);
+    expect(request.command).toBe(params.warningText);
+    expect(request.warningText).toBeNull();
+    expect(request.commandArgv).toBeUndefined();
+    expect(JSON.stringify(request)).not.toContain("hunter2");
+  });
+
+  it("keeps the masked command visible for a plain Gateway warning", async (testContext) => {
+    const { request } = await requestExecApprovalForTest(testContext, {
+      ...privateShellRequest("PGPASSWORD=hunter2 echo OK"),
+      warningText: "Review this command",
+    });
+    expect(request.command).toContain("PGPASSWORD=*** echo OK");
+    expect(request.warningText).toBe("Review this command");
+  });
+
+  it("rejects a private shell display that exceeds the limit after rendering", async (testContext) => {
+    const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
+    await fixture.run(async () => {
+      const params = privateShellRequest(`echo ${"x".repeat(16 * 1024 - 16)}`);
+      await requestExecApproval({ ...fixture, params });
+      expect(fixture.respond.mock.calls[0]?.[2]).toMatchObject({
+        details: { reason: "EXEC_APPROVAL_COMMAND_DISPLAY_LIMIT" },
+      });
+      expect(fixture.broadcasts).toEqual([]);
+    });
+  });
+
   it.skipIf(process.platform === "win32")(
     "masks a prepared node shell payload through registration and forwarding",
     async (testContext) => {

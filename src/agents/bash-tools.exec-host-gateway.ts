@@ -1244,7 +1244,9 @@ export async function processGatewayAllowlist(
 
   return {
     shellConfig,
-    execCommandOverride: enforcedCommand ?? (privateShell ? params.command : undefined),
+    execCommandOverride:
+      enforcedCommand ??
+      (hostSecurity === "allowlist" && privateShell ? params.command : undefined),
     assertCurrent,
     ...(approvedCwdSnapshot ? { revalidateBeforeExecution: revalidateShell } : {}),
   };

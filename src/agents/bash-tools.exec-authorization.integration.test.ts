@@ -929,19 +929,27 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(result.details.aggregated).toBe("approved-content\n");
   });
 
-  it("preserves startup customization for ordinary full-mode execution", async () => {
-    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" }, agents: {} });
-    fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
-    const review = reviewer();
-    const result = await tool(review, "full").execute("full-customization", {
-      command: "ls *.txt",
-    });
-    expect(review.mock.calls.length).toBe(0);
-    if (result.details.status !== "completed") {
-      throw new Error(`Unexpected exec status: ${result.details.status}`);
-    }
-    expect(result.details.aggregated).toBe("CUSTOMIZED\n");
-  });
+  it.each(["off", "on-miss"] as const)(
+    "preserves full-mode shell startup with ask=%s",
+    async (ask) => {
+      saveExecApprovals({ version: 1, defaults: { security: "full", ask }, agents: {} });
+      if (ask === "on-miss") {
+        const bash = path.join(root, "bash");
+        fs.writeFileSync(bash, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
+        vi.stubEnv("SHELL", bash);
+      }
+      fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
+      const review = reviewer();
+      const result = await tool(review, "full").execute("full-customization", {
+        command: "ls *.txt",
+      });
+      expect(review.mock.calls.length).toBe(0);
+      if (result.details.status !== "completed") {
+        throw new Error(`Unexpected exec status: ${result.details.status}`);
+      }
+      expect(result.details.aggregated).toBe("CUSTOMIZED\n");
+    },
+  );
 
   it("finishes an admitted launch when policy is revoked during supervisor admission", async () => {
     fs.writeFileSync(path.join(root, "approved.txt"), "fixture");

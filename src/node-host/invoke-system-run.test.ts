@@ -872,6 +872,50 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32")(
+    "matches the private receiver rule against the safe-bin launch arguments",
+    async () => {
+      const cwd = fixtureDir("node-shell-");
+      const shell = executable(cwd, "bash");
+      const command = [shell, "-c", "head -c 1"];
+      const head = fs.realpathSync(fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head");
+      const planned = [shell, "-c", `${head} -c 1`];
+      const invoke = (
+        argv: string[],
+        commitExecAuthorization?: typeof commitExecAuthorizationLocked,
+      ) => {
+        const argPattern = commandResolution.buildCwdBoundHashedArgPattern(argv, cwd);
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", {
+            main: { allowlist: [{ pattern: shell, argPattern }] },
+          }),
+        );
+        return runLocal({
+          command,
+          cwd,
+          security: "allowlist",
+          ask: "off",
+          commitExecAuthorization,
+        });
+      };
+      await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
+        const denied = await invoke(command);
+        expectError(denied.sendInvokeResult, "allowlist miss");
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        const accepted = await invoke(planned);
+        expect(runArgv(accepted.runCommand)).toEqual(planned);
+        const revoked = await invoke(
+          planned,
+          mutatePolicyOnCommit((file) => {
+            file.agents = {};
+          }),
+        );
+        expectWriteDenied(revoked);
+        expect(revoked.runCommand).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rewrites nested safe-bin shell chains before execution in allowlist mode",
     async () => {
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
