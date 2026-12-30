@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
+import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -23,6 +24,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { getReplyFromConfig } from "openclaw/plugin-sdk/reply-runtime";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import {
   deleteSessionEntry,
   getSessionEntry,
@@ -408,25 +410,270 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
-  it("titles a private topic session with its auto label, which Telegram never echoes", async () => {
+  it.each(["implicit", "missing", "renamed", "explicit", "media", "marker", "first task"] as const)(
+    "respects Telegram DM topic naming through native ingress: %s",
+    async (scenario) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const media = scenario === "media" || scenario === "marker";
+      const expectedTitle = scenario === "marker" ? "NO_TOPIC" : "Invoice review";
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue(expectedTitle);
+      if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
+        label.mockResolvedValueOnce("NO_TOPIC");
+      }
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      if (scenario !== "missing") {
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: {
+              name: scenario === "first task" ? "Review an i..." : "hey",
+              icon_color: 7322096,
+              is_name_implicit: scenario === "explicit" ? undefined : true,
+            },
+          }),
+        );
+      }
+      if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
+        await text("hey");
+        expect(label).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            userMessage: "hey",
+            prompt: expect.stringContaining("NO_TOPIC"),
+          }),
+        );
+        expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
+        label.mockClear();
+        const session = entry(privateTopicKey);
+        if (!session) {
+          throw new Error("Missing greeting session");
+        }
+        await upsertSessionEntry({
+          storePath,
+          sessionKey: privateTopicKey,
+          entry: { ...session, systemSent: true },
+        });
+        await text("/model acp-antigravity/test-model");
+        expect(label).not.toHaveBeenCalled();
+        if (scenario === "renamed") {
+          await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Manual" } }));
+        }
+      }
+      if (media) {
+        await receive(bot, serviceMessage({ ...topic, photo, caption: "hey" }));
+      } else {
+        await text("Review an invoice");
+      }
+      const edits = () => apiCalls.mock.calls.filter(([method]) => method === "editForumTopic");
+      if (scenario === "renamed" || scenario === "explicit") {
+        expect(label).not.toHaveBeenCalled();
+        expect(edits()).toHaveLength(0);
+        expect(entry(privateTopicKey)?.topicName).toBe(scenario === "renamed" ? "Manual" : "hey");
+        return;
+      }
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(expectedTitle));
+      expect(label).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: media ? "hey" : "Review an invoice",
+        }),
+      );
+      expect(edits()).toEqual([
+        ["editForumTopic", expect.objectContaining({ message_thread_id: 77, name: expectedTitle })],
+      ]);
+    },
+  );
+
+  async function simulateResetKeepingSessionId() {
+    const session = entry(privateTopicKey);
+    if (!session) {
+      throw new Error("Missing topic session");
+    }
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: privateTopicKey,
+      entry: { ...session, lifecycleRevision: "after-reset", systemSent: false },
+    });
+  }
+
+  it("names the first task when reply preparation rolls an idle topic session", async () => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
     const label = vi
       .spyOn(replyRuntime, "generateConversationLabel")
       .mockResolvedValue("Invoice review");
     onTestFinished(() => label.mockRestore());
     const bot = await createBot(false, true, cfg, true);
-    const topic = { message_thread_id: 77, is_topic_message: true };
-    await receive(
-      bot,
-      serviceMessage({
-        ...topic,
-        forum_topic_created: { name: "Review an i...", icon_color: 7322096 },
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: privateTopicKey,
+      entry: { sessionId: "same", updatedAt: 1 },
+    });
+    harness.replySpy.mockImplementationOnce(async (ctx, options) => {
+      await simulateResetKeepingSessionId();
+      const session = entry(privateTopicKey);
+      if (!session) {
+        throw new Error("Missing prepared session");
+      }
+      const replyOptions: NonNullable<
+        ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"]
+      > = options ?? {};
+      replyOptions.onSessionPrepared?.({
+        sessionKey: ctx.SessionKey,
+        sessionId: session.sessionId,
+        lifecycleRevision: session.lifecycleRevision,
+        storePath,
+      });
+      return { text: "Done" };
+    });
+    await receive(bot, {
+      ...commandMessage("Review an invoice"),
+      message_thread_id: 77,
+      is_topic_message: true,
+    });
+    await vi.waitFor(() =>
+      expect(entry(privateTopicKey)).toMatchObject({
+        sessionId: "same",
+        lifecycleRevision: "after-reset",
+        topicName: "Invoice review",
       }),
     );
-    await receive(bot, { ...commandMessage("Review an invoice"), chat, ...topic });
-    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+    expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toEqual([
+      [
+        "editForumTopic",
+        expect.objectContaining({ message_thread_id: 77, name: "Invoice review" }),
+      ],
+    ]);
   });
+
+  it("discards a delayed topic label after reset before naming the new task", async () => {
+    cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+    const invoice = Promise.withResolvers<string>();
+    const hiking = Promise.withResolvers<string>();
+    const label = vi
+      .spyOn(replyRuntime, "generateConversationLabel")
+      .mockReturnValueOnce(invoice.promise)
+      .mockReturnValueOnce(hiking.promise);
+    const log = vi.spyOn(runtimeEnv, "logVerbose");
+    onTestFinished(() => {
+      label.mockRestore();
+      log.mockRestore();
+    });
+    const bot = await createBot(false, true, cfg, true);
+    const text = (body: string) =>
+      receive(bot, { ...commandMessage(body), message_thread_id: 77, is_topic_message: true });
+    const edits = () => apiCalls.mock.calls.filter(([method]) => method === "editForumTopic");
+    await text("Review an invoice");
+    expect(label).toHaveBeenCalledTimes(1);
+    await text("/reset");
+    await simulateResetKeepingSessionId();
+    await text("Plan the hiking trip");
+    expect(label).toHaveBeenCalledTimes(2);
+    invoice.resolve("Invoice review");
+    await vi.waitFor(() =>
+      expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
+    );
+    expect(edits()).toHaveLength(0);
+    expect(entry(privateTopicKey)?.topicName).not.toBe("Invoice review");
+    hiking.resolve("Hiking trip");
+    await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Hiking trip"));
+    expect(edits()).toEqual([
+      ["editForumTopic", expect.objectContaining({ message_thread_id: 77, name: "Hiking trip" })],
+    ]);
+  });
+
+  it.each(["generated", "manual", "unreported manual"])(
+    "preserves an established %s title across reset and model selection",
+    async (kind) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValueOnce("Invoice review")
+        .mockResolvedValue("Hiking trip");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      let nativeTitle: unknown;
+      apiCalls.mockImplementation((method, fields) => {
+        if (
+          method === "editForumTopic" &&
+          fields &&
+          typeof fields === "object" &&
+          "name" in fields
+        ) {
+          nativeTitle = fields.name;
+        }
+      });
+      await text("Review an invoice");
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      expect(nativeTitle).toBe("Invoice review");
+      await text("Check the total");
+      expect(label).toHaveBeenCalledTimes(1);
+      await text("/reset");
+      await simulateResetKeepingSessionId();
+      if (kind !== "generated") {
+        nativeTitle = "Personal";
+      }
+      if (kind === "manual") {
+        await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Personal" } }));
+      }
+      resetTelegramTopicNameCacheForTest();
+      await text("/model acp-antigravity/test-model");
+      await text("hello there!");
+      await text("Plan the hiking trip");
+      expect(label).toHaveBeenCalledTimes(1);
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+      expect(nativeTitle).toBe(kind === "generated" ? "Invoice review" : "Personal");
+      expect(entry(privateTopicKey)?.topicName).toBe(
+        kind === "manual" ? "Personal" : "Invoice review",
+      );
+    },
+  );
+
+  it.each(["unnamed", "implicit"])(
+    "names the first task after reset in an %s topic",
+    async (kind) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValueOnce("NO_TOPIC")
+        .mockResolvedValueOnce("NO_TOPIC")
+        .mockResolvedValue("Hiking trip");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      if (kind === "implicit") {
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: { name: "hey", icon_color: 7322096, is_name_implicit: true },
+          }),
+        );
+      }
+      await text("hey");
+      await text("/reset");
+      await simulateResetKeepingSessionId();
+      resetTelegramTopicNameCacheForTest();
+      await text("/model acp-antigravity/test-model");
+      await text("hello there!");
+      await text("Plan the hiking trip");
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Hiking trip"));
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toEqual([
+        ["editForumTopic", expect.objectContaining({ message_thread_id: 77, name: "Hiking trip" })],
+      ]);
+      expect(label.mock.calls.map(([input]) => input.userMessage)).toEqual([
+        "hey",
+        "hello there!",
+        "Plan the hiking trip",
+      ]);
+    },
+  );
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {
     const bot = await createBot(false, true, cfg);

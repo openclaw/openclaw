@@ -316,7 +316,7 @@ describe("projects vitest config", () => {
       scopedGatewayMethodsIsolatedTestFiles,
     ],
     ["Gateway server", createGatewayServerIsolatedVitestConfig, gatewayServerIsolatedTestFiles],
-    ["ordinary unit-fast", createUnitFastVitestConfig, ["src/plugin-sdk/text-chunking.test.ts"]],
+    ["ordinary unit-fast", createUnitFastVitestConfig, ["src/plugin-sdk/allow-from.test.ts"]],
     [
       "isolated unit-fast",
       createUnitFastIsolatedVitestConfig,
@@ -329,7 +329,7 @@ describe("projects vitest config", () => {
       const unrelated = "src/gateway/worker-environments/workspace-sync-scripts.test.ts";
       const mixed = includeEnv([
         ...owned,
-        "src/plugin-sdk/text-chunking.test.ts",
+        "src/plugin-sdk/allow-from.test.ts",
         "src/system-agent/assistant.configured.test.ts",
         "src/utils.test.ts",
         "src/gateway/openresponses-http.test.ts",

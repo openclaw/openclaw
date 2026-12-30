@@ -227,6 +227,7 @@ export type MemoryIndexIdentityState =
             | "vector_dims"
             | "fts_tokenizer";
           owner: "configuration";
+          scopeOnly?: boolean;
         }
     ));
 
@@ -296,7 +297,13 @@ export function resolveMemoryIndexIdentityDiagnostic(
       identity.code === "vector_dims" ||
       identity.code === "fts_tokenizer")
   ) {
-    return { status: "mismatched", reason, code: identity.code, owner: "configuration" };
+    return {
+      status: "mismatched",
+      reason,
+      code: identity.code,
+      owner: "configuration",
+      ...(identity.code === "scope" && identity.scopeOnly === true ? { scopeOnly: true } : {}),
+    };
   }
   return undefined;
 }

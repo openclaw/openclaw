@@ -89,8 +89,6 @@ function formatMSTeamsSenderReason(params: {
   switch (params.reasonCode) {
     case "dm_policy_open":
       return "dmPolicy=open";
-    case "dm_policy_disabled":
-      return "dmPolicy=disabled";
     case "dm_policy_pairing_required":
       return "dmPolicy=pairing (not allowlisted)";
     case "dm_policy_allowlisted":

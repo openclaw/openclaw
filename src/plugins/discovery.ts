@@ -70,7 +70,7 @@ import {
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
 import type { PluginDirectoryEntry } from "./plugin-cache-files.types.js";
-import { getPluginCache } from "./plugin-cache.js";
+import { getPluginCache, type PluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 import { groupPluginRecords } from "./record-groups.js";
@@ -1112,6 +1112,18 @@ export function discoverConfiguredPluginLoadPaths(
   const result = params.deduplicate ? scanner.finish() : scanner.result;
   cache.set(key, result);
   return result;
+}
+
+export function adoptSharedPluginDiscovery(source: PluginCache): void {
+  const target = getPluginCache();
+  if (source === target || source.discoveryPermissionPolicy !== target.discoveryPermissionPolicy) {
+    return;
+  }
+  for (const [key, result] of source.metadata.sharedDiscovery) {
+    if (!target.metadata.sharedDiscovery.has(key)) {
+      target.metadata.sharedDiscovery.set(key, result);
+    }
+  }
 }
 
 function discoverSharedPluginRoots(params: {

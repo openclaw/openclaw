@@ -80,6 +80,30 @@ it.each([
   await rejection;
 });
 
+it.each([false, true])(
+  "prepares a steer without sending it, closed before sending: %s",
+  async (closed) => {
+    const projection = createDeferred<ResponseInput>();
+    const harness = setup({ toInput: () => projection.promise });
+    harness.steering.handle(created);
+    const preparing = harness.control.prepareSteer?.(messages);
+    projection.resolve(input);
+    const send = await preparing;
+    assert(send);
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.steering.pending).toBe(false);
+    if (closed) {
+      harness.steering.seal();
+    }
+    const sending = send();
+    expect(harness.send).toHaveBeenCalledTimes(closed ? 0 : 1);
+    if (!closed) {
+      harness.steering.handle(acknowledgement("accepted"));
+    }
+    expect(await sending).toBe(!closed);
+  },
+);
+
 it("does not apply a duplicate failed acknowledgement to a later submission", async () => {
   const harness = setup();
   harness.steering.handle(created);

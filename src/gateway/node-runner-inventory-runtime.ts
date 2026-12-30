@@ -150,9 +150,15 @@ export async function waitForNodeRunnerAvailability(
     getCurrentNode: (nodeId: string) => Promise<NodeWorkerSupervisorNodeProof | undefined>;
     isCurrent: (node: NodeWorkerSupervisorNodeProof) => boolean;
     getIssue?: (nodeId: string) => NodeRunnerInventoryIssue | undefined;
+    isHostingDisabled?: (nodeId: string) => boolean;
   },
   nodeId: string,
-  options: { signal: AbortSignal; assertCurrent: () => void; afterConnId?: string },
+  options: {
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    afterConnId?: string;
+    endWhenHostingDisabled?: boolean;
+  },
 ): Promise<void> {
   let changed = createDeferredCore();
   const unsubscribe = publisher.subscribe(nodeId, () => changed.resolve());
@@ -174,6 +180,9 @@ export async function waitForNodeRunnerAvailability(
       const issue = transport.getIssue?.(nodeId);
       if (issue) {
         throw createNodeRunnerInventoryIssueError(nodeId, issue);
+      }
+      if (options.endWhenHostingDisabled && transport.isHostingDisabled?.(nodeId)) {
+        return;
       }
       await racePromiseWithAbortSignal(changed.promise, options.signal);
       changed = createDeferredCore();

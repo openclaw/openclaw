@@ -309,7 +309,11 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageClassification;
   }
   if (status === 404) {
-    if (PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) || messageReason === "format") {
+    if (
+      PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
+      messageReason === "format" ||
+      (opts?.preserveProviderSignalClassification && messageReason === "route_unavailable")
+    ) {
       return messageClassification;
     }
     return toReasonClassification("model_not_found");

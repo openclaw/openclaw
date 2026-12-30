@@ -1406,10 +1406,12 @@ jobs:
           retention-days: 7
 
       - name: Check packaged 1Password SecretRef resolver in managed layout
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
 
       - name: Check Bonjour native entry in installed package
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1436,6 +1438,7 @@ jobs:
           NODE
 
       - name: Check headless cron script background child
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         run: |
           env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
             "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"

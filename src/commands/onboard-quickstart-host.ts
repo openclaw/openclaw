@@ -1,5 +1,8 @@
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -95,7 +98,7 @@ export async function runQuickstartForegroundGateway(params: {
       runtime.log(t("wizard.guided.quickstartForeground"));
       runtime.log(
         t("wizard.guided.quickstartBackground", {
-          command: await formatUserCliCommand("gateway install"),
+          command: await formatUserRecoveryCliCommand("gateway install"),
         }),
       );
       runtime.log(

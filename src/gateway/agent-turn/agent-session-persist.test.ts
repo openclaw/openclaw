@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   isSessionEntryDataSql,
   observeHostDataSql,
@@ -137,6 +138,8 @@ it.each([false, true])(
 it.each([
   { mode: "idle", rejection: undefined, writer: "running" },
   { mode: "idle", rejection: undefined, writer: "queued" },
+  { mode: "idle", rejection: undefined, writer: "delivering" },
+  { mode: "pending", rejection: undefined, writer: "delivering" },
   { mode: "daily", rejection: undefined, writer: undefined },
   { mode: "idle", rejection: "superseded", writer: undefined },
   { mode: "idle", rejection: "denied", writer: undefined },
@@ -156,7 +159,7 @@ it.each([
       const entry = {
         sessionId: target.sessionId,
         lifecycleRevision: "before-expiry",
-        updatedAt: expiredAt,
+        updatedAt: mode === "pending" ? 0 : expiredAt,
         sessionStartedAt: expiredAt,
         lastInteractionAt: expiredAt,
       };
@@ -174,7 +177,10 @@ it.each([
           normalizedSpawned: {},
           requestDeliveryHint: undefined,
           resetPolicy: resolveSessionResetPolicy({
-            sessionCfg: { reset: mode === "idle" ? { mode, idleMinutes: 1 } : { mode, atHour: 4 } },
+            sessionCfg:
+              mode === "pending"
+                ? undefined
+                : { reset: mode === "idle" ? { mode, idleMinutes: 1 } : { mode, atHour: 4 } },
             resetType: "direct",
           }),
           now,
@@ -182,22 +188,50 @@ it.each([
           visibleRequest: true,
           touchInteraction: true,
         });
+      const delivery = writer === "delivering" ? createDeferred() : undefined;
       const turn = writer ? createReplyOperation({ ...target, resetTriggered: false }) : undefined;
-      turn?.setPhase(writer ?? "running");
-      params.initialPatchBuild = await params.buildSessionPatch(entry);
-      if (rejection === "owner-settled") {
-        turn?.complete();
+      let result: Awaited<ReturnType<typeof persistAgentSessionPhase>>;
+      try {
+        turn?.setPhase(writer === "queued" ? "queued" : "running");
+        if (delivery) {
+          turn?.completeWithAfterClearBarrier(delivery.promise);
+          expect(turn?.admissionRetired).toBe(true);
+        }
+        params.initialPatchBuild = await params.buildSessionPatch(entry);
+        if (delivery) {
+          expect(params.initialPatchBuild.isNewSession).toBe(false);
+          expect(params.initialPatchBuild.automaticResetReason).toBeUndefined();
+        }
+        if (rejection === "owner-settled") {
+          turn?.complete();
+          await turn?.ownerSettlement;
+        } else if (rejection === "superseded") {
+          await replaceSessionEntry(target, { ...entry, lifecycleRevision: "newer-reset" });
+        } else if (rejection === "denied") {
+          params.request.deliver = true;
+          params.cfg.session = { sendPolicy: { default: "deny" } };
+        }
+        result = await persistAgentSessionPhase(params);
+        expect(turn?.abortSignal.aborted).not.toBe(true);
+      } finally {
+        delivery?.resolve();
+        if (turn && !turn.admissionRetired) {
+          turn.complete();
+        }
         await turn?.ownerSettlement;
-      } else if (rejection === "superseded") {
-        await replaceSessionEntry(target, { ...entry, lifecycleRevision: "newer-reset" });
-      } else if (rejection === "denied") {
-        params.request.deliver = true;
-        params.cfg.session = { sendPolicy: { default: "deny" } };
       }
-      const result = await persistAgentSessionPhase(params);
-      expect(turn?.abortSignal.aborted).not.toBe(true);
-      turn?.complete();
-      const reset = !rejection && writer !== "running";
+      if (mode === "pending") {
+        const stored = loadSessionEntry(target);
+        const pending = {
+          sessionId: target.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+          updatedAt: 0,
+        };
+        expect(result?.sessionEntry).toMatchObject(pending);
+        expect(stored).toMatchObject(pending);
+        expect((await params.buildSessionPatch(stored)).isNewSession).toBe(true);
+      }
+      const reset = !rejection && writer !== "running" && writer !== "delivering";
       await appendTranscriptMessage(target, { message: makeUserMessage("After: COBALT942", now) });
       const events = await loadTranscriptEvents(target);
       expect(events.filter((event) => isRecord(event) && event.type === "reset")).toEqual(
