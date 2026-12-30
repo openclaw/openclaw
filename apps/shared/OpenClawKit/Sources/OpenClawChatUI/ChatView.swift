@@ -798,7 +798,7 @@ extension OpenClawChatView {
                 self.jumpToLatestButton
             }
         }
-        .onChange(of: self.viewModel.errorText) { _, text in
+        .onChange(of: self.viewModel.errorText, initial: self.viewModel.hasChatLoadFailure) { _, text in
             self.postErrorToast(text, transcriptHasContent: hasVisibleContent)
         }
         #if os(iOS)
