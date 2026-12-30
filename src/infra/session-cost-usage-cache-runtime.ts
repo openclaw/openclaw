@@ -1203,6 +1203,7 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   const { deferredArchives } = state;
+  const reselectedArchives = new Set<string>();
   let recoveredPartialFailure = false;
   let refreshError: unknown;
   const hasReader = () => state.readingSessionFiles.size > 0;
@@ -1270,6 +1271,7 @@ async function runQueuedUsageCostRefresh(
               if (!state.dirtySessionFiles.has(file)) {
                 state.pendingSessionFiles.delete(file);
                 deferredArchives.delete(file);
+                reselectedArchives.delete(file);
               }
             }
           } else {
@@ -1311,6 +1313,7 @@ async function runQueuedUsageCostRefresh(
             storePath: state.storePath,
             sessionFiles: fullRefreshRequested ? undefined : sessionFiles,
             deferredArchives,
+            reselectedArchives,
             background: true,
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
@@ -1460,6 +1463,7 @@ async function runQueuedUsageCostRefresh(
             );
             state.pendingSessionFiles.delete(file);
             deferredArchives.delete(file);
+            reselectedArchives.delete(file);
             state.pendingRebuildRows.delete(file);
             state.dirtySessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.resolve();

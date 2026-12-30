@@ -123,7 +123,12 @@ export type UsageCostWorkerInput = {
   operation: UsageCostWorkerOperation;
 };
 
-export type UsageCostPendingFile = { sessionFile: string; rollupId: string; sourcePath?: string };
+export type UsageCostPendingFile = {
+  sessionFile: string;
+  rollupId: string;
+  sourcePath?: string;
+  reselected?: boolean;
+};
 
 export type UsageCostWorkerResult =
   | {

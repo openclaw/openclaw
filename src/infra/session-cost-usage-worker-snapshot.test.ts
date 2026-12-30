@@ -252,7 +252,9 @@ it.for(["full", "targeted"])("reports a transcript deleted after %s selection", 
   const alias = corrupt + ".older";
   const requested = mode === "targeted" ? [file + ".older", alias, corrupt] : undefined;
   fixture.inventory.mockResolvedValue([bad, gone]);
-  fixture.selectedFiles.mockResolvedValue([gone, { ...bad, sourcePath: alias, mtimeMs: 0 }, bad]);
+  fixture.selectedFiles
+    .mockResolvedValueOnce([gone, { ...bad, sourcePath: alias, mtimeMs: 0 }, bad])
+    .mockResolvedValueOnce([]);
   const db = cacheDatabase();
   borrowDatabase(db);
   try {

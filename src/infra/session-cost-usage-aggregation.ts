@@ -41,6 +41,7 @@ export async function refreshCostUsageCacheForAgent(params: {
   storePath?: string;
   sessionFiles?: string[];
   deferredArchives?: Map<string, string>;
+  reselectedArchives?: Set<string>;
   startMs?: number;
   rebuildRows?: SessionCostUsageRollupRow[];
   sessionActor?: SessionActorStorageBinding;
@@ -50,7 +51,8 @@ export async function refreshCostUsageCacheForAgent(params: {
   const prepared = prepareUsageCostWorker(params);
   const agentId = normalizeAgentId(params.agentId);
   try {
-    const missing: string[] = [];
+    const missing = new Set<string>();
+    const reselected = params.reselectedArchives ?? new Set<string>();
     let sessionFiles =
       params.maxFiles === undefined ? params.sessionFiles?.slice() : params.sessionFiles;
     const deferred = params.deferredArchives ?? new Map<string, string>();
@@ -88,7 +90,7 @@ export async function refreshCostUsageCacheForAgent(params: {
               : [...operation.sessionFiles, ...(sessionFiles ?? [])],
           );
         }
-        if (missing.length > 0) {
+        if (missing.size > 0) {
           break;
         }
         return "busy";
@@ -120,13 +122,40 @@ export async function refreshCostUsageCacheForAgent(params: {
           );
         }
       }
-      if (result.disappearedDuringScan?.length) {
-        missing.push(...result.disappearedDuringScan);
+      // Carry one retry across worker budgets. Repeated displacement must settle
+      // as incomplete, even when retention alternates the winning paths.
+      const remaining = (result.remainingFiles ?? []).filter((file) => {
+        if (!file.reselected) {
+          return true;
+        }
+        if (reselected.delete(file.sessionFile)) {
+          missing.add(file.sessionFile);
+          return false;
+        }
+        reselected.add(file.sessionFile);
+        return true;
+      });
+      if (reselected.size) {
+        const pending = new Set(remaining.map((file) => file.sessionFile));
+        for (const file of batch ?? []) {
+          if (pending.has(file) || !reselected.delete(file)) {
+            continue;
+          }
+          if (
+            !result.missingTranscripts?.includes(file) &&
+            !result.unreadableSelectors?.includes(file)
+          ) {
+            missing.delete(result.archiveSources?.get(file) ?? file);
+          }
+        }
+      }
+      for (const file of result.disappearedDuringScan ?? []) {
+        missing.add(file);
       }
       for (const file of archives?.keys() ?? []) {
         deferred.delete(file);
       }
-      for (const { sessionFile, sourcePath } of result.remainingFiles ?? []) {
+      for (const { sessionFile, sourcePath } of remaining) {
         if (sourcePath) {
           deferred.set(sessionFile, sourcePath);
         }
@@ -134,16 +163,16 @@ export async function refreshCostUsageCacheForAgent(params: {
       forkRecount = result.forkRecount;
       if (params.maxFiles !== undefined) {
         params.onForkRecount?.(forkRecount);
-        if (result.remainingFiles?.length) {
-          params.onRemaining?.(result.remainingFiles);
+        if (remaining.length) {
+          params.onRemaining?.(remaining);
         }
         break;
       }
       sessionFiles ??= [];
-      sessionFiles.unshift(...(result.remainingFiles ?? []).map((file) => file.sessionFile));
+      sessionFiles.unshift(...remaining.map((file) => file.sessionFile));
     } while (sessionFiles.length > 0);
-    if (missing.length > 0) {
-      throw new MissingUsageTranscriptsError(missing);
+    if (missing.size > 0) {
+      throw new MissingUsageTranscriptsError([...missing]);
     }
     return "refreshed";
   } catch (error) {

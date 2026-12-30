@@ -1405,9 +1405,10 @@ export async function executeUsageCostWorker(
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
     const displaced = new Set<string>();
-    const defer = (sessionFile: string, file: (typeof files)[number]) => {
+    const defer = (sessionFile: string, file: (typeof files)[number], reselected = false) => {
       remainingFiles.push({
         sessionFile,
+        ...(reselected ? { reselected: true } : {}),
         rollupId: file.filePath,
         ...(file.kind === "jsonl" && file.sourcePath !== sessionFile
           ? { sourcePath: file.sourcePath }
@@ -1446,8 +1447,9 @@ export async function executeUsageCostWorker(
       const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
       for (const [index, sessionFile] of selectors.entries()) {
         const survivor = survivors[index];
-        if (survivor && !disappearedDuringScan.has(survivor.sourcePath)) {
-          defer(sessionFile, survivor);
+        // The scan loss predates this lookup. Retention can already have restored the same path.
+        if (survivor) {
+          defer(sessionFile, survivor, true);
         } else {
           missingTranscripts.push(sessionFile);
         }
