@@ -1,7 +1,6 @@
 import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { createUiConversationMatcher } from "../lib/sessions/session-key.ts";
-import { findCatalogSessionHovercardRow } from "./app-sidebar-session-catalogs.ts";
 import {
   findProjectedSidebarSession,
   findSidebarSessionInTree,
@@ -12,6 +11,7 @@ import type {
   SidebarSessionHovercardRow,
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import type { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { sessionLineageIdentityHost } from "./session-lineage.ts";
 
 type SidebarSessionLookupData = Pick<
@@ -55,6 +55,13 @@ export function findActiveSidebarLineageRow(
   return undefined;
 }
 
+// The lazy provider installs only the projector. Each sidebar supplies its current visible rows.
+let projectCatalogRow: typeof findCatalogSessionHovercardRow | undefined;
+
+export function installCatalogHovercardProjector(project: typeof findCatalogSessionHovercardRow) {
+  projectCatalogRow = project;
+}
+
 export function findSidebarHovercardRow(
   source: {
     readonly sessionData: SidebarSessionLookupData;
@@ -77,9 +84,6 @@ export function findSidebarHovercardRow(
       liveRow = child ? navigationState.toSidebarSession(child, true) : undefined;
     }
   }
-  return findCatalogSessionHovercardRow({
-    catalogs: source.visibleSessionCatalogs(),
-    sessionKey,
-    liveRow,
-  });
+  const catalogs = source.visibleSessionCatalogs();
+  return projectCatalogRow?.({ catalogs, sessionKey, liveRow }) ?? liveRow;
 }
