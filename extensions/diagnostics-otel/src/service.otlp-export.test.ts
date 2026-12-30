@@ -25,7 +25,9 @@ import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
   createDiagnosticTraceContextFromActiveScope,
+  emitDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
+  getActiveDiagnosticTraceContext as getExportedTrace,
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -802,74 +804,99 @@ test("exports background attempts under their run and cron delivery under its en
   );
 });
 
-test("groups early, live and deferred Dashboard labels under the exported chat.send dispatch", async () => {
-  const receiver = startLocalOtlpReceiver();
-  const port = await receiver.listen();
-  onTestFinished(() => receiver.close());
-  releasePreloadedOtelGlobals();
-  const { service, ctx } = await startOtelService({
-    endpoint: "http://127.0.0.1:" + port,
-    traces: true,
-  });
-  const request = createDiagnosticTraceContext();
-  const rpc = { type: "gateway.rpc", method: "chat.send", trace: request } as const;
-  emit({ ...rpc, phase: "received" });
-  await runWithDiagnosticTraceContext(request, () =>
-    runWithDashboardTurnTrace({ runId: runBase.runId }, async () => {
-      const first = {
-        ...runBase,
-        harnessId: "openclaw",
-        trace: createDiagnosticTraceContextFromActiveScope(),
-      };
-      const sibling = {
-        ...first,
-        runId: "other",
-        harnessId: "other",
-        trace: createDiagnosticTraceContextFromActiveScope(),
-      };
-      const proceed = Promise.withResolvers<void>();
-      const started = Promise.withResolvers<void>();
-      const early = runOtelBackgroundCompletion("conversation-label", () => {
-        started.resolve();
-        return proceed.promise;
-      });
-      try {
-        await started.promise;
-        logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
-        emit({ type: "harness.run.started", ...first });
-        emit({ type: "harness.run.started", ...sibling });
-        await waitForDiagnosticEventsDrained();
+test.each(["internal logger", "public event"] as const)(
+  "groups early, live and deferred Dashboard labels under chat.send (%s)",
+  async (source) => {
+    const receiver = startLocalOtlpReceiver();
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: "http://127.0.0.1:" + port,
+      traces: true,
+    });
+    const request = createDiagnosticTraceContext();
+    const rpc = { type: "gateway.rpc", method: "chat.send", trace: request } as const;
+    let liveMessageId: string | undefined;
+    emit({ ...rpc, phase: "received" });
+    await runWithDiagnosticTraceContext(request, () =>
+      runWithDashboardTurnTrace({ runId: runBase.runId }, async () => {
+        const first = {
+          ...runBase,
+          harnessId: "openclaw",
+          trace: createDiagnosticTraceContextFromActiveScope(),
+        };
+        const sibling = {
+          ...first,
+          runId: "other",
+          harnessId: "other",
+          trace: createDiagnosticTraceContextFromActiveScope(),
+        };
+        const proceed = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        const early = runOtelBackgroundCompletion("conversation-label", () => {
+          started.resolve();
+          return proceed.promise;
+        });
+        try {
+          await started.promise;
+          const messageStart = { channel: "webchat", source: "replyResolver" } as const;
+          if (source === "internal logger") {
+            logMessageDispatchStarted(messageStart);
+          } else {
+            emitDiagnosticEvent({ type: "message.dispatch.started", ...messageStart });
+          }
+          await waitForDiagnosticEventsDrained();
+          liveMessageId = getExportedTrace()?.spanId;
+          emit({ type: "harness.run.started", ...first });
+          emit({ type: "harness.run.started", ...sibling });
+          await waitForDiagnosticEventsDrained();
+          await runOtelBackgroundCompletion("conversation-label");
+          emit({ type: "harness.run.completed", ...sibling, ...completed });
+          emit({ type: "harness.run.completed", ...first, ...completed });
+          logMessageProcessed({ channel: "webchat", ...completed });
+          emit({
+            ...rpc,
+            phase: "dispatch",
+            outcome: "returned",
+            response: "sent",
+            durationMs: 100,
+          });
+          await waitForDiagnosticEventsDrained();
+        } finally {
+          proceed.resolve();
+        }
+        await early;
         await runOtelBackgroundCompletion("conversation-label");
-        emit({ type: "harness.run.completed", ...sibling, ...completed });
-        emit({ type: "harness.run.completed", ...first, ...completed });
-        logMessageProcessed({ channel: "webchat", ...completed });
-        emit({ ...rpc, phase: "dispatch", outcome: "returned", response: "sent", durationMs: 100 });
-        await waitForDiagnosticEventsDrained();
-      } finally {
-        proceed.resolve();
-      }
-      await early;
-      await runOtelBackgroundCompletion("conversation-label");
-    }),
-  );
-  await waitForDiagnosticEventsDrained();
-  await service.stop?.(ctx);
-  const spans = receiver.capturedSpans;
-  const dispatch = spans.find((span) => span.name === "openclaw.gateway.rpc.dispatch");
-  const message = spans.find((span) => span.name === "openclaw.message.processed");
-  const harness = spans.find((span) => span.attributes["openclaw.harness.id"] === "openclaw");
-  const label = spans.find((span) => span.name === "openclaw.conversation_label.run");
-  expect(dispatch?.spanId).toBeDefined();
-  expect(message?.spanId).toBeDefined();
-  expect(harness?.parentSpanId).toBe(message?.spanId);
-  expect.soft(label?.parentSpanId).toBe(dispatch?.spanId);
-  expect.soft(message?.parentSpanId).toBe(dispatch?.spanId);
-  const calls = spans.filter((span) => span.name === "openclaw.model.usage");
-  expect(calls).toHaveLength(6);
-  expect(calls.filter((span) => span.parentSpanId === label?.spanId)).toHaveLength(2);
-  expect(calls.filter((span) => span.parentSpanId === harness?.spanId)).toHaveLength(4);
-  expect(new Set(spans.map((span) => span.traceId))).toEqual(new Set([dispatch?.traceId]));
-});
+      }),
+    );
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    const spans = receiver.capturedSpans;
+    const dispatch = spans.find((span) => span.name === "openclaw.gateway.rpc.dispatch");
+    const message = spans.find((span) => span.name === "openclaw.message.processed");
+    const harness = spans.find((span) => span.attributes["openclaw.harness.id"] === "openclaw");
+    const label = spans.find((span) => span.name === "openclaw.conversation_label.run");
+    expect(dispatch?.spanId).toBeDefined();
+    expect(message?.spanId).toBeDefined();
+    expect(harness?.spanId).toBeDefined();
+    expect(label?.spanId).toBeDefined();
+    if (source === "internal logger") {
+      expect(liveMessageId).toBe(message?.spanId);
+      expect(harness?.parentSpanId).toBe(message?.spanId);
+    } else {
+      expect(liveMessageId).toBeUndefined();
+      expect(harness?.parentSpanId).toBe(dispatch?.spanId);
+    }
+    expect.soft(label?.parentSpanId).toBe(dispatch?.spanId);
+    expect.soft(message?.parentSpanId).toBe(dispatch?.spanId);
+    const calls = spans.filter((span) => span.name === "openclaw.model.usage");
+    expect(calls).toHaveLength(6);
+    expect(calls.filter((span) => span.parentSpanId === label?.spanId)).toHaveLength(2);
+    expect(calls.filter((span) => span.parentSpanId === harness?.spanId)).toHaveLength(4);
+    expect(new Set(spans.map((span) => span.traceId))).toEqual(new Set([dispatch?.traceId]));
+  },
+);
 
 test("exports a Workshop review trigger on its parent and harness without using the run ID", async () => {
   const receiver = startLocalOtlpReceiver();
