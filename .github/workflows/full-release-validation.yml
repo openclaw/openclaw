@@ -1088,6 +1088,19 @@ jobs:
         with: &qualification_evidence_verifier_inputs
           ref: &qualification_verifier_sha ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
           path: qualification-verifier
+          sparse-checkout: |
+            /*
+            !/*/
+            /scripts/
+            /src/shared/
+            /src/utils/
+            /packages/
+            /patches/
+            /extensions/*/package.json
+            /examples/*/package.json
+            /ui/package.json
+            /tools/solid-lint/package.json
+          sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
           submodules: false
