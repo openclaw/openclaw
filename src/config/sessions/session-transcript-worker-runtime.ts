@@ -1,4 +1,5 @@
 import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   hasSqliteDatabaseSchemaAdmissionForPath,
@@ -108,7 +109,11 @@ export function runSessionBranchSummaryWorkerRequest(
   signal?.addEventListener("abort", abort, { once: true });
   return withSessionHistoryWorkerDatabase(
     database,
-    (owner) => owner.readBranchSummaries({ request: { ...read, stop } }, queued.signal),
+    (owner) =>
+      owner.readBranchSummaries(
+        { request: { ...read, stop } },
+        getDatabaseEngineInput("agent") ? signal : queued.signal,
+      ),
     sessionStoreLane,
   ).finally(() => signal?.removeEventListener("abort", abort));
 }
