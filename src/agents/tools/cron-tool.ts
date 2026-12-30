@@ -22,6 +22,7 @@ import {
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../sessions/session-key-utils.js";
+import { readCronDeclarationExists } from "../../shared/cron-declaration-exists.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -576,6 +577,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               return mutationResult(
                 await withCreatorAuthorityProvenance(resolvedAuthority, () =>
                   callGateway("cron.add", gatewayOpts, job).catch((error: unknown) => {
+                    const existing = readCronDeclarationExists(error);
+                    if (existing) {
+                      return {
+                        created: false,
+                        updated: false,
+                        existing: { ownedByCaller: existing.ownedByCaller },
+                        message: existing.message,
+                      };
+                    }
                     if (
                       isGatewayProtocolResponseError(error) &&
                       error.gatewayCode === "INVALID_REQUEST" &&

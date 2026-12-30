@@ -35,10 +35,9 @@ chat. Nothing was changed or copied. If you run it, for example one you turned o
 from the CI panel, change it on **Automations**. Otherwise, ask its owner or an
 administrator.
 
-Gateway API callers that send `cron.add` with a `declarationKey` get this as a
-successful result without a `job`:
-`{ created: false, updated: false, existing: { ownedByCaller }, message }`.
-Treat it as already set up and don't retry.
+Gateway API callers that send `cron.add` with a `declarationKey` get this as an
+`INVALID_REQUEST` error whose `details.code` is `"cron_declaration_exists"`, with
+`details.ownedByCaller`. Treat it as already set up and don't retry.
 
 ### Command ladder
 

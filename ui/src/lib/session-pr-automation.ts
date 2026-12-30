@@ -3,6 +3,7 @@ import {
   readCanonicalCronListPage,
   resolveCronListPageNextOffset,
 } from "../../../src/cron/service/list-page-validation.js";
+import { readCronDeclarationExists } from "../../../src/shared/cron-declaration-exists.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { CronJob } from "../api/types.ts";
 import { readCronInventory } from "./cron/inventory.ts";
@@ -76,7 +77,7 @@ export async function setCiAutomationEnabled(
   option: CiAutomationOption,
   enabled: boolean,
   current: CronJob | undefined,
-): Promise<{ job: CronJob; warning?: string } | undefined> {
+): Promise<{ job?: CronJob; warning?: string } | undefined> {
   if (!current && !enabled) {
     return undefined;
   }
@@ -97,12 +98,18 @@ export async function setCiAutomationEnabled(
       },
     });
   } else {
-    const response = await client.request<CronAddResult>(
-      "cron.add",
-      ciAutomationJobSpec(target, option),
-    );
-    if ("existing" in response) {
-      throw new Error(response.message);
+    let response: CronAddResult;
+    try {
+      response = await client.request<CronAddResult>(
+        "cron.add",
+        ciAutomationJobSpec(target, option),
+      );
+    } catch (error) {
+      const existing = readCronDeclarationExists(error);
+      if (existing) {
+        return { warning: existing.message };
+      }
+      throw error;
     }
     result = "job" in response ? response.job : response;
     warning = response.warning;

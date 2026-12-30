@@ -407,7 +407,6 @@ export {
   CronAddJobResultSchema,
   CronAddResultSchema,
   CronDeclarativeAddResultSchema,
-  CronDeclarationExistsResultSchema,
   CronDeliveryPreviewSchema,
   CronUpdateParamsSchema,
   CronRemoveParamsSchema,

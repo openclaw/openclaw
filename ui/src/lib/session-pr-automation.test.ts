@@ -280,3 +280,16 @@ it.each(["autoFix", "autoMerge", "autoArchive"] as const)(
     }
   },
 );
+
+it("reports an automation the conversation already has as a notice instead of a failed save", async () => {
+  const message =
+    "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.";
+  request.mockRejectedValueOnce(
+    Object.assign(new Error(message), {
+      details: { code: "cron_declaration_exists", ownedByCaller: false, mutationAccepted: false },
+    }),
+  );
+  await expect(set("autoFix", true)).resolves.toEqual({ warning: message });
+  request.mockRejectedValueOnce(new Error("Gateway unavailable"));
+  await expect(set("autoFix", true)).rejects.toThrow("Gateway unavailable");
+});

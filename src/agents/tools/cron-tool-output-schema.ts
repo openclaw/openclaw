@@ -195,6 +195,14 @@ const CronAddToolOutputSchema = Type.Union([
     closedObject({ ...schema.properties, streamExecutionApproval, automationCreation }),
   ),
   closedObject({ ...CronStreamApprovalEndedSchema.properties, automationCreation }),
+  closedObject({
+    created: Type.Literal(false),
+    updated: Type.Literal(false),
+    existing: closedObject({ ownedByCaller: Type.Boolean() }),
+    message: Type.String(),
+    streamExecutionApproval,
+    automationCreation,
+  }),
 ]);
 const CronUpdateToolOutputSchema = Type.Union([
   Type.Object(

@@ -25,6 +25,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { CRON_DECLARATION_EXISTS_CODE } from "../../shared/cron-declaration-exists.js";
 import { monotonicDeadlineAfter } from "../../shared/monotonic-time.js";
 import {
   AutomationEditError,
@@ -416,16 +417,22 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   if ("declaredElsewhere" in result && result.declaredElsewhere) {
     const ownedByCaller = isOwnCronJob(result.job, creatorProfileId);
     respond(
-      true,
-      {
-        created: false,
-        updated: false,
-        existing: { ownedByCaller },
-        message: ownedByCaller
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        ownedByCaller
           ? "This automation is already set up in this conversation, and you run it, so nothing was changed. To change it, open it on the Automations page."
           : "This automation is already set up in this conversation, so nothing was changed. To change it, ask its owner or an administrator.",
-      },
-      undefined,
+        {
+          details: {
+            code: CRON_DECLARATION_EXISTS_CODE,
+            ownedByCaller,
+            mutationAccepted: false,
+          },
+          retryable: false,
+        },
+      ),
     );
     return;
   }
