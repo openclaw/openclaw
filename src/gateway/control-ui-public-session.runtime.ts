@@ -48,6 +48,18 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 
 export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
 
+async function preparePublicSessionHtml(req: IncomingMessage, body: string) {
+  const encoding = resolveControlUiHtmlEncoding(req);
+  if (encoding !== "br" && encoding !== "gzip") {
+    return { body, encoding: undefined };
+  }
+  try {
+    return { body: await cachedCompressedControlUiHtml(body, encoding), encoding };
+  } catch {
+    return { body, encoding: undefined };
+  }
+}
+
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -142,10 +154,9 @@ export async function servePublicSessionRepresentation(params: {
       if (typeof body !== "string") {
         return 503 as const;
       }
-      const encoding = resolveControlUiHtmlEncoding(req);
-      const notModified = matchesHttpIfNoneMatch(req.headers["if-none-match"], etag);
-      const compress = !notModified && (encoding === "br" || encoding === "gzip");
-      const encoded = compress ? await cachedCompressedControlUiHtml(body, encoding) : body;
+      const page = matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)
+        ? undefined
+        : await preparePublicSessionHtml(req, body);
       return withReadySessionRows(
         projection,
         () => [{ key: locator.sessionKey, agentId: locator.agentId }],
@@ -158,17 +169,17 @@ export async function servePublicSessionRepresentation(params: {
           }
           res.setHeader("Vary", "Accept-Encoding");
           res.setHeader("ETag", `W/${etag}`);
-          if (notModified) {
+          if (!page) {
             res.statusCode = 304;
             res.end();
           } else {
             res.statusCode = 200;
             res.setHeader("Content-Type", "text/html; charset=utf-8");
-            if (compress) {
-              res.setHeader("Content-Encoding", encoding);
+            if (page.encoding) {
+              res.setHeader("Content-Encoding", page.encoding);
             }
-            res.setHeader("Content-Length", Buffer.byteLength(encoded));
-            res.end(encoded);
+            res.setHeader("Content-Length", Buffer.byteLength(page.body));
+            res.end(page.body);
           }
           return undefined;
         },
@@ -279,19 +290,12 @@ export async function serveControlUiPublicChat(params: {
       cardUrl: `${origin}${basePath}/share/card.png`,
       unavailable: true,
     });
-    const encoding = resolveControlUiHtmlEncoding(req);
+    const page = await preparePublicSessionHtml(req, body);
     res.setHeader("Vary", "Accept-Encoding");
-    if (encoding !== "br" && encoding !== "gzip") {
-      return end(404, body);
+    if (page.encoding) {
+      res.setHeader("Content-Encoding", page.encoding);
     }
-    let encoded: Buffer;
-    try {
-      encoded = await cachedCompressedControlUiHtml(body, encoding);
-    } catch {
-      return end(404, body);
-    }
-    res.setHeader("Content-Encoding", encoding);
-    return end(404, encoded);
+    return end(404, page.body);
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {

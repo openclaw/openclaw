@@ -20,6 +20,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { computeInlineScriptHashes } from "./control-ui-csp.js";
+import * as controlUiStatic from "./control-ui-static.js";
 import {
   AUTH_TOKEN,
   createResponse,
@@ -600,6 +601,31 @@ describe("anonymous public session HTTP boundary", () => {
     expect(responseHeader(response, "Content-Encoding")).toBeUndefined();
     expect(response.getBody()).toBe("This public session is unavailable.");
     expect(response.getBody()).not.toContain("The public viewer is ready.");
+  });
+
+  it("rechecks publication before falling back to identity after a compression failure", async () => {
+    const server = createPublicGateway();
+    const identity = await send(server);
+    const encoder = vi
+      .spyOn(controlUiStatic, "cachedCompressedControlUiHtml")
+      .mockRejectedValueOnce(new Error("compression failed"))
+      .mockImplementationOnce(async () => {
+        shareActive.mockReturnValue(false);
+        throw new Error("compression failed during revocation");
+      });
+    try {
+      const live = await send(server, { headers: { "accept-encoding": "gzip" } });
+      expect(live.res.statusCode).toBe(200);
+      expect(responseHeader(live, "Content-Encoding")).toBeUndefined();
+      expect(live.getBody()).toBe(identity.getBody());
+      const revoked = await send(server, { headers: { "accept-encoding": "br" } });
+      expect(encoder).toHaveBeenCalledTimes(2);
+      expect(revoked.res.statusCode).toBe(404);
+      expect(responseHeader(revoked, "Content-Encoding")).toBeUndefined();
+      expect(revoked.getBody()).toBe("This public session is unavailable.");
+    } finally {
+      encoder.mockRestore();
+    }
   });
 
   it("keeps identity and conditional responses when no encoding matches", async () => {
