@@ -905,11 +905,27 @@ suite.define(() => {
         await stop.waitFor();
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
         await capture("4-follow-up");
+        const compaction = (seq: number, data: Record<string, unknown>) =>
+          gateway.emitGatewayEvent("agent", {
+            sessionKey: parent.key,
+            runId: followUpRunId,
+            seq,
+            ts: now + 2_400,
+            stream: "compaction",
+            data,
+          });
+        await compaction(1, { phase: "start" });
+        await pane.getByText("Compacting", { exact: true }).waitFor();
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
+        await capture("5-follow-up-compacting");
+        await compaction(2, { phase: "end", completed: true });
+        await pane.getByText("Compacting", { exact: true }).waitFor({ state: "detached" });
+        await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey: parent.key,
           agentId: "main",
           runId: followUpRunId,
-          seq: 1,
+          seq: 3,
           ts: now + 2_500,
           stream: "tool",
           data: {
@@ -919,10 +935,10 @@ suite.define(() => {
             args: { path: "prices.md" },
           },
         });
-        await pane.locator(".chat-activity-group").waitFor({ state: "attached" });
+        await pane.locator(".chat-activity-group").last().waitFor({ state: "attached" });
         await pane.locator(".chat-bubble-activity--working").waitFor({ state: "detached" });
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
-        await capture("5-follow-up-tool");
+        await capture("6-follow-up-tool");
         const followUpReply = {
           role: "assistant",
           content: "Not yet.",
@@ -954,7 +970,7 @@ suite.define(() => {
         await stop.waitFor({ state: "detached" });
         await expect.poll(() => counts.allTextContents()).toEqual(["1 subagent running"]);
 
-        await capture("6-follow-up-ended");
+        await capture("7-follow-up-ended");
         const finishedParent = parentAt(4_000, undefined, false);
         const finishedChild = childAt(4_000, false);
         await gateway.setSessionsListResponse(
@@ -969,7 +985,7 @@ suite.define(() => {
         });
         await counts.waitFor({ state: "detached" });
         await pane.locator(".chat-text").getByText("Not yet.", { exact: true }).waitFor();
-        await capture("7-child-settled");
+        await capture("8-child-settled");
       },
     );
   });

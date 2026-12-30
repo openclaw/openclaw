@@ -113,9 +113,13 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
-  const parentIdle = !activeSession?.hasActiveRun && !props.runActive && !props.runWorking;
   const yieldWaitReasons =
-    activeSession && !activeSession.archived && parentIdle && !searchFiltering
+    activeSession &&
+    !activeSession.archived &&
+    !activeSession.hasActiveRun &&
+    !props.runActive &&
+    !props.runWorking &&
+    !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
   const chatItemsInput = {
@@ -362,13 +366,11 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
-  // Speech bubbles fold the working indicator away, so the count needs its own row there.
   const standaloneSubagentCount =
     subagents.running > 0 &&
     !subagents.wait &&
     !searchFiltering &&
-    (props.chatBubbleMode === true ||
-      (!workingIndicator && (parentIdle || Boolean(props.runFinalizing))));
+    (props.chatBubbleMode === true || !workingIndicator);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
