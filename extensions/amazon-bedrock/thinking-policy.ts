@@ -88,7 +88,7 @@ const openAiGptOffEfforts = new Map<string, "low" | "none">([
   ["openai.gpt-6.2-sol", "low"],
 ]);
 
-function resolveOpenAiGptConverseModel(modelId: string, params?: Record<string, unknown>) {
+export function resolveOpenAiGptConverseModel(modelId: string, params?: Record<string, unknown>) {
   const canonical = params?.canonicalModelId;
   const id = (typeof canonical === "string" ? canonical : modelId)
     .trim()
