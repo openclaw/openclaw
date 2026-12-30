@@ -16,11 +16,16 @@ import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.
 import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
-const stripTools = (text: string) =>
+const stripTools = (text: string, preserveUnclosed = false) =>
   stripToolCallXmlTags(text, {
     stripFunctionCallsXmlPayloads: true,
     stripFunctionResponseAfterPluralToolCalls: true,
+    preserveUnclosed,
   });
+
+export function beforeReasoningTags(source: string): string {
+  return source.includes("</") ? stripTools(source, true) : source;
+}
 
 const delivery = orderDeliveryStages<(text: string) => string>({
   minimax: stripMinimaxToolCallXml,
@@ -48,7 +53,7 @@ export function resolveReplyDisposition(
   enforceFinalTag: boolean,
 ): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
   const answer = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(source, { mode: "strict", scope: "all" })
+    ? stripReasoningTagsFromMarkdown(beforeReasoningTags(source), { mode: "strict", scope: "all" })
     : source;
   const text = filterDeliveryText(answer);
   const hasMarkup = text.includes("<");

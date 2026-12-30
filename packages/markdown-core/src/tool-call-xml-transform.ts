@@ -308,6 +308,7 @@ function unwrapStandaloneParameterTags(text: string, projection?: ToolCallXmlPro
 export type StripToolCallXmlOptions = {
   stripFunctionCallsXmlPayloads?: boolean;
   stripFunctionResponseAfterPluralToolCalls?: boolean;
+  preserveUnclosed?: boolean;
 };
 
 export function stripToolCallXmlTags(input: string, options: StripToolCallXmlOptions = {}): string {
@@ -485,7 +486,7 @@ export function stripToolCallXmlTagsInternal(
   }
   if (toolCallBlockTagName === null) {
     result += text.slice(lastIndex);
-  } else if (toolCallBlockTagName === "function") {
+  } else if (toolCallBlockTagName === "function" || options.preserveUnclosed) {
     result += text.slice(toolCallBlockStart);
   }
 

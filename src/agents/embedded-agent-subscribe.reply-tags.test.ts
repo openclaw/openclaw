@@ -123,11 +123,11 @@ describe("fenced block streaming", () => {
     },
   );
 
-  it.each(["```literal```", "~~~yaml"])(
+  it.each(["```literal```", "~~~yaml", "Example\n\n~~~yaml", "Example\n\n```yaml"])(
     "preserves a literal marker line inside the next unlabelled example: %s",
     async (literal) => {
       const { emit, subscription, chunks } = fenceHarness(true);
-      const marker = literal.slice(0, 3);
+      const marker = literal.slice(literal.lastIndexOf("\n") + 1).slice(0, 3);
       const first = marker + "ts\nconst n = 1;\n" + marker;
       const second = marker + "\n" + literal + "\n" + marker;
       const message = textAssistant("<final>\n" + first);

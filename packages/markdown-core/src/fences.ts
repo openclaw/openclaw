@@ -34,6 +34,7 @@ export function isMarkdownFenceOpener(line: string): boolean {
 
 export function startsCompleteFence(text: string): boolean {
   let opener = "";
+  let laterExampleStart: number | undefined;
   for (const match of text.matchAll(LF_FENCE_LINE_RE)) {
     const marker = match[2];
     const trailing = match[3];
@@ -41,16 +42,18 @@ export function startsCompleteFence(text: string): boolean {
       continue;
     }
     if (!opener) {
-      if (match.index !== 0 || !canOpenFence(marker, trailing)) {
+      if (match.index !== 0 || match[0].startsWith("\n") || !canOpenFence(marker, trailing)) {
         return false;
       }
       opener = marker;
     } else if (marker.startsWith(opener)) {
       if (!trailing.trim()) {
-        return true;
+        return (
+          laterExampleStart === undefined || !text.slice(laterExampleStart, match.index).trim()
+        );
       }
       if (canOpenFence(marker, trailing) && /\r?\n[ \t]*$/.test(text.slice(0, match.index))) {
-        return false;
+        laterExampleStart = match.index + match[0].length;
       }
     }
   }

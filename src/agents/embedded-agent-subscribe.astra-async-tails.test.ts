@@ -1364,6 +1364,11 @@ it.each([
     delivered: [],
   },
   {
+    text: '<tool_call>{"example":"<think>"}</tool_call><final>Counter B.</final>',
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
     text: "<think>I considered <tool_call>{}</think><final>Counter B.</final>",
     recover: false,
     delivered: ["Counter B."],
