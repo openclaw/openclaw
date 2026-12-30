@@ -172,8 +172,8 @@ type WebSearchOutput =
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Provider text is marked as untrusted external content. Results share a 20,000-character budget;
-cut output sets `truncated: true`.
+Provider text is marked as untrusted external content. Managed search results share a budget that
+defaults to 20,000 characters (`tools.web.outputBudget.maxChars`); cut output sets `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run
@@ -307,6 +307,7 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
 {
   tools: {
     web: {
+      outputBudget: { maxChars: 20000 }, // default: 20000
       search: {
         enabled: true, // default: true
         provider: "brave", // or omit for auto-detection
@@ -319,11 +320,19 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
 }
 ```
 
-| Key                                | Default     | Description                                                                                              |
-| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                              |
-| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
-| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
+| Key                                | Default     | Description                                                                                                        |
+| ---------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                        |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation.           |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                                |
+| `tools.web.outputBudget.maxChars`  | `20000`     | Positive integer. Managed `web_search` budget for structured results and answers; sets `truncated: true` when cut. |
+
+`tools.web.outputBudget.maxChars` bounds the structured `web_search` output returned by managed
+providers (default `20000`). Result URLs and sanitized prose share it, results are trimmed one by
+one, and the payload reports `truncated: true` when the budget drops content. The native Claude CLI
+route keeps the default because it normalizes its results separately. The compatibility path used
+when a provider returns an unrecognized shape also keeps its own separate `20000`-character cap on
+the serialized text.
 
 If startup warns that a configured provider's plugin is missing, reinstall it or run `openclaw doctor --fix`.
 
