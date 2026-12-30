@@ -28,6 +28,8 @@ import {
   buildCwdBoundHashedArgPattern,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
+  execApprovalRenewalHint,
+  requiresExecApprovalRenewal,
   hasDurableExecApproval,
   hasNodeCommandAllowAlwaysMarker,
   resolveExecApprovalsFromFile,
@@ -36,6 +38,7 @@ import {
 } from "../infra/exec-approvals.js";
 import {
   installedNodeLauncherName,
+  matchesCwdBoundArgPattern,
   preparedLauncherBinding,
   type ShellLauncher,
 } from "../infra/exec-command-resolution.js";
@@ -67,7 +70,7 @@ import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js"
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
-import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
+import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import type { ExecMachine } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -83,7 +86,7 @@ type NodeExecutionTarget = {
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
+type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -92,6 +95,9 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   sessionKey: string | undefined;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: PreparedRunCoverage;
+  execHost?: "app";
+  unverifiedCompanion?: boolean;
+  companionProbeMs?: number;
 };
 
 type NodeApprovalAnalysis = {
@@ -101,6 +107,7 @@ type NodeApprovalAnalysis = {
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
+  renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
@@ -156,9 +163,12 @@ function resolveNodeDispatch(
       cwd &&
       coverage?.complete &&
       coverage.patterns.some(
-        ({ pattern, argPattern }) =>
-          pattern === target &&
-          argPattern === buildCwdBoundHashedArgPattern(argv, cwd, platform, selected),
+        (entry) =>
+          entry.pattern === target &&
+          matchesCwdBoundArgPattern(
+            entry,
+            buildCwdBoundHashedArgPattern(argv, cwd, platform, selected),
+          ),
       );
     if (!covered && !((claim || absolute) && installedNodeLauncherName(selected) === "env")) {
       if (!claim) {
@@ -338,25 +348,33 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
+}): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
+    resolveNodeExecTimeouts(
+      request.timeoutSec,
+      request.defaultTimeoutSec,
+      prepared.execHost,
+      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+    );
   const machine = params.target.machine;
   if (machine) {
-    return async () => {
+    const invoke = async () => {
       const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
       return runSshMachineCommand({
         machine: resolveCurrentSshMachine({ machine, agentId: request.agentId }),
         argv: prepared.argv,
-        timeoutMs: prepared.runTimeoutMs,
+        timeoutMs: runTimeoutMs,
         signal: request.signal,
       });
     };
+    return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  return {
+  const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: prepared.invokeDeadlineMs,
+    timeoutMs: invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -365,7 +383,8 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: prepared.runTimeoutMs,
+      timeoutMs: runTimeoutMs,
+      ...(companionInvokeReserveMs !== undefined ? { companionInvokeReserveMs } : {}),
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -387,6 +406,7 @@ export function buildNodeSystemRunInvoke(params: {
     },
     idempotencyKey: crypto.randomUUID(),
   };
+  return { invoke, invokeWaitMs };
 }
 
 export async function dispatchNodeSystemRun(params: {
@@ -462,7 +482,6 @@ export async function prepareNodeSystemRun(params: {
     const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
     const { argv } = params.target;
     return {
-      ...resolveNodeExecTimeouts(params.request.timeoutSec, params.request.defaultTimeoutSec),
       plan: {
         argv,
         commandText: rawCommand,
@@ -489,12 +508,14 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
+  const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
   const prepareRaw = await callGatewayTool(
     "node.invoke",
-    { timeoutMs: 15_000 },
+    { timeoutMs: prepareTimeoutMs },
     {
       nodeId: params.target.nodeId,
       command: "system.run.prepare",
+      timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
         security: params.request.security,
@@ -509,17 +530,16 @@ export async function prepareNodeSystemRun(params: {
       },
       idempotencyKey: crypto.randomUUID(),
     },
+    { signal: params.request.signal },
   );
   const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
   if (!prepared) {
     throw new Error("invalid system.run.prepare response");
   }
   return {
-    ...resolveNodeExecTimeouts(
-      params.request.timeoutSec,
-      params.request.defaultTimeoutSec,
-      prepared.execHost,
-    ),
+    execHost: prepared.execHost,
+    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
+    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
@@ -645,6 +665,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
+  let renewalHint: string | undefined;
   const inlineEvalHit =
     params.request.strictInlineEval === true
       ? (policyCommandEvals
@@ -734,7 +755,10 @@ export async function analyzeNodeApprovalRequirement(params: {
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
-                if (rule.source !== "allow-always") {
+                if (
+                  rule.source !== "allow-always" ||
+                  requiresExecApprovalRenewal(rule, params.target.platform)
+                ) {
                   continue;
                 }
                 matchingEntries.add(`${rule.pattern}\x00${rule.argPattern ?? ""}`);
@@ -782,6 +806,9 @@ export async function analyzeNodeApprovalRequirement(params: {
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
+        if (!allowlistSatisfied && !remoteAllowlistSatisfied && !durableApprovalSatisfied) {
+          renewalHint = execApprovalRenewalHint(allowlist, params.target.platform);
+        }
       }
     } catch {}
   }
@@ -843,6 +870,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     allowlistSatisfied,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
+    renewalHint,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
@@ -863,7 +891,8 @@ export async function analyzeNodeApprovalRequirement(params: {
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
-      preparedCoverage: coversDispatch ? params.prepared.allowAlwaysCoverage : undefined,
+      preparedCoverage: coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+      unverifiedCompanion: params.prepared.unverifiedCompanion,
     }),
     autoReviewArgv,
   };

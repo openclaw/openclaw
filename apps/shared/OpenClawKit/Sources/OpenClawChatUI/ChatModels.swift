@@ -1823,6 +1823,8 @@ public struct OpenClawAgentEventPayload: Codable, Sendable, Identifiable {
     public let stream: String
     public let ts: Int?
     public let data: [String: AnyCodable]
+    var sessionKey: String?
+    var agentId: String?
 }
 
 public struct OpenClawChatPendingToolCall: Identifiable, Hashable, Sendable {

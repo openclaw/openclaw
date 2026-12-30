@@ -46,7 +46,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
         async (provider) =>
           [
             provider.id,
-            await isTtsProviderConfiguredAsync(settings.config, provider, cfg),
+            await isTtsProviderConfiguredAsync(settings.config, provider, cfg, undefined, settings),
           ] as const,
       ),
     ),
@@ -83,7 +83,13 @@ export const ttsHandlers: GatewayRequestHandlers = {
           if (!configuredByProvider.has(candidate)) {
             configuredByProvider.set(
               candidate,
-              await isTtsProviderConfiguredAsync(settings.config, candidate, cfg),
+              await isTtsProviderConfiguredAsync(
+                settings.config,
+                candidate,
+                cfg,
+                undefined,
+                settings,
+              ),
             );
           }
         }),

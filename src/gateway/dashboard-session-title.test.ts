@@ -337,7 +337,14 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     try {
       await expectTitleRoute(
         { regularModelRef },
-        { ...baseEntry, providerOverride: "acp-fixture", modelOverride: "agent-model" },
+        {
+          ...baseEntry,
+          providerOverride: "acp-fixture",
+          modelOverride: "agent-model",
+          agentRuntimeOverride: "acp-fixture",
+          agentRuntimeOverrideSource: "user",
+          modelSelectionLocked: true,
+        },
       );
       expect(mocks.utility).toHaveBeenCalledWith(expect.objectContaining({ primaryProvider }));
     } finally {

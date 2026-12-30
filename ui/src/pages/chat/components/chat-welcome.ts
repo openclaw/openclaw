@@ -10,7 +10,6 @@ import {
 import { readCachedAvatarImageUrl } from "../../../lib/identity-avatar-loader.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
-  resolveChannelSessionInfo,
   resolveSessionDisplayName,
   resolveSessionWorkSubtitle,
 } from "../../../lib/session-display.ts";
@@ -103,11 +102,7 @@ export function prepareWelcomeRecentSessions(
     defaultAgentId,
     filterByAgent: true,
   })
-    .filter(
-      (row) =>
-        !areUiSessionKeysEquivalent(row.key, sessionKey) &&
-        !resolveChannelSessionInfo(row.key, row.channel).channelSession,
-    )
+    .filter((row) => !areUiSessionKeysEquivalent(row.key, sessionKey))
     .toSorted((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.key.localeCompare(b.key))
     .slice(0, WELCOME_RECENT_SESSION_LIMIT)
     .map((row) => ({

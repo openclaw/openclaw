@@ -223,6 +223,7 @@ describe.each([PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE])(
 
     const denyMethods = [
       "health",
+      "health.ping",
       "chat.metadata",
       "chat.history",
       "users.prefs.get",

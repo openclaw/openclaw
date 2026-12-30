@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  execApprovalRenewalHint,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -39,6 +40,8 @@ import {
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
+  supportsExecHostApprovalFormat,
+  type ExecHostDeadline,
   type ExecHostRequest,
   type ExecHostRunResult,
 } from "../infra/exec-host.js";
@@ -143,6 +146,7 @@ export async function resolveEffectiveSystemRunExecPolicy(params: {
 type HandleSystemRunInvokeOptions = {
   params: SystemRunParams;
   skillBins: SkillBinsProvider;
+  deadline?: ExecHostDeadline;
   signal?: AbortSignal;
   runCommand: typeof runCommand;
   sendNodeEvent?: (event: string, payload: ExecEventPayload) => Promise<void>;
@@ -560,7 +564,11 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    const message =
+      (autoReviewDeferredMessage ?? policy.errorMessage) +
+      (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied
+        ? execApprovalRenewalHint(approvals.allowlist)
+        : "");
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
@@ -722,6 +730,21 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    if (
+      macApprovalDecision === "allow-always" &&
+      !(await supportsExecHostApprovalFormat(
+        phase.approvals,
+        opts.signal,
+        opts.deadline,
+        opts.params,
+      ))
+    ) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        "approval-required",
+      );
+      return;
+    }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
     const reviewedEnv = dispatch?.every((launcher) => launcher.executableName === "env")
       ? dispatch.find((launcher) =>

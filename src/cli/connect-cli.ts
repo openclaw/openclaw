@@ -2,8 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import {
   buildCloudflareAccessHeaders,
   CF_ACCESS_CLIENT_ID_HEADER,
@@ -17,6 +16,7 @@ import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { loadNodeHostConfig, type NodeHostGatewayConfig } from "../node-host/config.js";
 import { formatGatewayCandidateUrl } from "../node-host/gateway-candidate-connection.js";
 import {
@@ -198,10 +198,10 @@ async function resolveConnectTarget(
   if (target) {
     return target;
   }
-  const filePath = readNonBlankString(targetFile);
-  if (!filePath) {
+  if (targetFile === undefined) {
     return undefined;
   }
+  const filePath = targetFile;
   let buffer: Buffer;
   try {
     const resolvedFilePath = await fs.realpath(filePath);
@@ -229,6 +229,7 @@ async function resolveConnectTarget(
 
 export function registerConnectCli(program: Command): void {
   const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
+  const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
   addNodeCommandOptions(
     program.command("connect").description("Connect this machine to an OpenClaw Gateway as a node"),
   )
@@ -240,7 +241,16 @@ export function registerConnectCli(program: Command): void {
       "Host worker sessions (process-scoped unless installed as a service)",
       false,
     )
-    .option("--target-file <path>", "Read the connect target from a private file and remove it")
+    .option(
+      "--target-file <path>",
+      "Read the connect target from a private file and remove it",
+      (value) => {
+        if (value === "") {
+          throw new InvalidArgumentError("--target-file must not be empty.");
+        }
+        return value;
+      },
+    )
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
     .option("--debug", "Show stack traces and nested error details on startup failure", false)
@@ -288,6 +298,7 @@ export function registerConnectCli(program: Command): void {
           await runNodeJoin(resolvedTarget, {
             shellProxyUrl: shell.OPENCLAW_PROXY_URL,
             shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+            shellUseSystemCa,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -391,6 +402,7 @@ export function registerConnectCli(program: Command): void {
         await runNodeDaemonInstall({
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
           shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,

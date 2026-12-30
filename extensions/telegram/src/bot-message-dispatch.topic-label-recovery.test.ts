@@ -31,7 +31,7 @@ const replyWith = (text: string) =>
 describeTelegramDispatch("DM topic label recovery", () => {
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
-  it("names from the first real message after a command, outside the closed turn scope", async () => {
+  it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockImplementation(async () => {
       await new Promise(setImmediate);
@@ -40,13 +40,31 @@ describeTelegramDispatch("DM topic label recovery", () => {
     });
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    const command = topicContext("/model", "New Thread", "default", { CommandSource: "text" });
+    await dispatchWithContext({
+      context: topicContext("hey", "New Thread"),
+      bot,
+      streamMode: "off",
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
+    const command = topicContext("/model acp-antigravity/test-model", "New Thread", "default", {
+      CommandSource: "text",
+    });
     await dispatchWithContext({ context: command, bot, streamMode: "off" });
     expect(generateTopicLabel).not.toHaveBeenCalled();
+    mockDefaultSessionEntry({
+      sessionId: "s1",
+      systemSent: true,
+      providerOverride: "acp-antigravity",
+      modelOverride: "test-model",
+    });
     const turn = new AsyncWorkScope();
     const real = topicContext("/tmp/report.csv summarize", "New Thread");
     await turn.track(() => dispatchWithContext({ context: real, bot, streamMode: "off" }));
     await turn.drain();
+    expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userMessage: "/tmp/report.csv summarize" }),
+    );
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
   });
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {
@@ -64,7 +82,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       createContext().turn.storePath,
       "alerts",
     );
-    await updateTopicName(123, 777, { name: "New Thread" }, scope);
+    await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     const context = () => topicContext("Review an invoice", "New Thread", "alerts");
@@ -126,7 +144,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         createContext().turn.storePath,
         "default",
       );
-      await updateTopicName(123, 777, { name: "New Thread" }, scope);
+      await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
       const context = () => topicContext("Review an invoice", "New Thread");
       await dispatchWithContext({ context: context(), bot, streamMode: "off" });
       await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
