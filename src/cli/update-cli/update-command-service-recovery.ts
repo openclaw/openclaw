@@ -57,6 +57,7 @@ import {
   type PreManagedServiceStop,
 } from "./update-command-service-maintenance.js";
 import {
+  inspectedUpdateUserUnit,
   readGatewayServiceStateForUpdate,
   resolveUpdatedGatewayRestartPort,
 } from "./update-command-service-plan.js";
@@ -464,6 +465,7 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
     await checkOriginal();
     if (original && run) {
       const restart = await restartRetainedUpdateGatewayService({
+        updateUserUnit: inspectedUpdateUserUnit(current),
         onGatewayStartAttempted: params.onGatewayStartAttempted,
         run,
         root: original.root,

@@ -21,14 +21,36 @@ it.each(
     "docs/.generated/sqlite-session-transcript-schema-baseline.sha256": {
       additionalGroups: ["source-contracts"],
     },
+    "apps/ios/Sources/SessionKey.swift": {
+      mode: "scoped",
+      baselineRatchets: true,
+      checkTasks: ["guards"],
+      fastTasks: ["bundled-protocol"],
+      additionalGroups: [],
+      types: false,
+      ...noTs,
+    },
+    "apps/ios/Tests/ActiveChatSessionPresentationTests.swift": { baselineRatchets: false },
+    "apps/android/app/src/androidTest/java/ai/openclaw/app/SettingsTest.kt": {
+      baselineRatchets: false,
+    },
+    "apps/android/benchmark/src/main/java/ai/openclaw/app/benchmark/StartupMacrobenchmark.kt": {
+      baselineRatchets: false,
+    },
+    "apps/android/scripts/diagnose-session-snooze.sh": { baselineRatchets: false },
+    "apps/android/scripts/capture-session-snooze.mjs": { baselineRatchets: true, types: true },
+    "apps/macos/README.md": { baselineRatchets: false },
     [`${kit}/OpenClawNativeState/OpenClawNativeStateSQLite.swift`]: {
       additionalGroups: ["boundaries"],
+      baselineRatchets: true,
     },
     "apps/macos/Sources/OpenClaw/Storage.swift": {
       additionalGroups: ["runtime-topology-architecture"],
+      baselineRatchets: true,
     },
     "apps/android/app/src/main/java/ai/openclaw/app/protocol/OpenClawProtocolConstants.kt": {
       fastTasks: ["bundled-protocol"],
+      baselineRatchets: true,
     },
     "packages/normalization-core/src/record-coerce.ts": {
       checkTasks: expect.arrayContaining(["npm-lock"]),
@@ -38,6 +60,8 @@ it.each(
     "src/shared/runtime.js": noTs,
     "cli-invocation.mjs": { fastTasks: expect.arrayContaining(["bun-launcher"]) },
     "src/infra/sqlite-existing-database.ts": { fastTasks: ["bun-launcher"] },
+    "src/infra/process-clock.ts": { fastTasks: ["bun-launcher"] },
+    "src/infra/update-managed-service-handoff.ts": { fastTasks: ["bun-launcher"] },
   } satisfies Record<string, Scope>),
 )("selects the check families owned by %s", (file, expected) => {
   expect(resolveCiCheckFamilyScope([file])).toMatchObject(expected);
@@ -47,6 +71,7 @@ it.each([
   "test/helpers/fixture.ts",
   "src/agents/session.test-support.ts",
   "scripts/lib/source-file-scan-cache.mts",
+  "scripts/lib/android-screenshot-diagnostics.sh",
   "extensions/telegram/tsconfig.json",
   "new-owner/data.json",
 ])("falls back to the full checks for %s", (file) => {

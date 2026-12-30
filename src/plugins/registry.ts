@@ -13,7 +13,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { resolveUserPath } from "../utils.js";
 import { buildPluginApi, createUnavailableRuntime } from "./api-builder.js";
 import { instrumentPluginInstanceApi } from "./api-facades.js";
 import { resolveCapabilityProviderRegistration } from "./capability-catalog.js";
@@ -53,6 +52,7 @@ import type {
   PluginRecord as RegistryPluginRecord,
   PluginRegistryParams,
 } from "./registry-types.js";
+import { resolvePluginPath } from "./resolve-plugin-path.js";
 import { validateJsonSchemaValue } from "./schema-validator.js";
 import type { PluginSubagentProfile, RegisteredSubagentProfile } from "./subagent-profile.types.js";
 import type { OpenClawPluginApi, PluginRegistrationMode } from "./types.js";
@@ -94,14 +94,6 @@ const HOST_OWNED_AGENT_EVENT_STREAMS = new Set<string>([
   "thinking",
   "model",
 ]);
-
-function resolvePluginPath(input: string, rootDir: string | undefined): string {
-  const trimmed = input.trim();
-  if (!trimmed || path.isAbsolute(trimmed) || trimmed.startsWith("~")) {
-    return resolveUserPath(input);
-  }
-  return rootDir ? path.resolve(rootDir, trimmed) : resolveUserPath(input);
-}
 
 function clonePluginRecord(record: RegistryPluginRecord): RegistryPluginRecord {
   return Object.fromEntries(

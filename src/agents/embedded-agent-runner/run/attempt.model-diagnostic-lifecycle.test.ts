@@ -43,6 +43,14 @@ import { wrapStreamFnWithDiagnosticModelCallEvents } from "./attempt.model-diagn
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const modelFixture = { provider: "openai", model: "gpt-5.4", api: "openai-responses" };
+function responsesModel(id = "synthetic", provider = "synthetic") {
+  return makeProviderModelFixture({
+    id,
+    provider,
+    api: "openai-responses",
+    baseUrl: "https://example.invalid",
+  });
+}
 function wrap(
   streamFn: StreamFn,
   context: Partial<Parameters<typeof wrapStreamFnWithDiagnosticModelCallEvents>[1]> = {},
@@ -57,16 +65,32 @@ function wrap(
 }
 function completedStream(
   content: NonNullable<Parameters<typeof makeAssistantMessageFixture>[0]>["content"] = [],
+  stopReason: "stop" | "error" = "stop",
 ) {
   const stream = createAssistantMessageEventStream();
   stream.end(
     makeAssistantMessageFixture({
-      stopReason: "stop",
+      stopReason,
       errorMessage: undefined,
       content,
     }),
   );
   return stream;
+}
+function wrapTextOutput(
+  payload: object,
+  delta: string,
+  assistant: ReturnType<typeof makeAssistantMessageFixture>,
+  terminal: AssistantMessageEvent,
+) {
+  return wrap(async (model, _context, options) => {
+    await options?.onPayload?.(payload, model);
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "text_delta", contentIndex: 0, delta, partial: assistant });
+    stream.push(terminal);
+    stream.end(assistant);
+    return stream;
+  });
 }
 async function drain(stream: AsyncIterable<unknown>) {
   for await (const _ of stream) {
@@ -247,12 +271,7 @@ describe("model diagnostic lifecycle", () => {
       });
       const events = await collect(async () => {
         const result = await wrap(source)(
-          makeProviderModelFixture({
-            id: "gpt-5.4",
-            provider: "openai",
-            api: "openai-responses",
-            baseUrl: "https://example.invalid",
-          }),
+          responsesModel("gpt-5.4", "openai"),
           { messages: [] },
           {},
         );
@@ -358,14 +377,7 @@ describe("model diagnostic lifecycle", () => {
       const onTerminal = vi.fn();
       const onSucceeded = vi.fn();
       const onFinished = vi.fn();
-      const source = createAssistantMessageEventStream();
-      source.end(
-        makeAssistantMessageFixture({
-          content: [{ type: "text", text: "Done." }],
-          stopReason,
-          errorMessage: undefined,
-        }),
-      );
+      const source = completedStream([{ type: "text", text: "Done." }], stopReason);
       const wrapped = wrap(() => source, {
         agentId: "agent-1",
         onTerminal,
@@ -485,15 +497,7 @@ describe("model diagnostic lifecycle", () => {
     }
     source.end(partial);
     const onOutputDelta = vi.fn();
-    const stream = await wrap(() => source, { onOutputDelta })(
-      makeProviderModelFixture({
-        id: "synthetic",
-        provider: "synthetic",
-        api: "openai-responses",
-        baseUrl: "https://example.invalid",
-      }),
-      { messages: [] },
-    );
+    const stream = await wrap(() => source, { onOutputDelta })(responsesModel(), { messages: [] });
     await drain(stream);
     expect(onOutputDelta.mock.calls).toEqual([
       ["thinking_delta"],
@@ -519,15 +523,7 @@ describe("model diagnostic lifecycle", () => {
     const response = await wrap(() => ({
       [Symbol.asyncIterator]: () => ({ next: () => ready }),
       result: async () => makeAssistantMessageFixture(),
-    }))(
-      makeProviderModelFixture({
-        id: "synthetic",
-        provider: "synthetic",
-        api: "openai-responses",
-        baseUrl: "https://example.invalid",
-      }),
-      { messages: [] },
-    );
+    }))(responsesModel(), { messages: [] });
     const iterator = response[Symbol.asyncIterator]();
     try {
       for (let index = 0; index < 3; index++) {
@@ -560,15 +556,7 @@ describe("model diagnostic lifecycle", () => {
         const response = await wrap(() => ({
           [Symbol.asyncIterator]: () => ({ next, return: close }),
           result: async () => makeAssistantMessageFixture(),
-        }))(
-          makeProviderModelFixture({
-            id: "synthetic",
-            provider: "synthetic",
-            api: "openai-responses",
-            baseUrl: "https://example.invalid",
-          }),
-          { messages: [] },
-        );
+        }))(responsesModel(), { messages: [] });
         const iterator = response[Symbol.asyncIterator]();
         const reads = [iterator.next(), iterator.next()];
         const closing =
@@ -709,14 +697,7 @@ describe("model diagnostic lifecycle", () => {
           : { type: "error", reason: "error", error: assistant };
       const delta = "é🦞";
       const payload = { request: "synthetic" };
-      const wrapped = wrap(async (model, _context, options) => {
-        await options?.onPayload?.(payload, model);
-        const stream = createAssistantMessageEventStream();
-        stream.push({ type: "text_delta", contentIndex: 0, delta, partial: assistant });
-        stream.push(terminal);
-        stream.end(assistant);
-        return stream;
-      });
+      const wrapped = wrapTextOutput(payload, delta, assistant, terminal);
       try {
         const stream = await wrapped({} as never, { messages: [] });
         await drain(stream);
@@ -765,14 +746,7 @@ describe("model diagnostic lifecycle", () => {
         content: [{ type: "text", text: delta }],
       });
       const terminal = { type: "done" as const, reason: "stop" as const, message: assistant };
-      const wrapped = wrap(async (model, _context, options) => {
-        await options?.onPayload?.(payload, model);
-        const stream = createAssistantMessageEventStream();
-        stream.push({ type: "text_delta", contentIndex: 0, delta, partial: assistant });
-        stream.push(terminal);
-        stream.end(assistant);
-        return stream;
-      });
+      const wrapped = wrapTextOutput(payload, delta, assistant, terminal);
       try {
         const stream = await wrapped({} as never, { messages: [] });
         await drain(stream);
@@ -1033,3 +1007,35 @@ describe("suppressed reasoning diagnostics", () => {
     expect(warning).toHaveBeenCalledTimes(16);
   });
 });
+
+it.each(["finished", "broken off", "stopped"] as const)(
+  "reports the usage of a %s reply once",
+  async (ending) => {
+    const reply = makeAssistantMessageFixture({
+      stopReason: ending === "broken off" ? "error" : "stop",
+    });
+    reply.usage = { ...reply.usage, input: 10, cacheRead: 990, totalTokens: 1_000 };
+    const source = createAssistantMessageEventStream();
+    source.push({ type: "start", partial: reply });
+    if (ending === "finished") {
+      source.push({ type: "done", reason: "stop", message: reply });
+    } else if (ending === "broken off") {
+      source.push({ type: "error", reason: "error", error: reply });
+    }
+    const onReplyUsage = vi.fn();
+    const stream = await wrap(() => source, { onReplyUsage })(
+      responsesModel(),
+      { messages: [] },
+      {},
+    );
+    for await (const event of stream) {
+      if (ending === "stopped" && event.type === "start") {
+        break;
+      }
+    }
+    if (ending !== "stopped") {
+      await stream.result();
+    }
+    expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
+  },
+);

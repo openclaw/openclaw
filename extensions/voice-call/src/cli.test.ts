@@ -269,6 +269,25 @@ describe("voice-call CLI status fallback", () => {
     }
   });
 
+  it("keeps standalone DTMF on the manager when the Gateway cannot be reached", async () => {
+    callGatewayFromCliMock.mockRejectedValue(gatewayTransportError());
+    const sendDtmf = vi.fn(async () => {
+      throw new Error("Synthetic carrier refusal");
+    });
+    const program = buildProgram(
+      {},
+      async () =>
+        ({
+          manager: { sendDtmf },
+          stop: async () => {},
+        }) as never,
+    );
+    await expect(
+      runCli(program, ["dtmf", "--call-id", "call-1", "--digits", "ww123#"]),
+    ).rejects.toThrow("Synthetic carrier refusal");
+    expect(sendDtmf).toHaveBeenCalledWith("call-1", "ww123#");
+  });
+
   it("explains a standalone webhook port collision", async () => {
     callGatewayFromCliMock.mockRejectedValue(gatewayTransportError());
     const ensureRuntime = vi.fn(async () => {
@@ -487,6 +506,17 @@ describe("voice-call CLI status fallback", () => {
     });
   }
   const continueTimeout = "voicecall continue timed out waiting for gateway operation";
+
+  it("starts a caller-first conversation through the Gateway without an opening message", async () => {
+    callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });
+    await run(["start", "--to", "+15550001111", "--mode", "conversation"]);
+    expect(callGatewayFromCliMock).toHaveBeenCalledWith(
+      "voicecall.start",
+      expect.anything(),
+      { to: "+15550001111", mode: "conversation" },
+      expect.anything(),
+    );
+  });
 
   it("caps oversized operation timeouts through the start command", async () => {
     callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });

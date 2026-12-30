@@ -250,6 +250,20 @@ export function createSessionActorMemoryPending(
             "Pending input changed before staging committed",
           );
         }
+        if (input.absorbedIdempotencyKeys?.length) {
+          const seen = new Set([input.idempotencyKey]);
+          for (const idempotencyKey of input.absorbedIdempotencyKeys) {
+            const other = pending({ ...input, idempotencyKey });
+            if (
+              seen.has(idempotencyKey) ||
+              other?.state !== "queued" ||
+              other.consumed_event_id !== null
+            ) {
+              throw new SessionPendingInputCustodyError("Shared exec result is no longer queued");
+            }
+            seen.add(idempotencyKey);
+          }
+        }
       } else if (
         row &&
         (row.run_id !== input.runId ||
@@ -314,10 +328,7 @@ export function createSessionActorMemoryPending(
         state.pendingInputs.set(input.idempotencyKey, staged);
         receipt.stagedInput = structuredClone(staged);
         for (const key of input.absorbedIdempotencyKeys ?? []) {
-          const absorbed = state.pendingInputs.get(key);
-          if (absorbed?.state === "queued" && absorbed.consumed_event_id === null) {
-            state.pendingInputs.delete(key);
-          }
+          state.pendingInputs.delete(key);
         }
       } else if (input.kind === "complete") {
         const retained = completion(input);

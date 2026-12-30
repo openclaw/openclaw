@@ -271,6 +271,12 @@ describe("sendMessage", () => {
       to: plugin === forumPlugin ? "prepared:123456" : "wrong-plugin",
     }));
 
+    await expect(
+      send({ cfg: { channels: { forum: { enabled: false } } }, preparedPlugin: forumPlugin }),
+    ).rejects.toThrow("Channel forum is disabled");
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+
     const result = await send({
       cfg: { channels: { forum: { token: "test-token" } } },
       preparedPlugin: forumPlugin,

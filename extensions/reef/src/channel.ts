@@ -129,6 +129,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
       return peer
         ? buildChannelOutboundSessionRoute({
             cfg: params.cfg,
+            recipientSessionExact: true,
             agentId: params.agentId,
             channel: "reef",
             ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
@@ -413,7 +414,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
           await pairing.issueChallenge({
             senderId: peer,
             senderIdLine: `Reef handle: @${peer}\nSafety fingerprint: ${fingerprint}`,
-            meta: { reefApproval: approvalToken },
+            meta: { reefApproval: approvalToken, fingerprint },
             sendPairingReply: async () => {},
           });
         });

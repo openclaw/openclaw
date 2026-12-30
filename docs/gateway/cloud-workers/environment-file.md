@@ -5,33 +5,33 @@ read_when: "You want repository-defined setup or startup commands for cloud sess
 doc-schema-version: 1
 ---
 
-Commit `.devcontainer/devcontainer.json` to customize repository preparation and startup. OpenClaw supports a host-mode subset of the Dev Container specification: commands run directly on the cloud machine as the worker user, in the prepared workspace. It does not start a container.
+Commit `.devcontainer/devcontainer.json` to set up a repository on cloud workers. OpenClaw runs the commands directly on the machine, in the workspace, as the worker user. It does not start a container.
 
 ## Recipe precedence
 
-OpenClaw selects one recipe from the admitted Git commit, in this order:
+OpenClaw uses the first match in the session's Git commit:
 
 1. `.devcontainer/devcontainer.json`.
 2. `.devcontainer.json` at the repository root.
 3. An executable `.openclaw/worktree-setup.sh`.
 4. Built-in JavaScript lockfile detection.
 
-Devcontainer files accept JSONC comments and trailing commas. A declared file wins even if it contains no commands; an invalid file reports an error instead of falling back. Uncommitted recipes do not enter shared snapshots. Repository commands require administrator-authorized setup; explicitly skipping setup uses a separate snapshot identity. Local managed worktrees retain their existing setup behavior.
+Devcontainer files accept comments and trailing commas. A devcontainer file wins even if it has no commands. An invalid file is an error, not a fallback. Uncommitted recipes are not used in shared snapshots. An administrator must authorize repository setup.
 
 ## Lifecycle and snapshots
 
-| Property               | When it runs                                                | Captured?          |
+| Property               | When it runs                                                | In the snapshot?   |
 | ---------------------- | ----------------------------------------------------------- | ------------------ |
 | `onCreateCommand`      | Initial checkout preparation, before `updateContentCommand` | Filesystem results |
 | `updateContentCommand` | Initial preparation and in-place refresh to a new commit    | Filesystem results |
 | `postCreateCommand`    | First session binding on each worker, after enrollment      | No                 |
 | `postStartCommand`     | At binding, after `postCreateCommand` when present          | No                 |
 
-A verified checkout at the same commit skips preparation commands. On a commit refresh, only `updateContentCommand` reruns; the fallback script and detected installer rerun for their own refreshes. Post-binding commands run before the first turn on both cold machines and snapshot forks. Waking an idle-reclaimed session provisions another worker and runs them again. There is no hook for arbitrary external reboots.
+Commands run before the first turn, on new machines and on machines started from a snapshot. If the snapshot already has the same commit, the first two are skipped. For a newer commit, only `updateContentCommand` runs again. A suspended session gets a new worker, so the last two run again.
 
-Each command accepts a shell string, an executable-and-arguments array, or an object whose named commands run in parallel. All commands in a phase must succeed. Make declared commands idempotent because an interrupted first binding can retry them.
+Each command can be a shell string, an array, or an object whose named commands run in parallel. All must succeed. Make them safe to repeat.
 
-`containerEnv` and `remoteEnv` supply literal, non-secret strings to lifecycle commands. `remoteEnv` overrides matching `containerEnv` keys; a `null` remote value removes the variable. These values extend the minimal setup environment and do not propagate to session processes. Variable substitution is unsupported.
+`containerEnv` and `remoteEnv` set plain, non-secret values for these commands only. `remoteEnv` wins, and `null` removes a variable. Variable substitution is not supported.
 
 ## Minimal example
 
@@ -44,15 +44,15 @@ Each command accepts a shell string, an executable-and-arguments array, or an ob
 }
 ```
 
-Dependency installation is reusable in the snapshot. The build and server start after binding, so they see session content. Put process startup in `postStartCommand`: snapshots preserve filesystem state, not running processes.
+Start servers in `postStartCommand`. Snapshots save files, not running processes.
 
 ## Ignored properties
 
-Unsupported properties are ignored with a recorded note. These include `image`, `build`, `dockerComposeFile`, `runArgs`, `mounts`, `remoteUser`, `features`, `hostRequirements`, and `customizations`. OpenClaw does not install Dev Container Features. See the [supported fields above](/gateway/cloud-workers/environment-file#lifecycle-and-snapshots) and setup-secret requests below rather than assuming the full [Dev Container specification](https://containers.dev/implementors/json_reference/) applies.
+Other Dev Container properties are ignored with a note. These include `image`, `build`, `dockerComposeFile`, `runArgs`, `mounts`, `remoteUser`, `features`, `hostRequirements`, and `customizations`.
 
 ## Built-in detection
 
-Without a devcontainer file, an executable `.openclaw/worktree-setup.sh` runs before capture. With neither, OpenClaw uses the first matching lockfile:
+Without a devcontainer file or setup script, OpenClaw uses the first matching lockfile:
 
 | Lockfile                  | Preparation                                                                                                       |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -61,16 +61,26 @@ Without a devcontainer file, an executable `.openclaw/worktree-setup.sh` runs be
 | `package-lock.json`       | `npm ci`                                                                                                          |
 | `bun.lock` or `bun.lockb` | `bun install --frozen-lockfile`, or skip with a note when Bun is absent                                           |
 
-Yarn's `packageManager` major selects Berry (2+) or Classic; without it, `.yarnrc.yml` selects Berry. No recognized lockfile means no dependency setup. Detection itself does not install Node or Bun; Linux [toolchain bootstrap](/gateway/cloud-workers/setup-and-bundle-installation#automatic-linux-node-toolchains) supplies Node separately.
+Without a recognized lockfile, nothing is installed. Bun must already be on the machine. Linux gets [Node.js automatically](/gateway/cloud-workers/setup-and-bundle-installation#automatic-linux-node-toolchains).
 
-Detected pnpm and Yarn installs suppress Corepack's download prompt and do not auto-pin `packageManager` in `package.json`.
-
-A failed detected install records a reason and bounded output, skips capture for that run, and lets the session start cold. A failed declared command or fallback script stops dispatch. Changing the recipe changes snapshot compatibility; see [Warm images](/gateway/cloud-workers/warm-images).
+If a detected install fails, the session still starts, without a snapshot. If one of your declared commands or your setup script fails, dispatch stops.
 
 ## Setup secrets
 
-A devcontainer `secrets` map can request up to 16 POSIX environment names, with optional `description` and `documentationUrl` metadata. For example, `"secrets": { "NPM_TOKEN": { "description": "Private registry access" } }` requests `NPM_TOKEN` from the selected profile's operator-approved `settings.setupSecrets` map. The repository cannot choose store entries, values, or destinations; an unmapped name fails before commands run.
+Request secrets by name in the `secrets` map, up to 16:
 
-[Configure setup secrets](/gateway/config-cloud-workers#setup-secrets) on the Gateway. Profile setup, repository preparation, and post-create/start commands receive opaque placeholders. Protected egress substitutes credentials only for each secret's bound HTTPS hosts. Approved secret and proxy settings override literal recipe environment values.
+```jsonc validate=false
+{ "secrets": { "NPM_TOKEN": { "description": "Private registry access" } } }
+```
 
-This requires a coordinator-owned Linux lease, a known machine class for protected repository preparation, and Crabbox's native egress helper. Unavailable support fails visibly with no plaintext fallback. Access ends when the lifecycle command finishes, so detached servers cannot retain it. Secrets do not disable snapshots.
+An operator must first map the same name in the profile's `settings.setupSecrets`. An unmapped name fails before commands run. The repository cannot choose which stored secret or host is used.
+
+Your commands see a placeholder, not the real value. OpenClaw inserts the credential only for HTTPS requests to approved hosts, and only while the command runs. A server you leave running cannot use it.
+
+Setup secrets need a coordinator-owned Linux lease, a machine class, and Crabbox's egress helper. Without them, setup fails. See [Configure setup secrets](/gateway/config-cloud-workers#setup-secrets).
+
+## Related
+
+- [Cloud workers](/gateway/cloud-workers)
+- [Warm images](/gateway/cloud-workers/warm-images)
+- [Worker setup](/gateway/cloud-workers/setup-and-bundle-installation)

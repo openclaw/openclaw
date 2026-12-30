@@ -75,30 +75,12 @@ export function createVitestResolveConfig(repoRoot: string) {
         find: "@openclaw/whatsapp/api.js",
         replacement: path.join(repoRoot, "extensions", "whatsapp", "api.ts"),
       },
-      {
-        find: "@openclaw/gateway-client/browser",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "browser.ts"),
-      },
-      {
-        find: "@openclaw/gateway-client/readiness",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "readiness.ts"),
-      },
-      {
-        find: "@openclaw/gateway-client/scope-upgrade",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "scope-upgrade.ts"),
-      },
-      {
-        find: "@openclaw/gateway-client/timeouts",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "timeouts.ts"),
-      },
-      {
-        find: "@openclaw/gateway-client/websocket-data",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "websocket-data.ts"),
-      },
-      {
-        find: "@openclaw/gateway-client",
-        replacement: path.join(repoRoot, "packages", "gateway-client", "src", "index.ts"),
-      },
+      sourcePackageAlias("gateway-client", "browser"),
+      sourcePackageAlias("gateway-client", "readiness"),
+      sourcePackageAlias("gateway-client", "scope-upgrade"),
+      sourcePackageAlias("gateway-client", "timeouts"),
+      sourcePackageAlias("gateway-client", "websocket-data"),
+      sourcePackageAlias("gateway-client"),
       {
         find: "@openclaw/gateway-protocol/client-info",
         replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "client-info.ts"),
@@ -141,44 +123,11 @@ export function createVitestResolveConfig(repoRoot: string) {
         find: "@openclaw/gateway-protocol/schema",
         replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "schema.ts"),
       },
-      {
-        find: "@openclaw/gateway-protocol/session-row-deltas",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "gateway-protocol",
-          "src",
-          "session-row-deltas.ts",
-        ),
-      },
-      {
-        find: "@openclaw/gateway-protocol/startup-unavailable",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "gateway-protocol",
-          "src",
-          "startup-unavailable.ts",
-        ),
-      },
-      {
-        find: "@openclaw/gateway-protocol/system-agent-context",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "gateway-protocol",
-          "src",
-          "system-agent-context.ts",
-        ),
-      },
-      {
-        find: "@openclaw/gateway-protocol/version",
-        replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "version.ts"),
-      },
-      {
-        find: "@openclaw/gateway-protocol",
-        replacement: path.join(repoRoot, "packages", "gateway-protocol", "src", "index.ts"),
-      },
+      sourcePackageAlias("gateway-protocol", "session-row-deltas"),
+      sourcePackageAlias("gateway-protocol", "startup-unavailable"),
+      sourcePackageAlias("gateway-protocol", "system-agent-context"),
+      sourcePackageAlias("gateway-protocol", "version"),
+      sourcePackageAlias("gateway-protocol"),
       {
         find: "@openclaw/ai/internal/model-request-body",
         replacement: path.join(
@@ -206,26 +155,14 @@ export function createVitestResolveConfig(repoRoot: string) {
         find: "@openclaw/ai/event-stream",
         replacement: path.join(repoRoot, "packages", "ai", "src", "utils", "event-stream.ts"),
       },
-      {
-        find: "@openclaw/ai/providers",
-        replacement: path.join(repoRoot, "packages", "ai", "src", "providers.ts"),
-      },
-      {
-        find: "@openclaw/ai/types",
-        replacement: path.join(repoRoot, "packages", "ai", "src", "types.ts"),
-      },
-      {
-        find: "@openclaw/ai/validation",
-        replacement: path.join(repoRoot, "packages", "ai", "src", "validation.ts"),
-      },
+      sourcePackageAlias("ai", "providers"),
+      sourcePackageAlias("ai", "types"),
+      sourcePackageAlias("ai", "validation"),
       {
         find: /^@openclaw\/ai\/(.+)$/,
         replacement: path.join(repoRoot, "packages", "ai", "src", "$1.ts"),
       },
-      {
-        find: "@openclaw/ai",
-        replacement: path.join(repoRoot, "packages", "ai", "src", "index.ts"),
-      },
+      sourcePackageAlias("ai"),
       {
         find: "@openclaw/llm-core/diagnostics",
         replacement: path.join(repoRoot, "packages", "llm-core", "src", "utils", "diagnostics.ts"),
@@ -234,116 +171,26 @@ export function createVitestResolveConfig(repoRoot: string) {
         find: "@openclaw/llm-core/event-stream",
         replacement: path.join(repoRoot, "packages", "llm-core", "src", "utils", "event-stream.ts"),
       },
-      {
-        find: "@openclaw/llm-core/validation",
-        replacement: path.join(repoRoot, "packages", "llm-core", "src", "validation.ts"),
-      },
+      sourcePackageAlias("llm-core", "validation"),
       sourcePackageAlias("llm-core", "types"),
       sourcePackageAlias("llm-core", "model-contracts/anthropic"),
-      {
-        find: "@openclaw/llm-core",
-        replacement: path.join(repoRoot, "packages", "llm-core", "src", "index.ts"),
-      },
-      {
-        find: "@openclaw/model-catalog-core/configured-model-refs",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "configured-model-refs.ts",
-        ),
-      },
-      {
-        find: "@openclaw/model-catalog-core/model-catalog-refs",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "model-catalog-refs.ts",
-        ),
-      },
-      {
-        find: "@openclaw/model-catalog-core/model-catalog-normalize",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "model-catalog-normalize.ts",
-        ),
-      },
+      sourcePackageAlias("llm-core"),
+      sourcePackageAlias("model-catalog-core", "configured-model-refs"),
+      sourcePackageAlias("model-catalog-core", "model-catalog-refs"),
+      sourcePackageAlias("model-catalog-core", "model-catalog-normalize"),
       sourcePackageAlias("model-catalog-core", "model-catalog-pricing"),
       sourcePackageAlias("model-catalog-core", "model-inference-capabilities"),
-      {
-        find: "@openclaw/model-catalog-core/model-catalog-types",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "model-catalog-types.ts",
-        ),
-      },
-      {
-        find: "@openclaw/model-catalog-core/provider-id",
-        replacement: path.join(repoRoot, "packages", "model-catalog-core", "src", "provider-id.ts"),
-      },
-      {
-        find: "@openclaw/model-catalog-core/provider-model-id-normalization",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "provider-model-id-normalization.ts",
-        ),
-      },
-      {
-        find: "@openclaw/model-catalog-core/provider-model-id-normalize",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "model-catalog-core",
-          "src",
-          "provider-model-id-normalize.ts",
-        ),
-      },
-      {
-        find: "@openclaw/model-catalog-core",
-        replacement: path.join(repoRoot, "packages", "model-catalog-core", "src", "index.ts"),
-      },
-      {
-        find: "@openclaw/net-policy/ip",
-        replacement: path.join(repoRoot, "packages", "net-policy", "src", "ip.ts"),
-      },
-      {
-        find: "@openclaw/net-policy/ipv4",
-        replacement: path.join(repoRoot, "packages", "net-policy", "src", "ipv4.ts"),
-      },
-      {
-        find: "@openclaw/net-policy/redact-sensitive-url",
-        replacement: path.join(
-          repoRoot,
-          "packages",
-          "net-policy",
-          "src",
-          "redact-sensitive-url.ts",
-        ),
-      },
-      {
-        find: "@openclaw/net-policy/url-protocol",
-        replacement: path.join(repoRoot, "packages", "net-policy", "src", "url-protocol.ts"),
-      },
-      {
-        find: "@openclaw/net-policy/url-userinfo",
-        replacement: path.join(repoRoot, "packages", "net-policy", "src", "url-userinfo.ts"),
-      },
-      {
-        find: "@openclaw/net-policy",
-        replacement: path.join(repoRoot, "packages", "net-policy", "src", "index.ts"),
-      },
+      sourcePackageAlias("model-catalog-core", "model-catalog-types"),
+      sourcePackageAlias("model-catalog-core", "provider-id"),
+      sourcePackageAlias("model-catalog-core", "provider-model-id-normalization"),
+      sourcePackageAlias("model-catalog-core", "provider-model-id-normalize"),
+      sourcePackageAlias("model-catalog-core"),
+      sourcePackageAlias("net-policy", "ip"),
+      sourcePackageAlias("net-policy", "ipv4"),
+      sourcePackageAlias("net-policy", "redact-sensitive-url"),
+      sourcePackageAlias("net-policy", "url-protocol"),
+      sourcePackageAlias("net-policy", "url-userinfo"),
+      sourcePackageAlias("net-policy"),
       ...sourcePackageAliasesFromExports(
         "normalization-core",
         normalizationCorePackageJson.exports,

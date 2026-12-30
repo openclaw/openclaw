@@ -223,6 +223,7 @@ describe("exec approvals config", () => {
       ask: "always",
       askFallback: "deny",
       autoAllowSkills: false,
+      allowAlways: true,
     });
     expect(resolved.agentSources).toEqual({
       security: "agents.*.security",

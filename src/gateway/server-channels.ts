@@ -70,6 +70,7 @@ import { waitForChannelStopGracefully } from "./channel-stop-timeout.js";
 import {
   captureChannelAccountRestart,
   createChannelAccountLifetime,
+  resolveChannelAccountStopFallback,
   runChannelAccountStop,
 } from "./server-channel-account-lifetime.js";
 import { createChannelAutostartRecovery } from "./server-channel-autostart-recovery.js";
@@ -261,22 +262,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               : undefined));
     const next = { ...current, ...patch, ...(lifecycle ? { lifecycle } : {}), accountId };
     store.runtimes.set(accountId, next);
-    return next;
-  };
-
-  const setRuntimeFromTaskStatus = (
-    channelId: ChannelId,
-    accountId: string,
-    patch: ChannelAccountSnapshot,
-    abortSignal: AbortSignal,
-  ): ChannelAccountSnapshot => {
-    const safePatch = abortSignal.aborted
-      ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, accountId))
-      : patch;
-    const next = setRuntime(channelId, accountId, safePatch);
-    if (!abortSignal.aborted && (next.lifecycle === "ready" || patch.terminalDisconnect === true)) {
-      releaseRouteHandoff(getStore(channelId), accountId);
-    }
     return next;
   };
 
@@ -539,6 +524,11 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           }
           const account = await resolveChannelAccount({ plugin, cfg, accountId: id });
           capabilityLease.assertActive("startup");
+          if (explicitlyDisabled) {
+            assertStartCurrent();
+            skipAccount("disabled", { enabled: false });
+            return;
+          }
           const accountContext = createAccountContext(
             channelId,
             id,
@@ -651,6 +641,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             return;
           }
           let channelRunDurationMs: number | undefined;
+          let taskReconnectAttempts: number | undefined;
           setRuntime(channelId, id, {
             enabled: true,
             ...(linkState === "linked" ? { linked: true } : {}),
@@ -718,10 +709,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                     () =>
                       startAccount({
                         ...accountContext,
-                        setStatus: (next) =>
-                          isCurrentTask()
-                            ? setRuntimeFromTaskStatus(channelId, id, next, abort.signal)
-                            : getRuntime(channelId, id),
+                        setStatus: setTaskStatus,
                         invalidateDirectoryCache: () =>
                           resetDirectoryCache({ cfg, channel: channelId, accountId: id }),
                         ...(channelRuntimeForTask ? { channelRuntime: channelRuntimeForTask } : {}),
@@ -788,7 +776,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               }
               if (getRuntime(channelId, id).terminalDisconnect) {
                 restarts.delete(rKey);
-                setRestartState(false);
+                setRestartState(false, taskReconnectAttempts);
                 log.info?.(`[${id}] auto-restart skipped, terminal disconnect`);
                 return;
               }
@@ -853,6 +841,32 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 releaseRouteHandoff(store, id, routeHandoff);
               }
             });
+          function setTaskStatus(patch: ChannelAccountSnapshot) {
+            if (!isCurrentTask()) {
+              return getRuntime(channelId, id);
+            }
+            const safePatch = abort.signal.aborted
+              ? sanitizeAbortedTaskStatusPatch(patch, getRuntime(channelId, id))
+              : patch;
+            if (Object.hasOwn(safePatch, "reconnectAttempts")) {
+              const current = getRuntime(channelId, id);
+              const copiesRestartState =
+                Object.hasOwn(safePatch, "restartPending") &&
+                safePatch.restartPending === current.restartPending &&
+                safePatch.reconnectAttempts === current.reconnectAttempts;
+              if (!copiesRestartState) {
+                taskReconnectAttempts = safePatch.reconnectAttempts;
+              }
+            }
+            const next = setRuntime(channelId, id, safePatch);
+            if (
+              !abort.signal.aborted &&
+              (next.lifecycle === "ready" || patch.terminalDisconnect === true)
+            ) {
+              releaseRouteHandoff(store, id);
+            }
+            return next;
+          }
           function releaseTask() {
             if (isCurrentTask()) {
               store.tasks.delete(id);
@@ -955,7 +969,8 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         const currentStop = store.stops.get(id);
         if (currentStop?.status === "stopping") {
           const outcome = await currentStop.attempt;
-          return optsLocal.strict && !currentStop.settled && outcome.status === "fulfilled"
+          const unsettled = !currentStop.settled || (retainCleanupOwner && store.starting.has(id));
+          return optsLocal.strict && unsettled && outcome.status === "fulfilled"
             ? {
                 status: "rejected",
                 error: new Error(`Channel ${channelId}/${id} still owns running work.`),
@@ -979,18 +994,17 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           if (!canHandoff) {
             releaseRouteHandoff(store, id);
           }
-          const task = store.tasks.get(id);
-          const fallbackStop =
-            !lifetime && !explicitlyDisabled && plugin
-              ? runPluginCleanup(plugin, () => {
-                  const gateway = plugin.gateway;
-                  const stopAccount = gateway?.stopAccount;
-                  return gateway && stopAccount
-                    ? { gateway, stopAccount, plugin, cfg, accountId: id }
-                    : undefined;
-                })
-              : undefined;
-          if (!lifetime && !task && !fallbackStop && !retainedCleanup) {
+          const task =
+            store.tasks.get(id) ??
+            (optsLocal.strict && retainCleanupOwner ? store.starting.get(id) : undefined);
+          const fallback = resolveChannelAccountStopFallback(
+            lifetime,
+            explicitlyDisabled ? undefined : plugin,
+            cfg,
+            id,
+            manual,
+          );
+          if (!lifetime && !task && !fallback && !retainedCleanup) {
             stopState.settled = true;
             return { status: "fulfilled" };
           }
@@ -1008,7 +1022,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           let outcome: ChannelAccountStopOutcome = { status: "fulfilled" };
           let stopAccountSettled = true;
           const teardown = lifetime?.teardown;
-          if (teardown || fallbackStop || retainedCleanup) {
+          if (teardown || fallback || retainedCleanup) {
             const stopLease = createPluginRuntimeCapabilityLease("channel account stop");
             try {
               let stopAccountStarted = retainedCleanup !== undefined;
@@ -1019,7 +1033,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                   rootScheduler: opts.scheduler,
                   lease: stopLease,
                   teardown,
-                  fallback: fallbackStop,
+                  fallback,
                   createFallbackContext: (account, scheduler) =>
                     createAccountContext(
                       channelId,
@@ -1152,6 +1166,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const failedStop = stopOutcomes.find((outcome) => outcome.status === "rejected");
     if (failedStop) {
       throw failedStop.error;
+    }
+    if (accountId && !manual && plugin) {
+      const currentAccountIds = runPluginCleanup(plugin, () =>
+        plugin.config.listAccountIds(getRuntimeConfig()),
+      );
+      evictStaleChannelAccountState(channelId, store, currentAccountIds);
     }
   };
 

@@ -6,6 +6,41 @@ export const PickerNavigation = createContext<ReturnType<typeof createPickerNavi
   null,
 );
 
+export function createHostedReasonScroll() {
+  let reason: HTMLElement | undefined;
+  return {
+    content: (element: HTMLElement) => {
+      reason = element;
+    },
+    keydown: nativeListener("keydown", (event) => {
+      if (
+        !reason ||
+        event.defaultPrevented ||
+        isComposingKeyboardEvent(event) ||
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        !["Home", "End", "PageUp", "PageDown"].includes(event.key) ||
+        !reason.clientHeight ||
+        reason.scrollHeight <= reason.clientHeight
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (event.key === "Home" || event.key === "End") {
+        reason.scrollTop = event.key === "Home" ? 0 : reason.scrollHeight;
+      } else {
+        reason.scrollTop += event.key === "PageUp" ? -reason.clientHeight : reason.clientHeight;
+      }
+    }),
+  };
+}
+
 export function createPickerNavigation() {
   const id = createUniqueId();
   const options = new Set<HTMLElement>();

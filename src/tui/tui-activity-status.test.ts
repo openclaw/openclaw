@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createTuiProgramStatusReporter, type TuiRunOutcome } from "./tui-activity-status.js";
+import {
+  createTuiProgramStatusReporter,
+  formatTuiActivityStatusLabel,
+  type TuiRunOutcome,
+} from "./tui-activity-status.js";
 
 function createRecorder() {
   const reports: Array<{ state: string }> = [];
@@ -13,6 +17,13 @@ function createRecorder() {
 }
 
 describe("tui program status", () => {
+  it("formats streaming as working for the status line while keeping other labels unchanged", () => {
+    expect(formatTuiActivityStatusLabel("streaming")).toBe("working");
+    expect(formatTuiActivityStatusLabel("waiting")).toBe("waiting");
+    expect(formatTuiActivityStatusLabel("idle")).toBe("idle");
+    expect(formatTuiActivityStatusLabel("error")).toBe("error");
+  });
+
   it("reports working during a run and done when it completes", () => {
     const { reports, set, states } = createRecorder();
     set("starting up");

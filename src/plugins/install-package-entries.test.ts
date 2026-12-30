@@ -2,11 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeEach, expect, it } from "vitest";
 import { resetGlobalHookRunner } from "./hook-runner-global.js";
-import {
-  installPluginFromPath,
-  PLUGIN_INSTALL_ERROR_CODE,
-  resolvePluginInstallDir,
-} from "./install.js";
+import { resolvePluginInstallDir } from "./install-paths.js";
+import { installPluginFromPath, PLUGIN_INSTALL_ERROR_CODE } from "./install.js";
 import { createSyncSuiteTempRootTracker } from "./test-helpers/fs-fixtures.js";
 
 const temps = createSyncSuiteTempRootTracker("openclaw-plugin-install-entries");

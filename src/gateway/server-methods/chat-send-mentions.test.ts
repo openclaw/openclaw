@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveStateDir } from "../../config/paths.js";
@@ -311,14 +312,12 @@ describe("committed human mentions", () => {
     fixture.client.invalidated = false;
     const prepareRead = sharingTargetRead.prepareSessionSharingRead;
     for (const method of ["users.mentionable", "chat.send"] as const) {
-      const ready = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const held = vi
         .spyOn(sharingTargetRead, "prepareSessionSharingRead")
         .mockImplementationOnce(async (params) => {
           const prepared = await prepareRead(params);
-          ready.resolve();
-          await release.promise;
+          await gate.hold();
           return prepared;
         });
       const inFlight =
@@ -327,13 +326,13 @@ describe("committed human mentions", () => {
           : fixture.send(vi.fn(), {});
       try {
         await Promise.race([
-          ready.promise,
+          gate.entered,
           inFlight.then(() => {
             throw new Error(`${method} completed before the held preparation`);
           }),
         ]);
         setUserProfileRole(fixture.client.authenticatedUserProfile!.profileId, "disabled");
-        release.resolve();
+        gate.release();
         expect(await inFlight).toHaveBeenCalledWith(
           false,
           undefined,
@@ -342,7 +341,7 @@ describe("committed human mentions", () => {
         await expectUncommitted(fixture);
         expect(await fixture.read()).toEqual([]);
       } finally {
-        release.resolve();
+        gate.release();
         held.mockRestore();
         await inFlight;
         setUserProfileRole(fixture.client.authenticatedUserProfile!.profileId, "guest");
@@ -456,7 +455,7 @@ describe("committed human mentions", () => {
     expect(call[1]).toBeDefined();
     await removeSessionMember(fixture.scope, fixture.bobId, undefined, fixture.scope.sessionId);
     await expect(fixture.inbox.recordCommittedInputAsync(...call)).rejects.toThrow(
-      "mention notifications could not be delivered",
+      "may not get an Inbox notification",
     );
     expect(await fixture.members()).toEqual([]);
     expect(await fixture.read()).toEqual([]);
@@ -634,7 +633,7 @@ describe("committed human mentions", () => {
         }
         expect(recorder.hasPersisted()).toBe(true);
         await fixture.finishDispatch();
-        await fixture.read();
+        expect(await fixture.read()).toEqual([]);
         expect(fixture.readTranscript()).toContainEqual(
           expect.objectContaining({
             type: "message",
@@ -651,7 +650,8 @@ describe("committed human mentions", () => {
           "mentions.failed",
           expect.objectContaining({
             sessionKey: fixture.scope.sessionKey,
-            errorMessage: expect.stringContaining("mention notifications could not be delivered"),
+            errorMessage:
+              "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
           }),
           new Set([fixture.client.connId]),
         );
@@ -906,7 +906,7 @@ describe("committed human mentions", () => {
             "mentions.failed",
             expect.objectContaining({
               sessionKey: fixture.scope.sessionKey,
-              errorMessage: expect.stringContaining("mention notifications could not be delivered"),
+              errorMessage: expect.stringContaining("may not get an Inbox notification"),
             }),
             new Set([fixture.client.connId]),
           );

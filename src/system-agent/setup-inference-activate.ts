@@ -27,6 +27,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { stripPendingPluginInstallRecords } from "../plugins/install-record-commit.js";
 import { createPluginCache } from "../plugins/plugin-cache.js";
 import type { PluginCache } from "../plugins/plugin-cache.js";
+import { ProviderAuthFailure, readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { resolveUserPath } from "../utils.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
@@ -218,6 +219,11 @@ async function withSetupInferenceErrorRedaction<T>(
         SetupInferenceOwnerDriftError,
         SetupInferenceActivationIndeterminateError,
       ].find((ErrorType) => error instanceof ErrorType) ?? Error;
+    const authFailure = RedactedError === Error ? readProviderAuthFailure(error) : undefined;
+    if (authFailure) {
+      // Retain the recovery reason without forwarding the original detail or cause.
+      throw new ProviderAuthFailure(authFailure.reason, { providerDetail: redacted });
+    }
     throw new RedactedError(redacted);
   }
 }
@@ -687,10 +693,12 @@ async function verifyAndActivateCandidate(
       },
     };
     await commitSetupInferenceActivation({
+      // Selecting the first model may have to load its plugin, also when the provider already has a
+      // saved key: without a model in use, there is no working connection to keep.
       preserveWorkingConnection: Boolean(
-        savedCredential?.setup?.replacement ||
-        (params.selectModel !== false &&
-          (baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId))),
+        params.selectModel === false
+          ? savedCredential?.setup?.replacement
+          : baselineRoute.route || resolveAgentEffectiveModelPrimary(cfg, routeAgentId),
       ),
       requireApplied: params.automaticSetup,
       assertCurrent: () => throwIfSetupInferenceCancelled(params),

@@ -128,7 +128,7 @@ export async function withReadFixture(
   options: {
     personal?: boolean;
     scopes?: string[];
-    others?: "none" | "view";
+    others?: "none" | "invited" | "view";
     foreign?: boolean;
   } = {},
 ) {
@@ -150,7 +150,7 @@ export async function withReadFixture(
         },
       });
     }
-    await captureRuntimeConfigAsyncReader()();
+    await captureRuntimeConfigAsyncReader({ observe: false })();
     const profile = options.personal
       ? ensureProfileForEmail("publication-reader@example.test")
       : undefined;

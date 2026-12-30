@@ -40,21 +40,8 @@ export type MemoryWorkspaceMaintenance = {
   mkdir: (directory: string) => Promise<void>;
   rename: (from: string, to: string) => Promise<void>;
   resolveWritePath: (filePath: string) => Promise<string>;
-  commitContent: (params: MemoryFileCommit) => Promise<void>;
-  resolveDreamsPath: () => Promise<string>;
+  commitContent: (params: MemoryFileCommit, assertCurrent?: () => void) => Promise<void>;
   readDreams: (filePath: string) => Promise<string>;
-  writeDreams: (
-    filePath: string,
-    content: string,
-    assertCurrent?: () => void,
-    workspaceFileMode?: WorkspaceFileMode,
-  ) => Promise<void>;
-  replaceReport: (
-    filePath: string,
-    content: string,
-    workspaceFileMode?: WorkspaceFileMode,
-  ) => Promise<void>;
-  appendCorpus: (filePath: string, content: string, assertCurrent?: () => void) => Promise<number>;
 };
 
 export type MemoryWorkspaceWatchRequest = {

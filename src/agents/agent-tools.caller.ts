@@ -70,6 +70,12 @@ export function createCodingToolsGatewayCaller(params: {
           !toolPolicyRestrictsTools(capabilityProfile.policy.senderPolicy)
             ? { sessionEventToolsAllowSessionScoped: true as const }
             : {}),
+          ...(options.sessionEventSteerEligible
+            ? { sessionEventSteerEligible: options.sessionEventSteerEligible }
+            : {}),
+          ...(options.sessionEventSteerNarrowed
+            ? { sessionEventSteerNarrowed: options.sessionEventSteerNarrowed }
+            : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
             permissionMode: options.pluginExecutionAuthority?.participationCeiling
               ? options.sessionPermissionPolicy?.sourceMode
@@ -79,10 +85,7 @@ export function createCodingToolsGatewayCaller(params: {
             ? { sessionEventDelivery: false as const }
             : {}),
           ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
-          sessionEventCwd:
-            options.sandbox?.enabled && options.sandbox.workspaceSource === "managed-worktree"
-              ? undefined
-              : options.cwd,
+          sessionEventCwd: options.sandbox?.enabled ? undefined : options.cwd,
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,

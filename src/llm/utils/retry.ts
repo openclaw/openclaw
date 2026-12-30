@@ -27,6 +27,7 @@ import {
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
   REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,
+  "persistent_chain_lost",
   REPETITIVE_OUTPUT_ERROR_CODE,
   DEGENERATE_OUTPUT_ERROR_CODE,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
@@ -54,6 +55,15 @@ export function isTerminalAssistantError(
       isSessionTranscriptTurnMismatchErrorMessage(message.errorMessage)) ||
     (message != null && resolveResponsesOutputIdentityRetry(message) === "stop") ||
     isProviderRefusalAssistantError(message)
+  );
+}
+
+export function isDroppedProviderConnection(
+  message: AssistantHistoryMessage | null | undefined,
+): boolean {
+  return Boolean(
+    message?.diagnostics?.some((diagnostic) => diagnostic.type === "provider_transport_failure") &&
+    isRetryableAssistantError(message),
   );
 }
 

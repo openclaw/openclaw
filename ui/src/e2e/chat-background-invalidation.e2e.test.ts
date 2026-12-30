@@ -10,6 +10,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForChatMenuWarmup } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI idle conversation updates" });
 const selectedKey = "agent:main:dashboard:idle-conversation";
@@ -19,11 +20,7 @@ const baseTime = 1_900_000_000_000;
 type MeasuredPane = HTMLElement & {
   state: Pick<
     ChatPageHost,
-    | "sessionKey"
-    | "chatMessages"
-    | "chatAvatarStatus"
-    | "modelAuthStatusResult"
-    | "chatBranchesSessionKey"
+    "sessionKey" | "chatMessages" | "chatAvatarStatus" | "modelAuthStatusResult"
   >;
   presence: { readonly snapshot: PresencePayload | undefined };
   render: () => unknown;
@@ -87,7 +84,7 @@ suite.define(() => {
       let foreign = createControlUiSessionRow(foreignKey, "Background conversation", baseTime);
       const gateway = await installMockGateway(page, {
         assistantAvatar: "",
-        deferredMethods: ["agent.identity.get", "models.authStatus", "sessions.branches.list"],
+        deferredMethods: ["agent.identity.get", "models.authStatus"],
         sessionKey: selectedKey,
         sessions: [selected, foreign],
         historyMessages: [
@@ -121,23 +118,10 @@ suite.define(() => {
         (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
         mountedPane,
       );
+      await waitForChatMenuWarmup(page);
       await pauseVirtualClock(page);
       await page.clock.runFor(1_000);
-      await gateway.waitForRequest("sessions.branches.list");
-      expect(
-        await page.evaluate(
-          () =>
-            document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-              ?.state.chatBranchesSessionKey,
-        ),
-      ).toBeNull();
-      await gateway.resolveDeferred("sessions.branches.list");
-      await page.waitForFunction(
-        (key) =>
-          document.querySelector<MeasuredPane>("openclaw-chat-pane.chat-pane-cache__pane--active")
-            ?.state.chatBranchesSessionKey === key,
-        selectedKey,
-      );
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const probe = await observePaneRenders(page);
       const counts = { foreign: [] as number[], presence: 0, selected: 0, viewer: 0 };
       try {
@@ -209,6 +193,7 @@ suite.define(() => {
         );
         expect(await paneViewer.count()).toBe(1);
         await expect.poll(() => sidebarViewer.count()).toBe(1);
+        expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
         console.info(JSON.stringify({ proof: "idle-conversation-event-renders", ...counts }));
       } finally {
         await probe.evaluate((owner) => owner.restore());

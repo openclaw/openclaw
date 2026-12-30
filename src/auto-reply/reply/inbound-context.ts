@@ -98,6 +98,7 @@ function applySupplementalContext(ctx: MsgContext): void {
     ReplyToBody: supplemental.quote?.body,
     ReplyToSender: supplemental.quote?.sender,
     ReplyToIsQuote: supplemental.quote?.isQuote,
+    ReplyToStructuredContext: supplemental.quote?.structuredContext,
     ForwardedFrom: supplemental.forwarded?.from,
     ForwardedFromType: supplemental.forwarded?.fromType,
     ForwardedFromId: supplemental.forwarded?.fromId,

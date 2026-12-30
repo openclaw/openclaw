@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createDeferred, createMemo, createSignal, onSettled } from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
@@ -188,6 +188,7 @@ function MobileHostContent(
       },
     },
     () => nativeHost,
+    createDeferred,
   );
   const openAutomation = (jobId: string) =>
     context?.navigate("cron", { search: `?${new URLSearchParams({ job: jobId })}` });

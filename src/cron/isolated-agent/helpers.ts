@@ -11,6 +11,7 @@ import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
+  shouldSuppressReasoningPayload,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import { truncateUtf16Safe } from "../../utils.js";
@@ -147,8 +148,20 @@ function isSuccessfulCronPayload(payload: DeliveryPayload | undefined): boolean 
   );
 }
 
+export function pickLastCronTextErrorPayload(
+  payloads: ReadonlyArray<Pick<ReplyPayload, "text" | "isError" | "isReasoning">>,
+) {
+  return payloads.findLast(
+    (payload) =>
+      payload?.isError === true &&
+      !shouldSuppressReasoningPayload(payload) &&
+      Boolean(payload.text?.trim()),
+  );
+}
+
 export function resolveCronPayloadOutcome(params: {
   payloads: DeliveryPayload[];
+  notices?: DeliveryPayload[];
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
@@ -172,9 +185,7 @@ export function resolveCronPayloadOutcome(params: {
   const lastErrorPayloadIndex = params.payloads.findLastIndex(
     (payload) => payload?.isError === true,
   );
-  const lastTextErrorPayload = params.payloads.findLast(
-    (payload) => payload?.isError === true && Boolean(payload?.text?.trim()),
-  );
+  const lastTextErrorPayload = pickLastCronTextErrorPayload(params.payloads);
   const lastErrorPayloadText = lastTextErrorPayload?.text?.trim();
   const errorPayloads = params.payloads.filter((payload) => payload?.isError === true);
   const normalizedFinalAssistantVisibleText = params.finalAssistantVisibleText?.trim()
@@ -249,7 +260,7 @@ export function resolveCronPayloadOutcome(params: {
   const resolvedDeliveryPayloads = finalDeliveryPayload
     ? [finalDeliveryPayload]
     : selectedDeliveryPayloads.length > 0
-      ? selectedDeliveryPayloads
+      ? [...(params.notices ?? []), ...selectedDeliveryPayloads]
       : synthesizedText
         ? [{ text: synthesizedText }]
         : [];

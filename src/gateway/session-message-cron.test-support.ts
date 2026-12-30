@@ -86,6 +86,7 @@ export function registerCronSessionCompletionEventTests({
           job,
           deliveryAttemptFence: null,
           agentId: "main",
+          workspaceDir: "/tmp/openclaw-cron-test-workspace",
           agentSessionKey: "cron:job-webchat",
           sourceSessionKey: sessionKey,
           sourceSessionGeneration: {
@@ -134,7 +135,7 @@ export function registerCronSessionCompletionEventTests({
           content: [
             {
               type: "text",
-              text: "[Current WebChat completion]\nThe detached cron finished without another user message.",
+              text: "The detached cron finished without another user message.",
             },
           ],
           openclawAutomation: {

@@ -1,3 +1,4 @@
+import { isScheduledOwnerToolPolicyRestricted } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
@@ -23,9 +24,13 @@ import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 
 export async function runCodexAppServerAttempt(
-  params: CodexRunAttemptParams,
+  attemptParams: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
 ): Promise<EmbeddedRunAttemptResult> {
+  const params: CodexRunAttemptParams = {
+    ...attemptParams,
+    scheduledOwnerToolPolicyRestricted: isScheduledOwnerToolPolicyRestricted(),
+  };
   if (
     params.requireWorkspaceOnly === true &&
     (params.disableTools === true ||
@@ -98,7 +103,7 @@ export async function runCodexAppServerAttempt(
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
           try {
-            const lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
+            using lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
             const notifications = createCodexAttemptNotificationController(
               startedResources,
               turnRuntime,

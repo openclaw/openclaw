@@ -346,6 +346,8 @@ function addQuarterHourTokens(
   target.output += source.output;
   target.cacheRead += source.cacheRead;
   target.cacheWrite += source.cacheWrite;
+  target.cacheUnmeasuredInput =
+    (target.cacheUnmeasuredInput ?? 0) + (source.cacheUnmeasuredInput ?? 0);
   target.totalTokens += source.totalTokens;
   target.totalCost += source.totalCost;
 }
@@ -625,9 +627,19 @@ export function buildSessionCostSummaryFromRollup(params: {
 
     dailyMessages.add([{ date: dayKey, ...bucket.messageCounts }]);
     quarterMessages.add([{ ...quarter, ...bucket.messageCounts }]);
-    const { input, output, cacheRead, cacheWrite, totalTokens, totalCost } = bucket.totals;
+    const { input, output, cacheRead, cacheWrite, cacheUnmeasuredInput, totalTokens, totalCost } =
+      bucket.totals;
     quarterTokens.add([
-      { ...quarter, input, output, cacheRead, cacheWrite, totalTokens, totalCost },
+      {
+        ...quarter,
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        cacheUnmeasuredInput,
+        totalTokens,
+        totalCost,
+      },
     ]);
     dailyModels.add(
       bucket.models.map((model) => ({

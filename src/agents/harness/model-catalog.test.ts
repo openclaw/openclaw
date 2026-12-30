@@ -19,22 +19,6 @@ import {
 } from "./model-catalog.js";
 import type { AgentHarness } from "./types.js";
 
-vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../plugins/provider-manifest-defaults.generated.js")
-  >()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
-
 function row(id: string, fields: Partial<ModelCatalogEntry>): ModelCatalogEntry {
   return { provider: "fixture", id, name: id, ...fields };
 }

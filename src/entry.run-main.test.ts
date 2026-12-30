@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { useAutoCleanupTempDirTracker } from "../test/helpers/temp-dir.js";
 import { ExpectedCliError } from "./cli/expected-cli-error.js";
 import { runMainOrRootHelp } from "./entry.js";
+import { StartupMaintenanceRequiredError } from "./infra/startup-maintenance-required.js";
 import type { PluginRuntime } from "./plugin-sdk/runtime-store.js";
 import { buildPluginApi } from "./plugins/api-builder.js";
 import { instrumentPluginInstanceApi } from "./plugins/api-facades.js";
@@ -54,6 +55,32 @@ describe("entry run-main boundary", () => {
       expect(errorSpy).not.toHaveBeenCalledWith(
         expect.stringContaining(startup ? "The CLI command failed" : "Could not start the CLI"),
       );
+    }
+  });
+
+  const newer = new StartupMaintenanceRequiredError("newer-schema", "State schema is too new");
+  it.each([
+    { command: "run", error: newer, code: 78 },
+    { command: "run", error: new Error("Startup failed", { cause: newer }), code: 78 },
+    { command: "run", error: new Error(newer.message), code: 1 },
+    {
+      command: "run",
+      error: new StartupMaintenanceRequiredError("state-migrations", "Pending migration"),
+      code: 1,
+    },
+    { command: "status", error: newer, code: 1 },
+  ])("exits with $code for node $command on $error.message", async ({ command, error, code }) => {
+    vi.stubEnv("OPENCLAW_DEBUG", "0");
+    // mock-isolation: Exercise the exit boundary without starting a persistent node host.
+    vi.doMock("./cli/run-main.js", async () => ({
+      runCli: async () => {
+        throw error;
+      },
+    }));
+    await runMainOrRootHelp(["node", "openclaw", "--profile", "fixture", "node", command]);
+    expect(process.exitCode).toBe(code);
+    if (code === 78) {
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(newer.message));
     }
   });
 

@@ -3,18 +3,25 @@ import type { ContentBlock } from "@modelcontextprotocol/client";
 import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
+import { USER_TOOL_INTERRUPTION_MESSAGE } from "../../packages/agent-core/src/tool-interruption.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
+import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
+import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
-import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import {
+  readToolResultDetails,
+  resolveToolResultFailureKind,
+} from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -121,11 +128,11 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
+      const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
       const execution = await executeMcpLoopbackToolCall({
         tool,
-        toolName,
+        ...errorSource,
         toolArgs,
-        toolCallId: `mcp-${crypto.randomUUID()}`,
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
@@ -134,10 +141,27 @@ export async function handleMcpJsonRpc(params: {
         present: (result, isError) =>
           copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
+            jsonRpcResult(id, {
+              content: presentToolErrorResult(
+                {
+                  content: normalizeToolCallContent(result),
+                  details: readToolResultDetails(result),
+                  isError,
+                },
+                errorSource,
+              ).content,
+              isError,
+            }),
           ),
       });
-      return "message" in execution ? toolError(execution.message) : execution.value;
+      if (!("message" in execution)) {
+        return execution.value;
+      }
+      return toolError(
+        execution.thrown
+          ? presentToolError({ ...errorSource, text: execution.message })
+          : execution.message,
+      );
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -163,7 +187,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
-}): Promise<{ value: T } | { message: string }> {
+}): Promise<{ value: T } | { message: string; thrown?: true }> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
   let executedToolArgs = toolArgs;
@@ -197,7 +221,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   };
   try {
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
-      const result = await tool.execute(toolCallId, toolArgs, params.signal);
+      const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
       return { value: params.present(result, true) };
     }
@@ -252,22 +276,38 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       return { message: "Tool call authorization expired" };
     }
     assertGatewayToolPolicy(finalizedToolArgs);
-    let result: Awaited<ReturnType<typeof tool.execute>>;
+    let execution: Awaited<ReturnType<typeof runLoopbackTool>>;
     try {
       const { authorizeToolCall } = params;
-      result = await runWithSessionMcpToolCallAuthority(
+      execution = await runWithSessionMcpToolCallAuthority(
         authorizeToolCall &&
           (() => {
             if (!authorizeToolCall()) {
               throw new Error("Tool call authorization expired");
             }
           }),
-        () => tool.execute(toolCallId, finalizedToolArgs, params.signal),
+        () =>
+          runLoopbackTool(
+            tool,
+            params.hookContext?.runId,
+            toolCallId,
+            finalizedToolArgs,
+            params.signal,
+          ),
       );
     } catch (error) {
       throw tool.resultContentSource === "network"
         ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
         : error;
+    }
+    const { result, interrupted } = execution;
+    if (interrupted) {
+      reportToolCallResult(
+        { outcome: "cancelled", result },
+        result,
+        USER_TOOL_INTERRUPTION_MESSAGE,
+      );
+      return { value: params.present(result, false) };
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
@@ -290,6 +330,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       error,
       message,
     );
-    return { message: message || "tool execution failed" };
+    return { message: message || "tool execution failed", thrown: true };
   }
 }

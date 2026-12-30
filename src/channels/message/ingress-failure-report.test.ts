@@ -10,8 +10,15 @@ import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-he
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
-import { createChannelIngressDrain } from "./ingress-drain.js";
-import { createTestIngressQueue, withTempState } from "./ingress-drain.test-helpers.js";
+import {
+  createChannelIngressDrain,
+  type CreateChannelIngressDrainOptions,
+} from "./ingress-drain.js";
+import {
+  createTestIngressQueue,
+  withTempState,
+  type IngressDrainTestPayload,
+} from "./ingress-drain.test-helpers.js";
 import { createIngressFailureReporter } from "./ingress-failure-report.js";
 import type { ChannelIngressQueueClaim } from "./ingress-queue.types.js";
 
@@ -33,6 +40,26 @@ function registerObserver(handler: PluginHookHandlerMap["channel_ingress_failed"
     await instance.dispose();
   });
   return instance;
+}
+
+function createFailureDrain(
+  queue: ReturnType<typeof createTestIngressQueue>,
+  dispatchClaimedEvent: CreateChannelIngressDrainOptions<IngressDrainTestPayload>["dispatchClaimedEvent"],
+) {
+  const notices: string[] = [];
+  const drain = createChannelIngressDrain({
+    queue,
+    retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
+    dispatchClaimedEvent,
+    onDeadLetter: ({ id }) => {
+      notices.push(id);
+    },
+  });
+  const start = async (id: string) => {
+    await queue.enqueue(id, { text: "test" });
+    expect(await drain.drainOnce()).toEqual({ started: 1 });
+  };
+  return { drain, notices, start };
 }
 
 function claim(): ChannelIngressQueueClaim<unknown> {
@@ -84,35 +111,29 @@ it("delivers original ingress identity to an actual plugin hook without a fabric
 it("reports only committed failures and preserves the notice when the observer rejects", async () => {
   await withTempState(async (stateDir) => {
     const queue = createTestIngressQueue(stateDir);
-    const notices: string[] = [];
     const observed: string[] = [];
     registerObserver(async ({ eventId }) => {
       observed.push(eventId);
       throw new Error("observer unavailable");
     });
-    const drain = createChannelIngressDrain({
-      queue,
-      retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
-      dispatchClaimedEvent: async (event, lifecycle) => {
-        if (event.id === "dropped") {
-          await lifecycle.onDropped?.("queue-cap-new");
-          return;
-        }
-        if (event.id === "lost") {
-          await queue.release(event);
-        }
-        throw new Error("delivery failed");
-      },
-      onDeadLetter: ({ id }) => {
-        notices.push(id);
-      },
+    const { drain, notices, start } = createFailureDrain(queue, async (event, lifecycle) => {
+      if (event.id === "dropped") {
+        await lifecycle.onDropped?.("queue-cap-new");
+        return;
+      }
+      if (event.id === "lost") {
+        await queue.release(event);
+      }
+      throw new Error("delivery failed");
     });
     try {
       for (const id of ["committed", "dropped", "lost"]) {
-        await queue.enqueue(id, { text: "test" });
-        expect(await drain.drainOnce()).toEqual({ started: 1 });
+        await start(id);
         await drain.waitForIdle();
       }
+      expect(await queue.listFailed?.()).toContainEqual(
+        expect.objectContaining({ id: "dropped", reason: "queue-cap-new" }),
+      );
       expect(await queue.listPending()).toMatchObject([{ id: "lost" }]);
       expect(observed).toEqual(["committed"]);
       expect(notices).toEqual(["committed"]);
@@ -129,25 +150,16 @@ it("notifies the transport immediately even if an observer times out or has clos
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const observed: string[] = [];
-    const notices: string[] = [];
     const observer = registerObserver(async ({ eventId }) => {
       observed.push(eventId);
       entered.resolve();
       await release.promise;
     });
-    const drain = createChannelIngressDrain({
-      queue,
-      retryPolicy: { maxAttempts: 1, deadLetterMinAgeMs: 0 },
-      dispatchClaimedEvent: async () => {
-        throw new Error("delivery failed");
-      },
-      onDeadLetter: ({ id }) => {
-        notices.push(id);
-      },
+    const { drain, notices, start } = createFailureDrain(queue, async () => {
+      throw new Error("delivery failed");
     });
     try {
-      await queue.enqueue("slow", { text: "test" });
-      await drain.drainOnce();
+      await start("slow");
       await entered.promise;
       expect(await queue.listFailed?.()).toMatchObject([{ id: "slow" }]);
       expect(notices).toEqual(["slow"]);
@@ -160,8 +172,7 @@ it("notifies the transport immediately even if an observer times out or has clos
       release.resolve();
       await observer.dispose();
 
-      await queue.enqueue("closed", { text: "test" });
-      await drain.drainOnce();
+      await start("closed");
       await drain.waitForIdle();
       expect(observed).toEqual(["slow"]);
       expect(notices).toEqual(["slow", "closed"]);

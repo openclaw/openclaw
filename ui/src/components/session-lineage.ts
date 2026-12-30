@@ -15,7 +15,6 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
   resolveUiConversationIdentity,
-  resolveUiSessionNavigationParentKey,
   uiConversationMatches,
   type UiSessionDefaultsHost,
 } from "../lib/sessions/session-key.ts";
@@ -24,6 +23,7 @@ import {
   createExistingSessionMatcher,
   matchesExistingSession,
 } from "../lib/sessions/session-row-reconcile.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 import {
   collectKnownSessionRows,
   evictArchivedSessionLineage,
@@ -254,8 +254,8 @@ export class SessionLineageOwner {
       previous &&
       row &&
       ((previous.sessionId && row.sessionId && previous.sessionId !== row.sessionId) ||
-        normalizeDefaultMainSessionAliasForUi(resolveUiSessionNavigationParentKey(previous)) !==
-          normalizeDefaultMainSessionAliasForUi(resolveUiSessionNavigationParentKey(row)))
+        normalizeDefaultMainSessionAliasForUi(resolveUiSessionPlacementParentKey(previous)) !==
+          normalizeDefaultMainSessionAliasForUi(resolveUiSessionPlacementParentKey(row)))
     ) {
       this.#retireWalk();
     }
@@ -409,7 +409,7 @@ export class SessionLineageOwner {
           selected && matchesFollowed(selected) ? selected : known.find(matchesFollowed);
         return (
           current !== undefined &&
-          !areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(current), parentKey)
+          !areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(current), parentKey)
         );
       }),
     );
@@ -467,7 +467,7 @@ export class SessionLineageOwner {
     const globalBinding = identity.sessionKey === "global" ? binding : null;
     const heldRoot = () => {
       const row = binding?.observation?.row;
-      if (!row || resolveUiSessionNavigationParentKey(row)) {
+      if (!row || resolveUiSessionPlacementParentKey(row)) {
         return undefined;
       }
       const { key: rowKey, sessionId, snapshotAt } = row;

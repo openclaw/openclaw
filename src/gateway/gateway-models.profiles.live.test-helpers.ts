@@ -325,6 +325,39 @@ class GatewayLiveAgentWaitError extends Error {
   }
 }
 
+class GatewayLiveReadFailure extends Error {
+  constructor(
+    message: string,
+    readonly failedTools: { exec: number; wait: number; read: number; other: number },
+  ) {
+    super(message);
+  }
+}
+
+export function checkGatewayLiveRead(
+  context: string,
+  turn: readonly unknown[],
+  hasMarkers: (result: Record<string, unknown>) => boolean,
+): Error | undefined {
+  const results = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
+  if (results.some((msg) => msg.isError !== true && hasMarkers(msg))) {
+    return undefined;
+  }
+  const failed = results.filter((msg) => msg.isError === true);
+  const counts = { exec: 0, wait: 0, read: 0, other: 0 };
+  for (const { toolName } of failed) {
+    const name =
+      toolName === "exec" || toolName === "wait" || toolName === "read" ? toolName : "other";
+    counts[name]++;
+  }
+  return new GatewayLiveReadFailure(
+    `${context}: expected a successful tool result containing both file markers ` +
+      `(turn rows: ${turn.length}; tool results: ${results.length}; failed tool results: ${failed.length}; ` +
+      `exec=${counts.exec}, wait=${counts.wait}, read=${counts.read}, other=${counts.other})`,
+    counts,
+  );
+}
+
 export function formatGatewayLiveFailureDiagnostic(params: {
   provider: string;
   model: string;
@@ -343,6 +376,9 @@ export function formatGatewayLiveFailureDiagnostic(params: {
     provider: identifier(params.provider, 128),
     model: identifier(params.model, 256),
     phase: params.phase,
+    ...(params.error instanceof GatewayLiveReadFailure
+      ? { failedTools: params.error.failedTools }
+      : {}),
     ...(params.error instanceof GatewayLiveAgentWaitError
       ? params.error.cause
       : summarizeGatewayLiveFailure(params.error)),

@@ -61,7 +61,7 @@ export function prepareSessionInputFromReplica(
     ) {
       return undefined;
     }
-    const pending = key ? hot.pendingInputs.find((row) => row.idempotency_key === key) : undefined;
+    const pending = key ? hot.pendingInputs?.find((row) => row.idempotency_key === key) : undefined;
     if (!pending && key) {
       return undefined;
     }

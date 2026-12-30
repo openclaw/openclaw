@@ -27,7 +27,7 @@ import { OpenClawIdErrorMessage } from "./error-message.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
 
-export function rebindRefusalMessage(refusal: RebindRefusal, hostname: string): string {
+function rebindRefusalMessage(refusal: RebindRefusal, hostname: string): string {
   switch (refusal.code) {
     case "bad_kit":
       return t("openclawId.moveKeysBadKit");

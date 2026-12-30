@@ -15,6 +15,11 @@ import { projectPublicSessionEntry } from "../../config/sessions/session-entry-p
 import * as sharingStore from "../../config/sessions/session-sharing-store.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import * as sharingLifecycle from "../../sessions/session-controller.lifecycle.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -29,6 +34,7 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  resetGlobalHookRunner();
   resetSecretRedactionRegistryForTest();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -103,6 +109,10 @@ async function setPublic(enabled: boolean, client?: GatewayClient, expectedSessi
 
 it("publishes, reuses, revokes and rotates links independently of team visibility", () =>
   withSession(async () => {
+    const publishedHook = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "public_session_published", handler: publishedHook }]),
+    );
     const published = await setPublic(true);
     expect(published?.[0]).toBe(true);
     const result = publication(published);
@@ -120,6 +130,11 @@ it("publishes, reuses, revokes and rotates links independently of team visibilit
     const repeated = publication(await setPublic(true));
     expect(repeated?.token).not.toBe(result?.token);
     expect(repeated?.createdAt).toBe(result?.createdAt);
+    expect(publishedHook).toHaveBeenCalledExactlyOnceWith(
+      { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: "Shared session" },
+      { agentId: scope.agentId },
+    );
+    expect(JSON.stringify(publishedHook.mock.calls)).not.toContain(firstGrant.id);
     const listed = await call("session.members.listEvidence", scope);
     const listedShare = Value.Decode(
       SessionMembersListEvidenceResultSchema,

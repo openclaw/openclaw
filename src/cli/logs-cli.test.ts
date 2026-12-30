@@ -279,6 +279,18 @@ it("renders terminal control bytes in journal fallback source metadata inertly",
   expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
 });
 
+it.each([
+  ["--timeout", "abc", "--json"],
+  ["--follow", "--timeout", ""],
+  ["--follow", "--timeout", "   "],
+  ["--timeout", "0"],
+])("rejects invalid timeouts before reading config or logs (%#)", async (...args) => {
+  await expect(runFailure(args)).rejects.toThrow("Invalid --timeout");
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
+});
+
 it("rejects combining --local-time with --utc", async () => {
   const flags = ["--local-time", "--utc"];
   const failure = await runLogsCli(["logs", ...flags]).catch((error: unknown) => error);
@@ -313,7 +325,7 @@ it("falls back to the configured local log on scope-upgrade errors", async () =>
   expect(stderr).toContain("Local Gateway RPC unavailable");
 });
 
-it("reads local logs and warns when broken config prevents Gateway target resolution", async () => {
+it("only falls back to local logs with broken config when --url is omitted", async () => {
   readGatewayDispatchConfig.mockImplementationOnce(() => {
     throw new SyntaxError("Invalid JSON5");
   });
@@ -324,6 +336,11 @@ it("reads local logs and warns when broken config prevents Gateway target resolu
     return { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" };
   });
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["Gateway startup failed"], 5));
+  for (const url of ["", "   "]) {
+    await expect(run(["--url", url, "--json"])).rejects.toThrow("--url must not be blank");
+  }
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   const { stdout, stderr } = await run(["--json"]);
   expect(stdout).toContain("Gateway startup failed");
   expectText(stderr, ["Configuration could not be read", "openclaw doctor --fix"]);

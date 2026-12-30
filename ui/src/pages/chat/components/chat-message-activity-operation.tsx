@@ -89,10 +89,11 @@ export function PreparedActivityRow(props: {
                   ? "squareTerminal"
                   : resolveToolDisplayIcon(props.activity.name ?? "")
             }
-            tool={{
-              toolName: props.activity.name ?? "",
-              pluginToolIcons: props.options.pluginToolIcons,
-            }}
+            tool={
+              props.activity.name
+                ? { toolName: props.activity.name, pluginToolIcons: props.options.pluginToolIcons }
+                : undefined
+            }
             style={{ display: "contents" }}
           />
         </span>
@@ -105,7 +106,7 @@ export function PreparedActivityRow(props: {
                   resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
-        <Show when={!isDeliveryReport()}>
+        <Show when={!isDeliveryReport() && props.activity.kind !== "helper-update"}>
           <span
             class={{
               "chat-tool-failure": props.activity.status === "failed",

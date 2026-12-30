@@ -323,7 +323,7 @@ describe("browser control server", () => {
       );
       const liveSnapshotCheck = report.checks?.find((check) => check.id === "live-snapshot");
       expect(liveSnapshotCheck).toMatchObject({ id: "live-snapshot", status: "pass" });
-      expect(cdpMocks.snapshotAria).toHaveBeenCalledWith({
+      expect(cdpMocks.countAriaSnapshotNodes).toHaveBeenCalledWith({
         wsUrl: "ws://127.0.0.1/devtools/page/abcd1234",
         limit: 25,
         lookup: expect.any(Function),

@@ -132,8 +132,7 @@ export function createPluginServiceNodeInvoker(options: {
     },
     async openDuplex(request) {
       const authority = prepare(request, true);
-      const { openOwnedGatewayNodeDuplex } =
-        await import("../gateway/server-plugins-node-runtime.js");
+      const { openOwnedGatewayNodeDuplex } = await import("../gateway/node-duplex-invoke.js");
       authority.assertCurrent();
       const context = resolver();
       if (!context?.nodeRegistry) {
@@ -151,7 +150,7 @@ export function createPluginServiceNodeInvoker(options: {
       };
       return await openOwnedGatewayNodeDuplex({
         params: request,
-        context,
+        sendInvokeInput: (invokeId, frame) => context.nodeRegistry.sendInvokeInput(invokeId, frame),
         ...boundAuthority,
         invokeNode: (params, stream, signal) => invoke(params, boundAuthority, stream, signal),
       });

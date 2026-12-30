@@ -4,10 +4,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
-import {
-  CHILD_SESSION_ROSTER_PAGE_SIZE,
-  fetchChildSessionRows,
-} from "../lib/sessions/child-session-data.ts";
+import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -16,11 +13,11 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
-  resolveUiSessionNavigationParentKey,
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 
-const MAX_SESSION_LINEAGE_DEPTH = 16;
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 export type RejectedLineageTarget = { key: string; agentId: string | null };
 
@@ -44,6 +41,7 @@ export type SidebarChildSessionRead = {
 };
 
 export type SidebarChildSessionQuery = {
+  scope: Parameters<typeof fetchChildSessionRows>[0]["query"];
   observation?: ReturnType<SessionCapability["observeList"]>;
   result?: SessionsListResult;
   loading?: boolean;
@@ -156,7 +154,7 @@ export async function fetchSessionLineage(params: {
         known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
-      const parentKey = resolveUiSessionNavigationParentKey(row);
+      const parentKey = resolveUiSessionPlacementParentKey(row);
       if (!parentKey) {
         break;
       }
@@ -298,7 +296,9 @@ export function scheduleSidebarChildSessions(
 
 export function applySidebarChildSessionSnapshot(
   params: {
-    owner: Parameters<typeof retireStaleChildSessionRows>[0];
+    owner: Parameters<typeof retireStaleChildSessionRows>[0] & {
+      involvedChildRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>>;
+    };
     sessions: SessionCapability;
     parentKey: string;
     query: SidebarChildSessionQuery;
@@ -342,16 +342,19 @@ export function applySidebarChildSessionSnapshot(
     return;
   }
   if (!refreshed) {
-    const rows = owner.childSessionRowsByParent[parentKey];
-    if (rows) {
-      const current = sessions.projectRows(rows);
-      if (current.some((row, index) => row !== rows[index])) {
-        owner.childSessionRowsByParent = {
-          ...owner.childSessionRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
+    const update = (field: "childSessionRowsByParent" | "involvedChildRowsByParent") => {
+      const rows = owner[field][parentKey];
+      if (rows) {
+        const current = sessions.projectRows(rows);
+        if (current.some((row, index) => row !== rows[index])) {
+          owner[field] = { ...owner[field], [parentKey]: current };
+          owner.requestSessionDataUpdate();
+        }
       }
+    };
+    update("childSessionRowsByParent");
+    if (query.scope.involvingMe) {
+      update("involvedChildRowsByParent");
     }
     return;
   }
@@ -366,8 +369,7 @@ export function applySidebarChildSessionSnapshot(
     try {
       const rows = await fetchChildSessionRows({
         sessions,
-        parentKey,
-        pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
+        query: query.scope,
         isCurrent,
         initialResult,
       });
@@ -381,12 +383,19 @@ export function applySidebarChildSessionSnapshot(
       if (!isCurrent()) {
         return;
       }
+      const projectedRows = sessions.projectRows(accepted);
       owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
         selectedKey(),
         owner.childSessionRowsByParent,
         parentKey,
-        sessions.projectRows(accepted),
+        projectedRows,
       );
+      if (query.scope.involvingMe) {
+        owner.involvedChildRowsByParent = {
+          ...owner.involvedChildRowsByParent,
+          [parentKey]: projectedRows,
+        };
+      }
       owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
       const errors = new Map(owner.childSessionErrorsByParent);
       errors.delete(parentKey);

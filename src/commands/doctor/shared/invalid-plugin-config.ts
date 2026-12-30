@@ -12,7 +12,9 @@ async function scanInvalidPluginConfig(cfg: OpenClawConfig): Promise<Set<string>
   if (validation.ok) {
     return hits;
   }
-  const legacyIssues = await findDoctorLegacyConfigIssues(cfg);
+  const legacyIssues = (await findDoctorLegacyConfigIssues(cfg)).filter(
+    (issue) => !issue.reviewOnly,
+  );
   for (const issue of validation.issues) {
     if (!issue.message.startsWith("invalid config:")) {
       continue;

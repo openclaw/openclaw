@@ -39,10 +39,12 @@ let nextKernelAt = 0;
 let nextReportAt = 0;
 let kernelPending = false;
 let reportPending = false;
-const interruptStacks = !process.versions.bun && Number(process.versions.node.split(".")[0]) < 26;
+const canInterrupt = !process.versions.bun;
+const interruptStacks = canInterrupt && Number(process.versions.node.split(".")[0]) < 26;
 let stackAttempts = 0;
 let nextStackAt = 0;
 let stackPending = false;
+let kernelStackPending = false;
 const RECOVERY_AFTER_MS = 5 * 60_000;
 let recoveryPending = false;
 let nextRecoveryAt = 0;
@@ -91,6 +93,10 @@ async function sampleKernel(beat: bigint, at: number) {
   nextKernelAt = at + 1000;
   try {
     const stat = await read(task + "stat");
+    const sampledAt = now();
+    const state = stat.startsWith("?")
+      ? stat
+      : stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
     const wchan = (await read(task + "wchan")).trim().slice(0, 64);
     const syscall = (await read(task + "syscall")).trim().split(/\s+/)[0];
     const rawStack = await read(task + "stack");
@@ -112,10 +118,8 @@ async function sampleKernel(beat: bigint, at: number) {
     const sched = numbers(await read(task + "schedstat"), /(?:^|\s)(\d+)/g).slice(0, 2);
     if (Atomics.load(clock, 0) === beat) {
       port.postMessage({
-        at,
-        state: stat.startsWith("?")
-          ? stat
-          : stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3),
+        at: sampledAt,
+        state,
         wchan,
         syscall,
         stack,
@@ -125,6 +129,12 @@ async function sampleKernel(beat: bigint, at: number) {
         psi,
         sched,
       });
+      if (state === "D" && canInterrupt && !kernelStackPending && Atomics.load(clock, 1) === 0n) {
+        kernelStackPending = true;
+        void requestStack(beat, sampledAt, true).finally(() => {
+          kernelStackPending = false;
+        });
+      }
     }
   } finally {
     kernelPending = false;
@@ -175,14 +185,12 @@ async function reportStall(beat: bigint, at: number) {
   }
 }
 
-async function sampleStack(beat: bigint, at: number) {
-  stackPending = true;
-  nextStackAt = at + (++stackAttempts < 3 ? 250 : 2_000);
+async function requestStack(beat: bigint, at: number, kernelBlocked = false) {
   const session = new Session();
   try {
     session.connectToMainThread();
     const params: Runtime.EvaluateParameterType & { disableBreaks: boolean } = {
-      expression: `globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(${at}, ${beat})`,
+      expression: `globalThis[Symbol.for("openclaw.stallFlightRecorder.capture")]?.(${at}, ${beat}${kernelBlocked ? ", true" : ""})`,
       returnByValue: true,
       silent: true,
       disableBreaks: true,
@@ -191,6 +199,15 @@ async function sampleStack(beat: bigint, at: number) {
   } catch {
   } finally {
     session.disconnect();
+  }
+}
+
+async function sampleStack(beat: bigint, at: number) {
+  stackPending = true;
+  nextStackAt = at + (++stackAttempts < 3 ? 250 : 2_000);
+  try {
+    await requestStack(beat, at);
+  } finally {
     stackPending = false;
   }
 }

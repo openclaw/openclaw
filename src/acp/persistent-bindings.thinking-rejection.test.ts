@@ -62,7 +62,7 @@ describe("configured ACP binding with an unadvertised inherited thinking level",
         });
       }
     });
-    return { state, ...mocks };
+    return { state };
   }
 
   it("keeps the binding online and the accepted thinking level", async () => {

@@ -113,6 +113,28 @@ it("reopens enclosing formatting across a quote block", () => {
   );
 });
 
+it("renders current and legacy expandable quotations with their credits", () => {
+  const { text } = getTelegramTextParts({
+    rich_message: {
+      blocks: [
+        {
+          type: "expandable_blockquote",
+          blocks: [
+            { type: "paragraph", text: "Quote heading" },
+            { type: "paragraph", text: "Quote body" },
+          ],
+          credit: "Current author",
+        },
+        { type: "expandable_blockquote", text: "Old quote", credit: "Legacy author" },
+        { type: "pullquote", text: "Pull quote", credit: "Pull author" },
+      ],
+    },
+  });
+  expect(text).toBe(
+    "Quote heading\nQuote body\nCurrent author\nOld quote\nLegacy author\nPull quote\nPull author",
+  );
+});
+
 it("renders forwarded rich messages so debounce sees text", () => {
   const rich = (text: string) =>
     ({ rich_message: { blocks: [{ type: "paragraph", text }] } }) as Parameters<
@@ -153,4 +175,13 @@ it("separates mention labels from executable text across entities and rich messa
     expect(projectChannelCommandText(source)).not.toContain("/exec");
     expect(projectChannelCommandText(source)).toContain("/think high");
   }
+});
+
+it("keeps a forwarded checklist with its batch without interpreting task text as commands", () => {
+  const parts = joinParts(
+    { checklist: { title: "Trip", tasks: [{ id: 1, text: "Pack" }] } },
+    { text: "Summarize these" },
+  );
+  expect(parts.text).toBe("[Checklist] Trip\n[ ] Pack\nSummarize these");
+  expect(projectChannelCommandText(parts.commandSource!).trim()).toBe("Summarize these");
 });

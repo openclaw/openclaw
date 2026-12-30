@@ -1,5 +1,5 @@
 ---
-summary: "Index of the OpenClaw OpenTelemetry export documentation, one page per reader job"
+summary: "Export OpenClaw metrics, traces and logs to an OpenTelemetry collector over OTLP/HTTP"
 title: "OpenTelemetry export"
 sidebarTitle: "OpenTelemetry export"
 read_when:
@@ -8,27 +8,9 @@ read_when:
   - You need the exact metric names, span names, or attribute shapes to build dashboards or alerts
 ---
 
-OpenClaw exports diagnostics through the official `diagnostics-otel` plugin
-using **OTLP/HTTP (protobuf)**. Logs can also be written as stdout JSONL for
-container and sandbox log pipelines. Any collector or backend that accepts
-OTLP/HTTP works without code changes. For local file logs, see
-[Logging](/logging).
+The `diagnostics-otel` plugin exports OpenClaw **metrics**, **traces** and **logs** over **OTLP/HTTP (protobuf)**. Any collector or backend that accepts OTLP/HTTP works. Logs can also go to stdout as JSONL. Export is off by default.
 
-- **Diagnostics events** are structured, in-process records emitted by the
-  Gateway and bundled plugins for model runs, message flow, sessions, queues,
-  and exec.
-- **`diagnostics-otel`** subscribes to those events and exports them as
-  OpenTelemetry **metrics**, **traces**, and **logs** over OTLP/HTTP, and can
-  mirror log records to stdout JSONL.
-- **Provider calls** receive a W3C `traceparent` header from the actual current
-  OpenTelemetry model-call span when the provider transport accepts custom
-  headers. Diagnostic IDs remain local correlation keys, and plugin-emitted
-  trace context is not propagated.
-- Exporters attach only when both the diagnostics surface and the plugin are
-  enabled, so in-process cost stays near zero by default.
-
-This page is an index. OpenTelemetry export is documented on five pages, one
-per reader job. Open the page that matches your task.
+For local file logs, see [Logging](/gateway/logging).
 
 | Page                                                                               | Read it when                                                                                    |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -38,11 +20,7 @@ per reader job. Open the page that matches your task.
 | [Model calls and exported metrics](/gateway/opentelemetry/model-calls-and-metrics) | You are building dashboards or alerts and need exact metric names and attributes.               |
 | [Exported spans and diagnostic events](/gateway/opentelemetry/spans-and-events)    | You are reading traces or subscribing a plugin to diagnostic events.                            |
 
-## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/gateway/opentelemetry#gateway-rpc` still resolves. Each entry
-points at the page that now holds the content.
+## Find a section
 
 - <a id="quick-start" />[Quick start](/gateway/opentelemetry/setup#quick-start)
 - <a id="signals-exported" />[Signals exported](/gateway/opentelemetry/configuration#signals-exported)
@@ -74,8 +52,7 @@ points at the page that now holds the content.
 
 ## Related
 
-- [Logging](/logging) - file logs, console output, CLI tailing, and the Control UI Logs tab
-- [Gateway logging internals](/gateway/logging) - WS log styles, subsystem prefixes, and console capture
+- [Logging](/gateway/logging) - file logs, console output, CLI tailing, and the Control UI Logs tab
 - [Diagnostics flags](/diagnostics/flags) - targeted debug-log flags
 - [Diagnostics export](/gateway/diagnostics) - operator support-bundle tool (separate from OTEL export)
 - [Configuration reference](/gateway/config-observability#diagnostics) - full `diagnostics.*` field reference

@@ -307,12 +307,13 @@ export function startManagedGatewayConfigReloader(
     initialCompareConfig: params.initialCompareConfig,
     initialSnapshotRawHash: params.initialSnapshotRawHash,
     initialAuthoredConfig: params.initialAuthoredConfig,
+    initialSshSource: params.initialSshSource,
     initialIncludedPaths: params.initialIncludedPaths ?? [],
     initialSnapshotValid: params.initialSnapshotValid,
     initialSnapshotIssues: params.initialSnapshotIssues,
     initialPluginInstallRecords: params.initialPluginInstallRecords,
     onConfigCandidateCommitted: (info) => {
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       params.broadcast(
         "config.changed",
         {
@@ -360,9 +361,11 @@ export function startManagedGatewayConfigReloader(
     subscribeToWrites: params.subscribeToWrites,
     onConfigCandidateObserved: () => {
       configCandidatePending = true;
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       pauseGatewayRestartForConfigCandidate();
     },
+    onConfigCandidateFailed: (hash) =>
+      invalidateConfigGetResponseCache(params.configRevisionProjector, hash),
     onConfigChange: (plan, nextConfig) => {
       assertIrreversibleReloadPlanHasRecoveryOwner(plan, restartRecoveryAvailable);
       params.prepareTerminalConfig(plan, applyRuntimeConfigOverrides(nextConfig));

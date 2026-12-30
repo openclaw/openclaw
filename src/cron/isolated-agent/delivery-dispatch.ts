@@ -36,6 +36,9 @@ import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 const followup = createLazyImportLoader(() => import("./subagent-followup.runtime.js"));
 const conversationResult = createLazyImportLoader(() => import("../conversation-result.js"));
 const notification = createLazyImportLoader(() => import("../delivery.js"));
+const sandboxAnnouncementMedia = createLazyImportLoader(
+  () => import("./delivery-sandbox-media.runtime.js"),
+);
 
 export async function dispatchCronDelivery(
   params: DispatchCronDeliveryParams,
@@ -196,7 +199,7 @@ export async function dispatchCronDelivery(
       });
       if (normalized.kind === "deliver") {
         const error = await commitExecutionResult(
-          labelCronDeliveryPayloads(normalized.payload, params.job),
+          labelCronDeliveryPayloads(normalized.payload, params.job, params.cfgWithAgentDefaults),
         );
         if (error) {
           return finish({ kind: "error", error });
@@ -337,6 +340,20 @@ export async function dispatchCronDelivery(
     }
     let mayHaveReachedRecipient = false;
     try {
+      if (!params.dropReplyMedia) {
+        deliveryPayloads = await (
+          await sandboxAnnouncementMedia.load()
+        ).prepareSandboxAnnouncementMedia({
+          cfg: params.cfgWithAgentDefaults,
+          agentId: params.agentId,
+          sessionKey: params.runSessionKey,
+          workspaceDir: params.workspaceDir,
+          channel: params.resolvedDelivery.channel,
+          accountId: params.resolvedDelivery.accountId,
+          bestEffort: params.deliveryBestEffort,
+          payloads: deliveryPayloads,
+        });
+      }
       const { sendCronAnnouncePayloadStrict } = await notification.load();
       const sessionGeneration = resolveDirectCronDeliveryGeneration(params);
       const sent = await sendCronAnnouncePayloadStrict({
@@ -351,6 +368,7 @@ export async function dispatchCronDelivery(
         },
         payload: deliveryPayloads,
         admittedReasoning: true,
+        dropReplyMedia: params.dropReplyMedia,
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {
@@ -467,7 +485,11 @@ export async function dispatchCronDelivery(
         jobId: params.job.id,
         runStartedAt: params.runStartedAt,
         conversation,
-        payloads: labelCronDeliveryPayloads(deliveryPayloads, params.job),
+        payloads: labelCronDeliveryPayloads(
+          deliveryPayloads,
+          params.job,
+          params.cfgWithAgentDefaults,
+        ),
         signal: params.abortSignal,
         deliveryAttemptFence: params.deliveryAttemptFence,
       });

@@ -39,6 +39,7 @@ import {
   clearActiveEmbeddedRun as clear,
   compactCatalogForSkillRead,
   deliverAgentHarnessUserInputPrompt as deliverPrompt,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatAgentHarnessUserInputPrompt as formatPrompt,
   queueAgentHarnessMessage as queue,
   setActiveEmbeddedRun as register,
@@ -244,6 +245,12 @@ describe("agent harness runtime SDK facade", () => {
     expect(error.constructor).toBe(AgentHarnessRuntimeUpdateRequiredError);
   });
 
+  it("keeps the published attempt runtime source-aware emitter identical to the host emitter", () => {
+    expect(attemptRuntime.emitAgentEventWithAssistantSourceIfCurrent).toBe(
+      emitAgentEventWithAssistantSourceIfCurrent,
+    );
+  });
+
   it("preserves the published failure-retention opt-in on attempt operations", () => {
     expectTypeOf<
       NonNullable<Attempt["replyOperation"]>["retainFailureUntilComplete"]
@@ -411,6 +418,14 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<RequiresHost<AttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<EmbeddedAttemptV2>>().toEqualTypeOf<true>();
     expectTypeOf<RequiresHost<SideQuestionV2>>().toEqualTypeOf<true>();
+    type LegacyCompletion = Parameters<NonNullable<AgentHarness["runIsolatedCompletion"]>>[0];
+    type CompletionV2 = Parameters<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>[0];
+    expectTypeOf<LegacyCompletion>().toHaveProperty("auth");
+    expectTypeOf<CompletionV2>().not.toHaveProperty("auth");
+    expectTypeOf<CompletionV2["authorization"]["owner"]>().toEqualTypeOf<"host" | "harness">();
+    expectTypeOf<
+      Parameters<NonNullable<AgentHarness["runIsolatedCompletionV2"]>>[0]
+    >().toEqualTypeOf<CompletionV2>();
     expectTypeOf<Omit<ForkV2, "assertCurrent">>().toEqualTypeOf<AgentHarnessSessionForkParams>();
     expectTypeOf<
       Omit<ForkV2, "assertCurrent"> extends ForkV2 ? true : false

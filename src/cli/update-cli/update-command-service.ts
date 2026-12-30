@@ -261,6 +261,7 @@ export async function maybeRestartService(
       activation.result,
       activation.serviceEnv,
       activation.serviceMutationSkipMessage,
+      { report: verdict?.kind === "absent" ? console.warn : defaultRuntime.error },
     );
     return "ok";
   }

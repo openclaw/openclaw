@@ -11,7 +11,7 @@ const RECONNECT_CASES = [
   { outcome: "interrupted", marker: "run aborted", activity: "idle" },
   { outcome: "failed", marker: "run error: fixture provider failed", activity: "error" },
   { outcome: "completed", marker: "PTY_RECONNECT_COMPLETED", activity: "idle" },
-  { outcome: "active", marker: "PTY_RECONNECT_PARTIAL", activity: "streaming" },
+  { outcome: "active", marker: "PTY_RECONNECT_PARTIAL", activity: "working" },
 ] as const;
 
 export function registerTuiReconnectTests(timeouts: {

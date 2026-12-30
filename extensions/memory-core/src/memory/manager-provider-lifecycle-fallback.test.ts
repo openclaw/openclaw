@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { describe, expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
@@ -189,6 +190,41 @@ describe("memory index", () => {
       }
     },
   );
+
+  it("searches while an added folder is indexed with the published fallback", async () => {
+    const local = { modelPath: "pinned-local.gguf" };
+    await publish({ provider: "local", model: "local-embed", local, cacheEnabled: false });
+    const added = path.join(fixture.paths.workspace, "added");
+    await fs.mkdir(added);
+    await fs.writeFile(path.join(added, "note.md"), "Alpha added note.");
+    const release = createDeferred<void>();
+    providerFixture.beforeEmbedBatch = () => release.promise;
+    const manager = await getFreshManager(
+      createCfg({
+        provider: "openai",
+        model: "mock-embed",
+        fallback: "local",
+        local,
+        extraPaths: [added],
+        cacheEnabled: false,
+      }),
+      "default",
+    );
+    expectAlpha(await manager.search("alpha"));
+    release.resolve();
+    providerFixture.beforeEmbedBatch = null;
+    await vi.waitFor(
+      async () =>
+        expect((await manager.search("alpha")).map((result) => result.path)).toContain(
+          "added/note.md",
+        ),
+      { timeout: 10_000, interval: 50 },
+    );
+    expect(manager.status()).toMatchObject({
+      provider: "local",
+      custom: { indexIdentity: { status: "valid" } },
+    });
+  });
 
   it("rebuilds changed fallback weights before the first semantic search", async () => {
     const local = { modelPath: "pinned-local.gguf" };

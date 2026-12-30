@@ -48,11 +48,13 @@ export type RenderMessageGroupOptions = Omit<
     frameContent?: readonly unknown[];
     frameActionOwner?: MessageGroup["messages"][number] | null;
     latestAssistant?: boolean;
+    activeInputRunId?: string;
     pendingSteer?: (message: unknown) => PendingSteer | undefined;
   } & MessageReactionOptions;
 
 export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameContent"> & {
   frameContent?: JSX.Element[];
+  frameOutcome?: JSX.Element;
   frameHeader?: boolean;
   frameFooter?: boolean;
 };

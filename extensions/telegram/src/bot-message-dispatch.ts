@@ -12,6 +12,7 @@ import {
   hasReplyRestartResume,
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
@@ -36,6 +37,7 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
+import { isTelegramSharedCard } from "./bot/body-helpers.js";
 import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
@@ -209,7 +211,9 @@ export const dispatchTelegramMessage = async (
     addTelegramNativeQuoteCandidate(
       replyQuoteByMessageId,
       dispatchContext.ctxPayload.MessageSid ?? dispatchContext.msg.message_id,
-      buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
+      isTelegramSharedCard(dispatchContext.msg)
+        ? undefined
+        : buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
     );
     if (
       !dispatchContext.ctxPayload.ReplyToIsExternal &&
@@ -387,6 +391,11 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
+  const adoptionFailure = readReplyInputLane(turnAdoptionLifecycle)?.adoptionFailure;
+  if (adoptionFailure) {
+    finalizeStatusInBackground("cancelled", "input adoption");
+    return { kind: "failed-retryable", error: adoptionFailure.error };
+  }
   const deliveryError = turn.dispatchError ?? turn.finalDeliveryError;
   if (
     restartResumeSaved ||
@@ -479,7 +488,10 @@ export const dispatchTelegramMessage = async (
       : null);
 
   if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
-    finalizeStatusInBackground("error", "error finalize");
+    finalizeStatusInBackground(
+      turn.deferredToActiveRun ? "cancelled" : "error",
+      turn.deferredToActiveRun ? "deferred finalize" : "error finalize",
+    );
   }
   const shouldReturnRetryableDispatchFailure =
     retryDispatchErrors &&

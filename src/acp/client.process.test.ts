@@ -20,7 +20,12 @@ type ServerMode = "handshake-failure" | "SIGTERM" | "exit-0" | "quit-7" | "eof-p
 
 afterEach(() => fixture.cleanup());
 
-function runCase(mode: ServerMode, code = 0, diagnostic?: string, signal?: "SIGINT" | "SIGTERM") {
+function runCase(
+  mode: ServerMode,
+  code: number,
+  diagnostic?: string,
+  signal?: "SIGINT" | "SIGTERM",
+) {
   return fixture.run(async () => {
     const handshake = mode === "handshake-failure";
     const dir = fixture.createTempDir("openclaw-acp-client-process-test-");

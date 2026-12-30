@@ -11,14 +11,19 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import type { FailoverReason } from "../../agents/failover/signal.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
+import { suspendSession } from "../../agents/session-suspension.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -38,8 +43,14 @@ import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
+  readHiddenWakeSource,
 } from "../../sessions/input-provenance.js";
+import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import {
+  ERROR_DETAILS_SEPARATOR,
+  isProviderErrorDetailsEnabled,
+} from "../../shared/provider-run-failure-presentation.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -65,7 +76,10 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
-import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
+import {
+  isNonDirectConversationContext,
+  resolveSharedProviderFailureText,
+} from "./agent-runner-failure-audience.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -134,6 +148,10 @@ async function executeAgentTurnInternalLoop(
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
   ): void => {
+    if (run.hasSessionModelOverride) {
+      run.modelOverrideSource = "user";
+    }
+    delete run.hasAutoFallbackProvenance;
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;
@@ -150,6 +168,7 @@ async function executeAgentTurnInternalLoop(
     params.sessionCtx.Surface ??
     params.sessionCtx.Provider;
   const shouldSurfaceToControlUi = isInternalMessageChannel(messageProvider);
+  const compactionNotices = { enabled: shouldNotifyUserAboutCompaction(runtimeConfig) };
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
@@ -160,6 +179,7 @@ async function executeAgentTurnInternalLoop(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
+      webchatCompactionNotices: shouldSurfaceToControlUi && compactionNotices.enabled,
       ...internalTurnRunProjection(
         params.followupRun.run.inputProvenance,
         shouldSurfaceToControlUi,
@@ -173,8 +193,15 @@ async function executeAgentTurnInternalLoop(
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      privateParentCompletion:
+        params.followupRun.run.internalEventExecution?.privateParentCompletion,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
+      sessionEventRequesterSteerEligible:
+        params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
+      resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -369,11 +396,11 @@ async function executeAgentTurnInternalLoop(
       },
     };
   };
-  const notifyUserAboutCompaction = shouldNotifyUserAboutCompaction(runtimeConfig);
   let cycle: AgentFallbackCycleResult;
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
+    goalUsage: params.goalUsage ?? {},
     deferredLifecycle,
     lifecycleGeneration,
     turnStartedAtMs: Date.now(),
@@ -400,6 +427,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    fallbackCycleState.cliSlotSuspension = undefined;
     try {
       await prepareChildSessionPublication(params.followupRun.run);
       if (!subagentContinuationPrepared) {
@@ -425,7 +453,7 @@ async function executeAgentTurnInternalLoop(
         presentation,
         directBlockDeliveries,
         createAgentRunStartCallbacks,
-        notifyUserAboutCompaction,
+        compactionNotices,
         timing: agentTurnTiming,
         modelPatch,
         shouldSurfaceToControlUi,
@@ -467,6 +495,9 @@ async function executeAgentTurnInternalLoop(
       });
       if (action.kind !== "retry") {
         cycle = action;
+        if (action.kind === "final" && fallbackCycleState.cliSlotSuspension) {
+          void suspendSession(fallbackCycleState.cliSlotSuspension);
+        }
       } else {
         if (action.liveModelSwitchError) {
           for (const run of new Set([params.followupRun.run, runnableRun, effectiveRun])) {
@@ -476,12 +507,33 @@ async function executeAgentTurnInternalLoop(
         continue;
       }
     }
+    if (cycle.kind !== "completed" || cycle.terminalRunFailed) {
+      for (const recorder of turnInputRecorders(
+        params.replyOperation,
+        params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
+      )) {
+        if (recorder.getPersistedMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision) {
+          await recorder.waitForRuntimePersistence();
+        } else if (cycle.kind !== "aborted" || cycle.reason === "user") {
+          const revision =
+            recorder.getPendingInputMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+          if (revision && !recorder.isBlocked()) {
+            const { excludeUnsentRecording } =
+              await import("../../sessions/user-turn-transcript-updates.js");
+            await excludeUnsentRecording(recorder, revision, () =>
+              preparedRunAdmission.assertSourceCurrent(),
+            );
+          }
+        }
+      }
+    }
     if (cycle.kind === "aborted") {
       return { ...cycle, sessionWriter: fallbackCycleState.sessionWriter };
     }
     if (cycle.kind === "final") {
       return {
         ...cycle,
+        ...fallbackCycleState.goalUsage,
         sessionWriter: fallbackCycleState.sessionWriter,
         resolved: {
           provider: fallbackCycleState.attemptedRuntimeProvider,
@@ -535,10 +587,29 @@ async function executeAgentTurnInternalLoop(
       }
     }
   }
-  const hasNonErrorContent = runResult.payloads?.some(
-    (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
+  const groupChat = isNonDirectConversationContext(params.sessionCtx);
+  const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null, code?: string) =>
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, code, groupChat) : copy;
+  if (groupChat || !showDetail) {
+    for (const payload of runResult.payloads ?? []) {
+      const metadata = getReplyPayloadMetadata(payload);
+      if (metadata?.providerNoticeSentence) {
+        continue;
+      }
+      const failure = metadata?.providerFailure;
+      const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
+      if (payload.isError && copy && (failure || copy !== payload.text)) {
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason, failure?.code);
+      }
+    }
+  }
+  const hasPreservedContent = runResult.payloads?.some((payload) =>
+    payload.isError
+      ? getReplyPayloadMetadata(payload)?.providerNoticeSentence
+      : !payload.isReasoning && hasOutboundReplyContent(payload, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  if (!sharedFailureRendered && !hasPreservedContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
@@ -565,7 +636,11 @@ async function executeAgentTurnInternalLoop(
       )?.failure;
       runResult.payloads = [
         markAgentRunFailureReplyPayload({
-          text: formattedErrorCandidate,
+          text: withDetail(
+            formattedErrorCandidate,
+            providerFailure?.rawError ?? errorCandidate,
+            candidateReason,
+          ),
           isError: true,
           ...(failure ? { failure } : {}),
         }),
@@ -576,6 +651,9 @@ async function executeAgentTurnInternalLoop(
     ? false
     : (modelPatch.captureFallbackFailure(fallbackAttempts) ?? false);
   await modelPatch.finish(!terminalRunFailed && !patchedModelNeedsRevert);
+  if (terminalRunFailed && runResult.meta.suppressErrorNotice === true) {
+    runResult.payloads = runResult.payloads?.filter((payload) => payload.isError !== true);
+  }
   const terminalFailurePayload = terminalRunFailed
     ? await resolveTerminalAgentRunFailurePayload({
         result: runResult,
@@ -593,11 +671,17 @@ async function executeAgentTurnInternalLoop(
 
   return {
     kind: "settled",
+    ...(cycle.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+    ...(cycle.goalTokens !== undefined ? { goalTokens: cycle.goalTokens } : {}),
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
-    fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
+    fallback: {
+      exhausted: fallbackExhausted,
+      attempts: fallbackAttempts,
+      liveNotice: fallbackCycleState.liveFallbackNotice,
+    },
     autoCompactionCount: compaction.count,
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||
@@ -667,10 +751,17 @@ async function executeAgentTurnOutcome(
                 execution.deferredLifecycle.signal?.throwIfAborted();
                 execution.preparedRunAdmission.assertSourceCurrent();
               },
+              signal: execution.deferredLifecycle.signal,
             });
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
+            if (workspace.notice && !carriesRecreatedNotice(executionParams.followupRun)) {
+              executionParams.followupRun.currentInboundContext = appendCurrentInboundContext(
+                executionParams.followupRun.currentInboundContext,
+                [{ kind: "runtime-instruction", text: workspace.notice }],
+              );
+            }
           }
           execution.preparedRunAdmission.assertSourceCurrent();
           return await executeAgentTurnInternalLoop(
@@ -714,6 +805,8 @@ async function executeAgentTurnOutcome(
       internal.kind === "final"
         ? {
             kind: "rejected",
+            ...(internal.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+            ...(internal.goalTokens !== undefined ? { goalTokens: internal.goalTokens } : {}),
             sessionWriter: internal.sessionWriter,
             payload: internal.payload,
             resolved: internal.resolved,

@@ -20,6 +20,7 @@ import type { McpAppPrepareToolCall } from "../agents/mcp-ui-resource.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveMcpAppRequesterId } from "./mcp-app-host-files.js";
@@ -187,7 +188,7 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
             permissionMode: live.entry.permissionMode,
             sessionRoot: live.entry.sessionRoot,
             toolOverrides: live.entry.toolOverrides,
-            spawnedBy: live.entry.spawnedBy,
+            spawnedBy: resolveSessionLimitSource(live.entry).sessionKey,
             groupId: live.entry.groupId,
             groupChannel: live.entry.groupChannel,
             groupSpace: live.entry.space,
@@ -435,6 +436,23 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
       options,
       runtime,
       catalog: { ...catalog, tools },
+      async canSignInToPlugin(serverName: string) {
+        if (harnessId !== "codex" || !Object.hasOwn(loaded.pluginIdsByServer ?? {}, serverName)) {
+          return false;
+        }
+        const server = loaded.mcpServers[serverName];
+        const [{ resolveOperatorMcpOAuthConfig }, { codexMcpServerAllowsAgent }] =
+          await Promise.all([
+            import("../plugins/mcp-auth-status.js"),
+            import("../agents/codex-mcp-config.js"),
+          ]);
+        current();
+        return Boolean(
+          server &&
+          codexMcpServerAllowsAgent(server, agentId) &&
+          resolveOperatorMcpOAuthConfig(serverName, server),
+        );
+      },
       agentId,
       sessionKey,
       sessionId,

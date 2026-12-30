@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,9 +13,45 @@ import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js"
 import { redactSensitiveText } from "../logging/redact.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
+import { expectCollected } from "../test-utils/retention.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+it("releases the request context while the provider deadline signal is still live", async () => {
+  const server = createServer((_request, response) => response.end("ok"));
+  const baseUrl = await httpFixtures.listenLoopback(server);
+  const timeoutMs = 900_001;
+  const send = buildGuardedModelFetch(
+    makeProviderModelFixture({
+      id: "deadline",
+      provider: "loopback",
+      api: "openai-responses",
+      baseUrl,
+    }),
+    timeoutMs,
+  );
+  const contexts = new AsyncLocalStorage<object>();
+  using timeout = vi.spyOn(AbortSignal, "timeout");
+
+  async function sendInContext() {
+    const context = {};
+    try {
+      await contexts.run(context, async () => {
+        expect(await (await send(baseUrl)).text()).toBe("ok");
+      });
+      return new WeakRef(context);
+    } finally {
+      await httpFixtures.closeHttpServer(server);
+    }
+  }
+
+  const reference = await sendInContext();
+  const result = timeout.mock.results[timeout.mock.calls.findIndex(([ms]) => ms === timeoutMs)];
+  expect(result?.value).toBeInstanceOf(AbortSignal);
+  await expectCollected(reference);
+  expect(result?.value).toHaveProperty("aborted", false);
+});
 
 it("holds an ordinary resend behind a peer's newly observed deadline", async () => {
   const apiKey = "fixture-resend";

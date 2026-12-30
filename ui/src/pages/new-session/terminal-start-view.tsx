@@ -1,53 +1,51 @@
-import { For } from "solid-js";
+import { createMemo, lazy } from "solid-js";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import type { PopoverHandle } from "../../components/solid/popover.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
-import { liveValue } from "../../lib/reactive/live-value.ts";
-import type { NewSessionTerminalHostOptions } from "./terminal-start.ts";
+import { SessionPicker } from "./picker.tsx";
+import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
+import { TerminalHostIcon } from "./where-chip-icons.tsx";
 
-export function NewSessionTerminalHost(props: {
-  params: NewSessionTerminalHostOptions;
-  ref?: (element: HTMLElement) => void;
+const TerminalHostPickerContent = lazy(
+  () => retryControlUiImport(() => import("./terminal-host-picker-content.tsx")),
+  { export: "TerminalHostPickerContent" },
+);
+
+export function NewSessionTerminalHostChip(props: {
+  params: NewSessionPlaceControlsOptions;
+  statusRef?: (element: HTMLElement) => void;
+  ref?: (handle: PopoverHandle) => void;
 }) {
-  const hostValue = liveValue(() => props.params.hostId);
+  const hosts = createMemo(() => props.params.data?.terminalHosts);
+  const selected = createMemo(() =>
+    hosts()?.find((host) => host.hostId === props.params.place.terminalHostId),
+  );
   const hidden = () =>
-    !props.params.hosts ||
-    (props.params.hosts.length === 1 && props.params.hosts[0]?.hostId === props.params.hostId);
+    !hosts() || (hosts()?.length === 1 && selected() && !props.params.place.terminalOnNode);
+  const label = () => selected()?.label ?? t("newSession.chooseNativeHost");
   return (
     <>
-      {hidden() ? undefined : !props.params.hosts?.length ? (
+      {hidden() ? undefined : !hosts()?.length ? (
         <span
           class="new-session-page__catalog-unavailable"
           role="status"
-          ref={(element) => props.ref?.(element)}
+          ref={(element) => props.statusRef?.(element)}
         >
           {t("newSession.nativeHostsUnavailable")}
         </span>
       ) : (
-        <div
-          class="new-session-page__select new-session-page__menu-field"
-          ref={(element) => props.ref?.(element)}
+        <SessionPicker
+          lazy
+          ref={props.ref}
+          kind="where"
+          label={`${t("newSession.where")}: ${label()}`}
+          value={label()}
+          icon={<TerminalHostIcon host={selected()} />}
+          triggerAttributes={{ title: label() }}
+          params={props.params}
         >
-          <span>{t("newSession.where")}</span>
-          <select
-            class="new-session-page__trigger"
-            aria-label={t("newSession.where")}
-            ref={hostValue}
-            disabled={props.params.submitting}
-            onChange={(event) => props.params.onSelect(event.currentTarget.value)}
-          >
-            {!props.params.hosts?.some((host) => host.hostId === props.params.hostId) ? (
-              <option value={props.params.hostId} selected disabled>
-                {t("newSession.chooseNativeHost")}
-              </option>
-            ) : undefined}
-            <For each={props.params.hosts} keyed={(host) => host.hostId}>
-              {(host) => (
-                <option value={host().hostId} selected={host().hostId === props.params.hostId}>
-                  {host().label}
-                </option>
-              )}
-            </For>
-          </select>
-        </div>
+          <TerminalHostPickerContent params={props.params} hosts={hosts() ?? []} />
+        </SessionPicker>
       )}
     </>
   );

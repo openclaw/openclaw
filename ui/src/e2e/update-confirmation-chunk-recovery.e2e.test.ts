@@ -91,11 +91,11 @@ async function startReleaseSwitchProxy(
   };
 }
 
-async function clickUpdate(page: Page) {
+async function clickUpdate(page: Page, timeout?: number) {
   await page
     .locator(".updates-timeline")
     .getByRole("button", { name: "Update and restart", exact: true })
-    .click();
+    .click({ timeout });
 }
 
 async function expectMissingChunkAfterReload(page: Page) {
@@ -162,7 +162,7 @@ suite.define(() => {
             .poll(
               async () => {
                 if (!(await confirm(current).isVisible())) {
-                  await clickUpdate(current).catch(() => undefined);
+                  await clickUpdate(current, 1_000).catch(() => undefined);
                 }
                 return confirm(current).isVisible();
               },

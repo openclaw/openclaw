@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
 import { isPathInside } from "../../infra/path-guards.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
@@ -135,9 +136,17 @@ async function discoverSourceNamespace(
         ) {
           throw new Error("Container inspect did not return a full container ID.");
         }
+        const { BUN_BE_BUN } = resolveRuntimeScriptEnv({});
         const probe = await execContainer(
           engine,
-          ["exec", container.Id, process.execPath, "-e", SELF_IDENTITY_PROBE],
+          [
+            "exec",
+            ...(BUN_BE_BUN ? ["--env", `BUN_BE_BUN=${BUN_BE_BUN}`] : []),
+            container.Id,
+            process.execPath,
+            "-e",
+            SELF_IDENTITY_PROBE,
+          ],
           { signal },
         );
         if (probe.stdout !== identity) {

@@ -1,19 +1,14 @@
 import {
   bindsClaudeThinkingPrefix,
-  CLAUDE_FABLE_5_THINKING_PROFILE,
-  CLAUDE_HAIKU_55_THINKING_PROFILE,
-  CLAUDE_OPUS_55_THINKING_PROFILE,
-  CLAUDE_SONNET_55_THINKING_PROFILE,
   rejectsClaudeAssistantPrefill,
   requiresClaudeDefaultSampling,
   requiresClaudeMandatoryAdaptiveThinking,
   resolveClaudeFable5ModelIdentity,
+  resolveClaudeMessagesThinkingProfile,
   resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
-  resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
-  resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
@@ -23,11 +18,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import type { AnthropicEffort } from "../provider-options.js";
+import { resolveAnthropicWireApi } from "../transports/anthropic-messages-api.js";
+import { restorePausedSearchReplay } from "../transports/anthropic-search-replay.js";
 import type {
   Context,
   Model,
   ModelRequestHeaders,
-  ModelThinkingLevel,
   SimpleStreamOptions,
   StopReason,
 } from "../types.js";
@@ -43,6 +39,7 @@ export {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
@@ -80,13 +77,18 @@ function currentClaudeCodeVersionFloor(): string {
   return learnedClaudeCodeVersion ?? ANTHROPIC_CLAUDE_CODE_VERSION;
 }
 
-export function readRequiredClaudeCodeVersion(error: unknown): string | undefined {
+function readBadRequestPayload(error: unknown): Record<string, unknown> | undefined {
   if (!isRecord(error) || error.status !== 400) {
     return undefined;
   }
   const body = error.errorBody ?? error.error;
   const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
-  if (!isRecord(payload) || typeof payload.message !== "string") {
+  return isRecord(payload) ? payload : undefined;
+}
+
+export function readRequiredClaudeCodeVersion(error: unknown): string | undefined {
+  const payload = readBadRequestPayload(error);
+  if (!payload || typeof payload.message !== "string") {
     return undefined;
   }
   const details = payload.details;
@@ -109,15 +111,21 @@ export function resetLearnedClaudeCodeVersionForTest(): void {
   learnedClaudeCodeVersion = undefined;
 }
 
-export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
-  if (!isRecord(error) || error.status !== 400) {
-    return false;
-  }
-  const body = error.errorBody ?? error.error;
-  const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
+export function isWebSearchDisabledError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
   return (
-    isRecord(payload) &&
+    payload?.type === "invalid_request_error" &&
     typeof payload.message === "string" &&
+    /^(?:the )?web[ _]search(?: tool)? is (?:not enabled|disabled)(?: for (?:this|your|the) organization)?(?:[.!:]|$)/i.test(
+      payload.message,
+    )
+  );
+}
+
+export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
+  return (
+    typeof payload?.message === "string" &&
     payload.message.includes("does not support the `speed` parameter")
   );
 }
@@ -165,8 +173,7 @@ function normalizeModelId(modelId?: string): string {
 }
 
 function normalizeApi(api?: string): string {
-  const normalized = normalizeLowercaseStringOrEmpty(api);
-  return normalized === "openclaw-anthropic-messages-transport" ? "anthropic-messages" : normalized;
+  return resolveAnthropicWireApi(normalizeLowercaseStringOrEmpty(api));
 }
 
 function hasConcreteResponseModel(ref: ReplayModelRef): boolean {
@@ -219,25 +226,19 @@ export function resolveAnthropicThinkingEffort(
   model: Model<"anthropic-messages">,
   level: SimpleStreamOptions["reasoning"],
 ): AnthropicEffort {
-  const requestedLevel: ModelThinkingLevel | undefined =
-    level ??
-    (resolveClaudeHaiku55ModelIdentity(model)
-      ? CLAUDE_HAIKU_55_THINKING_PROFILE.defaultLevel
-      : resolveClaudeOpus55ModelIdentity(model)
-        ? CLAUDE_OPUS_55_THINKING_PROFILE.defaultLevel
-        : resolveClaudeSonnet55ModelIdentity(model)
-          ? CLAUDE_SONNET_55_THINKING_PROFILE.defaultLevel
-          : resolveClaudeFable5ModelIdentity(model)
-            ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
-            : undefined);
   const thinkingLevelMap = resolveClaudeNativeThinkingLevelMap(model);
+  const requestedLevel = level ?? resolveClaudeMessagesThinkingProfile(model)?.defaultLevel;
+  // The implicit Messages fallback applies even without a catalog reasoning
+  // ladder. Honor its remaps and exclusions without lowering unmapped defaults.
   const clampModel = {
     ...model,
-    ...(typeof model.params?.canonicalModelId === "string" ? { reasoning: true } : {}),
+    ...(requestedLevel === undefined || typeof model.params?.canonicalModelId === "string"
+      ? { reasoning: true }
+      : {}),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   };
-  const resolvedLevel = requestedLevel ? clampThinkingLevel(clampModel, requestedLevel) : undefined;
-  const mapped = resolvedLevel ? thinkingLevelMap?.[resolvedLevel] : undefined;
+  const resolvedLevel = clampThinkingLevel(clampModel, requestedLevel ?? "high");
+  const mapped = thinkingLevelMap?.[resolvedLevel];
   if (typeof mapped === "string") {
     return mapped as AnthropicEffort;
   }
@@ -276,8 +277,15 @@ export function mapAnthropicStopReason(reason: string | undefined): StopReason {
   }
 }
 
-export function prepareClaudeNoPrefillRequestContext(model: Model, context: Context): Context {
-  if (!rejectsClaudeAssistantPrefill(model)) {
+export function prepareClaudeNoPrefillRequestContext(
+  model: Model,
+  context: Context,
+  options?: { sessionId?: string; authProfileId?: string },
+): Context {
+  if (
+    !rejectsClaudeAssistantPrefill(model) ||
+    restorePausedSearchReplay(context.messages.at(-1), model, options)
+  ) {
     return context;
   }
 

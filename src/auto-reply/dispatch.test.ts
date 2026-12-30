@@ -97,10 +97,10 @@ function createDispatcher(record: string[]): ReplyDispatcher {
   };
 }
 
-function requireReplyDispatcherOptions(index = 0): Parameters<CreateReplyDispatcherFn>[0] {
-  const call = hoisted.createReplyDispatcherMock.mock.calls[index];
+function requireReplyDispatcherOptions(): Parameters<CreateReplyDispatcherFn>[0] {
+  const call = hoisted.createReplyDispatcherMock.mock.calls[0];
   if (!call) {
-    throw new Error(`expected createReplyDispatcher call ${index}`);
+    throw new Error("expected createReplyDispatcher call 0");
   }
   return call[0] as Parameters<CreateReplyDispatcherFn>[0];
 }
