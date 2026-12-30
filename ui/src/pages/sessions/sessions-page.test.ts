@@ -29,6 +29,7 @@ import {
   getRenderedModalDialog,
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import {
   openSubmenu,
@@ -717,14 +718,26 @@ describe("sessions page lifecycle", () => {
       const prompt = vi.mocked(showConfirmChoiceDialog).mock.calls[0]?.[0];
       expect(prompt?.confirmLabel).toBe("Delete chats");
       if (mode === "archived") {
-        expect(prompt?.message).toContain("Reminder — Stops now · Temporary");
-        expect(prompt?.message).toContain(
-          "7 days to recover newly stopped temporary automations in Automations before permanent deletion",
-        );
-        expect(prompt?.message).toContain("Previous check — Already stopped · Deadline unchanged");
-        expect(prompt?.message).toContain("Remote — Unchanged · Delivery only");
-        expect(prompt?.message).toContain("Old — Unchanged · Owner unclear");
-        expect(prompt?.message).toContain("second-id — Stays paused");
+        const details = prompt?.details;
+        if (typeof details !== "function") {
+          throw new Error("Expected the deletion review");
+        }
+        const review = mountSolid(details);
+        try {
+          const sections = review.container.querySelectorAll("section");
+          expect(
+            Array.from(sections, (section) => section.querySelector("strong")?.textContent),
+          ).toEqual(["Stopping (1)", "Staying paused (2)", "Not changing (3)"]);
+          expect(sections[0]?.textContent).toContain("Reminder");
+          expect(sections[0]?.textContent).toContain("within 7 days");
+          expect(sections[2]?.textContent).toContain("Recovery deadline unchanged");
+          expect(sections[2]?.textContent).toContain("Only delivers here");
+          expect(sections[2]?.textContent).toContain("We can’t confirm this chat created it");
+          expect(sections[2]?.textContent).toContain("may keep running");
+          expect(review.container.textContent).not.toContain("Pauses still apply");
+        } finally {
+          review.unmount();
+        }
         expect(sessions.deleteMany).toHaveBeenCalledOnce();
         return;
       }

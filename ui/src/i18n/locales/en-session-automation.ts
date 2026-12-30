@@ -9,18 +9,19 @@ const enSessionAutomation = {
     deleteAutomationStopped: "Deletion stopped",
     deleteAutomationDenied:
       "You cannot pause every active job. Review access and current job settings in Automations before deleting.",
-    deleteAutomationTarget: "{name} — Unchanged · Delivery only",
-    deleteAutomationUnknown: "{name} — Unchanged · Owner unclear",
+    deleteAutomationTarget: "{name} — Only delivers here.",
+    deleteAutomationUnknown: "{name} — We can’t confirm this chat created it.",
     deleteAutomationAdmin:
       "Only an administrator can stop temporary automations when deleting a chat. They may keep running. Review them in Automations or cancel.",
-    deleteAutomationRetired: "{name} — Already stopped · Deadline unchanged",
-    deleteAutomationRetire: "{name} — Stops now · Temporary",
+    deleteAutomationRetired: "{name} — Already stopped. Recovery deadline unchanged.",
+    deleteAutomationRetire: "Stopping ({count})",
     deleteAutomationRetention:
-      "You have {period} to recover newly stopped temporary automations in Automations before permanent deletion.",
-    deleteAutomationPause: "{name} — Pauses",
-    deleteAutomationKeep: "{name} — Stays paused",
-    deleteAutomationCopies:
-      "Unchanged automations may keep running. In Automations, disable them to stop future runs. Edit or delete automations to remove copied chat text.",
+      "Recover these temporary jobs in Automations within {period}. After that, they’re deleted.",
+    deleteAutomationPause: "Pausing ({count})",
+    deleteAutomationKeep: "Staying paused ({count})",
+    deleteAutomationUnchanged: "Not changing ({count})",
+    deleteAutomationRunning: "These may keep running. Turn them off in Automations.",
+    deleteAutomationCopies: "Edit or delete automations to remove copied chat text.",
     deleteAutomationKeepPaused: "Pauses still apply if deletion fails.",
     deleteAutomationPartial:
       "Could not confirm the pause for {name}. Confirmed pauses: {count}. No chats were deleted. Check job status in Automations before trying again.",

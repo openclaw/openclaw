@@ -5,14 +5,16 @@ import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-aut
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { canManageCronJob } from "../lib/cron/human-owner.ts";
 import { patchCronJobDefinition } from "../lib/cron/job-definition.ts";
-import { recoveryPeriod } from "../lib/format-duration.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import {
   showConfirmChoiceDialog,
   showConfirmDialog,
   type ConfirmDialogOptions,
 } from "./confirm-dialog.ts";
-import { logBoundAutomationConfirm } from "./session-automation-confirm.tsx";
+import {
+  deleteAutomationDetails,
+  logBoundAutomationConfirm,
+} from "./session-automation-confirm.tsx";
 import {
   readSessionAutomations,
   type SessionAutomationScope as Scope,
@@ -140,44 +142,16 @@ export async function confirmAutomationDelete(
       requireAdvertisement: false,
     }) &&
     canManageCronJob(scope.gateway, job);
-  const summary = jobs
-    .map((job) => {
-      const status =
-        job.sessionRelation === "target"
-          ? "sessionsView.deleteAutomationTarget"
-          : job.sessionRelation !== "source"
-            ? "sessionsView.deleteAutomationUnknown"
-            : job.state?.retiredAtMs !== undefined
-              ? "sessionsView.deleteAutomationRetired"
-              : job.lifetime === "temporary"
-                ? "sessionsView.deleteAutomationRetire"
-                : job.enabled
-                  ? "sessionsView.deleteAutomationPause"
-                  : "sessionsView.deleteAutomationKeep";
-      return t(status, { name: job.displayName ?? job.name });
-    })
-    .join("\n");
   if (!pause.every(canPause)) {
-    return stop(t("sessionsView.deleteAutomationDenied") + "\n\n" + summary);
+    const names = jobs.map((job) => job.displayName ?? job.name).join("\n");
+    return stop(t("sessionsView.deleteAutomationDenied") + "\n\n" + names);
   }
   const notice = { action: "delete" as const, automationCount: jobs.length };
   logBoundAutomationConfirm(notice, "shown");
   const choice = await showConfirmChoiceDialog({
     ...options,
     skipPreference: undefined,
-    message: [
-      prompt.message,
-      summary,
-      ...(needsRetirement?.retirementRetentionMs
-        ? [
-            t("sessionsView.deleteAutomationRetention", {
-              period: recoveryPeriod(needsRetirement.retirementRetentionMs),
-            }),
-          ]
-        : []),
-      t("sessionsView.deleteAutomationCopies"),
-      ...(pause.length ? [t("sessionsView.deleteAutomationKeepPaused")] : []),
-    ].join("\n\n"),
+    details: deleteAutomationDetails(jobs, needsRetirement?.retirementRetentionMs),
     confirmLabel: t(targets.length === 1 ? "sessionsView.deleteChat" : "sessionsView.deleteChats"),
     alternativeLabel: t("sessionsView.manageAutomations"),
     groupChoicesOnMobile: true,

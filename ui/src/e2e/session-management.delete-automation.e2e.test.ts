@@ -90,7 +90,7 @@ suite.define(() => {
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );
           const dialog = await support.waitForConfirmModal(page);
-          await dialog.getByText(/Nightly backup — Pauses/).waitFor();
+          await dialog.getByText("Nightly backup", { exact: true }).waitFor();
           return dialog;
         };
         let dialog = await openDelete();
@@ -105,6 +105,9 @@ suite.define(() => {
         );
         const text = await dialog.textContent();
         expect.soft(text).toContain("Delete “Backup maintenance”?");
+        expect.soft(text).toContain("Pausing (1)");
+        expect.soft(text).toContain("Pauses still apply if deletion fails.");
+        expect.soft(text).not.toContain("may keep running");
         expect.soft(text).toContain("Edit or delete automations to remove copied chat text");
         expect(await gateway.waitForRequest("cron.list")).toMatchObject({
           params: {
