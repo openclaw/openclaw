@@ -1,3 +1,4 @@
+import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookInboundClaimEvent } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -131,6 +132,9 @@ async function runBoundTurn(params: {
         source: params.data.source,
         ...agentLookup,
       });
+      if ((binding.conversationIncognito || params.incognito || (params.data.source?.sessionKey && isIncognitoSessionKey(params.data.source.sessionKey))) && binding.authProfileId && authProfileId !== binding.authProfileId) {
+        throw new Error("This incognito thread cannot switch accounts. Wait for quota to recover or start a new chat on another account.");
+      }
       const reviewerModelProvider = await resolveModelBackedReviewerPolicyProvider({
         authProfileId,
         modelProvider: binding.modelProvider,

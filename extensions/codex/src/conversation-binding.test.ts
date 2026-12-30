@@ -1581,6 +1581,7 @@ it("re-reads source-owned permission roots while resuming an unloaded bound thre
 
 it.each([
   { source: "auto" as const, serves: "openai:next" },
+  {source:"auto" as const, serves:"incognito"},
   { source: "user" as const, serves: "openai:reserved" },
 ])("serves a bound turn from $serves after an $source selection", async ({ source, serves }) => {
   const reserved = "openai:reserved";
@@ -1599,6 +1600,7 @@ it.each([
     order: { openai: [reserved, "openai:next"] },
   });
   const sessionFile = await boundSession("reserve.jsonl", {
+    conversationIncognito: serves === "incognito",
     threadId: "thread-1",
     authProfileId: reserved,
   });
@@ -1635,6 +1637,12 @@ it.each([
     },
   );
 
+  if(serves === "incognito") {
+    await expectReplyContaining(result,"start a new chat");
+    expect(acquireClient).not.toHaveBeenCalled();
+    await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: reserved });
+    return;
+  }
   await expectReply(result, "Served");
   expect(acquireClient).toHaveBeenLastCalledWith(
     expect.objectContaining({ authProfileId: serves }),
