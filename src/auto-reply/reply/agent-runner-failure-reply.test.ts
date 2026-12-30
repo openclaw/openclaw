@@ -288,6 +288,7 @@ it.each<[string, Partial<ConstructorParameters<typeof FailoverError>[1]>, Templa
       "`local/model$&v2` request failed: ",
     ],
     ["an unknown model", { model: undefined, provider: undefined }, directContext, ""],
+    ["a name with a backtick", { model: "model`v2" }, directContext, ""],
     ["an HTTP 408 answer", { rawError: "408 connection error" }, directContext, ""],
     ["a group", {}, { ...directContext, ChatType: "group" }, ""],
     ["an unknown chat type", {}, { ...directContext, ChatType: undefined }, ""],

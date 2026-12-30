@@ -61,6 +61,7 @@ export function nameFailedConnection(params: {
   const { text, facts, sessionCtx } = params;
   return params.ownerTurn &&
     facts.connectionFailureModel &&
+    !facts.connectionFailureModel.includes("`") &&
     text === facts.requestFailureText &&
     normalizeChatType(sessionCtx.ChatType) === "direct" &&
     isProviderErrorDetailsEnabled(params.config, "direct") &&
