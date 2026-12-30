@@ -4405,6 +4405,27 @@ describe("requester settle wake trigger", () => {
     await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledOnce());
   });
 
+  it("dispatches an already-yielded timeout batch when the direct announce cannot deliver", async () => {
+    const entry = createPendingYieldedHandoffRun();
+    entry.execution.outcome = { status: "timeout" };
+    const wake = vi.fn(async (params: RequesterSettleWakeParams) => {
+      await completeSettledEntry(params);
+      return true;
+    });
+    const controller = createLifecycleController({
+      entry,
+      maybeWakeRequesterAfterAllChildrenSettled: wake,
+      runSubagentAnnounceFlow: async () => "undelivered",
+    });
+    const join = observeRootWork();
+    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+    await join();
+
+    expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledOnce();
+    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
+  });
+
   it("keeps a yielded completion parked until its requester turn settles", async () => {
     const entry = createRunEntry({
       requesterTurnRunId: "run-requester",
