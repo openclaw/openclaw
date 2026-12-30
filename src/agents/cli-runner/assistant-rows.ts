@@ -327,8 +327,8 @@ function confirmedTaskEchoIds(
     return confirmed;
   }
   const byId = new Map(replies.map((reply) => [reply.externalId, reply]));
-  for (const { text, nativeIds } of echoes) {
-    if (!mirrored.has(text)) {
+  for (const { text, nativeIds, replay } of echoes) {
+    if (!replay && !mirrored.has(text)) {
       continue;
     }
     const sent = markdownToIR(text, { tableMode: "block" });
@@ -384,13 +384,17 @@ export function resolveCliAssistantRows(params: {
   text: string;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId" | "coveredNativeIds">;
   nativeReplies: CliTranscriptRow[];
+  finalRow?: CliTranscriptRow;
   sourceReplyCheckpointKey?: string;
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
   const finalId = output.resultOnlyClose ? undefined : output.resumeCheckpointId;
-  if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
-    const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
+  if (
+    replies.length &&
+    (output.messagingToolSourceReplyPayloads?.length || output.taskEchoes?.length)
+  ) {
+    const mirrored = new Set(output.messagingToolSourceReplyPayloads?.map((p) => p.text?.trim()));
     const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
     if (params.finalMessageText && !params.sourceReplyWasDelivered && finalId) {
       independent.add(finalId);
@@ -446,6 +450,14 @@ export function resolveCliAssistantRows(params: {
       const last = rows.findLast(
         (row) => "interimIndex" in row || ("externalId" in row && row.phase !== "commentary"),
       );
+      if (last && last !== rows.at(-1)) {
+        return {
+          text: last.text,
+          nativeReplies: rows,
+          finalRow: last,
+          ...("externalId" in last && { nativeIdentity: nativeIdentity(last) }),
+        };
+      }
       if (last && "interimIndex" in last) {
         return { text: last.text, nativeReplies: rows.filter((row) => row !== last) };
       }

@@ -506,18 +506,24 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const answer = finalMessageText.trim() || candidate;
       const acceptedInputs = inputs.length ? answerInputs.get(answer) : undefined;
       const replay = acceptedInputs && inputs.every((id) => acceptedInputs.has(id));
-      const taskText = taskNotification
-        ? prepareAgentRunTerminalReply({
-            rawText: finalMessageText,
-          }).text.trim()
-        : "";
-      const taskEcho = taskText && params.isDeliveredTaskEcho?.(taskText);
+      const taskText =
+        taskNotification || replay
+          ? prepareAgentRunTerminalReply({
+              rawText: finalMessageText,
+            }).text.trim()
+          : "";
+      const taskEcho = replay || (taskText && params.isDeliveredTaskEcho?.(taskText));
       const narration = interim && taskEcho && keepStreamed ? preToolText : undefined;
       const taskEchoes =
         taskEcho && (resultNativeIds.size || narration?.length)
           ? [
               ...(output?.taskEchoes ?? []),
-              { text: taskText, nativeIds: [...resultNativeIds], narration },
+              {
+                text: taskText,
+                nativeIds: [...resultNativeIds],
+                ...(replay && { replay: true as const }),
+                narration,
+              },
             ]
           : output?.taskEchoes;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(

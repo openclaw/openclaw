@@ -282,6 +282,7 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliTranscriptRow>;
+  finalRow?: CliTranscriptRow;
   tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
@@ -326,7 +327,16 @@ export async function persistCliAssistantTranscript(params: {
     const finalNativeItem = params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
       : undefined;
+    let finalReceipt: Awaited<ReturnType<typeof persistCliAssistantTranscript>> | undefined;
     for (const reply of params.nativeReplies ?? []) {
+      if (reply === params.finalRow) {
+        finalReceipt = await persistCliAssistantTranscript({
+          ...params,
+          nativeReplies: undefined,
+          finalRow: undefined,
+        });
+        continue;
+      }
       if ("interimIndex" in reply) {
         await persistCliAssistantTranscript({
           runParams,
@@ -365,6 +375,9 @@ export async function persistCliAssistantTranscript(params: {
         timestamp: reply.timestamp,
         contextHandoff: params.contextHandoff,
       });
+    }
+    if (finalReceipt) {
+      return finalReceipt;
     }
   }
   const admission = usageOnly

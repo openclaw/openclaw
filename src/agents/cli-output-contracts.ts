@@ -59,7 +59,7 @@ export type CliOutput = {
   textParts?: string[];
   streamedTextParts?: string[];
   taskNotificationClose?: true;
-  taskEchoes?: { text: string; nativeIds: string[]; narration?: CliPreToolText[] }[];
+  taskEchoes?: { text: string; nativeIds: string[]; replay?: true; narration?: CliPreToolText[] }[];
   taskNotificationParts?: number[];
   answerNativeIds?: Partial<Record<number, string[]>>;
   resultOnlyClose?: true;

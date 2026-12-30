@@ -156,7 +156,7 @@ export async function requestReplayPage(
     const prefix = `${cliAssistantItemId(runId)}:narration:`;
     if (
       !fallback.itemId.startsWith(prefix) ||
-      !/^\d+$/u.test(fallback.itemId.slice(prefix.length))
+      !/^-?\d+$/u.test(fallback.itemId.slice(prefix.length))
     ) {
       return message;
     }

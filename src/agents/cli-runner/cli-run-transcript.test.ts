@@ -90,6 +90,34 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
+it("writes a held answer before trailing commentary on an empty close", async () => {
+  const { persist, target } = await transcriptFixture("ordered-close");
+  const first = { cliSessionId: "native", externalId: "first", text: "First.", timestamp: 1 };
+  const note = {
+    ...first,
+    externalId: "note",
+    text: "Checking.",
+    timestamp: 2,
+    phase: "commentary" as const,
+  };
+  const rows = resolveCliAssistantRows({
+    output: { text: "First.", answerNativeIds: { 0: ["first"] } },
+    nativeReplies: [first, note],
+    nativeFallbackParts: ["First."],
+    sourceReplyWasDelivered: false,
+  });
+  const receipt = await persist(rows);
+  const messages = await transcriptMessages(target);
+  expect(messages.map((m) => extractAssistantTranscriptSourceText(m))).toEqual([
+    "First.",
+    "Checking.",
+  ]);
+  expect(messages[1]).toMatchObject({
+    content: [{ textSignature: expect.stringContaining("commentary") }],
+  });
+  expect(receipt.terminalAnchor).toBeDefined();
+});
+
 const titledLink = '[Details](https://example.com "Release notes")';
 it.each([
   { link: "[Details](https://example.com)", tail: [] },

@@ -1344,51 +1344,77 @@ describe("CLI message send evidence", () => {
     },
   );
 
-  it.each([true, false])(
-    "retains equal held results for distinct submitted inputs (distinct: %s)",
-    (distinct) => {
-      const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(true, createSteerRecorder());
-      tracking.onInputSubmitted(true, createSteerRecorder());
-      send("B is answered.", true);
-      const live: string[] = [];
-      const parser = createClaudeParser({
-        isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
-        onCompletedReply: (text) => live.push(text),
-      });
-      const result = { type: "result", subtype: "success", session_id: "native" };
-      const held = (id: string) => ({
-        ...result,
-        result: "Done.",
-        origin: { kind: "task-notification" },
-        openclaw_current_input_task: true,
-        openclaw_answered_input_uuids: [id],
-        openclaw_interim_result: true,
-      });
-      parser.push(
-        joinJsonlFrames(
-          held("C"),
-          held(distinct ? "A" : "C"),
-          held("C"),
-          { ...result, result: "NO_REPLY" },
-          "",
+  it.each([
+    { distinct: true, native: false },
+    { distinct: false, native: false },
+    { distinct: true, native: true },
+  ])("retains equal held results for distinct submitted inputs %j", ({ distinct, native }) => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("B is answered.", true);
+    const live: string[] = [];
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
+      isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+      onCompletedReply: (text) => live.push(text),
+    });
+    const result = { type: "result", subtype: "success", session_id: "native" };
+    const held = (id: string) => ({
+      ...result,
+      result: "Done.",
+      origin: { kind: "task-notification" },
+      openclaw_current_input_task: true,
+      openclaw_answered_input_uuids: [id],
+      openclaw_interim_result: true,
+    });
+    parser.push(
+      joinJsonlFrames(
+        ...["C", distinct ? "A" : "C", "C"].flatMap((id, index) =>
+          native
+            ? [
+                {
+                  type: "assistant",
+                  uuid: "row-" + index,
+                  session_id: "native",
+                  message: {
+                    role: "assistant",
+                    id: "m" + index,
+                    content: [{ type: "text", text: "Done." }],
+                  },
+                },
+                held(id),
+              ]
+            : [held(id)],
         ),
-      );
-      parser.finish();
-      const output = tracking.withExecutionEvidence(parser.getOutput()!);
-      const prepared = prepareCliRunTerminalReply(context, output);
-      const expected = distinct ? ["Done.", "Done."] : ["Done."];
-      expect(live).toEqual(expected);
-      const rows = resolveCliAssistantRows({
-        output,
-        nativeReplies: [],
-        nativeFallbackParts: prepared.nativeFallbackParts,
-        finalMessageText: prepared.nativeFinalText,
-        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
-      });
-      expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(expected);
-    },
-  );
+        { ...result, result: "NO_REPLY" },
+        "",
+      ),
+    );
+    parser.finish();
+    const output = tracking.withExecutionEvidence(parser.getOutput()!);
+    const prepared = prepareCliRunTerminalReply(context, output);
+    const expected = distinct ? ["Done.", "Done."] : ["Done."];
+    expect(live).toEqual(expected);
+    const rows = resolveCliAssistantRows({
+      output,
+      nativeReplies: replies,
+      nativeFallbackParts: prepared.nativeFallbackParts,
+      finalMessageText: prepared.nativeFinalText,
+      sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+    });
+    if (native) {
+      expect(rows.nativeReplies).toMatchObject([
+        { externalId: "row-0", text: "Done." },
+        { externalId: "row-1", text: "Done." },
+        { externalId: "row-2", text: "NO_REPLY" },
+      ]);
+      expect(rows.nativeIdentity?.externalId).toBe("row-2");
+      return;
+    }
+    expect([...rows.nativeReplies.map((row) => row.text), rows.text]).toEqual(expected);
+  });
 
   it("keeps commentary without delivering a narrated interim task echo", () => {
     const { tracking, send } = startSteeredTurn();
