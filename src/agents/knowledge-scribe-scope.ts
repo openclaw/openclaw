@@ -21,7 +21,7 @@ export type ConversationHistoryPage = {
   total: number;
   olderCursor?: string;
   tailCursor?: string;
-  replay?: { digest: string; maxChars: number };
+  replay?: { digest: string; maxChars: number; messageCount: number };
 };
 
 export const conversationReadActivity = new WeakMap<

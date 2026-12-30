@@ -430,7 +430,7 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-it("reads each original indexed CLI turn once while native rows arrive", async () => {
+it.each(["append", "long tail"])("reads each original indexed CLI turn once (%s)", async (mode) => {
   await withPagingHistory("cli-knowledge", async (fixture) => {
     const { scope, entry, readers, filePath } = fixture;
     const key = scope.sessionKey;
@@ -438,7 +438,13 @@ it("reads each original indexed CLI turn once while native rows arrive", async (
       local("first", null, "First", 1, "user"),
       local("second", "first", "Second", 2, "user"),
     ]);
-    const imported = (n: number) => native(`row-${n}`, `Row ${n}`, n, "user");
+    const imported = (n: number) =>
+      native(
+        mode === "long tail" && n === 7 ? "界".repeat(600) : `row-${n}`,
+        `Row ${n}`,
+        n,
+        "user",
+      );
     await fs.writeFile(filePath, [3, 4, 5, 6, 7].map(imported).join("\n"));
     const { work, read } = scribeHistory(key, 7, async ({ params }) => {
       const { cursor, limit, offset } = params as {
@@ -463,7 +469,7 @@ it("reads each original indexed CLI turn once while native rows arrive", async (
     });
     const pages = [["Row 6", "Row 7"], ["Row 4", "Row 5"], ["Second", "Row 3"], ["First"]];
     for (const [i, page] of pages.entries()) {
-      if (i > 0) {
+      if (i > 0 && mode === "append") {
         await fs.appendFile(filePath, `\n${imported(7 + i)}`);
       }
       expect(await read(i * 2, 2)).toMatchObject({

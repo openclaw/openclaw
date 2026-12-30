@@ -10,7 +10,10 @@ import {
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { archiveSessionTranscriptPaths } from "../../gateway/session-transcript-files.fs.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { createEmbeddedCallGateway } from "./embedded-gateway-stub.js";
@@ -170,14 +173,96 @@ it("reads each stored turn once through appends, split answers and silent replie
   });
 });
 
+async function archivedScribeHistory(
+  state: OpenClawTestState,
+  messages: unknown[],
+  updatedAt: number,
+) {
+  const sessionId = "legacy-history-recovery";
+  const key = "agent:main:legacy-history-recovery";
+  await captureRuntimeConfigAsyncReader()();
+  await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt });
+  const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(
+    file,
+    [
+      { type: "session", version: 1, id: sessionId },
+      ...messages.map((message) => ({ type: "message", message })),
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n") + "\n",
+  );
+  expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
+  return { key, ...scribeHistory(key, updatedAt, createEmbeddedCallGateway()) };
+}
+
+it("continues retained archive reads across filtered stored rows", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { key, read, work } = await archivedScribeHistory(
+      state,
+      [
+        { role: "user", timestamp: 1, content: "older" },
+        { role: "user", timestamp: 2, content: "recent" },
+        { role: "assistant", timestamp: 3, content: "NO_REPLY" },
+        { role: "user", timestamp: 4, content: "newest" },
+      ],
+      4,
+    );
+    expect(await read(0, 2)).toMatchObject({
+      messages: [{ content: "recent" }, { content: "newest" }],
+      nextOffset: 3,
+    });
+    expect(await read(3, 2)).toMatchObject({
+      offset: 3,
+      messages: [{ content: "older" }],
+      hasMore: false,
+    });
+    expect(work.publicationWindow(key, 4)).toBe(4);
+  });
+});
+
+it("continues retained archive reads after expanded recovery", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const answer = (text: string, timestamp: number) => ({
+      role: "assistant",
+      timestamp,
+      content: [
+        { type: "thinking", thinking: "r".repeat(60_000) },
+        { type: "text", text },
+      ],
+    });
+    const target = "x".repeat(9000);
+    const { key, read, work } = await archivedScribeHistory(
+      state,
+      [
+        answer("older answer", 1),
+        { role: "user", timestamp: 2, content: target },
+        ...Array.from({ length: 8 }, (_, index) => answer(`recent ${index}`, 3)),
+      ],
+      3,
+    );
+    expect(await read(0, 8)).toMatchObject({ nextOffset: 8, contentTruncated: false });
+    expect(await read(8, 1, 4000)).toMatchObject({ contentTruncated: true });
+    expect(await read(8, 1, 64_000)).toMatchObject({
+      messages: [{ content: target }],
+      nextOffset: 9,
+      contentTruncated: false,
+    });
+    expect(await read(9, 1)).toMatchObject({
+      offset: 9,
+      messages: [{ content: expect.arrayContaining([{ type: "text", text: "older answer" }]) }],
+      contentTruncated: false,
+      hasMore: false,
+    });
+    expect(work.publicationWindow(key, 3)).toBe(3);
+  });
+});
+
 it.each([4000, 10_000])(
   "recovers retained archive messages at the Gateway byte cap (preview=%i)",
   async (preview) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const sessionId = "legacy-history-recovery";
-      const key = "agent:main:legacy-history-recovery";
-      await captureRuntimeConfigAsyncReader()();
-      await replaceSessionEntry({ agentId: "main", sessionKey: key }, { sessionId, updatedAt: 3 });
       const target = "x".repeat(6000);
       const messages = [
         { role: "user", timestamp: 1, content: target },
@@ -190,19 +275,7 @@ it.each([4000, 10_000])(
           ],
         })),
       ];
-      const file = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(
-        file,
-        [
-          { type: "session", version: 1, id: sessionId },
-          ...messages.map((message) => ({ type: "message", message })),
-        ]
-          .map((entry) => JSON.stringify(entry))
-          .join("\n") + "\n",
-      );
-      expect(archiveSessionTranscriptPaths({ paths: [file], reason: "reset" })).toHaveLength(1);
-      const { read, work } = scribeHistory(key, 3, createEmbeddedCallGateway());
+      const { key, read, work } = await archivedScribeHistory(state, messages, 3);
       let offset = 0;
       while (offset < 40) {
         const page = await read(offset, 40 - offset, preview);
