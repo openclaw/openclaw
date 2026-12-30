@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/firecrawl-plugin",
-  "version": "2026.12.24",
+  "version": "2026.12.25",
   "description": "OpenClaw Firecrawl plugin.",
   "repository": {
     "type": "git",
@@ -24,10 +24,10 @@
       "minHostVersion": ">=2026.6.8"
     },
     "compat": {
-      "pluginApi": ">=2026.12.24"
+      "pluginApi": ">=2026.12.25"
     },
     "build": {
-      "openclawVersion": "2026.12.24",
+      "openclawVersion": "2026.12.25",
       "bundledDist": false
     },
     "release": {
