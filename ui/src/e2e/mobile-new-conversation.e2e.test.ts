@@ -272,6 +272,45 @@ suite.define(() => {
     });
   });
 
+  it.each([
+    { browser: "Android", width: 390, loadsPet: false },
+    { browser: "iPad", width: 951, loadsPet: false },
+    { browser: "Desktop", width: 390, loadsPet: true },
+  ])(
+    "keeps New Session pet loading platform-specific on $browser",
+    async ({ browser, width, loadsPet }) => {
+      await suite.withPage(
+        {
+          viewport: { width, height: 844 },
+          userAgent: browser,
+          hasTouch: !loadsPet,
+          isMobile: !loadsPet,
+        },
+        async ({ page }) => {
+          await installScenario(page);
+          await page.goto(suite.server.baseUrl + "new");
+          const editor = page.locator(".new-session-page__message");
+          await editor.waitFor();
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                requestIdleCallback(() =>
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                );
+              }),
+          );
+          const pet = page.locator(".new-session-page__composer openclaw-lobster-pet");
+          if (loadsPet) {
+            await pet.waitFor({ state: "attached" });
+          }
+          await editor.fill("Plan a trip");
+          expect(await editor.inputValue()).toBe("Plan a trip");
+          expect(await pet.count()).toBe(loadsPet ? 1 : 0);
+        },
+      );
+    },
+  );
+
   it("gives the draft chat's header and keeps the top bar's actions", async () => {
     await suite.withPage(mobile, async ({ page }) => {
       const gateway = await installScenario(page);
