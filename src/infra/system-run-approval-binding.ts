@@ -4,7 +4,11 @@ import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
-import { isEnvAssignmentToken, parseEnvInvocationPrelude } from "./command-carriers.js";
+import {
+  isEnvAssignmentToken,
+  parseEnvInvocationPrelude,
+  resolveOptionCarrier,
+} from "./command-carriers.js";
 import { decodeShellText } from "./command-explainer/shell-text.js";
 import { getBashParserForCommandExplanation } from "./command-explainer/tree-sitter-runtime.js";
 import { sha256Hex } from "./crypto-digest.js";
@@ -790,13 +794,21 @@ async function prepareMutableFileBindingsForArgv(params: {
       let bindingArgv = payloadArgv;
       if (SHELL_BUILTIN_DISPATCHERS.has(payloadArgv[0] ?? "") || payloadArgv[0] === "exec") {
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
+        const last = plan.wrapperInvocations.at(-1);
+        const env = redirectedLogin && last?.wrapper === "env" ? last : undefined;
         if (
           plan.policyBlocked ||
-          !plan.wrapperChain.every((name) => SHELL_BUILTIN_DISPATCHERS.has(name) || name === "exec")
+          !plan.wrapperInvocations.every(
+            (step) =>
+              step === env ||
+              SHELL_BUILTIN_DISPATCHERS.has(step.wrapper) ||
+              (step.wrapper === "exec" &&
+                (!env || !resolveOptionCarrier(step.sourceArgv)?.clearsEnvironment)),
+          )
         ) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
-        bindingArgv = plan.argv;
+        bindingArgv = env?.sourceArgv ?? plan.argv;
       }
       const offset = redirectedLogin && sourceArgv ? sourceArgv.length - bindingArgv.length : 0;
       const payload = bindingArgv.length

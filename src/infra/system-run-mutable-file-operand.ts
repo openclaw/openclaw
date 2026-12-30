@@ -61,7 +61,17 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
-const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
+const NODE_V8_INLINE_LIMITS = new Set([
+  "--initial-heap-size",
+  "--initial-old-space-size",
+  "--max-heap-size",
+  "--max-old-space-size",
+  "--max-semi-space-size",
+  "--min-semi-space-size",
+  "--stack-size",
+  "--stack-trace-limit",
+]);
+const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--cpu-prof-dir",
   "--cpu-prof-interval",
   "--cpu-prof-name",
@@ -72,6 +82,7 @@ const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
   "--heap-prof-name",
   "--heapsnapshot-near-heap-limit",
   "--heapsnapshot-signal",
+  "--max-old-space-size-percentage",
   "--redirect-warnings",
   "--report-dir",
   "--report-directory",
@@ -80,6 +91,7 @@ const NODE_DIAGNOSTIC_VALUE_OPTIONS = new Set([
   "--trace-event-categories",
   "--trace-event-file-pattern",
   "--trace-require-module",
+  "--v8-pool-size",
 ]);
 const NODE_DIAGNOSTIC_FLAGS = new Set([
   "--trace-events-enabled",
@@ -872,9 +884,13 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       while (next.startsWith("--")) {
         const option = parseInlineOptionToken(next);
         const name = option.name.replaceAll("_", "-");
-        if (NODE_DIAGNOSTIC_VALUE_OPTIONS.has(name)) {
+        if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
           index += option.hasInlineValue ? 1 : 2;
-        } else if (!option.hasInlineValue && NODE_DIAGNOSTIC_FLAGS.has(name)) {
+        } else if (
+          option.hasInlineValue
+            ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
+            : NODE_DIAGNOSTIC_FLAGS.has(name)
+        ) {
           index++;
         } else {
           break;

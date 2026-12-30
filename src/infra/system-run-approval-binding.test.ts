@@ -1191,6 +1191,16 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh $ -c true'", "$"],
           ["bash -lc 'sh \"$\" -c true'", "$"],
           ["bash -lc 'sh report.sh > report.log'", "report.sh"],
+          ["bash -lc 'command env /bin/sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'exec /usr/bin/env -- /bin/sh ./report.sh >report.log'", "report.sh"],
+          [
+            "bash -lc 'node --max-old-space-size=512 ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'command env node --max_semi_space_size=16 -- report.js input.txt >out'",
+            "report.js",
+          ],
           ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --enable-source-maps ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --cpu-prof ./report.js ./input.txt >report.log'", "report.js"],
@@ -1845,6 +1855,9 @@ describe("mutable file operand binding", () => {
         ["bash", "-lc", 'sh - "./-x " > report.log'],
         ["bash", "-lc", "sh - ./-link/../-x > report.log"],
         ["bash", "-lc", "env -C sub /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "command env -C sub /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "command -p env /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "exec -c env /bin/sh ./-x > report.log"],
         ["bash", "-lc", "env -C . /bin/sh ./-x"],
       ]) {
         await expect(
