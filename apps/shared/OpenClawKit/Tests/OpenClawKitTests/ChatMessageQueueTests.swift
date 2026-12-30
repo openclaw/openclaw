@@ -123,6 +123,11 @@ struct ChatMessageQueueViewModelTests {
         model.input = "And then?"
         #expect(model.sendModeChoices.isEmpty)
 
+        model.liveRunStateStorage["q"] = ChatLiveRunState(sequence: 1)
+        #expect(model.messageQueue.held.isEmpty)
+        #expect(model.hasAbortableRun)
+        model.liveRunStateStorage = [:]
+
         model.pendingRuns = ["q", "steered"]
         #expect(model.hasBlockingRunActivity)
         #expect(model.hasAbortableRun)
