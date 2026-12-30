@@ -9,8 +9,6 @@ import {
 
 const REPEATED_CALL_JOIN_WINDOW_MS = 10_000;
 
-const ANSWERED_CALL_REPEAT_WINDOW_MS = 3_000;
-
 type ToolResponse = Pick<FunctionResponse, keyof FunctionResponse>;
 
 // The Gemini API sends `type`; the SDK renames it to `voiceActivityType` only for Vertex AI.
@@ -25,17 +23,8 @@ type GoogleLivePendingCall = {
   ids: string[];
   working?: { response: ToolResponse; atMs: number };
   closed?: true;
-  answering?: true;
   answerQueued?: true;
   turn: { spoke: boolean };
-};
-
-type GoogleLiveAnsweredCall = {
-  name: string;
-  args: unknown;
-  response: ToolResponse;
-  sentAtMs: number;
-  ids: readonly string[];
 };
 
 function silentResponse(response: ToolResponse, id: string): ToolResponse {
@@ -50,14 +39,8 @@ function isSameCall(call: { name: string; args: unknown }, name: string, args: u
   return call.name === name && isDeepStrictEqual(call.args, args);
 }
 
-function isReplayable(response: ToolResponse): boolean {
-  const result = response.response;
-  return !result || (!Object.hasOwn(result, "error") && result.status !== "cancelled");
-}
-
 export class GoogleLivePendingCalls {
   private readonly calls = new Map<string, GoogleLivePendingCall>();
-  private answered: GoogleLiveAnsweredCall[] = [];
   private utteranceOpen = false;
   private readonly ownUtterance = { end: false, transcript: false };
 
@@ -74,14 +57,12 @@ export class GoogleLivePendingCalls {
     args: unknown,
     turn: GoogleLivePendingCall["turn"],
   ): boolean {
-    const nowMs = Date.now();
     const open = [...this.calls.values()].filter((other) => isSameCall(other, name, args));
     const call = open.length === 1 ? open[0] : undefined;
     if (
       call?.working &&
       !call.closed &&
-      !call.answering &&
-      nowMs - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS
+      Date.now() - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS
     ) {
       try {
         if (this.send([silentResponse(call.working.response, callId)])) {
@@ -90,33 +71,12 @@ export class GoogleLivePendingCalls {
         }
       } catch {}
     }
-    if (this.repeatAnswer(callId, name, args, nowMs)) {
-      return true;
-    }
     this.calls.set(callId, { name, args, ids: [callId], turn });
     if (this.utteranceOpen) {
       this.ownUtterance.end = true;
       this.ownUtterance.transcript = true;
     }
     return false;
-  }
-
-  private repeatAnswer(callId: string, name: string, args: unknown, nowMs: number): boolean {
-    this.answered = this.answered.filter(
-      (candidate) => nowMs - candidate.sentAtMs <= ANSWERED_CALL_REPEAT_WINDOW_MS,
-    );
-    const answer = this.answered.find((candidate) => isSameCall(candidate, name, args));
-    if (!answer) {
-      return false;
-    }
-    try {
-      this.send([silentResponse(answer.response, callId)]);
-      answer.ids = [...answer.ids, callId];
-      return true;
-    } catch {
-      this.answered = this.answered.filter((candidate) => candidate !== answer);
-      return false;
-    }
   }
 
   submit(hostCallId: string, response: ToolResponse, final: boolean): void {
@@ -131,17 +91,11 @@ export class GoogleLivePendingCalls {
       }
       return;
     }
-    const { name, args, ids } = call;
-    const repeatable = call.working !== undefined && !call.closed;
-    call.answering = true;
-    if (!this.send(addressed(response, ids), hostCallId)) {
+    call.closed = true;
+    if (this.send(addressed(response, call.ids), hostCallId)) {
+      this.calls.delete(hostCallId);
+    } else {
       call.answerQueued = true;
-      return;
-    }
-    this.calls.delete(hostCallId);
-    const isLast = ![...this.calls.values()].some((other) => isSameCall(other, name, args));
-    if (repeatable && isLast && isReplayable(response)) {
-      this.answered.push({ name, args, response, sentAtMs: Date.now(), ids });
     }
   }
 
@@ -156,7 +110,6 @@ export class GoogleLivePendingCalls {
   }
 
   cancel(providerCallId: string): string | undefined {
-    this.answered = this.answered.filter((answer) => !answer.ids.includes(providerCallId));
     for (const [hostCallId, call] of this.calls) {
       if (!call.ids.includes(providerCallId)) {
         continue;
@@ -172,9 +125,6 @@ export class GoogleLivePendingCalls {
   }
 
   observe(message: LiveServerMessage): void {
-    if (message.setupComplete) {
-      this.answered = [];
-    }
     const content = message.serverContent;
     if (content?.interrupted) {
       this.closeToRepeats();
@@ -205,14 +155,12 @@ export class GoogleLivePendingCalls {
     for (const call of this.calls.values()) {
       call.closed = true;
     }
-    this.answered = [];
     this.ownUtterance.end = false;
     this.ownUtterance.transcript = false;
   }
 
   clear(): void {
     this.calls.clear();
-    this.answered = [];
     this.utteranceOpen = false;
     this.ownUtterance.end = false;
     this.ownUtterance.transcript = false;
