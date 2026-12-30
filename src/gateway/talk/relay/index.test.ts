@@ -1961,6 +1961,47 @@ describe("talk realtime gateway relay", () => {
       await fixture.finishSpeaking();
       expect(fixture.spoken).toEqual(["forty-two", "Still checking"]);
     });
+
+    it.each([true, false])(
+      "closes an older forced follow-up as cancelled when the run fails (suppression=%s)",
+      async (suppression) => {
+        const submitToolResult = vi.fn();
+        const fixture = await createSteered("native", {
+          submitToolResult,
+          supportsToolResultSuppression: suppression,
+        });
+        const relay = expectDefined(
+          relaySessions.get(fixture.session.relaySessionId),
+          "relay session",
+        );
+        for (const [id, question] of [
+          ["older", "What is the guest network called?"],
+          ["newest", "Which printer is online?"],
+        ] as const) {
+          fixture.request?.onTranscript?.("user", question, true);
+          await vi.advanceTimersByTimeAsync(250);
+          const forcedId = String(fixture.eventsOf("toolCall").at(-1)?.callId);
+          consultCall(fixture.request, `${id}-native`, `${id}-native`, question);
+          fixture.request?.onResponseDone?.({ status: "completed" });
+          await registerRun(fixture.session, forcedId);
+          followSteeredRelayRun(relay, forcedId);
+        }
+        submitToolResult.mockClear();
+        emitAgentEvent({ runId: "run-1", stream: "lifecycle", data: { phase: "error" } });
+        await vi.advanceTimersByTimeAsync(0);
+        consultCall(fixture.request, "late", "late", "What is the guest network called?");
+
+        const cancelled = expect.objectContaining({ status: "cancelled" });
+        const quiet = suppression ? { suppressResponse: true } : undefined;
+        const notice = { result: "OpenClaw stopped before finishing. Details are in the chat." };
+        expect(submitToolResult.mock.calls).toEqual([
+          ["older-native", cancelled, quiet],
+          ["newest-native", suppression ? DELIVERED_RESULT : notice, quiet],
+          ["late", cancelled, quiet],
+        ]);
+        expect(fixture.sendUserMessage).toHaveBeenCalledTimes(suppression ? 1 : 0);
+      },
+    );
   });
 
   it.each([

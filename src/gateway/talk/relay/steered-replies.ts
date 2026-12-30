@@ -7,12 +7,13 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_PROGRESS_INSTRUCTION,
   REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT,
 } from "../../../talk/agent-consult-tool.js";
+import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { buildAlreadyDeliveredToolResult, speakConsultReply } from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { suppressedToolResultOptions } from "./provider-results.js";
-import { relaySessions, type RelaySession } from "./state.js";
+import { ensureRelayTurn, relaySessions, type RelaySession } from "./state.js";
 
 async function submitRelayResult(
   session: RelaySession,
@@ -94,13 +95,17 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
       if (pending) {
         delete pending.awaitingSteeredAnswer;
       }
+      const forced = findForcedConsult(session, id);
+      if (forced && spokenId && id !== spokenId) {
+        session.harness.forcedConsults.markCancelled(forced);
+      }
       void submitRelayResult(
         session,
         id,
         id === spokenId ? spokenResult : result,
         id === spokenId
           ? undefined
-          : findForcedConsult(session, id)
+          : forced
             ? { suppressResponse: true }
             : suppressedToolResultOptions(session),
       );
@@ -142,9 +147,13 @@ export function followSteeredRelayRun(session: RelaySession, followUpCallId?: st
     if (signal.aborted) {
       settleFollowUps({ status: "cancelled" });
     } else if (failed) {
-      settleFollowUps(buildAlreadyDeliveredToolResult(), {
-        result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT,
-      });
+      ensureRelayTurn(session);
+      settleFollowUps(
+        buildRealtimeVoiceAgentCancelProviderResult(
+          "OpenClaw cancelled this consult before completion. Do not restart it.",
+        ),
+        { result: REALTIME_VOICE_AGENT_CONSULT_UNFINISHED_TEXT },
+      );
     } else {
       settleFollowUps(buildAlreadyDeliveredToolResult());
     }

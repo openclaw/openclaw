@@ -738,7 +738,7 @@ it.each([
       const expected =
         mode === "failed with two questions"
           ? [
-              ["wifi", "already_delivered"],
+              ["wifi", "cancelled"],
               ["printer", outcome],
             ]
           : [["wifi", outcome]];
