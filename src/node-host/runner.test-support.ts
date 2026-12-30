@@ -197,14 +197,14 @@ vi.mock("./runtime.js", async (importOriginal) => {
   return {
     ...actual,
     prepareNodeHostRuntime: async (
-      params: Parameters<typeof actual.prepareNodeHostRuntime>[0],
+      options: Parameters<typeof actual.prepareNodeHostRuntime>[0],
     ): ReturnType<typeof actual.prepareNodeHostRuntime> => {
       if (!mocks.useFakeRuntime) {
-        const nodeHost = params?.config?.nodeHost;
+        const nodeHost = options?.config?.nodeHost;
         return await actual.prepareNodeHostRuntime({
-          ...params,
+          ...options,
           config: {
-            ...params?.config,
+            ...options?.config,
             nodeHost: { ...nodeHost, workerRuns: { enabled: false, ...nodeHost?.workerRuns } },
           },
         });
