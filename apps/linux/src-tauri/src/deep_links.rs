@@ -635,15 +635,6 @@ fn resolved_handler(id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn runnable_backup(mime: &str, generated: &str) -> bool {
-    // Protect an uncertain route from promotion, but require positive
-    // evidence before giving up an already working unquoted command.
-    application_directories()
-        .find_map(|dir| cached_handlers(&dir, mime)?.into_iter().next())
-        .is_some_and(|id| id != generated && generic_route(&id).unwrap_or(false))
-}
-
-#[cfg(target_os = "linux")]
 fn literal_default(file: &Path, mime: &str, id: &str) -> bool {
     // Generic xdg-mime anchors a mimeapps.list key at column zero but
     // searches defaults.list without that anchor. Neither permits a space
@@ -944,6 +935,7 @@ fn saved_registration(
     let mut selected = None;
     let mut higher_default = false;
     let mut check_association = true;
+    let mut added = false;
     let mut removed = false;
     let mut desktop_router = false;
     let mut offline_choice = false;
@@ -984,7 +976,7 @@ fn saved_registration(
                 let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
-                let added = lists("Added Associations");
+                added = lists("Added Associations");
                 removed = !added && lists("Removed Associations");
                 check_association = !removed && !added;
             }
@@ -1261,7 +1253,13 @@ fn saved_registration(
     if (no_xdg && earlier) || (xdg == generated && !*installed_xdg) {
         return Ok(repair);
     }
-    Ok(Registration::Keep)
+    // GIO can prefer a user addition even while generic XDG opens the
+    // first cache entry. A move should repair only the recorded command.
+    Ok(if added {
+        Registration::RepairCommand
+    } else {
+        Registration::Keep
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1409,6 +1407,9 @@ fn register_handler(
     };
     let product = &app.package_info().name;
     let appimage = app.env().appimage;
+    let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
+    let exec = desktop_exec(target);
+    let needs_quotes = exec.as_deref().is_some_and(|line| line.starts_with('"'));
     let profile = crate::test_profile::profile();
     let generated = handler_id(name, profile);
     let launcher = format!("{product}.desktop");
@@ -1466,10 +1467,12 @@ fn register_handler(
                 PackageLauncher::Missing
             }
         } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
-            // A separate build must not replace an unindexed package.
-            // Generic XDG can already deliver to the binary on PATH.
+            // A bare PATH command can work even when the resolved path
+            // needs quoting. Keep the working package in that case too.
             if glib::find_program_in_path(name).is_some_and(|command| {
-                appimage.is_some() || command.canonicalize().ok().as_ref() != Some(&exe)
+                appimage.is_some()
+                    || needs_quotes
+                    || command.canonicalize().ok().as_ref() != Some(&exe)
             }) {
                 PackageLauncher::Other
             } else {
@@ -1604,11 +1607,8 @@ fn register_handler(
     }
     let version = app.package_info().version.to_string();
     let image_version = appimage.as_ref().map(|_| version.as_str());
-    let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
-    let exec = desktop_exec(target);
     // A quoted choice can work only in GIO. Keep generic XDG delivery
     // through the current fallback or the one used in a router outage.
-    let needs_quotes = exec.as_deref().is_some_and(|line| line.starts_with('"'));
     let quoted_fallback = needs_quotes
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
@@ -1763,14 +1763,13 @@ fn register_handler(
                 else {
                     return false;
                 };
-                // A working generic command can be the saved default or
-                // a backup. Keep it when the new command would be GIO-only
-                // and no separate route can still receive generic opens.
+                // A menu or defaults.list can mask any cached fallback.
+                // Never trade a runnable unquoted command for a quoted one
+                // while the previous installation is still available.
                 if needs_quotes
                     && !command.starts_with('"')
                     && previous != target
                     && glib::find_program_in_path(&previous).is_some()
-                    && !(quoted_fallback && default.is_ok() && runnable_backup(&mime, &generated))
                 {
                     return false;
                 }
