@@ -16,7 +16,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
-import { isMap, parseDocument } from "yaml";
+import { isAlias, isCollection, isMap, parseDocument, visit } from "yaml";
 
 const allowedKeys = new Set([
   "name",
@@ -33,6 +33,56 @@ const allowedKeys = new Set([
   "metadata",
 ]);
 const excluded = new Set([".git", ".svn", ".hg", "__pycache__", "node_modules"]);
+
+function decimalDigits(value) {
+  return value.replace(/[\p{Nd}--[0-9]]/gv, (digit) => {
+    const code = digit.codePointAt(0);
+    let first = code;
+    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+    return String((code - first) % 10);
+  });
+}
+
+const integerRadices = {
+  2: [/^(?:0b)?([01]+)$/i, "0b"],
+  8: [/^(?:0o)?([0-7]+)$/i, "0o"],
+  // CPython's default conversion limit applies to decimal, including each base-60 part.
+  10: [/^([0-9]{1,4300})$/, ""],
+  16: [/^(?:0x)?([0-9a-f]+)$/i, "0x"],
+};
+
+function integerPart(value, radix) {
+  // int(text, base) accepts Unicode decimal digits, a sign and its own radix prefix.
+  const text = decimalDigits(value).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const digits = text.replace(/^[+-]/, "");
+  const [grammar, prefix] = integerRadices[radix];
+  const match = grammar.exec(digits);
+  if (!match) throw new Error("Invalid !!int value");
+  return (text.startsWith("-") ? -1n : 1n) * BigInt(prefix + match[1]);
+}
+
+function resolveInteger(value) {
+  const text = value.replaceAll("_", "");
+  const body = text.replace(/^[+-]/, "");
+  const sign = text.startsWith("-") ? -1n : 1n;
+  if (body.startsWith("0b")) return sign * integerPart(body.slice(2), 2);
+  if (body.startsWith("0x")) return sign * integerPart(body.slice(2), 16);
+  if (body.startsWith("0")) return sign * integerPart(body, 8);
+  return sign * body.split(":").reduce((sum, part) => sum * 60n + integerPart(part, 10), 0n);
+}
+
+function resolveBinary(value) {
+  if (Buffer.byteLength(value) !== value.length) throw new Error("Invalid !!binary character");
+  // CPython 3.14 ignores interior padding and non-alphabet ASCII. Only trailing
+  // padding completes a partial quartet. Buffer.from alone silently truncates it.
+  const encoded = value.replace(/[^A-Za-z0-9+/=]/g, "");
+  const digits = encoded.replaceAll("=", "");
+  const rest = digits.length % 4;
+  if (rest === 1 || (rest !== 0 && !encoded.endsWith("=".repeat(4 - rest)))) {
+    throw new Error("Invalid !!binary padding");
+  }
+  return Buffer.from(digits, "base64");
+}
 
 function explicitFloat(value) {
   const scalar = value.replaceAll("_", "").toLowerCase();
@@ -51,13 +101,7 @@ function explicitFloat(value) {
       if (!/^[+-]?(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:e[+-]?\p{Nd}+)?$/u.test(part)) {
         throw new Error("Invalid !!float value");
       }
-      const decimal = part.replace(/[\p{Nd}--[0-9]]/gv, (digit) => {
-        const code = digit.codePointAt(0);
-        let first = code;
-        while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
-        return String((code - first) % 10);
-      });
-      return sum * 60 + Number(decimal);
+      return sum * 60 + Number(decimalDigits(part));
     }, 0)
   );
 }
@@ -99,13 +143,30 @@ function resolveTimestamp(value) {
 // exponent-only descriptions as strings.
 function skillYamlTags(tags) {
   return tags.flatMap((tag) => {
+    if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
+    if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
+    if (tag.tag === "tag:yaml.org,2002:merge") {
+      // Resolve merge markers in value position too, so construction can reject them.
+      return [
+        { ...tag, default: true },
+        { ...tag, default: false },
+      ];
+    }
     if (tag.tag === "tag:yaml.org,2002:bool") {
-      return {
-        ...tag,
-        test: tag.test.test("yes")
-          ? /^(?:yes|Yes|YES|true|True|TRUE|on|On|ON)$/
-          : /^(?:no|No|NO|false|False|FALSE|off|Off|OFF)$/,
-      };
+      if (!tag.test.test("yes"))
+        return { ...tag, test: /^(?:no|No|NO|false|False|FALSE|off|Off|OFF)$/ };
+      return [
+        { ...tag, test: /^(?:yes|Yes|YES|true|True|TRUE|on|On|ON)$/ },
+        {
+          ...tag,
+          default: false,
+          resolve(value) {
+            if (/^(?:yes|true|on)$/i.test(value)) return true;
+            if (/^(?:no|false|off)$/i.test(value)) return false;
+            throw new Error("Invalid !!bool value");
+          },
+        },
+      ];
     }
     if (tag.tag === "tag:yaml.org,2002:float") {
       if (tag.format === "EXP") {
@@ -121,11 +182,15 @@ function skillYamlTags(tags) {
     }
     if (tag.tag === "tag:yaml.org,2002:int") {
       if (tag.format === "TIME") {
-        return { ...tag, test: /^[-+]?[1-9][\d_]*(?::[0-5]?\d)+$/ };
+        return { ...tag, test: /^[-+]?[1-9][\d_]*(?::[0-5]?\d)+$/, resolve: resolveInteger };
       }
       if (!tag.format) {
-        return { ...tag, test: /^[-+]?(?:0|[1-9][\d_]*)$/ };
+        return [
+          { ...tag, test: /^[-+]?(?:0|[1-9][\d_]*)$/, resolve: resolveInteger },
+          { ...tag, default: false, resolve: resolveInteger },
+        ];
       }
+      return { ...tag, resolve: resolveInteger };
     }
     if (tag.tag === "tag:yaml.org,2002:timestamp") {
       return [
@@ -139,6 +204,45 @@ function skillYamlTags(tags) {
     }
     return tag;
   });
+}
+
+function constructFields(doc) {
+  const anchors = new Map();
+  const merges = new Map();
+  visit(doc, {
+    Node(position, node, parents) {
+      if (node.anchor) {
+        if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
+        anchors.set(node.anchor, node);
+      }
+      const target = isAlias(node) ? anchors.get(node.source) : node;
+      if (position === "key" && isMap(parents.at(-2)) && isCollection(target)) {
+        throw new Error("Unhashable mapping key");
+      }
+      if (typeof target?.value !== "symbol" || !target.addToJSMap) return;
+      if (position !== "key") throw new Error("Merge tag requires a mapping key");
+      const map = parents.at(-2);
+      if (!merges.has(map)) merges.set(map, []);
+      merges.get(map).push({ key: node, value: parents.at(-1).value, add: target.addToJSMap });
+    },
+  });
+  // Every true merge key now has its own constructor. Disable the library's
+  // second, text-based check so an explicit !!str << key stays ordinary text.
+  doc.schema.tags = doc.schema.tags.filter((tag) => tag.tag !== "tag:yaml.org,2002:merge");
+  for (const group of merges.values()) {
+    // Later merge directives win, while the first map in a merge sequence wins.
+    // Keep AST order intact for aliases and let explicit fields override either.
+    const [last, ...earlier] = group.reverse();
+    if (!earlier.length) {
+      last.key.addToJSMap = last.add;
+      continue;
+    }
+    for (const entry of earlier) entry.key.addToJSMap = () => {};
+    last.key.addToJSMap = (ctx, map) => {
+      for (const source of group) source.add(ctx, map, source.value);
+    };
+  }
+  return doc.toJS({ mapAsMap: true });
 }
 
 async function validate(directory) {
@@ -175,7 +279,12 @@ async function validate(directory) {
   if (!isMap(doc.contents)) {
     throw new Error("Frontmatter must be a YAML dictionary");
   }
-  const fields = doc.toJS({ mapAsMap: true });
+  let fields;
+  try {
+    fields = constructFields(doc);
+  } catch (error) {
+    throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
+  }
   const unknown = [...fields.keys()].filter((key) => !allowedKeys.has(key));
   if (unknown.length) {
     throw new Error(
