@@ -79,9 +79,8 @@ import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
 const MCP_HTTP_KEEPALIVE_MS = 15_000;
-// Antigravity's ACP-supplied MCP connection defaults to a 180s tool deadline.
-// Leave time to load the tool and serialize the collector result.
-const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = 150_000;
+const ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS = 180_000;
+const ANTIGRAVITY_MCP_COLLECTOR_BUDGET_MS = ANTIGRAVITY_MCP_CLIENT_TOOL_TIMEOUT_MS - 30_000;
 
 function keepMcpResponseAlive(res: ServerResponse, contentType: string, frame: string): () => void {
   const timer = setInterval(() => {
