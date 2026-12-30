@@ -5,6 +5,7 @@ import type { ResolvedSessionEntryRow } from "./session-accessor.sqlite-entry-re
 import type {
   SessionEntryMaintenanceInput,
   SessionEntryMaintenancePlan,
+  SessionLifecycleCreation,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type {
   SessionEntryCommitContext,
@@ -37,11 +38,10 @@ export type SessionEntryReplacementCommit = {
   labelOwnerKeys: string[];
   includeLabelOwners?: string;
   labelClaim?: { sessionKey: string; label: string };
-  preparedTranscript?: {
-    sessionKey: string;
-    sessionId: string;
-    encodedBlocks: readonly Uint8Array[];
-  };
+  preparedTranscript?: Omit<
+    NonNullable<SessionLifecycleCreation["preparedTranscript"]>,
+    "events"
+  > & { encodedBlocks: readonly Uint8Array[] };
   validationKeys: string[];
   skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];
