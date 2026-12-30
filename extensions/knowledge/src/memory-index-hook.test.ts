@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { utimes, writeFile } from "node:fs/promises";
+import { readFile, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
-import { memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { type HookContext, memoryIndexCutoff, readMemoryIndex } from "./memory-index-hook.js";
+import { memoryIndexFixture } from "./memory-index.test-support.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
@@ -50,6 +51,50 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
 });
+
+it.each([false, true])(
+  "keeps a private pin across a conversation withdrawal of the same ID (private withdrawal first: %s)",
+  async (privateFirst) => {
+    const f = await memoryFixture(tempDirs);
+    const privateCopy = await f.save("Private plan");
+    await f.save("Surviving private plan");
+    const owner = f.context.authority.audience;
+    f.setAudience(f.conversation);
+    const conversationCopy = await f.save("Conversation plan");
+    const file = path.join(f.root, "conversations", f.sessionId, conversationCopy.path);
+    await writeFile(
+      file,
+      (await readFile(file, "utf8")).replace(conversationCopy.id, privateCopy.id),
+    );
+    f.setAudience(owner);
+
+    const withdraw = async () =>
+      f.service.withdraw(
+        { ...f.fence(await f.current(privateCopy.id)), reason: "No longer valid" },
+        f.tool,
+      );
+    const hook = f.hooks.before_prompt_build;
+    const event = { prompt: "Review plan", messages: [], promptCacheEpoch: "partition-withdrawal" };
+    const ctx = hookContext(f);
+    const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
+    if (privateFirst) {
+      expect((await withdraw()).state).toBe("published");
+    }
+    const pinned = await hook(event, ctx);
+    expect(pinned.appendSystemContext).toContain("Surviving private plan");
+    expect(pinned.appendSystemContext.includes("- note: Private plan")).toBe(!privateFirst);
+    f.setAudience(f.conversation);
+    expect((await withdraw()).state).toBe("published");
+    f.setAudience(owner);
+    expect(await hook(event, cacheOnly)).toEqual(pinned);
+
+    if (!privateFirst) {
+      expect((await withdraw()).state).toBe("published");
+      expect(await hook(event, cacheOnly)).toBeUndefined();
+      expect((await hook(event, ctx)).appendSystemContext).not.toContain("- note: Private plan");
+    }
+  },
+);
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
   const f = await memoryFixture(tempDirs);
@@ -162,7 +207,7 @@ it("pins the index per physical store, so a binding moved to a fresh store rende
     },
   };
   const stub = {
-    async ensure() {},
+    hasCurrentRegistry: () => true,
     grantFor: () => undefined,
     recallRead: async () => ({ text: `index of ${vaultId}` }),
     async open(_principal: unknown, _options: { provision: boolean }): Promise<unknown> {
@@ -255,6 +300,64 @@ it("a grant revoked while the store opens never releases the pinned private inde
   expect(await readMemoryIndex(stores, cacheOnly, asOf)).toBe("");
 });
 
+it("joins a cold Claude CLI index render after the first hook aborts", async () => {
+  const f = await memoryIndexFixture(tempDirs);
+  await f.put("pending_note", { title: "Pending index note" });
+  const event = { prompt: "hi", messages: [], promptCacheEpoch: "pending-render" };
+  const hook = vi.fn<(input: typeof event, ctx: HookContext) => Promise<unknown>>();
+  f.api.on = (_name, handler, options) => {
+    if (options?.registrationId === "standing-memory-index") {
+      hook.mockImplementation((...args) => Reflect.apply(handler, undefined, args));
+    }
+  };
+  f.registerMemoryIndexHook(f.api, f.stores);
+  const ctx = {
+    agentId: "main",
+    sessionId: randomUUID(),
+    sessionKey: "agent:main:pending-render",
+    memoryAudience: { kind: "owner-private" as const, agentId: "main" },
+  };
+  const rendered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const call = f.runtime.client.call.bind(f.runtime.client);
+  const worker = vi.spyOn(f.runtime.client, "call").mockImplementation(async (...args) => {
+    const result = await call(...args);
+    if (args[0] === "memoryIndex") {
+      rendered.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 0, 2));
+  const controller = new AbortController();
+  try {
+    const first = hook(event, {
+      ...ctx,
+      hookInvocation: {
+        signal: controller.signal,
+        assertActive: () => controller.signal.throwIfAborted(),
+      },
+    });
+    await rendered.promise;
+    controller.abort(new Error("prompt expired"));
+    await expect(first).resolves.toBeUndefined();
+
+    clock.mockReturnValue(Date.UTC(2026, 0, 3));
+    const followup = hook(event, ctx);
+    await setImmediate();
+    release.resolve();
+    await expect(followup).resolves.toEqual({
+      appendSystemContext: expect.stringContaining("Pending index note"),
+    });
+    expect(worker.mock.calls.filter(([op]) => op === "memoryIndex")).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await f.runtime.drain();
+    clock.mockRestore();
+    worker.mockRestore();
+  }
+});
+
 it("omits the index for conversation, missing and sandboxed audiences and revoked callers", async () => {
   const f = await memoryFixture(tempDirs);
   await f.save("Private page title");
@@ -264,21 +367,28 @@ it("omits the index for conversation, missing and sandboxed audiences and revoke
   expect(await hook(event, hookContext(f, { memoryAudience: conversation }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { memoryAudience: undefined }))).toBeUndefined();
   expect(await hook(event, hookContext(f, { sandboxed: true }))).toBeUndefined();
+  const epochEvent = { ...event, messages: [{ timestamp: 1 }], promptCacheEpoch: "opaque-key" };
+  expect(await hook(epochEvent, hookContext(f, { sessionId: undefined }))).toBeUndefined();
+  const ctx = hookContext(f);
+  expect((await hook(epochEvent, ctx)).appendSystemContext).toContain("Private page title");
   f.revoke();
-  expect(await hook(event, hookContext(f))).toBeUndefined();
+  expect(await hook(epochEvent, ctx)).toBeUndefined();
 });
 
 it("skips an unpinned index at debug once the prompt budget is spent, and still fails on real errors", async () => {
   const f = await memoryFixture(tempDirs);
-  await f.save("Private page title");
+  const saved = await f.save("Private page title");
   const debug = vi.fn();
   f.api.logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const hook = f.hooks.before_prompt_build;
   const pinned = { prompt: "hi", messages: [{ timestamp: Date.now() }] };
   expect((await hook(pinned, hookContext(f))).appendSystemContext).toContain("Private page title");
   const cacheOnly = { hookInvocation: { cacheOnly: true, assertActive() {} } };
-  const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
-  await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.id)), reason: "No longer valid" },
+    f.tool,
+  );
+  await expect(hook(pinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
   expect(debug).toHaveBeenCalledWith(
     "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",
   );

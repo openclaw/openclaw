@@ -35,6 +35,7 @@ import type { StorageTables } from "./storage-tables.js";
 import {
   decodeClaimPlan,
   canonical,
+  partitionBinding,
   scopeKey,
   blocked,
   isSingleRecordUpdate,
@@ -53,6 +54,7 @@ export class StorageBase {
     protected readonly store = new SqliteIdentityStore(config.statePath),
     protected readonly hook: PublicationHook = () => {},
     git?: GitHistory,
+    private readonly onWithdrawalCount?: (binding: string, count: number) => void,
   ) {
     this.git = git ?? new GitHistory(config.root);
     this.real = new RealVault(
@@ -67,8 +69,13 @@ export class StorageBase {
     this.store.withDatabase((db) => this.assertPublishedReadable(db));
     return this.real.run(access, operation, true);
   }
+  protected reportWithdrawalCount(binding: string, count: number): void {
+    if (count > 0) {
+      this.onWithdrawalCount?.(binding, count);
+    }
+  }
   protected retrievalBinding(access: VaultAccess) {
-    return `${this.config.vaultId}:${scopeKey(access.scope)}`;
+    return partitionBinding(this.config.vaultId, access.scope);
   }
   async initialize(access: VaultAccess) {
     access.assertCurrent();
@@ -784,9 +791,9 @@ export class StorageBase {
         { operationLabel: "knowledge.observe" },
       );
     });
-    this.store.withDatabase((db) =>
-      applyLifecycleGuards(db, records, this.retrievalBinding(access)),
-    );
+    const binding = this.retrievalBinding(access);
+    const count = this.store.withDatabase((db) => applyLifecycleGuards(db, records, binding));
+    this.reportWithdrawalCount(binding, count);
     if (!pending) {
       this.flushGit(access);
     }

@@ -4,9 +4,11 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
 import { parseKeywordQuery } from "./keyword-query.js";
+import { pinIndex, pinnedIndexes } from "./memory-index-pins.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
+import { partitionBinding } from "./storage-types.js";
 import type { Stores } from "./stores.js";
 
 type SessionAuthority = Extract<MemoryCallerContext["authority"], { kind: "session" }>;
@@ -14,6 +16,7 @@ export type HookContext = {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  promptCacheEpoch?: string;
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
@@ -34,16 +37,6 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
 }
 
 class IndexNotPinnedError extends Error {}
-
-const MAX_PINNED_INDEXES = 512;
-const pinnedIndexes = new Map<string, string>();
-
-function pinIndex(key: string, text: string): void {
-  pinnedIndexes.set(key, text);
-  if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
-    pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
-  }
-}
 
 function callerContext(ctx: HookContext, signal?: AbortSignal): MemoryCallerContext | undefined {
   const audience = ctx.memoryAudience;
@@ -75,19 +68,19 @@ export async function openPrivatePartition(
   if (!context || !ctx.agentId) {
     return undefined;
   }
-  const cacheOnly = ctx.hookInvocation?.cacheOnly;
-  if (cacheOnly) {
-    if (!stores.hasCurrentRegistry()) {
+  const registryCurrent = stores.hasCurrentRegistry();
+  if (ctx.hookInvocation?.cacheOnly) {
+    if (!registryCurrent) {
       return undefined;
     }
-  } else {
+  } else if (!registryCurrent || stores.onFirstUse) {
     await stores.ensure(signal);
   }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   if (!principal().sessionPrivate) {
     return undefined;
   }
-  const opened = await stores.open(principal, { provision: false, cacheOnly });
+  const opened = await stores.open(principal, { provision: false, cacheOnly: registryCurrent });
   if (opened.kind !== "ready") {
     return undefined;
   }
@@ -107,26 +100,45 @@ export async function readMemoryIndex(
     return "";
   }
   const { runtime, access, binding } = opened;
+  const partition = partitionBinding(runtime.vaultId, access.scope);
+  const epoch = ctx.sessionId && ctx.promptCacheEpoch;
   const key = JSON.stringify([
     ctx.agentId,
     ctx.sessionKey,
     ctx.sessionId ?? null,
     binding,
     runtime.vaultId,
-    asOf,
+    epoch || asOf,
   ]);
-  const pinned = pinnedIndexes.get(key);
-  if (pinned !== undefined) {
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  let pinned = pinnedIndexes.get(key);
+  if (pinned?.text !== undefined) {
     access.assertCurrent();
-    return pinned;
+    if (epoch) {
+      pinnedIndexes.delete(key);
+      pinIndex(key, pinned);
+    }
+    return pinned.text;
   }
-  if (ctx.hookInvocation?.cacheOnly) {
+  if (cacheOnly) {
     throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
   }
-  const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
+  if (epoch && !pinned) {
+    access.assertCurrent();
+    pinned = { binding: partition, asOf };
+    pinIndex(key, pinned);
+  }
+  const cutoff = pinned?.asOf ?? asOf;
+  const { text } = await stores.recallRead(runtime.vaultId, "memoryIndex", access, {
+    asOf: cutoff,
+  });
   access.assertCurrent();
-  pinIndex(key, result.text);
-  return result.text;
+  if (epoch && pinned) {
+    pinned.text = text;
+  } else {
+    pinIndex(key, { binding: partition, asOf: cutoff, text });
+  }
+  return text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
@@ -232,11 +244,11 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const text = await readMemoryIndex(
-          stores,
-          ctx,
-          memoryIndexCutoff(event.messages, Date.now()),
-        );
+        const now = Date.now();
+        const { promptCacheEpoch } = event;
+        const asOf =
+          ctx.sessionId && promptCacheEpoch ? now : memoryIndexCutoff(event.messages, now);
+        const text = await readMemoryIndex(stores, { ...ctx, promptCacheEpoch }, asOf);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {

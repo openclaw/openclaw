@@ -14,6 +14,7 @@ export type HostMessage<Op extends string = string> =
     };
 export type WorkerMessage =
   | { type: "changed" }
+  | { type: "withdrawal-count"; binding: string; count: number }
   | { type: "assert"; id: number }
   | { type: "done"; id: number; ok: true; value: unknown; live: LiveState["state"] }
   | { type: "done"; id: number; ok: false; message: string };

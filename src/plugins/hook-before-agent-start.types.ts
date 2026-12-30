@@ -28,6 +28,15 @@ export type PluginHookBeforePromptBuildEvent = {
   currentUserMessageId?: string;
   messages: unknown[];
   continuity?: PluginHookPromptContinuity;
+  /**
+   * Opaque equality key for pinning system context within this session. Claude CLI supplies
+   * it only in the ordinary phase when a session entry is available, not in authorized
+   * prompt enrichment. It changes with the session lifecycle
+   * (such as /new or a hard /reset), a change in compaction count, or a successful
+   * maxLines transcript trim. Appends, history imports, and /reset soft do not change it.
+   * An equal key does not guarantee the full prompt or the provider cache is unchanged.
+   */
+  promptCacheEpoch?: string;
 };
 
 export type PluginHookBeforePromptBuildResult = {

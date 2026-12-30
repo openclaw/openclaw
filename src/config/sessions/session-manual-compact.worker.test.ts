@@ -187,9 +187,33 @@ it("trims compressed history into a ready next-turn projection and clears accoun
     expect(entry?.inputTokens).toBeUndefined();
     expect(entry?.totalTokens).toBeUndefined();
     expect(entry?.cliSessionIds).toBeUndefined();
+    const trimRevision = entry?.transcriptTrimRevision;
+    expect(trimRevision).toBeDefined();
+    await expect(f.compact()).resolves.toEqual({ compacted: false, kept: 3 });
+    expect(f.read()?.transcriptTrimRevision).toBe(trimRevision);
     const current = readSessionTranscriptWatermark(f.scope);
     expect(current.generation).not.toBe(prior.generation);
     expect(entry?.priorWorkspace?.through).toEqual({ generation: current.generation, maxSeq: 1 });
+  }));
+
+it("leaves compaction and memory-flush state unchanged after a maxLines trim", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture();
+    const entry = {
+      ...f.before,
+      cliSessionIds: undefined,
+      compactionCount: 2,
+      memoryFlush: { kind: "succeeded" as const, compactionCount: 2 },
+    };
+    replaceSessionEntrySync(f.scope, entry);
+
+    await expect(f.compact()).resolves.toEqual({ compacted: true, kept: 3 });
+
+    expect(f.read()).toMatchObject({
+      compactionCount: 2,
+      memoryFlush: { kind: "succeeded", compactionCount: 2 },
+      transcriptTrimRevision: expect.any(String),
+    });
   }));
 
 it("rolls back transcript and accounting when host authority closes at commit", () =>

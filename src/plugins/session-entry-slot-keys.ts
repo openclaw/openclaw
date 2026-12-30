@@ -176,6 +176,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "contextTokensSource",
   "contextBudgetStatus",
   "compactionCount",
+  "transcriptTrimRevision",
   "compactionQualityDegraded",
   "transcriptByteCompactionLatch",
   "memoryFlush",

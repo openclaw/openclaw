@@ -4,6 +4,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { HookRunner } from "../../plugins/hooks.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   createOperationalRunInstanceRef,
@@ -65,7 +66,9 @@ function installAuthorizedHook(prependContext: string) {
   const hookRunner = {
     hasHooks: vi.fn((hookName: string) => hookName === "before_prompt_build"),
     runBeforePromptBuild: vi.fn(async () => undefined),
-    runAuthorizedPromptBuild: vi.fn(async () => ({ prependContext })),
+    runAuthorizedPromptBuild: vi.fn<HookRunner["runAuthorizedPromptBuild"]>(async () => ({
+      prependContext,
+    })),
   };
   vi.mocked(getGlobalHookRunner).mockReturnValue(hookRunner as never);
   return hookRunner;
@@ -111,6 +114,32 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
       assertHostActive: expect.any(Function),
       projectMemoryBudget: expect.any(Object),
     },
+  );
+});
+
+it("passes the Claude CLI cache epoch only to the ordinary prompt build hook", async () => {
+  const hookRunner = installAuthorizedHook("authorized memory context");
+
+  await prepareAuthorized({
+    provider: "claude-cli",
+    model: "opus",
+    sessionEntry: {
+      sessionId: "session-test",
+      updatedAt: 1,
+      lifecycleRevision: "lifecycle-rev",
+      compactionCount: 2,
+      transcriptTrimRevision: "trim-rev",
+    },
+  });
+
+  expect(hookRunner.runBeforePromptBuild).toHaveBeenCalledWith(
+    expect.objectContaining({ promptCacheEpoch: "claude-cli:lifecycle-rev:2:trim-rev" }),
+    expect.any(Object),
+    expect.any(Object),
+  );
+  expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledOnce();
+  expect(hookRunner.runAuthorizedPromptBuild.mock.calls[0]?.[0]).not.toHaveProperty(
+    "promptCacheEpoch",
   );
 });
 
