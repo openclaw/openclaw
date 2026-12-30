@@ -46,6 +46,11 @@ vi.mock("../infra/gateway-owner-lease.js", async (original) => ({
   ...(await original<typeof import("../infra/gateway-owner-lease.js")>()),
   readGatewayOwnerLeaseAsync,
 }));
+const readWindowsProcessStartTimeSync = vi.hoisted(() => vi.fn<(pid: number) => number | null>());
+vi.mock("../infra/windows-process-start.js", async (original) => ({
+  ...(await original<typeof import("../infra/windows-process-start.js")>()),
+  readWindowsProcessStartTimeSync,
+}));
 const childUnref = vi.hoisted(() => vi.fn());
 const spawn = vi.hoisted(() => vi.fn());
 const spawnSync = vi.hoisted(() =>
@@ -64,6 +69,7 @@ beforeEach(() => {
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   callGatewayCli.mockReset().mockRejectedValue(new Error("connection refused"));
   readGatewayOwnerLeaseAsync.mockReset().mockResolvedValue(undefined);
+  readWindowsProcessStartTimeSync.mockReset().mockReturnValue(null);
   childUnref.mockReset();
   spawn.mockReset().mockImplementation(() => createSpawnChild(childUnref));
   spawnSync.mockReset().mockImplementation(() => makeSpawnSyncResult());
@@ -417,14 +423,17 @@ describe("Windows Startup launcher", () => {
   );
 
   it.each([
-    { action: "stop", owner: "own", accepts: true },
-    { action: "restart", owner: "own", accepts: true },
-    { action: "stop", owner: "own", accepts: false },
-    { action: "restart", owner: "unreadable", accepts: true },
-    { action: "stop", owner: "foreground", accepts: true },
+    { action: "stop", owner: "own", request: "both exit", killed: [] },
+    { action: "restart", owner: "own", request: "both exit", killed: [] },
+    { action: "stop", owner: "own", request: "supervisor pid reused", killed: [] },
+    { action: "restart", owner: "own", request: "supervisor stays", killed: [5151] },
+    { action: "stop", owner: "own", request: "refused", killed: [5151] },
+    { action: "restart", owner: "unreadable", request: "none", killed: [5151] },
+    { action: "stop", owner: "foreground", request: "none", killed: [5151] },
+    { action: "stop", owner: "own", request: "authority lost", killed: [] },
   ])(
-    "$action asks its own Gateway to exit before ending processes (owner=$owner, accepts=$accepts)",
-    async ({ action, owner, accepts }) => {
+    "$action waits for its own Gateway before ending what is left (owner=$owner, request=$request)",
+    async ({ action, owner, request, killed }) => {
       await withWindowsEnv("openclaw-win-startup-graceful-", async ({ env }) => {
         await writeGatewayScript(env);
         const script = await fs.readFile(resolveTaskScriptPath(env), "utf8");
@@ -433,21 +442,38 @@ describe("Windows Startup launcher", () => {
           { ProcessId: 5151, CommandLine: `${command} --task-supervisor` },
           { ProcessId: 4242, CommandLine: `${command} --task-supervisor-child=305419896` },
         ];
-        const alive = new Set([5151, 4242]);
-        let killedWhileServing = false;
+        const started = new Map([
+          [5151, 90],
+          [4242, 100],
+        ]);
+        const taskkilled = new Set<number>();
+        let pollsUntilExit = Number.POSITIVE_INFINITY;
+        readWindowsProcessStartTimeSync.mockImplementation((pid) => started.get(pid) ?? null);
         spawnSync.mockImplementation((executable, args) => {
           if (args?.some((arg) => arg.includes("Win32_Process"))) {
             return makeSpawnSyncResult({
-              stdout: JSON.stringify(processes.filter(({ ProcessId }) => alive.has(ProcessId))),
+              stdout: JSON.stringify(processes.filter(({ ProcessId }) => started.has(ProcessId))),
             });
           }
+          const pid = Number(args?.at(-1)?.split(" ").at(-1));
           if (executable.endsWith("tasklist.exe")) {
-            const pid = Number(args?.[1]?.split(" ").at(-1));
-            return makeSpawnSyncResult({ stdout: alive.has(pid) ? `"node.exe","${pid}",` : "" });
+            const listed = Number(args?.[1]?.split(" ").at(-1));
+            if (listed === 4242 && --pollsUntilExit === 0) {
+              started.delete(4242);
+              if (request !== "supervisor stays") {
+                started.delete(5151);
+              }
+              if (request === "supervisor pid reused") {
+                started.set(5151, 900);
+              }
+            }
+            return makeSpawnSyncResult({
+              stdout: started.has(listed) ? `"node.exe","${listed}",` : "",
+            });
           }
           if (executable.endsWith("taskkill.exe")) {
-            killedWhileServing ||= alive.has(4242);
-            alive.clear();
+            taskkilled.add(pid);
+            started.clear();
           }
           return makeSpawnSyncResult();
         });
@@ -470,15 +496,29 @@ describe("Windows Startup launcher", () => {
             ? { ...lease, pid: 6262, mode: "foreground", supervisor: null }
             : lease;
         });
-        if (accepts) {
+        if (request !== "refused") {
           callGatewayCli.mockImplementation(async (options) => {
             await options.prepareDispatchCurrent();
             options.assertDispatchCurrent();
-            alive.delete(4242);
+            pollsUntilExit = 3;
           });
         }
 
-        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(env, new PassThrough());
+        const result = (action === "stop" ? stopStartupEntry : restartStartupEntry)(
+          env,
+          new PassThrough(),
+          undefined,
+          () => {
+            if (request === "authority lost") {
+              throw new Error("update authority lost");
+            }
+          },
+        );
+        if (request === "authority lost") {
+          await expect(result).rejects.toThrow("update authority lost");
+        } else {
+          await result;
+        }
 
         expect(
           callGatewayCli.mock.calls.map(([{ method, params }]) => [method, params.target]),
@@ -487,8 +527,8 @@ describe("Windows Startup launcher", () => {
             ? [["gateway.stop.request", { pid: 4242, ownerId: "gateway-owner-1", port: 18789 }]]
             : [],
         );
-        expect(killedWhileServing).toBe(owner !== "own" || !accepts);
-        expect(alive.size).toBe(0);
+        expect([...taskkilled]).toEqual(killed);
+        expect(started.has(4242)).toBe(request === "authority lost");
         expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
       });
     },

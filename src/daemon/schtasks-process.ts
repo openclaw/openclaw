@@ -188,6 +188,23 @@ async function resolveScheduledTaskGatewayOwnership(
       }
     }
   };
+  const captureProcessStarts = (captured: readonly number[]) => {
+    for (const pid of captured) {
+      if (!starts.has(pid)) {
+        starts.set(
+          pid,
+          pid === owner?.pid
+            ? owner.startedAt
+            : readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv),
+        );
+      }
+    }
+    return captured.every((pid) => typeof starts.get(pid) === "number");
+  };
+  const isProcessReplaced = (pid: number) => {
+    const currentStart = readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv);
+    return currentStart !== null && currentStart !== starts.get(pid);
+  };
   return {
     owner,
     pids,
@@ -195,19 +212,11 @@ async function resolveScheduledTaskGatewayOwnership(
     env: ownerEnv,
     exited,
     assertProcessCurrent,
+    captureProcessStarts,
+    isProcessReplaced,
     acquireTerminationExclusion() {
       if (process.platform === "win32") {
-        for (const pid of pids) {
-          if (starts.has(pid)) {
-            continue;
-          }
-          starts.set(
-            pid,
-            pid === owner?.pid
-              ? owner.startedAt
-              : readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv),
-          );
-        }
+        captureProcessStarts(pids);
       }
       if (
         owner?.port === port &&
@@ -493,15 +502,34 @@ async function requestGatewayStop(
   await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
 }
 
-export async function requestStartupGatewayStop(
+export async function terminateStartupProcesses(
   env: GatewayServiceEnv,
+  pid: number,
   assertCurrent?: () => void,
 ): Promise<void> {
   const ownership = shouldManageGatewayListenerPort(env)
     ? await resolveScheduledTaskGatewayOwnership(env).catch(ignoreNonCleanupCommandError)
     : null;
-  if (ownership) {
-    await requestGatewayStop(ownership, assertCurrent);
+  const pids = [...new Set([pid, ...(ownership?.pids ?? [])])];
+  if (!ownership?.pids.length || !ownership.captureProcessStarts(pids)) {
+    await terminateGatewayProcessTree(pid, assertCurrent);
+    return;
+  }
+  await requestGatewayStop(ownership, assertCurrent);
+  for (const captured of pids) {
+    if ((await waitForProcessExit(captured, 0)) || ownership.isProcessReplaced(captured)) {
+      continue;
+    }
+    try {
+      await terminateGatewayProcessTree(captured, () => {
+        assertCurrent?.();
+        ownership.assertProcessCurrent(captured);
+      });
+    } catch (error) {
+      if (error !== ownership.exited) {
+        throw error;
+      }
+    }
   }
 }
 
