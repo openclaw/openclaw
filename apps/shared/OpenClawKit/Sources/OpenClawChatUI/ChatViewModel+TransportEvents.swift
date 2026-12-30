@@ -1099,6 +1099,14 @@ extension OpenClawChatViewModel {
         if reconciled != self.runStartup { self.runStartup = reconciled }
     }
 
+    func recordLiveWake(from event: OpenClawAgentEventPayload) {
+        guard event.stream == "lifecycle", event.data["phase"]?.stringValue == "start",
+              self.liveWake?.runID != event.runId, let startedAt = event.ts,
+              let source = event.data["continuation"]?.dictionaryValue?["source"]?.stringValue
+        else { return }
+        self.liveWake = ChatLiveWake(runID: event.runId, source: source, at: Double(startedAt))
+    }
+
     /// Only output the native UI accepts ends its startup label. History uses the same projection.
     func startupState(for event: OpenClawAgentEventPayload) -> ChatRunStartup? {
         let data = event.data
@@ -1288,11 +1296,7 @@ extension OpenClawChatViewModel {
 
         if phase == "start" {
             guard let sequence = evt.seq else { return nil }
-            if self.acceptLiveRunSequence(runID: evt.runId, sequence: sequence), let startedAt = evt.ts,
-               let source = evt.data["continuation"]?.dictionaryValue?["source"]?.stringValue
-            {
-                self.liveWake = ChatLiveWake(runID: evt.runId, source: source, at: Double(startedAt))
-            }
+            if self.acceptLiveRunSequence(runID: evt.runId, sequence: sequence) { self.recordLiveWake(from: evt) }
             return nil
         }
         guard isTerminalPhase || isFailure || aborted || isSuccessfulStatus else { return nil }
