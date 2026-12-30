@@ -26,6 +26,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { saveCronStore } from "../../cron/store.js";
+import type { CronJobCreate } from "../../cron/types.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -71,6 +72,7 @@ import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { cronJobInDeclarationConversation } from "./cron-caller-scope.js";
 import {
   resolveGatewayChatCronCreatorAuthorityAdmission,
   resolveGatewayTemplateSetupCronAuthorityAdmission,
@@ -591,8 +593,17 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
     autoFix,
   );
+  const addInConversation = (
+    input: CronJobCreate,
+    options: Parameters<typeof cronService.add>[1] = {},
+  ) =>
+    cronService.add(input, {
+      matchesExisting: () => false,
+      matchesConversation: (job) => cronJobInDeclarationConversation({ job, input }),
+      ...options,
+    });
   await expect(
-    cronService.add(
+    addInConversation(
       {
         name: "Colliding declaration",
         declarationKey: ciAutoFixKey,
@@ -607,87 +618,74 @@ it("edits the requester’s personal automations from any conversation without b
         delivery: { mode: "none" },
       },
       {
-        matchesExisting: () => false,
         validateJob: () => {
           throw new Error("validated a job this save does not write");
         },
       },
     ),
-  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: autoFix[0]!.id } });
+  ).rejects.toMatchObject({ name: "CronDeclarationExistsError", job: { id: autoFix[0]!.id } });
   await expect(
-    cronService.add(
-      {
-        name: "Auto-fix CI from another channel account",
-        declarationKey: ciAutoFixKey,
-        agentId: "main",
-        sessionKey: byAlice.sessionKey,
-        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "work" },
-        enabled: true,
-        schedule: { kind: "every", everyMs: 300_000 },
-        sessionTarget: `session:${byAlice.sessionKey}`,
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "Fix CI from another account" },
-        delivery: { mode: "none" },
-      },
-      { matchesExisting: () => false },
-    ),
-  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: autoFix[0]!.id } });
+    addInConversation({
+      name: "Auto-fix CI from another channel account",
+      declarationKey: ciAutoFixKey,
+      agentId: "main",
+      sessionKey: byAlice.sessionKey,
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "work" },
+      enabled: true,
+      schedule: { kind: "every", everyMs: 300_000 },
+      sessionTarget: `session:${byAlice.sessionKey}`,
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Fix CI from another account" },
+      delivery: { mode: "none" },
+    }),
+  ).rejects.toMatchObject({ name: "CronDeclarationExistsError", job: { id: autoFix[0]!.id } });
   expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
     autoFix,
   );
   const accountDeclaration = (accountId: string) =>
-    cronService.add(
-      {
-        name: `Daily report (${accountId})`,
-        declarationKey: "daily-report",
-        agentId: "main",
-        sessionKey: byAlice.sessionKey,
-        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId },
-        enabled: false,
-        schedule: { kind: "every", everyMs: 86_400_000 },
-        sessionTarget: `session:${byAlice.sessionKey}`,
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "Send the daily report" },
-        delivery: { mode: "none" },
-      },
-      { matchesExisting: () => false },
-    );
-  const shortOwner = await cronService.add(
-    {
-      name: "Weekly review",
+    addInConversation({
+      name: `Daily report (${accountId})`,
+      declarationKey: "daily-report",
+      agentId: "main",
+      sessionKey: byAlice.sessionKey,
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId },
+      enabled: false,
+      schedule: { kind: "every", everyMs: 86_400_000 },
+      sessionTarget: `session:${byAlice.sessionKey}`,
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Send the daily report" },
+      delivery: { mode: "none" },
+    });
+  const shortOwner = await addInConversation({
+    name: "Weekly review",
+    declarationKey: "weekly-review",
+    agentId: "main",
+    sessionKey: byAlice.sessionKey,
+    owner: { agentId: "main", sessionKey: byAlice.sessionKey.replace(/^agent:main:/, "") },
+    enabled: false,
+    schedule: { kind: "every", everyMs: 604_800_000 },
+    sessionTarget: `session:${byAlice.sessionKey}`,
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: "Review the week" },
+    delivery: { mode: "none" },
+  });
+  const shortOwnerJob = "job" in shortOwner ? shortOwner.job : shortOwner;
+  expect(shortOwnerJob.owner?.sessionKey).toBe(byAlice.sessionKey.replace(/^agent:main:/, ""));
+  await expect(
+    addInConversation({
+      name: "Weekly review from chat",
       declarationKey: "weekly-review",
       agentId: "main",
       sessionKey: byAlice.sessionKey,
-      owner: { agentId: "main", sessionKey: byAlice.sessionKey.replace(/^agent:main:/, "") },
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "default" },
       enabled: false,
       schedule: { kind: "every", everyMs: 604_800_000 },
       sessionTarget: `session:${byAlice.sessionKey}`,
       wakeMode: "now",
-      payload: { kind: "agentTurn", message: "Review the week" },
+      payload: { kind: "agentTurn", message: "Review the week from chat" },
       delivery: { mode: "none" },
-    },
-    { matchesExisting: () => false },
-  );
-  const shortOwnerJob = "job" in shortOwner ? shortOwner.job : shortOwner;
-  expect(shortOwnerJob.owner?.sessionKey).toBe(byAlice.sessionKey.replace(/^agent:main:/, ""));
-  await expect(
-    cronService.add(
-      {
-        name: "Weekly review from chat",
-        declarationKey: "weekly-review",
-        agentId: "main",
-        sessionKey: byAlice.sessionKey,
-        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId: "default" },
-        enabled: false,
-        schedule: { kind: "every", everyMs: 604_800_000 },
-        sessionTarget: `session:${byAlice.sessionKey}`,
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "Review the week from chat" },
-        delivery: { mode: "none" },
-      },
-      { matchesExisting: () => false },
-    ),
-  ).resolves.toMatchObject({ declaredElsewhere: true, job: { id: shortOwnerJob.id } });
+    }),
+  ).rejects.toMatchObject({ name: "CronDeclarationExistsError", job: { id: shortOwnerJob.id } });
   await expect(accountDeclaration("default")).resolves.toMatchObject({ created: true });
   await expect(accountDeclaration("work")).resolves.toMatchObject({ created: true });
   expect(
