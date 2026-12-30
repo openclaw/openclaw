@@ -440,7 +440,11 @@ export class ChatLog extends Container {
     return streamingRunId;
   }
 
-  private resolveAssistantSegment(run: TrackedAssistantRun, text: string) {
+  private resolveAssistantSegment(
+    run: TrackedAssistantRun,
+    text: string,
+    appendWithoutText: boolean,
+  ) {
     const committed = run.committedText;
     if (committed && text.startsWith(committed)) {
       return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
@@ -464,7 +468,7 @@ export class ChatLog extends Container {
     const oldest = this.children[0];
     const wouldEvictLastRow =
       !run.streaming &&
-      tail.length > 0 &&
+      (tail.length > 0 || appendWithoutText) &&
       this.children.length >= this.maxComponents &&
       saved.rows.size === 1 &&
       oldest &&
@@ -498,7 +502,7 @@ export class ChatLog extends Container {
       run.savedPrefix = undefined;
     }
     run.latestText = text;
-    const segmentText = this.resolveAssistantSegment(run, text);
+    const segmentText = this.resolveAssistantSegment(run, text, reserveEmpty);
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;
@@ -515,7 +519,7 @@ export class ChatLog extends Container {
   finalizeAssistant(text: string, runId?: string, images: readonly TuiImageSource[] = []) {
     const effectiveRunId = runId ?? "default";
     const run = this.getAssistantRun(effectiveRunId);
-    const segmentText = this.resolveAssistantSegment(run, text);
+    const segmentText = this.resolveAssistantSegment(run, text, images.length > 0);
     const existing = run.streaming;
     const finalized = new Set([...run.finalized, ...run.frozen]);
     let lastAssistant: MarkdownMessageComponent | undefined;

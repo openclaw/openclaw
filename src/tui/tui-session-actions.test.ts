@@ -1225,7 +1225,7 @@ describe("tui session actions", () => {
       ...notes.map((note) => assistantMessage(note)),
       ...Array.from({ length: later }, (_, i) => assistantMessage(`Update ${i}`)),
     ];
-    const { loadHistory } = createHarness({
+    const { loadHistory, events, spies } = createHarness({
       chatLog,
       backend: {
         loadHistory: mockHistory(messages, {
@@ -1235,8 +1235,31 @@ describe("tui session actions", () => {
       },
     });
     await loadHistory();
-    return { chatLog, prefix: notes.join("\n\n") };
+    return { chatLog, events, spies, prefix: notes.join("\n\n") };
   }
+
+  it.each([18, 19])(
+    "keeps the saved text once when a final image follows %i other rows",
+    async (later) => {
+      const { chatLog, events, spies, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      const source = "https://example.invalid/chart.png";
+      try {
+        const event = assistantEvent("active", mainSession.key, 1, "final", prefix);
+        handlers.handleChatEvent({
+          ...event,
+          message: {
+            ...event.message,
+            content: [...event.message.content, { type: "image", url: source }],
+          },
+        });
+        expect(spies.finalizeAssistant).toHaveBeenLastCalledWith(prefix, "active", [{ source }]);
+        expect(renderChat(chatLog).match(/NOTE-1/g)).toEqual(["NOTE-1"]);
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
 
   it("keeps live progress before its tool after the saved row scrolls out", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
