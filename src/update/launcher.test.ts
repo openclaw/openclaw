@@ -982,4 +982,5 @@ it.each([
   const update = start(launcher, ["update", "--yes"], refuse);
   await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
   expect(update.stdout()).not.toContain("CHECKED");
+  expect(update.stderr()).toContain("Windows could not open the link needed for this update.");
 });

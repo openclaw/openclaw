@@ -211,7 +211,6 @@ export async function acquireUpdateLock(
   const reclaimableLock = (payload: unknown) => {
     const incumbent = asNullableRecord(payload);
     return incumbent &&
-      typeof incumbent.pid === "number" &&
       (!expected || Object.entries(expected).every(([key, value]) => incumbent[key] === value)) &&
       ownerDead(incumbent)
       ? incumbent
@@ -250,14 +249,12 @@ export async function retireDeadUpdateLock(
   lock: Awaited<ReturnType<typeof readUpdateLock>>,
   prefix = resolvePrefix(),
 ) {
-  if (!lock?.dead) {
-    return;
-  }
-  const { runId, pid, startedAt, deadlineMs, starttime } = lock;
-  const expected = { runId, pid, startedAt, deadlineMs, starttime };
-  const held = await acquireUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
-  if (held.acquired) {
-    await held.release();
+  if (lock?.dead) {
+    const { dead: _dead, ...expected } = lock;
+    const held = await acquireUpdateLock({ runId: lock.runId, deadlineMs: 0 }, prefix, expected);
+    if (held.acquired) {
+      await held.release();
+    }
   }
 }
 
@@ -266,6 +263,15 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   if (!(await fs.lstat(slot).catch(ignoreMissingPath))) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
+    if (process.platform === "win32") {
+      await fs.stat(path.join(temporary, "package.json")).catch(async (cause: unknown) => {
+        await fs.unlink(temporary).catch(ignoreMissingPath);
+        const { UpdatePreMutationError } = await import("../infra/update-pre-mutation-error.js");
+        const text =
+          "Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC.";
+        throw new UpdatePreMutationError("release-link-unavailable", text, { cause });
+      });
+    }
     await fs.rename(temporary, slot);
     await syncDirectoryIfSupported(prefix);
     return;
