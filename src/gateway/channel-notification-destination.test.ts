@@ -1315,8 +1315,6 @@ describe("channel notification destination", () => {
       };
     });
 
-    const { annotateMessageReceiptPartDestination } =
-      await import("../channels/message/receipt.js");
     const receipts: Array<{
       channel: string;
       accountId?: string;
@@ -1336,9 +1334,13 @@ describe("channel notification destination", () => {
           platformMessageId: "1700.1",
           kind: "text" as const,
           index: 0,
-          raw: { channel: "slack", messageId: "1700.1", channelId: "D123" },
+          raw: {
+            channel: "slack",
+            messageId: "1700.1",
+            channelId: "D123",
+            target: { kind: "channel" as const, id: "team:T1:channel:D123" },
+          },
         };
-        annotateMessageReceiptPartDestination(part, "team:T1:channel:D123");
         params.onDeliveryResult?.({
           channel: "slack",
           messageId: "1700.1",
@@ -1549,6 +1551,64 @@ describe("channel notification destination", () => {
         .map(([call]) => call.channel)
         .toSorted((left, right) => left.localeCompare(right)),
     ).toEqual(["slack", "telegram"]);
+  });
+
+  it("preserves legacy interactive Agent finished deduplication for threaded plugin direct targets", async () => {
+    link("alice", SLACK);
+    enable("alice", [
+      [
+        SLACK,
+        {
+          enabled: true,
+          categories: { agentFinished: true, scheduledTaskFinished: true },
+          detailLevel: "identified",
+        },
+      ],
+    ]);
+    mocks.resolveDirectTarget.mockReturnValue({
+      kind: "direct",
+      to: "user:U1",
+      threadId: "42",
+    });
+
+    await deliver(
+      finishedIntent({
+        replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
+      }),
+    );
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    const cronBaseIntent = {
+      category: "scheduled-task-finished" as const,
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+      identifiedBody: "Daily Briefing finished. Check Automations in OpenClaw.",
+      tag: "openclaw-cron-finished-threaded-target",
+      path: "automations?job=daily&run=run-1",
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      requiredScopes: ["operator.read"],
+      urgency: "normal" as const,
+      canReceive: () => true,
+    };
+
+    await deliver({
+      ...cronBaseIntent,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "user:U1" }],
+    });
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]?.[0]).toMatchObject({
+      channel: "slack",
+      to: "user:U1",
+      threadId: "42",
+    });
+
+    mocks.send.mockClear();
+    await deliver({
+      ...cronBaseIntent,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "user:U1", threadId: "42" }],
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it("re-authorizes deferred cron chat notifications at the publication boundary after alias lookup", async () => {

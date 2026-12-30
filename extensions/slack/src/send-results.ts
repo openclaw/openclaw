@@ -23,11 +23,9 @@ export type SlackSendResult = {
 };
 
 const teamKey = Symbol.for("openclaw.messageAction.teamId");
-const receiptDestinationKey = Symbol.for("openclaw.messageReceipt.destination");
 const acceptedTextKey = Symbol("slack.acceptedPostText");
 type SlackPostPart = SlackSendResult["receipt"]["parts"][number] & {
   [teamKey]?: string;
-  [receiptDestinationKey]?: string;
   [acceptedTextKey]?: string;
 };
 
@@ -69,7 +67,10 @@ export function annotateSlackReceiptWorkspace(
       teamId,
     );
     if (destination) {
-      part[receiptDestinationKey] = destination;
+      part.raw = {
+        ...part.raw,
+        target: { kind: "channel", id: destination },
+      };
     }
   }
 }

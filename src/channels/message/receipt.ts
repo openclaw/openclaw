@@ -7,31 +7,9 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type {
   MessageReceipt,
-  MessageReceiptPart,
   MessageReceiptPartKind,
   MessageReceiptSourceResult,
 } from "./types.js";
-
-const receiptDestinationKey = Symbol.for("openclaw.messageReceipt.destination");
-
-export function annotateMessageReceiptPartDestination(
-  part: MessageReceiptPart,
-  destination: string | undefined,
-): void {
-  const normalized = normalizeOptionalString(destination);
-  if (!normalized) {
-    return;
-  }
-  Object.assign(part, { [receiptDestinationKey]: normalized });
-}
-
-export function readMessageReceiptPartDestination(part?: MessageReceiptPart): string | undefined {
-  if (!part || !(receiptDestinationKey in part)) {
-    return undefined;
-  }
-  const value = part[receiptDestinationKey];
-  return typeof value === "string" ? normalizeOptionalString(value) : undefined;
-}
 
 type MessageReceiptInputResult = MessageReceiptSourceResult & {
   receipt?: MessageReceipt;

@@ -107,10 +107,6 @@ function normalizeThreadId(value: string | number | undefined): string | undefin
   return normalizeOptionalString(value);
 }
 
-function replyOriginsForIntent(intent: NotificationIntent) {
-  return [...(intent.replyOrigins ?? []), ...(intent.replyOrigin ? [intent.replyOrigin] : [])];
-}
-
 function sessionOrigin(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
@@ -214,7 +210,9 @@ function resolvedRouteMatchesCandidate(params: {
   return false;
 }
 
-type ResolvedReplyOriginTarget = NonNullable<NotificationIntent["replyOrigin"]> & { to: string };
+type ResolvedReplyOriginTarget = NonNullable<NotificationIntent["replyOrigins"]>[number] & {
+  to: string;
+};
 
 function createOutboundSessionRouteResolver(cfg: OpenClawConfig, agentId: string) {
   const routeCache = new Map<string, Promise<ChannelOutboundSessionRoute | null>>();
@@ -476,14 +474,26 @@ export function createChannelNotificationDestination(params: {
       return 0;
     }
     const { sendDurableMessageBatchCore } = await import("../channels/message/runtime.js");
-    const repliedOrigins = replyOriginsForIntent(intent);
-    const matchesRepliedOriginSynchronously = (candidate: ChannelNotificationCandidate) =>
-      repliedOrigins.some(
+    const matchesLegacyReplyOrigin = (candidate: ChannelNotificationCandidate): boolean => {
+      const replied = intent.replyOrigin;
+      return Boolean(
+        replied &&
+        routeMatches(replied, candidate.identity) &&
+        (!replied.to || forwardTargetMatches(replied.to, candidate.target, candidate.identity)),
+      );
+    };
+    const confirmedReplyOrigins = intent.replyOrigins ?? [];
+    const matchesConfirmedReplyOriginSynchronously = (
+      candidate: ChannelNotificationCandidate,
+    ): boolean =>
+      confirmedReplyOrigins.some(
         (replied) =>
           routeMatches(replied, candidate.identity) &&
           (!replied.to || forwardTargetMatches(replied.to, candidate.target, candidate.identity)) &&
           normalizeThreadId(replied.threadId) === normalizeThreadId(candidate.target.threadId),
       );
+    const matchesRepliedOriginSynchronously = (candidate: ChannelNotificationCandidate): boolean =>
+      matchesLegacyReplyOrigin(candidate) || matchesConfirmedReplyOriginSynchronously(candidate);
     type PreparedMessage = ChannelNotificationCandidate & { sessionLabel?: string };
     type AdmittedBatch = {
       cfg: OpenClawConfig;

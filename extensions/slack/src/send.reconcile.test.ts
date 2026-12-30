@@ -87,7 +87,20 @@ describe("Slack durable reconciliation", () => {
     client.conversations.history.mockResolvedValueOnce(history(metadata));
     clients.getSlackWriteClient.mockReturnValue(writer);
     await expect(reconcile({ cfg: tokenCfg, to: "team:T123:channel:C123" })).resolves.toMatchObject(
-      { status: "sent", messageId: ts },
+      {
+        status: "sent",
+        messageId: ts,
+        receipt: {
+          parts: [
+            {
+              raw: {
+                channelId: "C123",
+                target: { kind: "channel", id: "team:T123:channel:C123" },
+              },
+            },
+          ],
+        },
+      },
     );
     expect(clients.createSlackReadClient).toHaveBeenCalledWith("xoxp-read", { teamId: "T123" });
     expect(clients.getSlackWriteClient).toHaveBeenCalledWith("xoxb-write", { teamId: "T123" });

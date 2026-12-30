@@ -256,7 +256,6 @@ describe("sendMessageSlack Enterprise listener scope", () => {
   it("stamps workspace-qualified receipt destinations on Enterprise DM sends and leaves single-workspace sends bare", async () => {
     const { createMessageReceiptFromOutboundResults } =
       await import("openclaw/plugin-sdk/channel-outbound");
-    const destinationSymbol = Symbol.for("openclaw.messageReceipt.destination");
     const enterpriseClient = Object.assign(createEnterpriseClient(), {
       conversations: {
         open: vi.fn(async () => ({ ok: true, channel: { id: "D789" } })),
@@ -283,7 +282,10 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     expect(enterpriseSent.receipt.parts).toMatchObject([
       {
         [Symbol.for("openclaw.messageAction.teamId")]: "T123",
-        [destinationSymbol]: "team:T123:channel:D789",
+        raw: {
+          channelId: "D789",
+          target: { kind: "channel", id: "team:T123:channel:D789" },
+        },
       },
     ]);
     const wrapped = createMessageReceiptFromOutboundResults({
@@ -298,7 +300,10 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     });
     expect(wrapped.parts).toMatchObject([
       {
-        [destinationSymbol]: "team:T123:channel:D789",
+        raw: {
+          channelId: "D789",
+          target: { kind: "channel", id: "team:T123:channel:D789" },
+        },
       },
     ]);
 
@@ -321,6 +326,6 @@ describe("sendMessageSlack Enterprise listener scope", () => {
       deliveryQueueId: "queue-workspace-1",
     });
     expect(workspaceSent.channelId).toBe("D789");
-    expect(Reflect.get(workspaceSent.receipt.parts[0]!, destinationSymbol)).toBeUndefined();
+    expect(workspaceSent.receipt.parts[0]?.raw?.target).toBeUndefined();
   });
 });

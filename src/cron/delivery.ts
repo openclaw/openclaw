@@ -1,9 +1,6 @@
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
-import {
-  createMessageReceiptFromOutboundResults,
-  readMessageReceiptPartDestination,
-} from "../channels/message/receipt.js";
+import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
@@ -275,11 +272,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
               for (const part of receipt.parts) {
                 params.onDeliveryReceipt({
                   channel: part.raw?.channel ?? deliveryResult.channel,
-                  to:
-                    readMessageReceiptPartDestination(part) ??
-                    part.raw?.target?.id ??
-                    deliveryResult.target?.id ??
-                    delivery.to,
+                  to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
                   accountId: delivery.accountId,
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,

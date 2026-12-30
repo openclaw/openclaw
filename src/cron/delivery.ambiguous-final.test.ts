@@ -810,28 +810,37 @@ describe("automation results after an ambiguous transport failure", () => {
   );
 
   it("preserves Slack workspace qualification on confirmed Enterprise announcement receipts", async () => {
-    const { annotateMessageReceiptPartDestination, createMessageReceiptFromOutboundResults } =
+    const { createMessageReceiptFromOutboundResults } =
       await import("../channels/message/receipt.js");
     let seq = 0;
     const outbound: ChannelOutboundAdapter = {
       deliveryMode: "direct",
-      sendText: async ({ accountId, onPlatformSendDispatch }) => {
+      sendText: async ({ accountId, to, onPlatformSendDispatch }) => {
         await onPlatformSendDispatch?.();
         seq += 1;
         const messageId = `1700.${seq}`;
+        const isEnterpriseChannel = accountId === "enterprise" && to === "team:T123:channel:D789";
+        const isEnterpriseUser = accountId === "enterprise" && to === "team:T123:user:U456";
         const receipt = createMessageReceiptFromOutboundResults({
-          results: [{ channel: "slack", messageId, channelId: "D789" }],
+          results: [
+            {
+              channel: "slack",
+              messageId,
+              ...(isEnterpriseChannel ? {} : { channelId: "D789" }),
+              ...(isEnterpriseChannel || isEnterpriseUser
+                ? { target: { kind: "channel" as const, id: "team:T123:channel:D789" } }
+                : {}),
+            },
+          ],
           kind: "text",
         });
-        if (accountId === "enterprise") {
-          for (const part of receipt.parts) {
-            annotateMessageReceiptPartDestination(part, "team:T123:channel:D789");
-          }
-        }
         return {
           channel: "slack",
           messageId,
-          target: { kind: "channel", id: "D789" },
+          target: {
+            kind: "channel",
+            id: isEnterpriseChannel ? "team:T123:channel:D789" : "D789",
+          },
           receipt,
         };
       },
@@ -851,7 +860,7 @@ describe("automation results after an ambiguous transport failure", () => {
       cfg: {},
       agentId: "main",
       jobId: job.id,
-      target: { channel: "slack", accountId: "enterprise", to: "D789" },
+      target: { channel: "slack", accountId: "enterprise", to: "team:T123:channel:D789" },
       payload: { text: "Enterprise briefing ready." },
       abortSignal: new AbortController().signal,
       onDeliveryReceipt: (receipt) => enterpriseDirectReceipts.push(receipt),
