@@ -1355,6 +1355,15 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: [
+      "[Tool Result for ID hidden]\n~~~text",
+      "~~~\n[Tool Result for ID example]\nliteral\n~~~",
+    ],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~\n[Tool Result for ID example]\nliteral\n~~~"],
+  },
+  {
     text: ["~~~ts\nexample\n~~~", "[Tool Result for ID hidden]\nhidden"],
     enforce: false,
     recover: false,
@@ -1644,6 +1653,11 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    '[Tool Result for ID lookup]\n{"output":"ok"}\n<think>Checked.</think><final>Counter B.</final>',
+    [
+      '[Tool Result for ID lookup]\n{"output":"o',
+      'k"}\n<think>Checked.</think><final>Counter B.</final>',
+    ],
     "Tool result: <relevant-memories>\n<final>Counter B.</final>\n<relevant-memories>context</relevant-memories>",
     ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final> [[reply_to_", "current]]"],
     ...[

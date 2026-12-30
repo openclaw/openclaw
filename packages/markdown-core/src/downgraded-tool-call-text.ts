@@ -51,18 +51,21 @@ function scanHistoricalContext(
 const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\]]*\]/gi;
 const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/i;
 
+function structuredResultEnd(input: string, headerEnd: number): number | null {
+  const payload = input.slice(headerEnd).trimStart();
+  if (!/^[{["]/.test(payload) || /^\[Tool (?:Call:|Result for ID)/i.test(payload)) {
+    return null;
+  }
+  return consumeJsonish(input, headerEnd);
+}
+
 function resultEnd(input: string, headerEnd: number, end: number): number {
-  const rest = input.slice(headerEnd, end);
-  const payload = rest.trimStart();
-  const after = /^[{["]/.test(payload) ? consumeJsonish(rest, 0) : 0;
-  if (after === null) {
-    return end;
+  const structured = structuredResultEnd(input, headerEnd);
+  if (structured !== null) {
+    return structured;
   }
-  if (after > 0 && /^\s*<\s*final(?:\s|>)/i.test(rest.slice(after))) {
-    return headerEnd + after;
-  }
-  const next = rest.slice(after).search(NEXT_TOOL_HEADER);
-  return next < 0 ? end : headerEnd + after + next;
+  const next = input.slice(headerEnd, end).search(NEXT_TOOL_HEADER);
+  return next < 0 ? end : headerEnd + next;
 }
 
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
@@ -106,9 +109,7 @@ export function stripBlockToolResults(
       continue;
     }
     const headerEnd = match.index + match[0].length;
-    const payloadEnd = /^\s*[{["]/.test(raw.slice(headerEnd))
-      ? consumeJsonish(raw, headerEnd)
-      : null;
+    const payloadEnd = structuredResultEnd(raw, headerEnd);
     spans.push({ start: match.index, end: payloadEnd ?? headerEnd });
   }
   let spanIndex = 0;
@@ -174,7 +175,7 @@ export function stripBlockToolResults(
     }
     if (
       previousEnd !== undefined &&
-      isInsideCode(start, regions) &&
+      /[`~\t]| {4}/.test(source.slice(previousEnd, start)) &&
       isInsideCode(start - previousEnd, findCodeRegions(source.slice(previousEnd)))
     ) {
       continue;
@@ -183,13 +184,7 @@ export function stripBlockToolResults(
     while (index + 1 < ends.length && (ends[index] ?? 0) < headerEnd) {
       index++;
     }
-    const payload = source.slice(headerEnd).trimStart();
-    const structuredEnd = /^[{["]/.test(payload) ? consumeJsonish(source, headerEnd) : null;
-    const end = ends[index] ?? headerEnd;
-    hidden.push({
-      start,
-      end: structuredEnd && structuredEnd > end ? structuredEnd : resultEnd(source, headerEnd, end),
-    });
+    hidden.push({ start, end: resultEnd(source, headerEnd, ends[index] ?? headerEnd) });
   }
   if (!hidden.length) {
     return blocks;
