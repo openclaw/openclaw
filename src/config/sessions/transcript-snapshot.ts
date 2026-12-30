@@ -46,6 +46,9 @@ export function freezeTranscriptSnapshot<
   freezeTranscriptEvents(snapshot.events);
   Object.freeze(snapshot.version);
   if ("parents" in snapshot) {
+    if (snapshot.firstKeptEventIndexes) {
+      Object.freeze(snapshot.firstKeptEventIndexes);
+    }
     for (const range of snapshot.firstKeptRanges.values()) {
       Object.freeze(range);
     }

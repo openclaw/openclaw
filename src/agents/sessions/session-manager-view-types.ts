@@ -45,6 +45,7 @@ export type SessionManagerBoundedView = Pick<
   | "opaqueParents"
   | "parents"
   | "firstKeptRanges"
+  | "firstKeptEventIndexes"
   | "cacheTtlProjectionPrefixes"
   | "omittedAfterBoundary"
   | "completeActivePath"

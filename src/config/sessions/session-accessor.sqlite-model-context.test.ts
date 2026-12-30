@@ -36,8 +36,13 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { restoreHeldTranscriptEntries } from "./session-actor-transcript-replica.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
-import { createTightPlacementHistory } from "./transcript-message.test-support.js";
+import {
+  createRetainedPlacementHistory,
+  createTightPlacementHistory,
+  retainedPlacementOrders,
+} from "./transcript-message.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -176,7 +181,59 @@ it.each([false, true])(
       expect(snapshot.serializedBytes).toBe(serializedBytes);
       expect(snapshot.truncated).toBe(true);
       expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+        startIndex: 1,
+        endIndex: 1,
+        truncated: true,
+      });
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      expect(manager.getBranch()[0]).toMatchObject({ id: "summary", firstKeptEntryId: "summary" });
     }),
+);
+
+it.each(retainedPlacementOrders)("reopens a retained placement in active order (%s)", (order) =>
+  withOpenClawTestState({ label: "kept-placement" }, async (state) => {
+    const scope = await seedScope(state, "kept-placement");
+    const { events, windows } = createRetainedPlacementHistory(scope.sessionId, order);
+    await replaceTranscriptEvents(scope, events);
+    await waitForSessionTranscriptProjection(scope);
+    for (const { limits, dropped, retained, range, firstKeptEntryId, messages } of windows) {
+      let residentRows: Array<{ rawSeq: number; serializedBytes: number }> = [];
+      const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, {
+        ...limits,
+        onRead: (_projection, rows) => {
+          residentRows = rows;
+        },
+      });
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual(range);
+      const manager = await SessionManager.openBoundedAsync(scope, limits);
+      expect(manager.getBranch().find((entry) => entry.id === "summary")).toMatchObject({
+        firstKeptEntryId,
+      });
+      expect(manager.getHistoryGuardPressure(limits).historyDropped).toBe(dropped);
+      expect(manager.buildSessionContext().messages).toMatchObject(messages);
+
+      if (order === "turn-first" && dropped) {
+        expect(snapshot.firstKeptEventIndexes).toEqual([0, 1, 3, 4, 2]);
+        const rawSeq = residentRows[2]!.rawSeq;
+        residentRows = [];
+        const reused = readSessionTranscriptBoundedActiveContextCore(scope, {
+          ...limits,
+          held: { version: snapshot.version, ranges: [[rawSeq, rawSeq]] },
+          onRead: (_projection, rows) => {
+            residentRows = rows;
+          },
+        });
+        expect(reused.events[2]).toBeUndefined();
+        const restored = restoreHeldTranscriptEntries(
+          { kind: "bounded", snapshot: reused, residentRows },
+          new Map([[rawSeq, snapshot.events[2]]]),
+        );
+        expect(restored.snapshot).toEqual(snapshot);
+      }
+    }
+  }),
 );
 
 it("keeps a valid placed result reachable across an injected compaction and an omitted parent", () =>

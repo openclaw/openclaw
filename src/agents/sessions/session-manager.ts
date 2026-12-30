@@ -147,7 +147,7 @@ function loadedModelWindow(
   maxEvents: number,
 ): boolean {
   const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
-  if (branch.length !== loaded) {
+  if (context.firstKeptEventIndexes || branch.length !== loaded) {
     return false;
   }
   const boundary = branch.findLast(

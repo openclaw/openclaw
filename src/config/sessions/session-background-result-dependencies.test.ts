@@ -81,24 +81,23 @@ it("resolves side appends in conversation order even when their storage order is
 });
 
 it("only reports missing results when the marker and its available payloads fit", () => {
-  const selected = [
-    { seq: 2, serialized_bytes: 10 },
-    { seq: 3, serialized_bytes: 10 },
-  ] as const;
+  const marker = { seq: 2, serialized_bytes: 10 };
+  const next = { seq: 3, serialized_bytes: 10 };
+  const selected = [next, marker];
   const candidates = [
     { seq: 1, serialized_bytes: 12, event: pendingResultEvent("result-1") },
     {
-      ...selected[0],
+      ...marker,
       event: placementEvent("mixed", ["gone", "result-1", "result-1"]),
     },
-    { ...selected[1], event: { type: "message", id: "next" } },
+    { ...next, event: { type: "message", id: "next" } },
   ];
-  const omitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0, 20);
+  const omitted = fitBackgroundResultDependencies(selected, candidates, 0, 20);
   expect(omitted.rows.map((row) => row.seq)).toEqual([3]);
   expect(omitted.truncated).toBe(true);
   expect(omitted.unavailableResultId).toBeUndefined();
 
-  const admitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0, 32);
+  const admitted = fitBackgroundResultDependencies(selected, candidates, 0, 32);
   expect(admitted.rows.map((row) => row.seq)).toEqual([1, 2, 3]);
   expect(admitted.serializedBytes).toBe(32);
   expect(admitted.unavailableResultId).toBe("gone");

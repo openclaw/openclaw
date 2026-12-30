@@ -60,9 +60,9 @@ export function createManualCompactRecords(sessionId: string, cwd?: string) {
   ];
 }
 
-// A side append may store a user turn before its parent marker. The budget
-// admits both rows, but adding the marker's result would displace the user.
-export function createTightPlacementHistory(sessionId: string, summaryStoredLast: boolean) {
+// The same branch can be written in multiple orders. The picked leaf defines
+// the next turn even when its marker or compaction has a higher storage sequence.
+function placementEntries(sessionId: string) {
   const timestamp = "2026-10-12T00:00:00.000Z";
   const header = { type: "session", version: 3, id: sessionId };
   const pending = timedMessageEvent("pending", null, timestamp, {
@@ -98,6 +98,13 @@ export function createTightPlacementHistory(sessionId: string, summaryStoredLast
     appendMode: "side",
   };
   const leaf = { type: "leaf", id: "pick", parentId: "summary", targetId: "next", timestamp };
+  return { header, pending, kept, summary, marker, next, leaf };
+}
+
+// The initial budget admits a turn and its marker, but adding the marker's
+// result would displace the turn.
+export function createTightPlacementHistory(sessionId: string, summaryStoredLast: boolean) {
+  const { header, pending, kept, summary, marker, next, leaf } = placementEntries(sessionId);
   const events = [
     header,
     pending,
@@ -110,4 +117,48 @@ export function createTightPlacementHistory(sessionId: string, summaryStoredLast
   const serializedBytes = retained.reduce((total, event) => total + bytes(event), 0);
   const limits = { maxEvents: 2, maxBytes: serializedBytes + bytes(marker) };
   return { events, bytes, limits, retained, serializedBytes };
+}
+
+export const retainedPlacementOrders = [
+  "ordered",
+  "turn-first",
+  "marker-last",
+  "anchor-last",
+] as const;
+
+export function createRetainedPlacementHistory(
+  sessionId: string,
+  order: (typeof retainedPlacementOrders)[number],
+) {
+  const { header, pending, kept, summary, marker, next, leaf } = placementEntries(sessionId);
+  const question = { ...kept, appendMode: "side" };
+  const placed = { ...marker, parentId: question.id };
+  const cut = { ...summary, parentId: placed.id, appendMode: "side" };
+  const turn = { ...next, parentId: cut.id };
+  const stored = {
+    ordered: [question, placed, cut, turn],
+    "turn-first": [question, turn, placed, cut],
+    "marker-last": [question, turn, cut, placed],
+    "anchor-last": [turn, placed, cut, question],
+  }[order];
+  const events = [header, pending, ...stored, { ...leaf, parentId: pending.id }];
+  // An extra slot admits the original anchor. Without it the placement is
+  // the first kept entry and still owns the exact same result.
+  const windows = [3, 4].map((maxEvents) => {
+    const dropped = maxEvents === 3;
+    return {
+      limits: { maxEvents, maxBytes: 16384 },
+      dropped,
+      retained: events.filter((event) => event.id !== "pick" && (!dropped || event.id !== "kept")),
+      range: { startIndex: 2, endIndex: dropped ? 3 : 4, ...(dropped && { truncated: true }) },
+      firstKeptEntryId: dropped ? "marker" : "kept",
+      messages: [
+        { role: "compactionSummary", summary: "Earlier work." },
+        ...(dropped ? [] : [{ role: "user", content: "First" }]),
+        { role: "assistant", content: pending.message.content },
+        { role: "user", content: "Continue" },
+      ],
+    };
+  });
+  return { events, windows };
 }

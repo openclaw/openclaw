@@ -469,7 +469,12 @@ export function resolveParentForkContextSource(
   snapshot: SessionTranscriptBoundedActiveContext,
   labels?: Iterable<TranscriptEvent>,
 ): ParentForkSourceTranscript | null {
-  const context = snapshot.requiresFullFork ? null : readForkContextEvents(snapshot);
+  // The compact fork relinks events in storage order. Interleaved branches
+  // need the same full tree traversal as the persisted fork reader.
+  const context =
+    snapshot.requiresFullFork || snapshot.firstKeptEventIndexes
+      ? null
+      : readForkContextEvents(snapshot);
   const source = context && resolveParentForkSourceTranscript(context.events, undefined, labels);
   return source && { ...source, contextOnly: true, storedFields: context.storedFields };
 }

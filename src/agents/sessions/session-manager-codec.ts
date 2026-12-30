@@ -109,7 +109,7 @@ export function prepareSessionManagerBoundedIndexes(
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
-      const entry = entriesByOriginalIndex[index];
+      const entry = entriesByOriginalIndex[bounded.firstKeptEventIndexes?.[index] ?? index];
       if (isIndexedSessionEntry(entry)) {
         firstKeptEntryId = entry.id;
         break;

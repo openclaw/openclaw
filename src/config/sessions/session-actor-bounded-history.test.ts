@@ -3,15 +3,13 @@ import { Logger } from "tslog";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { SessionManagerCore } from "../../agents/sessions/session-manager-core.js";
 import { readSessionActorBoundedHistory } from "./session-actor-bounded-history.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
-import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
-  readSessionEntryBranch,
-  resolveSessionCanonicalParentId,
-} from "./session-entry-navigation.js";
-import {
+  createRetainedPlacementHistory,
   createTightPlacementHistory,
+  retainedPlacementOrders,
   timedMessageEvent,
 } from "./transcript-message.test-support.js";
 
@@ -476,6 +474,16 @@ it.each([false, true])(
     expect(snapshot.serializedBytes).toBe(serializedBytes);
     expect(snapshot.truncated).toBe(true);
     expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+    expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+      startIndex: 1,
+      endIndex: 1,
+      truncated: true,
+    });
+    const manager = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+      ...snapshot,
+      limits,
+    });
+    expect(manager.getBranch()[0]).toMatchObject({ id: "summary", firstKeptEntryId: "summary" });
   },
 );
 
@@ -545,23 +553,18 @@ it.each([false, true])(
     );
     expect(snapshot.events).toEqual([header, stored[0], stored[2], placement, next]);
     expect(snapshot.opaqueParents.get("kept")).toBe("pending");
-    const endIndex = reversed ? 1 : 2;
     expect(snapshot.firstKeptRanges.get("boundary")).toEqual({
-      startIndex: endIndex,
-      endIndex,
+      startIndex: 2,
+      endIndex: 2,
       truncated: true,
     });
-    const byId = new Map(
-      snapshot.events.filter(isIndexedSessionEntry).map((entry) => [entry.id, entry]),
-    );
-    const branch = readSessionEntryBranch("next", (id) => ({
-      entry: byId.get(id),
-      parentId: resolveSessionCanonicalParentId(
-        snapshot.parents.get(id) ?? null,
-        byId,
-        snapshot.opaqueParents,
-      ),
-    }));
+    const branch = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+      ...snapshot,
+      limits: { maxEvents: 2, maxBytes: 16384 },
+    }).getBranch();
+    expect(branch.find((entry) => entry.id === "boundary")).toMatchObject({
+      firstKeptEntryId: "boundary",
+    });
     expect(buildSessionContext(branch).messages).toMatchObject([
       { role: "compactionSummary", summary: "Earlier work." },
       { role: "assistant", content: pending.message.content },
@@ -569,6 +572,71 @@ it.each([false, true])(
     ]);
   },
 );
+
+it.each(retainedPlacementOrders)(
+  "keeps the marker on the correct side of a compaction (%s)",
+  (order) => {
+    const { events, windows } = createRetainedPlacementHistory("session", order);
+    for (const { limits, dropped, retained, range, firstKeptEntryId, messages } of windows) {
+      const { snapshot } = readSessionActorBoundedHistory(
+        {
+          hot: hotState(events.length - 1),
+          events: events.map((event, rawSeq) => ({
+            event,
+            rawSeq,
+            serializedBytes: Buffer.byteLength(JSON.stringify(event)) + 1,
+          })),
+        },
+        limits,
+      );
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.persistedSuffixStartSeq).toBe(1);
+      expect(snapshot.firstKeptRanges.get("summary")).toEqual(range);
+      const manager = new SessionManagerCore("/synthetic", undefined, snapshot.events, {
+        ...snapshot,
+        limits,
+      });
+      const branch = manager.getBranch();
+      expect(branch.find((entry) => entry.id === "summary")).toMatchObject({ firstKeptEntryId });
+      expect(manager.getHistoryGuardPressure(limits).historyDropped).toBe(dropped);
+      expect(buildSessionContext(branch).messages).toMatchObject(messages);
+    }
+  },
+);
+
+it("keeps a later turn out of the summary range with no background results", () => {
+  const summary = {
+    type: "compaction",
+    id: "summary",
+    parentId: "kept",
+    firstKeptEntryId: "kept",
+    summary: "Earlier work.",
+    tokensBefore: 100,
+    timestamp,
+  };
+  const events = [
+    message("kept", null),
+    { ...message("next", "summary"), appendMode: "side" },
+    summary,
+    { type: "leaf", id: "pick", parentId: "summary", targetId: "next", timestamp },
+  ];
+  const limits = { maxEvents: 1, maxBytes: 4096 };
+  const { snapshot } = readSessionActorBoundedHistory(
+    {
+      hot: hotState(events.length - 1),
+      events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: 100 })),
+    },
+    limits,
+  );
+  expect(snapshot.events).toEqual([events[1], summary]);
+  expect(snapshot.persistedSuffixStartSeq).toBe(1);
+  expect(snapshot.firstKeptEventIndexes).toEqual([1, 0]);
+  expect(snapshot.firstKeptRanges.get("summary")).toEqual({
+    startIndex: 0,
+    endIndex: 0,
+    truncated: true,
+  });
+});
 
 it("reports an unavailable background-result placement while fitting the window", () => {
   const header = { type: "session", id: "session", version: 3 };

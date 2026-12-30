@@ -7,15 +7,17 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { getLogger } from "../../logging/logger.js";
 
-export function fitBackgroundResultDependencies(
-  selectedNewestFirst: readonly { seq: number; serialized_bytes: number }[],
-  candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
+export function fitBackgroundResultDependencies<
+  Row extends { seq: number; serialized_bytes: number },
+>(
+  selectedNewestFirst: readonly Row[],
+  candidates: readonly (Row & { event: unknown })[],
   headerBytes: number,
   maxBytes?: number,
   reservedSeq?: number,
-  requiredRows: readonly { seq: number; serialized_bytes: number }[] = [],
+  requiredRows: readonly Row[] = [],
 ): {
-  rows: { seq: number; serialized_bytes: number }[];
+  rows: Row[];
   serializedBytes: number;
   truncated: boolean;
   unavailableResultId?: string;
@@ -58,7 +60,7 @@ export function fitBackgroundResultDependencies(
       truncated: false,
     };
   }
-  const retained = new Map<number, { seq: number; serialized_bytes: number }>();
+  const retained = new Map<number, Row>();
   let serializedBytes = headerBytes;
   for (const row of [...requiredRows, ...pending.values()]) {
     if (!retained.has(row.seq)) {
@@ -87,7 +89,7 @@ export function fitBackgroundResultDependencies(
   // Keep the newest turn when an older placement cannot fit. Side appends can
   // reverse storage order, so restore sequence order only after fitting.
   for (const row of selectedNewestFirst) {
-    const additions = new Map<number, { seq: number; serialized_bytes: number }>();
+    const additions = new Map<number, Row>();
     if (!retained.has(row.seq)) {
       additions.set(row.seq, row);
     }
@@ -135,49 +137,6 @@ export function fitBackgroundResultDependencies(
     unavailableResultId,
     firstBackgroundId,
   };
-}
-
-/** Storage and byte ranges keep raw order. A missing parent links to the preceding
- * retained entry on the active branch, even for side appends stored out of order.
- */
-export function collectBoundedContextOpaqueParents(
-  rows: readonly { event: unknown; activePosition?: number }[],
-  parents: ReadonlyMap<string, string | null>,
-  leafId: string | null | undefined,
-  injected: unknown,
-  firstBackgroundId: string | undefined,
-): Map<string, string | null> {
-  const links = new Map<string, string | null>();
-  // Unpositioned fork metadata uses the existing ordered fork read.
-  const ordered = rows.every((row) => row.activePosition !== undefined)
-    ? rows.toSorted((a, b) => a.activePosition! - b.activePosition!)
-    : rows;
-  let previousId: string | undefined;
-  let hasBackground = false;
-  for (const { event } of ordered) {
-    const entry = asOptionalRecord(event);
-    if (typeof entry?.id !== "string") {
-      continue;
-    }
-    // Only a retained result requires a path across an injected compaction.
-    // A reset or detached settings alone must never restore earlier history.
-    const connect = event !== injected || (hasBackground && entry.type === "compaction");
-    const parentId = parents.has(entry.id) ? parents.get(entry.id) : entry.parentId;
-    if (
-      connect &&
-      previousId !== undefined &&
-      typeof parentId === "string" &&
-      parentId !== previousId
-    ) {
-      links.set(parentId, previousId);
-    }
-    hasBackground ||= entry.id === firstBackgroundId;
-    previousId = entry.id;
-  }
-  if (leafId && leafId !== previousId) {
-    links.set(leafId, previousId ?? null);
-  }
-  return links;
 }
 
 /** Bound diagnostics to one opaque identifier per read, even for a long stale list. */
