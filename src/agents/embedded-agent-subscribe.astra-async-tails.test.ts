@@ -23,6 +23,7 @@ import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { runAgentLoop } from "../plugin-sdk/agent-core.js";
+import { captureBlockedReply } from "../plugin-sdk/test-helpers/split-tool-response.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isVisibleAssistantResultEventForRun } from "../sessions/transcript-visible-record.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
@@ -1309,24 +1310,49 @@ it("keeps a signed chunk released before Stop interrupts text_delta", async () =
 });
 
 it.each([
-  { body: "[[reply_to_current]]", recover: true, delivered: [answer] },
-  { body: "[[reply_to_current]]", lead: "Checking again. ", recover: true, delivered: [answer] },
-  { body: "NO_REPLY", lead: "Checking again. ", recover: false, delivered: [] },
-  { body: "[[reply_to:42]] [[audio_as_voice]]", recover: true, delivered: [answer] },
-  { body: "", recover: true, delivered: [answer] },
-  { body: "NO_REPLY", recover: false, delivered: [] },
-  { body: "NO_REPLY", bare: true, recover: false, delivered: [] },
-  { body: "[[reply_to_current]] NO_REPLY", bare: true, recover: false, delivered: [] },
-  { body: "[[reply_to_current]] Counter B.", recover: false, delivered: ["Counter B."] },
-  { body: "`[[reply_to_current]]`", recover: false, delivered: ["`[[reply_to_current]]`"] },
+  { text: "<final>[[reply_to_current]]</final>", recover: true, delivered: [answer] },
+  {
+    text: "Checking again. <final>[[reply_to_current]]</final>",
+    recover: true,
+    delivered: [answer],
+  },
+  { text: "Checking again. <final>NO_REPLY</final>", recover: false, delivered: [] },
+  {
+    text: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+    recover: false,
+    delivered: [],
+  },
+  { text: "<final>[[reply_to:42]] [[audio_as_voice]]</final>", recover: true, delivered: [answer] },
+  { text: "<final></final>", recover: true, delivered: [answer] },
+  { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
+  { text: "NO_REPLY", recover: false, delivered: [] },
+  { text: "[[reply_to_current]] NO_REPLY", recover: false, delivered: [] },
+  {
+    text: "<final>[[reply_to_current]] Counter B.</final>",
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: "<final>`[[reply_to_current]]`</final>",
+    recover: false,
+    delivered: ["`[[reply_to_current]]`"],
+  },
+  { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
+  { text: "`<tool_call>`", enforce: false, recover: false, delivered: ["`<tool_call>`"] },
 ])(
-  "settles a tagged reply after the blocked call: $lead $body (bare=$bare)",
-  async ({ body, lead, bare, recover, delivered }) => {
+  "settles a reply after the blocked call: $text",
+  async ({ text: source, enforce = true, recover, delivered }) => {
     const sent: string[] = [];
+    const streamed: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "tagged-recovery",
-      enforceFinalTag: true,
+      enforceFinalTag: enforce,
       blockReplyBreak: "message_end",
+      onAgentEvent: ({ stream, data }) => {
+        if (stream === "assistant" && typeof data.text === "string" && data.text) {
+          streamed.push(data.text);
+        }
+      },
       onBlockReply: async ({ text }) => {
         if (text) {
           sent.push(text);
@@ -1334,35 +1360,19 @@ it.each([
       },
     });
     onTestFinished(() => subscription.unsubscribe());
-    const reads: string[] = [];
-    const lookup = (id: number) => ({
-      type: "toolCall" as const,
-      name: "read",
-      id: String(id),
-      arguments: {},
-    });
-    const tagged = (text: string) => ({
-      type: "text" as const,
-      text: "<final>" + text + "</final>",
-    });
-    const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
-      Array.from({ length: 19 }, (_, i) => lookup(i)),
-      [lookup(19), { type: "text", text: bare ? body : (lead ?? "") + tagged(body).text }],
-      [tagged(answer)],
-    ]);
-    setInternalToolRepeatPolicy(agent, {
-      enabled: true,
-      recoveryAttempts: 1,
-      enforceFinalTag: true,
-    });
+    const { agent, requests, reads } = captureBlockedReply(source, enforce, answer);
     agent.subscribe(async (event) => {
       emit(event);
       await subscription.waitForPendingEvents();
     });
     await agent.prompt("Where is the counter?");
     expect(reads).toHaveLength(19);
-    expect(requests).toHaveLength(recover ? 3 : 2);
-    expect(sent).toEqual(delivered);
+    expect.soft(requests).toHaveLength(recover ? 3 : 2);
+    expect.soft(sent).toEqual(delivered);
+    if (!delivered.length) {
+      expect.soft(streamed).toEqual([]);
+      expect.soft(subscription.assistantTexts).toEqual([]);
+    }
   },
 );
 

@@ -16,7 +16,11 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
-import { runSplitToolResponse } from "../plugin-sdk/test-helpers/split-tool-response.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
+import {
+  captureBlockedReply,
+  runSplitToolResponse,
+} from "../plugin-sdk/test-helpers/split-tool-response.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -413,6 +417,56 @@ describe("chat.history cursor catch-up", () => {
     }
     expect(avatarUrls[1]).not.toBe(avatarUrls[0]);
   });
+
+  test.each([
+    { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    {
+      text: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+      enforce: true,
+      replies: [],
+    },
+  ])(
+    "reopens a blocked call without publishing control text: $text",
+    async ({ text, enforce, replies }) => {
+      const { context, storePath } = await createCursorSession([]);
+      const scope = currentScope(storePath);
+      const manager = await SessionManager.openAsync(scope);
+      const { agent, reads } = captureBlockedReply(text, enforce, "Counter B.");
+      agent.subscribe(async (event) => {
+        if (event.type !== "message_end") {
+          return;
+        }
+        const message = event.message;
+        if (message.role === "assistant") {
+          await manager.appendMessageAsync(
+            applyAssistantDeliveryDirectives(structuredClone(message)),
+          );
+        } else if (message.role === "user" || message.role === "toolResult") {
+          await manager.appendMessageAsync(message);
+        }
+      });
+      await agent.prompt("Where is the counter?");
+      expect(reads).toHaveLength(19);
+      const saved = (await SessionManager.openAsync(scope)).getBranch();
+      expect(
+        saved.some(
+          (row) =>
+            row.type === "message" &&
+            row.message.role === "toolResult" &&
+            row.message.toolCallId === "blocked" &&
+            row.message.isError,
+        ),
+      ).toBe(true);
+      const history = await callChat<History>(context, "chat.history");
+      expect(history.ok).toBe(true);
+      const messages = history.payload!.messages;
+      expect(
+        messages
+          .filter((row) => asOptionalRecord(row)?.role === "assistant")
+          .flatMap((row) => extractText(row) || []),
+      ).toEqual(replies);
+    },
+  );
 
   test.each([true, false])(
     "reopens held pre-call text as progress (async=%s)",

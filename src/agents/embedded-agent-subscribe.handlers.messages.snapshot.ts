@@ -1,4 +1,4 @@
-import { visibleFinalText } from "../../packages/markdown-core/src/final-tags.js";
+import { resolveReplyDisposition } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
   createStreamingDirectiveAccumulator,
@@ -129,12 +129,13 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       : visibleBlockSource,
     { preserveTrailingWhitespace: true },
   );
-  const silentEnvelope =
-    ctx.params.enforceFinalTag &&
+  const silent =
     options?.final !== false &&
-    isSilentReplyText(blockReply.text) &&
-    isSilentReplyText(visibleFinalText(rawText, true));
-  let text: string | undefined = silentEnvelope ? "" : undefined;
+    ((message.openclawSplitAnswer && message.display === false) ||
+      (ctx.params.enforceFinalTag &&
+        isSilentReplyText(blockReply.text) &&
+        resolveReplyDisposition(rawText, true) === "silent"));
+  let text: string | undefined = silent ? "" : undefined;
   return {
     get text() {
       return (text ??= renderText());
@@ -142,7 +143,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     rawText,
     state,
     parts,
-    blockText: silentEnvelope ? "" : blockReply.text,
+    blockText: silent ? "" : blockReply.text,
     message: observedMessage,
     nativeToolMarkerBlocks,
   };

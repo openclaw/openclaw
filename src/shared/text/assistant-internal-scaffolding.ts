@@ -1,3 +1,4 @@
+import { stripToolCallXmlTags } from "../../../packages/markdown-core/src/tool-call-xml-transform.js";
 import {
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -9,7 +10,6 @@ import { orderInternalScaffoldingStages } from "./internal-scaffolding-stages.js
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromText } from "./reasoning-tags.js";
 import { stripLeadingEmptyLines } from "./strip-leading-empty-lines.js";
-import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
 
 const transforms = orderInternalScaffoldingStages<(text: string) => string>({
   reasoning: (text) =>

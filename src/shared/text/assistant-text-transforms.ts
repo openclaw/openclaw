@@ -1,7 +1,10 @@
+import {
+  createQuotedStringScanner,
+  parseXmlTagAt,
+} from "../../../packages/markdown-core/src/xml-tag-at.js";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/payload.js";
 import { escapeRegExp } from "../regexp.js";
 import { findCodeRegions, isInsideCode, stripLinesOutsideCode } from "./code-ranges.js";
-import { createQuotedStringScanner, parseXmlTagAt } from "./xml-tag-at.js";
 
 const MEMORY_TAG_RE = /<\s*(\/?)\s*relevant[-_]memories\b[^<>]*>/gi;
 const MEMORY_TAG_QUICK_RE = /<\s*\/?\s*relevant[-_]memories\b/i;

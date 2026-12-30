@@ -8,6 +8,13 @@ type MarkdownCodeRegion = {
   fence?: { openEnd: number; closeStart?: number };
 };
 
+export function isInsideMarkdownCodeRegion(
+  pos: number,
+  regions: { start: number; end: number }[],
+): boolean {
+  return regions.some((region) => pos >= region.start && pos < region.end);
+}
+
 export function findMarkdownCodeRegions(
   text: string,
   options?: {

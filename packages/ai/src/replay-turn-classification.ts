@@ -4,10 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { visibleFinalText } from "../../markdown-core/src/final-tags.js";
-import { leadingDeliveryDirectiveEnd } from "../../markdown-core/src/inline-reply-tags.js";
-import { stripReasoningTagsFromMarkdown } from "../../markdown-core/src/reasoning-tags-batch.js";
-import { isSilentReplyText } from "../../markdown-core/src/silent-reply.js";
+import { resolveReplyDisposition } from "../../markdown-core/src/reply-disposition.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
@@ -112,10 +109,10 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
   return commentary && answer;
 }
 
-export function finalAnswerPhaseAfterToolCalls(
-  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
+export function resolvePostToolAnswer(
+  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,
-): "final_answer" | "unphased" | undefined {
+): "final_answer" | "unphased" | "silent" | "media" | undefined {
   if (
     message.endTurn === false ||
     (message.stopReason !== "stop" && message.stopReason !== "toolUse")
@@ -139,29 +136,21 @@ export function finalAnswerPhaseAfterToolCalls(
     }
     answer += block.text;
   }
-  const text = answer.includes("<")
-    ? stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" })
-    : answer;
-  const hasMarkup = text.includes("<");
-  const visible = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
-  const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
-  const body = visible.slice(start).trim();
-  if (!body || (enforceFinalTag && !hasMarkup && !isSilentReplyText(body))) {
-    return undefined;
+  if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
+    return "media";
   }
-  return marked ? "final_answer" : "unphased";
+  const disposition = resolveReplyDisposition(answer, enforceFinalTag);
+  if (disposition === "visible") {
+    return marked ? "final_answer" : "unphased";
+  }
+  return disposition === "silent" ? "silent" : undefined;
 }
 
 export function hasFinalAnswerAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
   enforceFinalTag = false,
 ): boolean {
-  return (
-    finalAnswerPhaseAfterToolCalls(message, enforceFinalTag) !== undefined ||
-    (message.endTurn !== false &&
-      (message.stopReason === "stop" || message.stopReason === "toolUse") &&
-      message.openclawDelivery?.mediaUrls?.some((url) => url.trim().length > 0) === true)
-  );
+  return resolvePostToolAnswer(message, enforceFinalTag) !== undefined;
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {

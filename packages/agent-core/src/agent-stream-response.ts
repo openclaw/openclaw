@@ -1,6 +1,6 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
-  finalAnswerPhaseAfterToolCalls,
+  resolvePostToolAnswer,
   hasFinalAnswerAfterToolCalls,
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
@@ -521,9 +521,10 @@ export async function streamAgentResponse(
               if (
                 !delivery &&
                 !signal?.aborted &&
+                message.display !== false &&
                 hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag) &&
                 (message.content.length === 1 ||
-                  (finalAnswerPhaseAfterToolCalls(
+                  (resolvePostToolAnswer(
                     {
                       stopReason: message.stopReason,
                       content: [block],
@@ -863,11 +864,11 @@ export async function streamAgentResponse(
               openclawSplitAnswer: true,
             };
             commitAnswer = commitFragment;
-            if (
-              partialIndex === undefined &&
-              !signal?.aborted &&
-              hasFinalAnswerAfterToolCalls(finalMessage, config.enforceFinalTag)
-            ) {
+            const answer = resolvePostToolAnswer(finalMessage, config.enforceFinalTag);
+            if (answer === "silent" && finalMessage.display === undefined) {
+              finalMessage = { ...finalMessage, display: false };
+            }
+            if (partialIndex === undefined && !signal?.aborted && answer && answer !== "silent") {
               if (repeatDecision && shouldHoldForSettlement(result.content)) {
                 await repeatDecision;
               }

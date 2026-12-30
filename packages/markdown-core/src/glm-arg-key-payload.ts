@@ -1,4 +1,4 @@
-import { skipWhitespace } from "../../../packages/tool-call-repair/src/grammar.js";
+import { skipWhitespace } from "../../tool-call-repair/src/grammar.js";
 import { parseXmlTagAt, type ParsedToolCallTag } from "./xml-tag-at.js";
 
 const GLM_TOOL_NAME_RE = /^[A-Za-z_][\w./:-]*/;

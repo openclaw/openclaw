@@ -3,10 +3,13 @@ import {
   consumeLineBreak,
   skipHorizontalWhitespace,
   skipWhitespace,
-} from "../../../packages/tool-call-repair/src/grammar.js";
-import { findCodeRegions, isInsideCode } from "./code-ranges.js";
-import type { findCodeOwnership } from "./code-regions.js";
+} from "../../tool-call-repair/src/grammar.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
+import {
+  findMarkdownCodeRegions as findCodeRegions,
+  isInsideMarkdownCodeRegion as isInsideCode,
+} from "./markdown-code-regions.js";
+import type { parseMarkdownOwnership } from "./reasoning-tag-parser.js";
 import { createQuotedStringScanner, parseXmlTagAt, type ParsedToolCallTag } from "./xml-tag-at.js";
 
 export const TOOL_CALL_QUICK_RE =
@@ -41,11 +44,12 @@ const TOOL_CALL_XML_PAYLOAD_START_RE =
 const NESTED_JSON_TOOL_CALL_PAYLOAD_START_RE = /^\s*(?:\r?\n\s*)?<(?:function_call|tool_call)\b/i;
 
 type ToolCallPayloadKind = "json" | "xml" | null;
+type CodeOwnership = Omit<ReturnType<typeof parseMarkdownOwnership>, "codeSpans">;
 export type ToolCallXmlProjection = {
   appendSafe: boolean;
-  resolveCodeOwnership: typeof findCodeOwnership;
+  resolveCodeOwnership: (text: string) => CodeOwnership;
   parameterText?: string;
-  parameterOwnership?: ReturnType<typeof findCodeOwnership>;
+  parameterOwnership?: CodeOwnership;
 };
 
 export function isToolCallTagPrefix(text: string, start: number): boolean {

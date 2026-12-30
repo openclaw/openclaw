@@ -1,15 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { findMarkdownCodeRegions as findCodeRegions } from "../../../packages/markdown-core/src/markdown-code-regions.js";
+import {
+  findMarkdownCodeRegions as findCodeRegions,
+  isInsideMarkdownCodeRegion as isInsideCode,
+} from "../../../packages/markdown-core/src/markdown-code-regions.js";
 
-export { findCodeRegions };
+export { findCodeRegions, isInsideCode };
 
 export interface CodeRegion {
   start: number;
   end: number;
-}
-
-export function isInsideCode(pos: number, regions: CodeRegion[]): boolean {
-  return regions.some((region) => pos >= region.start && pos < region.end);
 }
 
 export function isInsideSettledBlockCode(
