@@ -5,6 +5,7 @@ import {
   type SessionsPatchMutation,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { SessionsPatchResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -23,7 +24,7 @@ import type {
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 import {
-  notifySessionAutomationChange,
+  notifyConfirmedRestore,
   notifyArchiveOutcome,
   offerAutomationReview,
 } from "./session-automation-outcome.ts";
@@ -31,6 +32,24 @@ import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
 registerSessionOrganizationSharedEnglish();
+
+export function notifySessionAutomationChange(
+  host: SessionActionHost,
+  scope: SidebarSessionMutationScope,
+  session: SessionActionRow,
+  archived: boolean,
+  result: SessionsPatchResult,
+) {
+  if (archived) {
+    if (result.automationPause || session.hasAutomation) {
+      notifyArchiveOutcome(result.automationPause, session.hasAutomation);
+    }
+    return;
+  }
+  notifyConfirmedRestore(scope, session, result, () =>
+    host.sessionData.isSessionMutationScopeCurrent(scope),
+  );
+}
 
 export type SessionActionRow = Pick<
   SidebarRecentSession,

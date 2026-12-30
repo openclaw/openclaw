@@ -2,9 +2,7 @@ import type { SessionsPatchResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { showToast } from "../lib/toast.ts";
-import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
 import type { SessionAutomationScope, SessionAutomationTarget } from "./session-automation-read.ts";
-import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 
 registerSessionAutomationEnglish();
 
@@ -62,24 +60,6 @@ export function notifyArchiveOutcome(
   const message = parts.join(" ");
   showToast({ severity: "warning", message, durationMs: null });
 }
-export function notifySessionAutomationChange(
-  host: SessionActionHost,
-  scope: SidebarSessionMutationScope,
-  session: SessionActionRow,
-  archived: boolean,
-  result: SessionsPatchResult,
-) {
-  if (archived) {
-    if (result.automationPause || session.hasAutomation) {
-      notifyArchiveOutcome(result.automationPause, session.hasAutomation);
-    }
-    return;
-  }
-  notifyConfirmedRestore(scope, session, result, () =>
-    host.sessionData.isSessionMutationScopeCurrent(scope),
-  );
-}
-
 type RestoreTarget = SessionAutomationTarget & { label: string };
 export function notifyConfirmedRestore(
   scope: SessionAutomationScope,

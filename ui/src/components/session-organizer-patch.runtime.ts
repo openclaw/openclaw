@@ -9,8 +9,10 @@ import type {
   SidebarSessionMutationScope,
   SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
-import { notifySessionAutomationChange } from "./session-automation-outcome.ts";
-import { requireSessionMutationAccess } from "./session-organizer-batch-mutations.ts";
+import {
+  notifySessionAutomationChange,
+  requireSessionMutationAccess,
+} from "./session-organizer-batch-mutations.ts";
 import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 import { withSessionWorkspaceRecovery } from "./session-workspace-recovery.runtime.ts";
 
