@@ -97,15 +97,6 @@ export async function runAgentLoop(
 ): Promise<AgentMessage[]> {
   const newMessages: AgentMessage[] = [];
   const repeatState = config.toolRepeatState ?? createToolRepeatState();
-  const tail = context.messages.at(-1);
-  if (
-    !prompts.length &&
-    tail?.role === "assistant" &&
-    tail.openclawRecoveryPending &&
-    !repeatState.recovery
-  ) {
-    throw new TranscriptNotContinuableError(tail.role);
-  }
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
@@ -122,6 +113,19 @@ export async function runAgentLoop(
   if (inputPrompts.length > 0 && newMessages.length === 0) {
     await emit({ type: "agent_end", messages: [] });
     return [];
+  }
+  if (
+    !repeatState.recovery &&
+    !newMessages.some((message) => message.role === "user" && !message.operatorMessage)
+  ) {
+    const boundary = context.messages.findLast(
+      (message) =>
+        (message.role === "user" && !message.operatorMessage) ||
+        (message.role === "toolResult" && message.openclawRecoveryPending),
+    );
+    if (boundary?.role === "toolResult") {
+      throw new TranscriptNotContinuableError(context.messages.at(-1)?.role ?? boundary.role);
+    }
   }
   return runLoop(
     state,
@@ -148,10 +152,7 @@ export async function runAgentLoopContinue(
   if (!lastMessage) {
     throw new Error("Cannot continue: no messages in context");
   }
-  if (
-    lastMessage.role === "assistant" &&
-    !canResumeSplitAnswer(lastMessage, Boolean(config.toolRepeatState?.recovery))
-  ) {
+  if (lastMessage.role === "assistant" && !canResumeSplitAnswer(lastMessage)) {
     throw new TranscriptNotContinuableError(lastMessage.role);
   }
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
@@ -400,7 +401,6 @@ async function runLoop(
             ...message,
             stopReason: recovering ? "toolUse" : message.stopReason,
             endTurn: false,
-            ...(toolRepeatState.recovery ? { openclawRecoveryPending: true as const } : {}),
           };
         } else if (message.endTurn === false) {
           message = { ...message, openclawToolTurnEnded: true };
@@ -629,6 +629,13 @@ async function executeToolCallGroups(
 ): Promise<ExecutedToolCallBatch> {
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
+  const publish = async (finalized: FinalizedToolCallOutcome) => {
+    const denied =
+      batch.repeatBlocks?.has(finalized.toolCall) &&
+      Boolean(batch.config.toolRepeatState?.recovery);
+    messages.push(await emitToolResultMessage(finalized, batch.emit, denied));
+    finalizedCalls.push(finalized);
+  };
   let steeringMessages: AgentMessage[] = [];
   let cursor = 0;
   let fatal: ExecutedToolCallBatch["fatal"];
@@ -732,8 +739,7 @@ async function executeToolCallGroups(
       try {
         for (const finalized of ordered) {
           if (finalized) {
-            messages.push(await emitToolResultMessage(finalized, batch.emit));
-            finalizedCalls.push(finalized);
+            await publish(finalized);
           }
         }
       } catch (error) {
@@ -750,8 +756,7 @@ async function executeToolCallGroups(
           thrown ?? fatal,
           async ({ index, entry }, outcome) => {
             const finalized = await settle(index, entry, outcome);
-            messages.push(await emitToolResultMessage(finalized, batch.emit));
-            finalizedCalls.push(finalized);
+            await publish(finalized);
           },
         )) ?? thrown;
     }
@@ -778,8 +783,7 @@ async function executeToolCallGroups(
         reason: skippedReason,
         hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, toolCall),
       });
-      messages.push(await emitToolResultMessage(finalized, batch.emit));
-      finalizedCalls.push(finalized);
+      await publish(finalized);
     }
   } catch (error) {
     throw mergeToolExecutionFailure(fatal, error).error;

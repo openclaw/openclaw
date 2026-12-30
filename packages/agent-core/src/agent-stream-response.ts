@@ -142,6 +142,7 @@ export async function emitToolResultMessage(
     resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
+  recoveryPending = false,
 ): Promise<ToolResultMessage> {
   const message = copyInternalToolResultState(
     finalized.result,
@@ -150,6 +151,7 @@ export async function emitToolResultMessage(
         role: "toolResult",
         toolCallId: finalized.toolCall.id,
         toolName: finalized.toolCall.name,
+        ...(recoveryPending ? { openclawRecoveryPending: true as const } : {}),
         content: finalized.result.content ?? [],
         details: finalized.result.details,
         isError: finalized.isError,
@@ -446,22 +448,16 @@ export async function streamAgentResponse(
           if (!signal?.aborted || !canHoldAnswer(message)) {
             return message;
           }
-          if (message.content.some((block) => block.type === "toolCall")) {
-            const content: AssistantMessage["content"] = [];
-            for (const [index, block] of message.content.entries()) {
-              const kept =
-                block.type === "text" ? releasedText?.get(committedContentCount + index) : block;
-              if (kept) {
-                content.push(kept);
-              }
+          const content: AssistantMessage["content"] = [];
+          for (const [index, block] of message.content.entries()) {
+            const kept =
+              block.type === "text" ? releasedText?.get(committedContentCount + index) : block;
+            if (kept) {
+              content.push(kept);
             }
-            return { ...message, content };
           }
-          const content: TextContent[] = [];
-          for (const [index, block] of releasedText ?? []) {
-            if (index >= committedContentCount) {
-              content.push(block);
-            }
+          if (content.some((block) => block.type === "toolCall")) {
+            return { ...message, content };
           }
           if (!content.length) {
             content.push({ type: "text", text: "" });

@@ -119,7 +119,7 @@ export async function completeToolRepeatStopBatch(
       toolCall.arguments,
     );
     await emitToolExecutionEnd(finalized, batch);
-    messages.push(await emitToolResultMessage(finalized, batch.emit));
+    messages.push(await emitToolResultMessage(finalized, batch.emit, Boolean(recovery)));
   }
   return {
     messages,

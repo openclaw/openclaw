@@ -362,7 +362,7 @@ export class Agent {
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
       lastMessage.stopReason !== "aborted" &&
-      !canResumeSplitAnswer(lastMessage, Boolean(recovery))
+      !canResumeSplitAnswer(lastMessage)
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }
@@ -410,7 +410,7 @@ export class Agent {
         this.runtime,
       );
     } catch (error) {
-      if (this.runtime?.isLocalError?.(error)) {
+      if (error instanceof TranscriptNotContinuableError || this.runtime?.isLocalError?.(error)) {
         throw error;
       }
       const aborted = abortController.signal.aborted;

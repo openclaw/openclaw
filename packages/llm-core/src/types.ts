@@ -390,7 +390,6 @@ export interface AssistantMessage {
   content: (TextContent | ThinkingContent | ToolCall)[];
   openclawSplitAnswer?: true;
   openclawToolTurnEnded?: true;
-  openclawRecoveryPending?: true;
   openclawDelivery?: {
     audioAsVoice?: true;
     mediaUrls?: string[];
@@ -438,6 +437,7 @@ export function isPendingSplitAnswer(message: {
 
 export interface ToolResultMessage<TDetails = unknown> {
   role: "toolResult";
+  openclawRecoveryPending?: true;
   toolCallId: string;
   toolName: string;
   content: (TextContent | ImageContent)[];

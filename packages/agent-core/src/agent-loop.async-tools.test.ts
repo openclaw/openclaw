@@ -604,6 +604,101 @@ it("does not resume an unfinished provider draft after a terminal lookup", async
   expect(requests).toHaveLength(1);
 });
 
+it.each([false, true])(
+  "keeps a paused synchronous denial bound to its guard (replaced details=%s)",
+  async (replace) => {
+    const reads: string[] = [];
+    const tools = [fixtures.makeTool("read", reads)];
+    const { agent, requests } = fixtures.captureAgent(
+      tools,
+      {
+        prepareNextTurnWithContext: ({ toolResults }) =>
+          toolResults.some((row) => row.toolCallId === "blocked") ? { stop: true } : undefined,
+        afterToolOutcome: async ({ executionStarted }) =>
+          !executionStarted && replace ? { details: { replaced: true } } : undefined,
+      },
+      [
+        Array.from({ length: 19 }, (_, i) => fixtures.makeCall("read", String(i))),
+        [fixtures.makeCall("read", "blocked")],
+        [{ type: "text", text: "Recovered." }],
+      ],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Start");
+    const saved = structuredClone(agent.state.messages);
+    expect(saved.at(-1)).toMatchObject({
+      role: "toolResult",
+      toolCallId: "blocked",
+      isError: true,
+    });
+    const retry = vi.fn(
+      fixtures.createTurnSequenceStream([
+        [fixtures.makeCall("read", "retry")],
+        [{ type: "text", text: "Fresh answer" }],
+      ]),
+    );
+    const context = { systemPrompt: "", messages: saved, tools };
+    const config = { ...fixtures.config, toolRepeatRecoveryAttempts: 1 };
+    await expect(
+      runAgentLoopContinue(context, config, () => {}, undefined, retry),
+    ).rejects.toMatchObject({ role: "toolResult" });
+    await expect(
+      runAgentLoop([], context, config, () => {}, undefined, retry),
+    ).rejects.toMatchObject({ role: "toolResult" });
+    const rebuilt = new Agent({ initialState: { model, tools, messages: saved }, streamFn: retry });
+    await expect(rebuilt.continue()).rejects.toMatchObject({ role: "toolResult" });
+    expect(retry).not.toHaveBeenCalled();
+    await agent.continue();
+    expect(requests).toHaveLength(3);
+    expect(requests.at(-1)?.at(-1)).toMatchObject({
+      content: expect.stringContaining("different approach"),
+    });
+    expect(reads).toHaveLength(19);
+    await rebuilt.prompt("Fresh input");
+    expect(reads).toHaveLength(20);
+    expect(rebuilt.state.messages.at(-1)).toMatchObject({ content: [{ text: "Fresh answer" }] });
+  },
+);
+
+it("keeps thinking and its signature when Stop discards withheld text", async () => {
+  const thought = {
+    type: "thinking" as const,
+    thinking: "Fixture",
+    thinkingSignature: "fixture-metadata",
+  };
+  const draft = { type: "text" as const, text: "Held draft" };
+  const partial = assistant([thought, draft]);
+  const { agent, events } = fixtures.captureAgent([fixtures.makeTool("read")], {
+    streamFn: () =>
+      fixtures.reply(partial, [
+        { type: "start", partial: assistant([]) },
+        {
+          type: "thinking_end",
+          contentIndex: 0,
+          content: thought.thinking,
+          partial: assistant([thought]),
+        },
+        textDelta(1, draft.text, partial),
+      ]),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe((event) => {
+    if (isTextDelta(event)) {
+      agent.abort();
+    }
+  });
+  await agent.prompt("Start");
+  const saved = assistants(agent.state.messages);
+  expect(saved[0]).toMatchObject({ stopReason: "aborted", content: [thought], usage });
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      type: "message_end",
+      message: saved[0],
+      holdForToolSettlement: true,
+    }),
+  );
+});
+
 it("resumes a paused recovery after a blocked async call with provider commentary", async () => {
   const blocked = { ...call("blocked"), name: "read" };
   const progress = {
