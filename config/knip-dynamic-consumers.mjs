@@ -718,5 +718,17 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     addNamedImport(names, targetFile);
   }
 
+  // start_update_server passes the helper as argv[5] to its Node heredoc.
+  const smoke = fs.readFileSync("scripts/test-install-sh-docker.sh", "utf8");
+  const serverModule = smoke.match(
+    /"\$port_file" \\\r?\n\s*"\$HARNESS_ROOT\/(scripts\/lib\/[\w.-]+\.mjs)"/u,
+  )?.[1];
+  const serverBinding = smoke.match(
+    /const \[directory, port, portFile, serverModule, [^\]]+\] = process\.argv\.slice\(2\);\s*const \{ (\w+) \} = await import\(pathToFileURL\(serverModule\)\.href\)/u,
+  )?.[1];
+  if (serverModule && serverBinding) {
+    addNamedImport([serverBinding], serverModule);
+  }
+
   return `${source}\n${imports.join("\n")}`;
 }

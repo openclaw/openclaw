@@ -59,6 +59,20 @@ describe("check-deadcode-exports", () => {
     );
   });
 
+  it("tracks the install smoke server only through its shell argument and dynamic import", () => {
+    const script = path.resolve("scripts/test-install-sh-docker.sh");
+    const source = fs.readFileSync(script, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const helper = "scripts/lib/static-directory-server.mjs";
+    expect(compile()).toMatch(/createStaticDirectoryServer .*static-directory-server\.mjs/u);
+    for (const edited of [
+      replaceFixture(source, helper, "scripts/lib/other.mjs"),
+      replaceFixture(source, "pathToFileURL(serverModule)", "pathToFileURL(other)"),
+    ]) {
+      expect(compile(new Map([[script, edited]]))).not.toContain(helper);
+    }
+  });
+
   it("models the PostgreSQL broker fixture only when both consumers exist", () => {
     const compile = createDynamicConsumerCompiler();
     expect(compile()).toContain(

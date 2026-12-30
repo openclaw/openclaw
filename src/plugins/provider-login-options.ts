@@ -13,7 +13,7 @@ import {
   type ProviderAuthChoiceMetadata,
 } from "./provider-auth-choices.js";
 
-export type ProviderLoginOption = {
+type ProviderLoginOption = {
   id: string;
   brandId: string;
   label: string;
