@@ -103,11 +103,11 @@ function isInstallBaseChangedError(error: unknown): boolean {
 // The checkout and the paths stored in gitfiles can have different encodings.
 // Use a one-to-one byte projection on POSIX for all three paths, including
 // commondir. Only filesystem calls convert those paths back to buffers.
-function gitSourceOverlapsTarget(
+function checkGitSourceOverlap(
   origin: string | Buffer,
   targetDir: string,
   originGitDir?: string | Buffer,
-): boolean {
+): boolean | "unresolved-refs" {
   const windows = process.platform === "win32";
   const encoding = windows ? "utf8" : "latin1";
   const project = (name: string | Buffer) => Buffer.from(name).toString(encoding);
@@ -131,16 +131,47 @@ function gitSourceOverlapsTarget(
   if (inside(source)) {
     return true;
   }
-  // Packed refs and shared objects can live outside the common Git directory.
-  // A missing packed-refs file is normal; an unresolved link is not safe to replace.
-  const usesTargetStorage = (dir: string) => {
-    const packed = path.join(dir, "packed-refs");
-    try {
-      if (fsSync.lstatSync(native(packed), { throwIfNoEntry: false }) && inside(packed)) {
+  // Shared objects and both packed and loose refs may live outside the checkout.
+  // Preserve POSIX filename bytes. Never descend through a linked directory.
+  const usesTargetStorage = (dir: string): boolean | "unresolved-refs" => {
+    const checkLink = (entry: string): boolean | "unresolved-refs" => {
+      if (inside(entry)) {
         return true;
       }
+      return fsSync.statSync(native(entry)).isFile() ? false : "unresolved-refs";
+    };
+    try {
+      const packed = path.join(dir, "packed-refs");
+      if (fsSync.lstatSync(native(packed), { throwIfNoEntry: false })?.isSymbolicLink()) {
+        const result = checkLink(packed);
+        if (result) {
+          return result;
+        }
+      }
+      const refs = path.join(dir, "refs");
+      const rootStat = fsSync.lstatSync(native(refs), { throwIfNoEntry: false });
+      if (rootStat?.isSymbolicLink()) {
+        return inside(refs) ? true : "unresolved-refs";
+      }
+      const pending = rootStat?.isDirectory() ? [refs] : [];
+      for (let parent = pending.pop(); parent; parent = pending.pop()) {
+        const entries = fsSync.readdirSync(native(parent), {
+          withFileTypes: true,
+          encoding: "buffer",
+        });
+        for (const entry of entries) {
+          if (entry.isDirectory()) {
+            pending.push(path.join(parent, entry.name.toString(encoding)));
+          } else if (entry.isSymbolicLink()) {
+            const result = checkLink(path.join(parent, entry.name.toString(encoding)));
+            if (result) {
+              return result;
+            }
+          }
+        }
+      }
     } catch {
-      return true;
+      return "unresolved-refs";
     }
     return readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some(traversesTarget);
   };
@@ -228,7 +259,11 @@ export function describeInstallSourceOverlap(params: {
     }
   }
   for (const { originPath, originGitDir } of params.sourceOrigins ?? []) {
-    if (gitSourceOverlapsTarget(originPath, targetDir, originGitDir)) {
+    const overlap = checkGitSourceOverlap(originPath, targetDir, originGitDir);
+    if (overlap === "unresolved-refs") {
+      return "Cannot verify Git ref storage. Check the checkout’s packed-refs and loose ref links before retrying.";
+    }
+    if (overlap) {
       return `source ${originPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
     }
   }
