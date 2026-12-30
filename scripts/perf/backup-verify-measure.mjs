@@ -95,6 +95,7 @@ with open(sys.argv[1], "rb") as db:
         const wallMs = performance.now() - start.time;
         const cpu = process.cpuUsage(start.cpu);
         const io = threadIo();
+        const before = start.io;
         stop?.();
         stop = undefined;
         measurements.push({
@@ -102,10 +103,10 @@ with open(sys.argv[1], "rb") as db:
           bytes,
           wallMs,
           cpuMs: (cpu.user + cpu.system) / 1000,
-          readCalls: io.syscr - start.io.syscr,
-          logicalReadBytes: io.rchar - start.io.rchar,
-          diskReadBytes: io.read_bytes - start.io.read_bytes,
-          diskWriteBytes: io.write_bytes - start.io.write_bytes,
+          readCalls: before && io ? io.syscr - before.syscr - 1 : null,
+          logicalReadBytes: before && io ? io.rchar - before.rchar - before.bytes : null,
+          diskReadBytes: before && io ? io.read_bytes - before.read_bytes : null,
+          diskWriteBytes: before && io ? io.write_bytes - before.write_bytes : null,
         });
       },
     });
@@ -137,22 +138,38 @@ with open(sys.argv[1], "rb") as db:
 }
 
 function threadIo() {
-  const counters = Object.fromEntries(
-    fs
-      .readFileSync("/proc/thread-self/io", "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => {
-        const [key, value] = line.split(": ");
-        return [key, Number(value)];
-      }),
-  );
-  for (const name of ["syscr", "rchar", "read_bytes", "write_bytes"]) {
-    if (!Number.isSafeInteger(counters[name])) {
-      throw new Error(`Missing or invalid thread I/O counter: ${name}`);
+  // Read once so we can remove the start probe itself from the next sample.
+  // Linux charges the call and returned bytes after generating the counters.
+  const buffer = Buffer.alloc(1024);
+  try {
+    const fd = fs.openSync("/proc/thread-self/io", "r");
+    let bytes;
+    try {
+      bytes = fs.readSync(fd, buffer);
+    } finally {
+      fs.closeSync(fd);
     }
+    const counters = Object.fromEntries(
+      buffer
+        .toString("ascii", 0, bytes)
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const [key, value] = line.split(": ");
+          return [key, Number(value)];
+        }),
+    );
+    if (
+      ["syscr", "rchar", "read_bytes", "write_bytes"].every(
+        (key) => Number.isSafeInteger(counters[key]) && counters[key] >= 0,
+      )
+    ) {
+      return { ...counters, bytes };
+    }
+  } catch {
+    // Thread accounting can be disabled or inaccessible even on Linux.
   }
-  return counters;
+  return undefined;
 }
 
 const invoked = process.argv[1] === fileURLToPath(import.meta.url);

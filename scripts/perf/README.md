@@ -6100,11 +6100,19 @@ and a foreign key.
 )
 ```
 
-Compare identical SHA-256 values and alternate baseline and candidate runs.
+To compare with an older revision that lacks the snapshot command, use two
+disposable checkouts with dependencies installed. Copy the candidate's
+`scripts/perf/backup-verify-measure.mjs` to the same path in the baseline
+checkout. Generate the fixture once with the candidate, then alternate the
+measurement command from each checkout against the same absolute `$db` path
+before the scratch directory is removed. Compare the resulting SHA-256 values.
+
 Warm leaves caches alone. Cold requests eviction before each integrity check.
 Pressure repeats the request every 200 ms on the private staged image only.
 Compare read calls, physical reads, and elapsed time for each check separately.
-The OS can ignore eviction requests, so check the measured disk bytes.
+Thread counts exclude the measurement probe but include reads by the code under
+test. Missing thread counters produce null I/O fields. The OS can ignore eviction
+requests, so check the measured disk bytes.
 
 ### Session usage request work
 
