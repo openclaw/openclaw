@@ -168,6 +168,8 @@ async function createPlacedChild() {
   await worker.seedActivePlacement("remote-exec", remote);
   const settling = createDeferred();
   const allowSettlement = createDeferred();
+  const descriptor = worker.computerDescriptor("worker-desktop");
+  const computer = { resolveNode: async () => descriptor, invoke: vi.fn() };
   let ran = false;
   const tunnel = worker.createRemoteExecTunnel({
     runWorkspaceCommand: vi.fn(worker.runWorkspaceCommandIn(remote)),
@@ -182,7 +184,9 @@ async function createPlacedChild() {
   removeProvider = installSessionPlacementAdmissionProvider(
     worker.createWorkerSessionTurnPlacementProvider({
       placements: worker.placements,
-      environments: worker.workerTurnEnvironments(tunnel),
+      environments: worker.workerTurnEnvironments(tunnel, {
+        prepareComputer: async () => ({ descriptor, bind: () => computer, close: async () => {} }),
+      }),
     }),
   );
   const skillsSnapshot = await createSkillSnapshot("child-skill");
@@ -205,6 +209,7 @@ async function createPlacedChild() {
   };
   return {
     allowSettlement: allowSettlement.resolve,
+    computer,
     run,
     settling: settling.promise,
     skillsSnapshot,
@@ -265,17 +270,17 @@ it.each([
       parentTurn = wake.promise.then(parent.run);
       parentTurn.catch(() => {});
     });
-    await child.settling;
-    if (moment === "after the child settled") {
-      child.allowSettlement();
-      await childTurn;
-      expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
-        state: "active",
-        turnClaim: null,
-      });
-    }
-    wake.resolve();
     try {
+      await Promise.race([child.settling, childTurn]);
+      if (moment === "after the child settled") {
+        child.allowSettlement();
+        await childTurn;
+        expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
+          state: "active",
+          turnClaim: null,
+        });
+      }
+      wake.resolve();
       const seen = await parentTurn!;
       expect(seen.skills).toBe(parent.skillsSnapshot);
       expect(seen.computer).toBeUndefined();
@@ -293,9 +298,9 @@ it("keeps a placed child's own skills and computer, and rejects its late access"
   let late: Promise<SkillSnapshot | undefined> | undefined;
   await child.run(async () => {
     expect(await readTurnSkills(child.skillsSnapshot)).not.toBe(child.skillsSnapshot);
-    expect(
-      resolveSessionPlacementComputer(createOperationalRunInstanceRef("run-child")),
-    ).toBeNull();
+    expect(resolveSessionPlacementComputer(createOperationalRunInstanceRef("run-child"))).toBe(
+      child.computer,
+    );
     late = release.promise.then(() => readTurnSkills(child.skillsSnapshot));
     late.catch(() => {});
   });
