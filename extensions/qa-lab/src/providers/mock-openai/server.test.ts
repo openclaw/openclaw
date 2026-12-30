@@ -3610,12 +3610,16 @@ describe("qa mock openai server", () => {
       );
       const done = toolResult(callIdOf(wait, "wait"), '{"status":"nothing_pending"}');
       const replay = [...input, exec, pending, wait, done];
-      expectNoTool(
-        await respondOpenAi(server, replay, {
-          tools: [SESSIONS_YIELD_TOOL],
-          client_metadata: options.client_metadata,
-        }),
-      );
+      for (const tools of [
+        [SESSIONS_YIELD_TOOL],
+        CODE_MODE_TOOLS,
+        NATIVE_CODE_MODE_TOOLS,
+        [{ type: "function", name: "dispatch_action" }],
+      ]) {
+        expectNoTool(
+          await respondOpenAi(server, replay, { tools, client_metadata: options.client_metadata }),
+        );
+      }
       const ack = findToolCall(await respondOpenAi(server, replay, options), "message");
       expect(callArgs(ack).message).toBe("QA-YIELD-REJECTION-ACK");
       expectNoTool(await respondOpenAi(server, userInputs(prompt, done), options));

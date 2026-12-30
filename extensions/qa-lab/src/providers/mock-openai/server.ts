@@ -1054,7 +1054,7 @@ async function buildResponsesPayload(
         message: "Waiting for the QA yield rejection image.",
       });
     }
-    if (hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "message")) {
+    if (hasCompletedYield && canCallMessage) {
       return buildToolCallEventsWithArgs("message", {
         action: "send",
         message: QA_YIELD_REJECTION_ACK_MARKER,
