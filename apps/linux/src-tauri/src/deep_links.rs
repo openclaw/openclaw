@@ -716,7 +716,7 @@ fn menu_conflict(
         .enumerate()
         .filter(|(_, dir)| dir.is_dir())
     {
-        for item in std::fs::read_dir(dir)? {
+        for item in std::fs::read_dir(&dir)? {
             let item = item?;
             let name = item.file_name();
             // An existing user row already masks system indexes. Do not
