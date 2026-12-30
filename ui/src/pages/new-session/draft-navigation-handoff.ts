@@ -92,13 +92,15 @@ export function restoreDraftOwner(
     Boolean(submission.pendingPlacement.sessionKey),
   );
   const untouched = () =>
+    submission.gateway.gatewayUrl === gatewayUrl &&
+    submission.gateway.recoveryScope === recoveryScope &&
     !submission.pendingPlacement.sessionKey &&
     !submission.message &&
     !submission.attachmentDraft.attachments.length;
-  let found: string | undefined;
-  void claimSessionPlacementRecoveries(
+  claimSessionPlacementRecoveries(
     gatewayUrl,
     recoveryScope,
-    (key, _row, creating) => creating && untouched() && (found ??= key) === key,
-  ).then((claimed) => claimed && restoreDraftOwner(submission, gatewayUrl, recoveryScope));
+    (_key, _row, creating) => creating && untouched(),
+    () => restoreDraftOwner(submission, gatewayUrl, recoveryScope),
+  );
 }

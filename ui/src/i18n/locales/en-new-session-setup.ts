@@ -41,6 +41,7 @@ const enNewSessionSetup = {
       "OpenClaw couldn’t prepare to start this session on a device. Your draft is still available.",
     placementStillStarting: runtime.placementStillStarting,
     placementCompletionUnconfirmed: runtime.placementCompletionUnconfirmed,
+    placementStartOld: runtime.placementStartOld,
     placementReloadBlocked: en.newSession.placementReloadBlocked,
     placementCancelled: runtime.placementCancelled,
     discardUnsavedAndReload: en.newSession.discardUnsavedAndReload,

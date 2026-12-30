@@ -2,6 +2,7 @@ import { registerListener } from "../../../src/shared/listeners.js";
 import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { areStoredUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import {
@@ -12,6 +13,7 @@ import {
   claimSessionPlacementRecoveries,
   listSessionPlacementRecoveryStorageKeys,
   listSharedSessionPlacementRecoveryKeys,
+  releaseSessionPlacementRow,
   sessionPlacementRowWaitsForClick,
 } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
@@ -244,12 +246,14 @@ export function createApplicationPlacementStartup(
         [...openedChats].some((chat) =>
           sessionPlacementRecoveryExactStorageKeys(gatewayUrl, scope, chat).includes(key),
         );
-      void claimSessionPlacementRecoveries(
+      claimSessionPlacementRecoveries(
         gatewayUrl,
         scope,
         (key, row, creating) =>
-          !creating && (!sessionPlacementRowWaitsForClick(row) || opened(key)),
-      ).then((claimed) => claimed && resumeRecovery());
+          current() && !creating && (!sessionPlacementRowWaitsForClick(row) || opened(key)),
+        () => resumeRecovery(),
+        opened,
+      );
     }
     if (runtime) {
       if (client) {
@@ -320,7 +324,15 @@ export function createApplicationPlacementStartup(
         if (disposed) {
           return;
         }
-        runtime = createApplicationPlacementStartupRuntime(dependencies, publish);
+        runtime = createApplicationPlacementStartupRuntime(
+          dependencies,
+          publish,
+          ({ gatewayUrl, recoveryScope, sessionKey }) =>
+            !openedChats.has(sessionKey) &&
+            sessionPlacementRecoveryExactStorageKeys(gatewayUrl, recoveryScope, sessionKey)
+              .map(releaseSessionPlacementRow)
+              .includes(true),
+        );
         resumeRecovery();
       },
       (error: unknown) => {
@@ -336,8 +348,10 @@ export function createApplicationPlacementStartup(
       publish();
     }
   };
-  globalThis.addEventListener?.("focus", recheckSharedRecoveries);
-  globalThis.addEventListener?.("storage", recheckSharedRecoveries);
+  const stopRechecks =
+    typeof globalThis.addEventListener === "function"
+      ? ["focus", "storage"].map((type) => listen(globalThis, type, recheckSharedRecoveries))
+      : [];
 
   return {
     get(sessionKey) {
@@ -391,13 +405,13 @@ export function createApplicationPlacementStartup(
       );
     },
     hasPendingStoredTurn(sessionKey) {
-      return Boolean(
+      return (
         [...preRuntimeEntries].some(
           ([key, read]) => areStoredUiSessionKeysEquivalent(key, sessionKey) && read(),
         ) ||
         runtime?.hasPendingStoredTurn(sessionKey) ||
         pendingStoredRecovery?.hasStored(sessionKey) ||
-        pendingInOtherTab(sessionKey, true),
+        pendingInOtherTab(sessionKey, true)
       );
     },
     start: (input) => resumeRecovery({ input, persisted: input.persistRecovery }),
@@ -518,8 +532,7 @@ export function createApplicationPlacementStartup(
     subscribe: (listener) => registerListener(listeners, listener),
     dispose() {
       stopGateway?.();
-      globalThis.removeEventListener?.("focus", recheckSharedRecoveries);
-      globalThis.removeEventListener?.("storage", recheckSharedRecoveries);
+      stopRechecks.forEach((stop) => stop());
       stopReloadGuard();
       disposed = true;
       runtime?.dispose();

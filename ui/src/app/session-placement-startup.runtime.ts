@@ -84,6 +84,7 @@ type PlacementStartupEntry = {
 export default function createApplicationPlacementStartupRuntime(
   params: ApplicationPlacementStartupDependencies,
   publish: () => void,
+  leaveForItsChat: (owner: PlacementStartupOwner) => boolean = () => false,
 ): ApplicationPlacementStartupRuntime {
   const entries = new Map<string, PlacementStartupEntry>();
   const connection = createGatewayConnectionLifecycle(params.gateway.snapshot);
@@ -135,6 +136,15 @@ export default function createApplicationPlacementStartupRuntime(
     }
   };
 
+  const showPaused = (entry: PlacementStartupEntry, recovery: SessionPlacementPausedRecovery) => {
+    entry.work = { kind: "paused", recovery };
+    if (entry.persistRecovery && leaveForItsChat(entry.owner)) {
+      retireEntry(entry);
+    } else {
+      publish();
+    }
+  };
+
   const pauseEntry = (
     entry: PlacementStartupEntry,
     recovery: SessionPlacementRecovery,
@@ -145,8 +155,7 @@ export default function createApplicationPlacementStartupRuntime(
       error,
       entry.persistRecovery,
     );
-    entry.work = { kind: "paused", recovery: paused };
-    publish();
+    showPaused(entry, paused);
   };
 
   const run = (
@@ -187,8 +196,7 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "paused") {
-          entry.work = { kind: "paused", recovery: result.recovery };
-          publish();
+          showPaused(entry, result.recovery);
           handleGatewaySnapshot(params.gateway.snapshot);
           return;
         }

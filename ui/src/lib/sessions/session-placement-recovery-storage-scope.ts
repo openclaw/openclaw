@@ -13,7 +13,8 @@ export function sessionPlacementRecoveryScopeStoragePrefix(
 }
 
 const RESUME_WITHOUT_ASKING_MS = 60 * 60 * 1_000;
-const ownedRows = new Set<string>();
+const ownedRows = new Map<string, () => void>();
+const awaitedRows = new Set<string>();
 
 export function isOldSessionPlacementStart(savedAt = Infinity): boolean {
   return Date.now() - savedAt > RESUME_WITHOUT_ASKING_MS;
@@ -41,18 +42,34 @@ function matchesScope(key: string, gatewayUrl: string, recoveryScope: string): b
   );
 }
 
-function holdRowUntilTabCloses(key: string, wanted = () => true): Promise<void> {
+export function releaseSessionPlacementRow(key: string): boolean {
+  const release = ownedRows.get(key);
+  ownedRows.delete(key);
+  release?.();
+  return release !== undefined;
+}
+
+function holdRow(key: string, wanted: () => boolean, wait = false): Promise<boolean> {
+  if (awaitedRows.has(key)) {
+    return Promise.resolve(false);
+  }
+  if (wait) {
+    awaitedRows.add(key);
+  }
   return new Promise((settle) => {
     navigator.locks
-      .request(`openclaw.session-placement:${key}`, { ifAvailable: true }, (lock) => {
-        const held = lock && wanted();
-        if (held) {
-          ownedRows.add(key);
-        }
-        settle();
-        return held ? new Promise<void>(() => {}) : undefined;
+      .request(`openclaw.session-placement:${key}`, { ifAvailable: !wait }, (lock) => {
+        awaitedRows.delete(key);
+        const held = lock !== null && wanted();
+        const holding = held
+          ? new Promise<void>((release) => {
+              ownedRows.set(key, release);
+            })
+          : undefined;
+        settle(held);
+        return holding;
       })
-      .catch(() => settle());
+      .catch(() => settle(false));
   });
 }
 
@@ -68,8 +85,8 @@ export const sessionPlacementRecoveryStorage = {
     if (shared) {
       try {
         if (!ownedRows.has(key)) {
-          ownedRows.add(key);
-          void holdRowUntilTabCloses(key);
+          ownedRows.set(key, () => {});
+          void holdRow(key, () => ownedRows.has(key));
         }
         shared.setItem(key, value);
         globalThis.sessionStorage.removeItem(key);
@@ -78,11 +95,13 @@ export const sessionPlacementRecoveryStorage = {
     }
     globalThis.sessionStorage.setItem(key, value);
     shared?.removeItem(key);
+    releaseSessionPlacementRow(key);
   },
   removeItem(key: string): void {
     globalThis.sessionStorage.removeItem(key);
     if (ownedRows.has(key)) {
       sharedStorage()?.removeItem(key);
+      releaseSessionPlacementRow(key);
     }
   },
 };
@@ -96,23 +115,26 @@ export function listSharedSessionPlacementRecoveryKeys(
   );
 }
 
-export async function claimSessionPlacementRecoveries(
+export function claimSessionPlacementRecoveries(
   gatewayUrl: string,
   recoveryScope: string,
   wants: (key: string, row: string, creating: boolean) => boolean,
-): Promise<boolean> {
-  let claimed = false;
+  onClaimed: () => void,
+  waitsFor = (_key: string) => false,
+): void {
   for (const key of listSharedSessionPlacementRecoveryKeys(gatewayUrl, recoveryScope)) {
     const wanted = () => {
-      const row = sharedStorage()?.getItem(key) ?? "";
-      return wants(key, row, row.includes('"phase":"creating"'));
+      const row = sharedStorage()?.getItem(key);
+      return row ? wants(key, row, row.includes('"phase":"creating"')) : false;
     };
     if (wanted()) {
-      await holdRowUntilTabCloses(key, wanted);
-      claimed ||= ownedRows.has(key);
+      void holdRow(key, wanted, waitsFor(key)).then((held) => {
+        if (held) {
+          onClaimed();
+        }
+      });
     }
   }
-  return claimed;
 }
 
 export function forgetSessionPlacementRecoveries(gatewayUrl: string, recoveryScope = ""): void {
@@ -131,7 +153,7 @@ export function listSessionPlacementRecoveryStorageKeys(
 ): string[] {
   try {
     const saved = (key: string) => sessionPlacementRecoveryStorage.getItem(key) !== null;
-    return [...new Set([...storageKeys(globalThis.sessionStorage), ...ownedRows])]
+    return [...new Set([...storageKeys(globalThis.sessionStorage), ...ownedRows.keys()])]
       .filter((key) => matchesScope(key, gatewayUrl, recoveryScope) && saved(key))
       .toSorted();
   } catch {

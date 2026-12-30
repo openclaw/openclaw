@@ -207,6 +207,59 @@ suite.define(() => {
     });
   });
 
+  it("brings back an interrupted start while another tab is still creating its own", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ context }) => {
+      const begin = async (text: string) => {
+        const tab = await openTab(context, false, ["sessions.create"]);
+        await openCloudDraft(tab.page, suite.server.baseUrl, tab.gateway);
+        await tab.page.locator(".new-session-page__message").fill(text);
+        await tab.page.getByRole("button", { name: "Start session", exact: true }).click();
+        const created = await tab.gateway.waitForRequest("sessions.create");
+        return { ...tab, text, key: (created.params as { key: string }).key };
+      };
+      const starts = [await begin("First start"), await begin("Second start")].toSorted((a, b) =>
+        a.key.localeCompare(b.key),
+      );
+      await starts[1]!.page.close();
+
+      const { page } = await openTab(context, false);
+      await page.goto(`${suite.server.baseUrl}new`);
+      await expect
+        .poll(() => page.locator(".new-session-page__message").inputValue())
+        .toBe(starts[1]!.text);
+    });
+  });
+
+  it("hands a start that failed in an unrelated tab to the open chat", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ context }) => {
+      const first = await startAndWaitForDispatch(context);
+      const [messageId] = await savedMessageIds(first.page);
+      await first.page.close();
+      const unrelated = await openTab(context, false);
+      await unrelated.page.goto(`${suite.server.baseUrl}new`);
+      await unrelated.gateway.waitForRequest("sessions.describe");
+      const { page, gateway } = await reopen(context, false);
+      await waitForCommittedChatRoute(page);
+
+      const reason = "session placement could not be verified";
+      const turn = page.locator(".chat-group.user", { hasText: message });
+      await pollLocatorText(turn.locator(".chat-send-status")).toContain("Not sent");
+      await pollLocatorText(page.getByRole("alert").filter({ hasText: reason })).toContain(reason);
+      await expectNoRequests(gateway, "sessions.dispatch", "chat.send");
+
+      await turn.getByRole("button", { name: "Retry queued message" }).click();
+      await gateway.waitForRequest("sessions.dispatch");
+      await gateway.resolveDeferred("sessions.dispatch", { sessionId, placement });
+      await waitForRequestCount(gateway, 1, "chat.send");
+      expect((await gateway.getRequests("chat.send"))[0]?.params).toMatchObject({
+        message,
+        idempotencyKey: messageId,
+      });
+      await expect.poll(() => savedMessageIds(page)).toEqual([]);
+      await expectNoRequests(unrelated.gateway, "chat.send");
+    });
+  });
+
   it("leaves a running start to the tab that owns it", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ context }) => {
       const owner = await startAndWaitForDispatch(context);
@@ -285,7 +338,8 @@ suite.define(() => {
   it("still starts the session when permanent storage is full", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ context }) => {
       await context.addInitScript((prefix) => {
-        const setItem = Storage.prototype.setItem;
+        const setItem = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")
+          ?.value as Storage["setItem"];
         Storage.prototype.setItem = function (key: string, value: string) {
           if (this === localStorage && key.startsWith(prefix)) {
             throw new DOMException("full", "QuotaExceededError");

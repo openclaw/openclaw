@@ -77,7 +77,8 @@ suite.define(() => {
           await waitForCommittedChatRoute(page);
           if (writeFails) {
             await page.evaluate((recoveryKeyPrefix) => {
-              const setItem = Storage.prototype.setItem;
+              const setItem = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")
+                ?.value as Storage["setItem"];
               Storage.prototype.setItem = function (key: string, value: string) {
                 if (key.startsWith(recoveryKeyPrefix) && JSON.parse(value).phase === "paused") {
                   throw new DOMException("quota exceeded", "QuotaExceededError");

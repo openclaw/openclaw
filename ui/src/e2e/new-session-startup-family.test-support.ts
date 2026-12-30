@@ -38,7 +38,8 @@ export async function openCloudDraft(
 
 export async function disableComposerStorage(page: Page) {
   await page.evaluate(() => {
-    const originalSetItem = Storage.prototype.setItem;
+    const originalSetItem = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")
+      ?.value as Storage["setItem"];
     Storage.prototype.setItem = function (key: string, value: string) {
       if (
         key.startsWith("openclaw.new-session.session-placement-recovery.v1:") ||
