@@ -230,6 +230,29 @@ struct RootSidebarShellInvalidationTests {
         #expect(abs(displacement) < 0.5)
     }
 
+    /// A card that opens past this uncovers the iPhone Duo's side column.
+    @Test(arguments: [2, 150, 308] as [CGFloat], [0, 1800, 12000] as [CGFloat])
+    func `the opening slide stays within the overlap beside the side rail`(
+        distance: CGFloat,
+        releaseVelocity: CGFloat)
+    {
+        let spring = RootSidebarCardMotion.spring(
+            presenting: true,
+            distance: distance,
+            releaseVelocity: releaseVelocity)
+        var displacement = -distance
+        var velocity = spring.initialVelocity * distance
+        var highest = displacement
+        let step: CGFloat = 1 / 4000
+        for _ in 0..<8000 {
+            velocity += (-spring.stiffness * displacement - spring.damping * velocity) * step
+            displacement += velocity * step
+            highest = max(highest, displacement)
+        }
+        #expect(highest < RootSideRail.coveredCardOverlap)
+        #expect(abs(displacement) < 0.5)
+    }
+
     /// A slide runs on the card's layer. The detail never lays out per frame, and the drawer settles
     /// only when the card lands.
     @Test(arguments: [false, true])
@@ -320,15 +343,34 @@ struct RootSidebarShellInvalidationTests {
         motion.track(dragOffset: 0)
         let grabbed = motion.translation * sign
         #expect(grabbed > 0 && grabbed < 300, "\(grabbed)")
+        // Too short to close a card at rest, but this one was still at least 16 points from it.
+        #expect(motion.action(for: .close, translation: -70, velocity: 0) == .close)
         motion.track(dragOffset: -10)
         #expect(abs(motion.translation * sign - max(0, grabbed - 10)) < 0.01)
         window.layer.speed = 1
 
         motion.endTracking(isPresented: true, velocity: 0)
+        #expect(presentation.isTracking)
         try await Task.sleep(for: .seconds(1))
         #expect(motion.translation * sign == 316)
         #expect(presentation.isSettledPresented)
         #expect(!presentation.isTracking)
+    }
+
+    @Test func `a pan from rest settles by its own distance beside the side rail`() {
+        let layout = RootSidebarCardMotion.Layout(
+            openOffset: 308, animates: true, slidesLeft: false, hasVerticalToolbar: true)
+        for (isPresented, intent, sign) in [
+            (false, SidebarDrawerGesturePolicy.Intent.open, 1 as CGFloat),
+            (true, .close, -1),
+        ] {
+            let presentation = RootSidebarPresentation(isPresented: isPresented)
+            let motion = RootSidebarCardMotion()
+            motion.update(presentation: presentation, isPresented: isPresented, layout: layout, animated: false)
+            motion.track(dragOffset: 0)
+            #expect(motion.action(for: intent, translation: 80 * sign, velocity: 0) == .ignore)
+            #expect(motion.action(for: intent, translation: 81 * sign, velocity: 0) != .ignore)
+        }
     }
 
     @Test(arguments: [true, false])

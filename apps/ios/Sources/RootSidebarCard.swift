@@ -201,18 +201,18 @@ final class RootSidebarCardMotion {
         return hasVerticalToolbar ? max(0, sidebarWidth - RootSideRail.coveredCardOverlap) : sidebarWidth
     }
 
-    /// Opening keeps the drawer spring's bounce. Closing is critically damped and its release velocity
-    /// capped at the spring's natural frequency, which keeps the card from crossing the edge it rests on:
-    /// past it, the sidebar shows on the other side and iOS drops the iPhone Duo's vertical bar.
+    /// Opening keeps the drawer spring's bounce, and closing is critically damped. The release velocity is
+    /// capped at the rate the spring decays. An opening card then passes its resting place by less than the
+    /// overlap it keeps with the iPhone Duo's vertical bar. A closing one never crosses the edge it rests on:
+    /// past it, the sidebar shows on the other side and iOS drops the vertical bar.
     nonisolated static func spring(presenting: Bool, distance: CGFloat, releaseVelocity: CGFloat) -> Spring {
         let frequency = 2 * .pi / (presenting ? self.response : self.closingResponse)
         let dampingRatio = presenting ? self.openingDampingRatio : 1
-        var initialVelocity = abs(distance) >= 1 ? releaseVelocity / distance : 0
-        if !presenting { initialVelocity = min(initialVelocity, frequency) }
+        let initialVelocity = abs(distance) >= 1 ? releaseVelocity / distance : 0
         return Spring(
             stiffness: frequency * frequency,
             damping: 2 * dampingRatio * frequency,
-            initialVelocity: initialVelocity)
+            initialVelocity: min(initialVelocity, dampingRatio * frequency))
     }
 
     var onMove: (() -> Void)?
@@ -279,12 +279,25 @@ final class RootSidebarCardMotion {
         }
     }
 
+    /// Where the card settles when a pan lets go. The distance a slide had already moved it from rest when the
+    /// pan grabbed it counts too.
+    func action(
+        for intent: SidebarDrawerGesturePolicy.Intent,
+        translation: CGFloat,
+        velocity: CGFloat) -> SidebarDrawerGesturePolicy.Action
+    {
+        let travelBeforePan = self.grabbedOffset - self.restingOffset(self.isPresented)
+        return SidebarDrawerGesturePolicy.action(
+            for: intent,
+            translation: travelBeforePan + translation,
+            velocity: velocity)
+    }
+
     func endTracking(isPresented: Bool, velocity: CGFloat) {
         guard self.isTracking else { return }
         let hasArrived = self.mirrored(self.translation) == self.restingOffset(isPresented)
         if self.layout?.animates == true, !hasArrived {
             self.isTracking = false
-            self.presentation?.isTracking = false
             self.slide(to: isPresented, releaseVelocity: velocity)
         } else {
             self.snap(to: isPresented, settles: true)
@@ -301,11 +314,9 @@ final class RootSidebarCardMotion {
         let generation = self.slideGeneration
         Task { @MainActor [weak self] in
             guard let self, generation == self.slideGeneration else { return }
-            if self.isTracking {
-                self.isTracking = false
-                self.presentation?.isTracking = false
-            }
+            self.isTracking = false
             if settles { self.settle() }
+            self.endPresentationTracking()
         }
     }
 
@@ -355,6 +366,12 @@ final class RootSidebarCardMotion {
         self.slideInterval?.end()
         self.slideInterval = nil
         self.settle()
+        self.endPresentationTracking()
+    }
+
+    private func endPresentationTracking() {
+        guard let presentation, presentation.isTracking else { return }
+        presentation.isTracking = false
     }
 
     private func settle() {

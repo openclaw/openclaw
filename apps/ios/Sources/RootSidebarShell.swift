@@ -24,7 +24,8 @@ final class RootSidebarPresentation {
     /// restyles behind the drawer reads this, so its work never delays the animation.
     var isSettledPresented: Bool
 
-    /// A drawer pan holds the card. The sidebar shows its activity rings while a pan reveals it.
+    /// A drawer pan holds the card, or let go of it and it hasn't landed yet. The sidebar shows its activity
+    /// rings while a pan reveals it.
     var isTracking = false
 
     /// The menu button's top in the window. iOS moves the vertical bar's buttons down, for example below a
@@ -116,6 +117,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
             opensTowardLeading: self.verticalToolbarEdge == .leading,
+            settleAction: { [cardMotion] in cardMotion.action(for: $0, translation: $1, velocity: $2) },
             onChanged: { [cardMotion] offset in cardMotion.track(dragOffset: offset) },
             onEnded: self.settleDrag))
         .background {
@@ -179,6 +181,7 @@ private struct RootSidebarDrawerGestures: ViewModifier {
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
     let opensTowardLeading: Bool
+    let settleAction: (SidebarDrawerGesturePolicy.Intent, CGFloat, CGFloat) -> SidebarDrawerGesturePolicy.Action
     let onChanged: (CGFloat) -> Void
     let onEnded: (SidebarDrawerGesturePolicy.Action, CGFloat) -> Void
 
@@ -202,6 +205,7 @@ private struct RootSidebarDrawerGestures: ViewModifier {
             policy: policy,
             sidebarWidth: self.sidebarWidth,
             opensTowardLeading: self.opensTowardLeading,
+            settleAction: self.settleAction,
             onChanged: self.onChanged,
             onEnded: self.onEnded)
     }

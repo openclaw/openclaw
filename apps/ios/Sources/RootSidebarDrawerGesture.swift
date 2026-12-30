@@ -94,6 +94,8 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     let policy: SidebarDrawerGesturePolicy
     let sidebarWidth: CGFloat
     let opensTowardLeading: Bool
+    /// Decides where the card settles from the pan's translation and velocity.
+    let settleAction: (SidebarDrawerGesturePolicy.Intent, CGFloat, CGFloat) -> SidebarDrawerGesturePolicy.Action
     let onChanged: (CGFloat) -> Void
     /// The settle action and the release velocity in points per second, positive in the opening direction.
     let onEnded: (SidebarDrawerGesturePolicy.Action, CGFloat) -> Void
@@ -133,10 +135,7 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
                 translation: translation,
                 sidebarWidth: self.sidebarWidth))
         case .ended:
-            let action = SidebarDrawerGesturePolicy.action(
-                for: self.intent,
-                translation: translation,
-                velocity: recognizer.drawerVelocity)
+            let action = self.settleAction(self.intent, translation, recognizer.drawerVelocity)
             Self.mark(self.intent, "ended:\(action)")
             self.onEnded(action, recognizer.drawerVelocity)
         case .cancelled, .failed:
