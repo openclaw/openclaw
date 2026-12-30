@@ -81,7 +81,7 @@ export type StoredChatOutboxReadiness =
       backgroundRetryLeaf?: string | null;
     };
 
-export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
+export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed" | "reselect";
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
@@ -732,8 +732,11 @@ async function drainStoredChatOutbox(
         return stop();
       }
     }
-    lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
+    if (result === "reselect") {
+      continue;
+    }
+    lane.outcomes.set(item.id, result);
     if (successor) {
       lane.host = successor;
       continue;

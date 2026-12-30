@@ -142,6 +142,7 @@ export async function sendPreparedChatQueueItem(
         (refreshTarget && pendingChatBranchChange(host)) ||
         (host.chatLoading &&
           (checkRetry ||
+            options?.resumeGoal ||
             (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)))
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
@@ -177,7 +178,7 @@ export async function sendPreparedChatQueueItem(
       if (typeof prepared === "string") {
         return prepared;
       }
-      if (refreshTarget && !settingsPrepared) {
+      if ((refreshTarget || options?.resumeGoal) && !settingsPrepared) {
         const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
         settingsPrepared = true;
         if (repair) {
@@ -713,7 +714,12 @@ export async function sendPreparedChatQueueItem(
             return await sendQueuedChatMessage(
               host,
               id,
-              { ...options, canDispatch: canRetry, allowActiveRunSend: true },
+              {
+                ...options,
+                resumeGoal: undefined,
+                canDispatch: canRetry,
+                allowActiveRunSend: true,
+              },
               queuedSessionKey,
               false,
             );

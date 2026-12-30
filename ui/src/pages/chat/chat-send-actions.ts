@@ -177,39 +177,25 @@ export function moveQueuedChatMessage(
   const scope = chatOutboxItemMatchesPane(host, located.scope, located.item)
     ? snapshot.filter((item) => chatOutboxItemMatchesPane(host, located.scope, item))
     : snapshot;
-  const offeredSegment = chatQueueMovableSegments(scope).find((rows) =>
-    rows.some((row) => row.id === id),
-  );
-  const fromIndex = offeredSegment?.findIndex((row) => row.id === id) ?? -1;
-  const requestedIndex = offeredSegment?.findIndex((row) => row.id === targetId) ?? -1;
-  if (fromIndex < 0 || requestedIndex < 0 || fromIndex === requestedIndex) {
+  const offered = chatQueueMovableSegments(scope).find((rows) => rows.some((row) => row.id === id));
+  if (!offered || id === targetId || !offered.some((row) => row.id === targetId)) {
     return "noop";
   }
-  const crossedPeerEdit = offeredSegment!
-    .slice(Math.min(fromIndex, requestedIndex), Math.max(fromIndex, requestedIndex) + 1)
-    .some((row) => isQueuedMessageBeingEdited(host, row.id));
-  if (crossedPeerEdit) {
+  const segment = chatQueueMovableSegments(
+    offered,
+    (row) => !isQueuedMessageBeingEdited(host, row.id),
+  ).find((rows) => rows.some((row) => row.id === id));
+  const to = segment?.findIndex((row) => row.id === targetId) ?? -1;
+  if (!segment || to < 0) {
     setChatError(host, QUEUED_MESSAGE_REORDER_CONFLICT_ERROR);
     return "rejected";
   }
-  const segment = chatQueueMovableSegments(
-    offeredSegment!,
-    (row) => !isQueuedMessageBeingEdited(host, row.id),
-  ).find((rows) => rows.some((row) => row.id === id));
-  const segmentTargetIndex = segment?.findIndex((row) => row.id === targetId) ?? -1;
-  const moves = reorderChatQueueItems(segment ?? [], id, segmentTargetIndex);
-  if (moves.length === 0) {
+  const moves = reorderChatQueueItems(segment, id, to);
+  const next = scope[scope.indexOf(segment[segment.length - 1]!) + 1];
+  if (!moves.length || (next && moves.some((item) => compareChatQueueOrder(item, next) > 0))) {
     return "noop";
   }
-  const movedById = new Map(moves.map((item) => [item.id, item]));
-  const segmentIds = new Set(segment!.map((item) => item.id));
-  const reordered = scope
-    .map((item) => movedById.get(item.id) ?? item)
-    .toSorted(compareChatQueueOrder);
-  if (reordered.some((item, index) => !segmentIds.has(item.id) && scope[index]?.id !== item.id)) {
-    return "noop";
-  }
-  const applied = chatOutboxOwner(host).update(
+  const applied = owner.update(
     host,
     moves.map((moved) => ({
       id: moved.id,

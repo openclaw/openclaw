@@ -99,7 +99,7 @@ import {
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
   updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
-import { handleAbortChat } from "./run-lifecycle.ts";
+import { handleAbortChat, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const PickerBlob = window.Blob;
 useChatSendBrowserFixture();
@@ -1192,22 +1192,48 @@ it("delivers a Goal during the active reply with an earlier saving PDF", async (
   expect(host.chatMessage).toBe("Keep drafting");
 });
 
-it.for(["active", "idle", "replaced", "row active", "row replaced"] as const)(
+it.for([
+  "active",
+  "idle",
+  "replaced",
+  "row active",
+  "row replaced",
+  "active during history",
+  "idle during history",
+  "replaced during history",
+  "active during settings",
+  "replaced during settings",
+] as const)(
   "rechecks a Goal behind a saving PDF Steer when the reply is %s",
   async (reply, { signal }) => {
     const rowOnly = reply === "row active" || reply === "row replaced";
-    const active = reply === "active" || reply === "row active";
+    const duringHistory = reply.endsWith(" during history");
+    const duringSettings = reply.endsWith(" during settings");
+    const afterSelection = duringHistory || duringSettings;
+    const active = reply.startsWith("active") || reply === "row active";
     const { host, attachments, dataUrls, wire, send, history } = stopFileFixture(
       "First PDF",
       !rowOnly,
     );
+    const model = "sample-model";
     const observe = (runId?: string) => {
       history.sessionInfo = runId
         ? sessionRow(host.sessionKey, { hasActiveRun: true, activeRunIds: [runId] })
         : idleChatHistory(host.sessionKey).sessionInfo;
+      if (afterSelection) {
+        history.sessionInfo.sessionId = "original-session";
+      }
+      if (duringSettings) {
+        history.sessionInfo.model = model;
+        history.sessionInfo.modelProvider = "openai";
+        history.sessionInfo.cyberAccessProgram = "standard";
+      }
       host.sessionsResult = sessionsResult([history.sessionInfo]);
     };
-    if (rowOnly) {
+    if (afterSelection) {
+      host.currentSessionId = "original-session";
+    }
+    if (rowOnly || afterSelection) {
       observe("active-run");
     }
     const owner = chatOutboxOwner(host);
@@ -1274,16 +1300,73 @@ it.for(["active", "idle", "replaced", "row active", "row replaced"] as const)(
         messageSeq: 1,
       }));
     }
-    if (rowOnly) {
-      expect(host.chatRunId).toBeNull();
-      observe(active ? "active-run" : "next-reply");
-    } else if (!active) {
-      host.chatRunId = reply === "idle" ? null : "next-reply";
+    if (afterSelection) {
+      const requested = createDeferred();
+      const held = createDeferred();
+      const method = duringHistory ? "chat.history" : "sessions.patch";
+      const respond = expectDefined(host.request.getMockImplementation(), "Gateway fixture");
+      host.request.mockImplementation(async (...args) => {
+        if (args[0] === method) {
+          requested.resolve();
+          await held.promise;
+          if (duringSettings) {
+            return { ok: true, path: "", key: host.sessionKey, entry: history.sessionInfo };
+          }
+        }
+        return args[0] === "sessions.list" ? host.sessionsResult : respond(...args);
+      });
+      const deliver = chatOutboxDrainDependencies.sendQueuedChatMessage;
+      const selected = vi
+        .spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage")
+        .mockImplementationOnce((...args) => {
+          if (duringHistory) {
+            void loadChatHistory(host, { deferBranches: true });
+          } else {
+            host.sessionsResult = sessionsResult([
+              { ...history.sessionInfo, cyberAccessProgram: "daybreak_blue" },
+            ]);
+            host.chatModelCatalog = [
+              {
+                id: model,
+                name: "Sample model",
+                provider: "openai",
+                available: true,
+                availableAccessPrograms: { cyber: ["standard"] },
+                cyberAccessProgramDefault: "daybreak_blue",
+              },
+            ];
+          }
+          return deliver(...args);
+        });
+      try {
+        ack.resolve();
+        await withinTest(enteredBeforeSettling(requested.promise, first), signal);
+        expect(selected.mock.calls[0]?.[1]).toBe(waiting.id);
+        expect(host.chatLoading).toBe(duringHistory);
+        expect(host.chatRunId).toBe("active-run");
+        expect(wire()).toHaveLength(1);
+        if (!active) {
+          host.chatRunId = reply === "idle during history" ? null : "next-reply";
+        }
+        observe(host.chatRunId ?? undefined);
+      } finally {
+        held.resolve();
+        selected.mockRestore();
+      }
+    } else {
+      if (rowOnly) {
+        expect(host.chatRunId).toBeNull();
+        observe(active ? "active-run" : "next-reply");
+      } else if (!active) {
+        host.chatRunId = reply === "idle" ? null : "next-reply";
+      }
+      ack.resolve();
     }
-    ack.resolve();
     expect(await withinTest(first, signal)).toBe(true);
     await vi.dynamicImportSettled();
-    await drain();
+    if (!afterSelection) {
+      await drain();
+    }
     const steer = {
       message: "First PDF",
       queueMode: "steer",
@@ -1292,7 +1375,10 @@ it.for(["active", "idle", "replaced", "row active", "row replaced"] as const)(
     };
     const objective = { message: text, intent, idempotencyKey: waiting.sendRunId };
     const followUp = { message: "After the reply", idempotencyKey: ordinary.sendRunId };
-    if (active) {
+    if (reply === "idle during history") {
+      expect(wire()).toMatchObject([steer, followUp, objective]);
+      expect(stored()).toEqual([]);
+    } else if (active) {
       expect(wire()).toMatchObject([steer, objective]);
       expect(stored()).toEqual([ordinary]);
       expect(host.chatRunId).toBe(rowOnly ? null : "active-run");
@@ -1301,8 +1387,31 @@ it.for(["active", "idle", "replaced", "row active", "row replaced"] as const)(
       expect(stored()).toEqual([ordinary, waiting]);
       expect(host.chatRunId).toBe(rowOnly ? null : "next-reply");
     }
-    if (rowOnly) {
+    if (rowOnly || afterSelection) {
       observe();
+    }
+    if (afterSelection) {
+      host.sessions.reconcile(history.sessionInfo);
+    }
+    if (duringSettings) {
+      const current = expectDefined(host.chatRunId, "active reply before completion");
+      host.sessions.reconcileRunTerminal({
+        sessionKeys: [host.sessionKey],
+        runId: active ? "unrelated" : "active-run",
+        status: "done",
+        endedAt: 5,
+      });
+      expect(host.sessions.state.result?.sessions[0]?.activeRunIds).toEqual([current]);
+      expect(wire()).toHaveLength(active ? 2 : 1);
+      reconcileChatRunLifecycle(host, {
+        runId: current,
+        sessionKey: host.sessionKey,
+        outcome: "done",
+        clearLocalRun: true,
+        publishRunStatus: false,
+        publishRunState: false,
+      });
+      expect(host.sessions.state.result?.sessions[0]?.hasActiveRun).toBe(false);
     }
     host.chatRunId = null;
     await drain();

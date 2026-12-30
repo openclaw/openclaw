@@ -320,6 +320,9 @@ export function finishChatDeliveryAdmission(
   if (!hasValidQueuedRoutingSessionKey(current, scope)) {
     return setState("held", t("chat.queue.destinationMismatch")) ? "pending" : storageFailed();
   }
+  if (options?.resumeGoal && (!located.durable || !options.resumeGoal(host, located.durable))) {
+    return "reselect";
+  }
   if (
     (options?.retryAbortedAttempt
       ? current.sendState !== "held" ||
@@ -428,6 +431,8 @@ export async function settleDeliverySettings(
       },
     );
   const consumed = new Set<Promise<boolean>>();
+  const repairIsCurrent = repair && captureChatConnectionOwner(host);
+  const sessions = host.sessions;
   const readPending =
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
   let pendingSettings =
@@ -461,10 +466,12 @@ export async function settleDeliverySettings(
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
     if (
-      repair &&
-      (!options?.refreshTarget ||
-        !host.connected ||
-        !matchesChatSendTarget(host, options.refreshTarget.history) ||
+      repairIsCurrent &&
+      (!repairIsCurrent() ||
+        host.sessions !== sessions ||
+        (options?.refreshTarget
+          ? !matchesChatSendTarget(host, options.refreshTarget.history)
+          : !options?.resumeGoal || !routeVisible()) ||
         !current ||
         !sameQueuedDeliveryVersion(current, item) ||
         isQueuedMessageBeingEdited(host, item.id))
