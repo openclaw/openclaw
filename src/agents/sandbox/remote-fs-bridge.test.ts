@@ -1212,9 +1212,11 @@ describe("remote sandbox fs bridge", () => {
       await run("edit", { path: "a.txt", edits: [{ oldText: "hello", newText: "bye" }] });
       await contents("b.txt", "two");
       await contents("a.txt", "bye\n");
-      await expect(bridge.stat({ filePath: "a.txt" })).resolves.toMatchObject({
+      await fs.utimes(at("a.txt"), 1_700_000_000, 1_700_000_000.125);
+      await expect(bridge.stat({ filePath: "a.txt" })).resolves.toEqual({
         type: "file",
         size: 4,
+        mtimeMs: 1_700_000_000_125,
       });
 
       await fs.link(at("b.txt"), at("b-link.txt"));
@@ -1296,7 +1298,7 @@ describe("remote sandbox fs bridge", () => {
     async (links, size, mtime, expected) => {
       const workspaceDir = tempDirs.make("remote-stat-");
       const kind = (script: string) =>
-        script.includes("LC_ALL=C stat") ? "regular file" : "reguläre Datei";
+        script.includes('LC_ALL=C stat "${1}c" "$2" -- "$4"') ? "regular file" : "reguläre Datei";
       const bridge = createWorkspaceBridge(
         workspaceDir,
         createStatRuntime(workspaceDir, {

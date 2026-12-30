@@ -852,7 +852,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       script: [
         "set -eu",
         REMOTE_FILE_STAT_FUNCTION,
-        'file_stat - "%F|%s|%y" "%HT|%z|%m" "$1"',
+        'file_stat - "%F|%s|%y" "%HT|%z|%Fm" "$1"',
       ].join("\n"),
       args: [canonicalPath],
       signal: params.signal,
