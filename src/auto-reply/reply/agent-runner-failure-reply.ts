@@ -90,7 +90,7 @@ import type { ReplyPayload } from "../types.js";
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
-  resolveAudienceFailureModels,
+  nameFailedConnection,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
 } from "./agent-runner-failure-audience.js";
@@ -178,7 +178,6 @@ const PREFLIGHT_COMPACTION_FAILURE_PREFIX = "Preflight compaction required but f
 
 type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
   text: string;
-  liveText?: string;
   isGenericRunnerFailure: boolean;
   summaryAsTitle?: true;
 };
@@ -248,7 +247,6 @@ export function buildExternalRunFailureReply(
     includeDetails?: boolean;
     replayPrevented?: boolean;
     failoverFacts?: ReplyFailoverFacts;
-    connectionFailureModels?: string;
     failureSummary?: ReturnType<typeof resolveReplyFailureSummary>;
     shouldSurfaceToControlUi?: boolean;
   },
@@ -478,14 +476,7 @@ export function buildExternalRunFailureReply(
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
-    const models = options?.connectionFailureModels;
-    return {
-      text: classifiedFailure,
-      ...(models
-        ? { liveText: `⚠️ ${models} request failed: ${classifiedFailure.replace(/^⚠️\s*/u, "")}` }
-        : {}),
-      isGenericRunnerFailure: false,
-    };
+    return { text: classifiedFailure, isGenericRunnerFailure: false };
   }
   return {
     text: options?.shouldSurfaceToControlUi
@@ -643,7 +634,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
   audience?: ReplyFailureAudience;
-  internalEvent?: boolean;
+  ownerTurn?: boolean;
 }): ReplyPayload | undefined {
   const message = formatErrorMessage(params.err);
   if (
@@ -695,30 +686,24 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           includeAuthProfileId: !isNonDirectConversationContext(params.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(params.resolvedVerboseLevel),
           failoverFacts,
-          connectionFailureModels: params.internalEvent
-            ? ""
-            : resolveAudienceFailureModels(
-                failoverFacts,
-                params.audience,
-                params.sessionCtx,
-                params.config,
-              ),
         },
       );
   if (externalRunFailureReply.isGenericRunnerFailure) {
     return undefined;
   }
-  const { liveText } = externalRunFailureReply;
+  const liveText = nameFailedConnection({
+    ...params,
+    text: externalRunFailureReply.text,
+    facts: failoverFacts,
+  });
   return markAgentRunFailureReplyPayload(
     {
-      text: externalRunFailureReply.summaryAsTitle
-        ? externalRunFailureReply.text
-        : withDetail(liveText ?? externalRunFailureReply.text),
+      text: externalRunFailureReply.summaryAsTitle ? liveText : withDetail(liveText),
       ...(externalRunFailureReply.presentation
         ? { presentation: externalRunFailureReply.presentation }
         : {}),
     },
     false,
-    liveText !== undefined,
+    liveText !== externalRunFailureReply.text,
   );
 }

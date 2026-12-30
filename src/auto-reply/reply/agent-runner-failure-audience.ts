@@ -41,18 +41,30 @@ export function isNonDirectConversationContext(ctx: ExternalFailureConversationC
   return chatType === "group" || chatType === "channel";
 }
 
-export function resolveAudienceFailureModels(
-  facts: ReturnType<typeof resolveReplyFailoverFacts>,
-  audience: ReplyFailureAudience,
-  ctx: ExternalFailureConversationContext,
-  config?: OpenClawConfig,
-): string {
-  return audience === "owner" &&
-    normalizeChatType(ctx.ChatType) === "direct" &&
-    isProviderErrorDetailsEnabled(config, "direct") &&
-    ![ctx.Provider, ctx.Surface].some((channel) => isInternalMessageChannel(channel))
-    ? facts.connectionFailureModels
-    : "";
+export function isOwnerTurn({ providerFailureAudience, run }: FollowupRun): boolean {
+  return (
+    providerFailureAudience === "owner" &&
+    run.senderIsOwner === true &&
+    run.internalEventExecution === undefined
+  );
+}
+
+export function nameFailedConnection(params: {
+  text: string;
+  facts: ReturnType<typeof resolveReplyFailoverFacts>;
+  ownerTurn?: boolean;
+  sessionCtx: ExternalFailureConversationContext;
+  config?: OpenClawConfig;
+}): string {
+  const { text, facts, sessionCtx } = params;
+  return params.ownerTurn &&
+    facts.connectionFailureModel &&
+    text === facts.requestFailureText &&
+    normalizeChatType(sessionCtx.ChatType) === "direct" &&
+    isProviderErrorDetailsEnabled(params.config, "direct") &&
+    ![sessionCtx.Provider, sessionCtx.Surface].some((channel) => isInternalMessageChannel(channel))
+    ? text.replace(/^⚠️ /u, `⚠️ ${facts.connectionFailureModel} request failed: `)
+    : text;
 }
 
 export function appendAudienceFailureDetail(

@@ -21,49 +21,10 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
-import type { FallbackAttemptRecord } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
-import type { FailoverReason } from "./signal.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
-
-function resolveTransportFacts(
-  rawError: string,
-  facts: { provider?: string; reason?: FailoverReason; status?: number; code?: string },
-) {
-  const status = extractErrorHttpStatus(rawError)?.code ?? facts.status;
-  const reason = facts.reason ?? classifyFailoverReason(rawError, { provider: facts.provider });
-  const transportCopy =
-    reason === "timeout" && (status === undefined || status === 408)
-      ? formatTransportErrorCopy([rawError, facts.code].filter(Boolean).join(" "))
-      : undefined;
-  return { status, reason, transportCopy };
-}
-
-function resolveConnectionFailureModels(
-  error: unknown,
-  described: ReturnType<typeof describeFailoverError>,
-  rawError: string,
-  displayedCopy: string,
-): string {
-  const recorded = isFailoverError(error) ? error.attempts : undefined;
-  const attempts: readonly Partial<FallbackAttemptRecord>[] = recorded?.length
-    ? recorded
-    : [{ ...described, error: rawError }];
-  const refs = attempts
-    .filter((attempt) => {
-      const attemptError = attempt.error ?? "";
-      return (
-        isKnownTransportErrorCode(attempt.code ?? "") &&
-        !extractErrorHttpStatus(attemptError) &&
-        resolveTransportFacts(attemptError, attempt).transportCopy === displayedCopy
-      );
-    })
-    .map((attempt) => modelKey(attempt.provider ?? "", attempt.model ?? ""))
-    .filter(Boolean);
-  return [...new Set(refs)].join(", ");
-}
 
 export function resolveReplyFailoverFacts(
   error: unknown,
@@ -104,11 +65,17 @@ export function resolveReplyFailoverFacts(
       },
       { providerPlugin: null },
     );
-  const { status, reason, transportCopy } = resolveTransportFacts(rawError, described);
+  const status = extractErrorHttpStatus(rawError)?.code ?? described.status;
+  const reason =
+    described.reason ?? classifyFailoverReason(rawError, { provider: described.provider });
   const projection = reason === "format" && source ? projectProviderError(source) : undefined;
   if (projection && source) {
     copyProviderFailure(projection, source);
   }
+  const transportCopy =
+    reason === "timeout" && (status === undefined || status === 408)
+      ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "))
+      : undefined;
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
@@ -155,9 +122,13 @@ export function resolveReplyFailoverFacts(
     status,
     authMode: described.authMode,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
-    connectionFailureModels:
-      transportCopy && !storageCopy
-        ? resolveConnectionFailureModels(error, summary, rawError, transportCopy)
+    connectionFailureModel:
+      transportCopy &&
+      !storageCopy &&
+      diagnosticStatus === undefined &&
+      isKnownTransportErrorCode(described.code ?? "") &&
+      (route || !failover?.attempts?.length)
+        ? modelKey(described.provider ?? "", described.model ?? "")
         : "",
     requestFailureText:
       storageCopy ??

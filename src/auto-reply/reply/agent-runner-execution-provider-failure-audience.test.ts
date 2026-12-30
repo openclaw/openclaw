@@ -82,8 +82,10 @@ async function replyTo(
   error: Error,
   sessionCtx: TemplateContext = member,
   owners: readonly string[] = ownerAllowFrom,
+  admittedOwner?: boolean,
 ) {
   const followupRun = await admit(sessionCtx, owners);
+  followupRun.run.senderIsOwner = admittedOwner ?? followupRun.run.senderIsOwner;
   state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
   const execute = await getExecuteAgentTurnForTest();
   const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
@@ -461,27 +463,32 @@ describe("provider failures in configured shared rooms", () => {
   });
 
   it.each([
-    ["the owner's direct chat", { ...dm, SenderId: ownerId }, ownerAllowFrom, true],
-    ["a member's direct chat", dm, ownerAllowFrom, false],
-    ["a direct chat without a configured owner", dm, [], false],
-  ])("names an unreachable model only for the owner: %s", async (_label, ctx, owners, named) => {
-    const { text } = await replyTo(
-      new FailoverError("connect ECONNREFUSED 127.0.0.1:8000", {
-        reason: "timeout",
-        provider: "openai",
-        model: "gpt-5.5",
-        code: "ECONNREFUSED",
-        status: 408,
-      }),
-      ctx,
-      owners,
-    );
-    expect(text).toMatch(
-      named
-        ? /^⚠️ openai\/gpt-5\.5 request failed: Couldn't connect to the AI service\./u
-        : /^⚠️ Couldn't connect to the AI service\./u,
-    );
-  });
+    ["the owner", { ...dm, SenderId: ownerId }, ownerAllowFrom, undefined, true],
+    ["an owner removed while queued", { ...dm, SenderId: ownerId }, ownerAllowFrom, false, false],
+    ["a member", dm, ownerAllowFrom, undefined, false],
+    ["anyone without a configured owner", dm, [], undefined, false],
+  ])(
+    "names an unreachable model in a direct chat only for %s",
+    async (_label, ctx, owners, admitted, named) => {
+      const { text } = await replyTo(
+        new FailoverError("connect ECONNREFUSED 127.0.0.1:8000", {
+          reason: "timeout",
+          provider: "openai",
+          model: "gpt-5.5",
+          code: "ECONNREFUSED",
+          status: 408,
+        }),
+        ctx,
+        owners,
+        admitted,
+      );
+      expect(text).toMatch(
+        named
+          ? /^⚠️ openai\/gpt-5\.5 request failed: Couldn't connect to the AI service\./u
+          : /^⚠️ Couldn't connect to the AI service\./u,
+      );
+    },
+  );
 
   it("does not use a fallback's reset as a recovery time for billing", async () => {
     const payload = await replyTo(

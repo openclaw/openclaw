@@ -46,12 +46,8 @@ const directContext: TemplateContext = {
 };
 const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
-const knownReply = (
-  err: unknown,
-  sessionCtx: TemplateContext = directContext,
-  audience?: "owner" | "member",
-) =>
-  buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, audience, resolvedVerboseLevel: "off" });
+const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
+  buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
 it.each(["rate_limit", "billing"] as const)(
   "explains %s when the backup cannot resume",
@@ -266,49 +262,38 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
   expect(payload?.text).not.toMatch(/took too long|private-canary|Sanitized provider failure/);
 });
 
-it("names the model whose connection failed", () => {
-  const failure = (facts: { provider?: string; model?: string; rawError?: string }) =>
-    knownReply(
-      new FailoverError("Sanitized provider failure", {
-        rawError: "connect ECONNREFUSED 127.0.0.1:8000",
-        code: "ECONNREFUSED",
-        reason: "timeout",
-        ...facts,
-      }),
+it.each<[string, Partial<ConstructorParameters<typeof FailoverError>[1]>, TemplateContext, string]>(
+  [
+    ["a refused route", {}, directContext, "local/my-model request failed: "],
+    [
+      "a route that repeats its provider",
+      { model: "local/auto" },
       directContext,
-      "owner",
-    )?.text;
-
-  expect(failure({ provider: "gpufarm", model: "qwen3.8-27b" })).toBe(
-    "⚠️ gpufarm/qwen3.8-27b request failed: Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`. Check the conversation for any completed work before trying again.",
+      "local/auto request failed: ",
+    ],
+    ["an unknown model", { model: undefined, provider: undefined }, directContext, ""],
+    ["an HTTP 408 answer", { rawError: "408 connection error" }, directContext, ""],
+    ["a group", {}, { ...directContext, ChatType: "group" }, ""],
+    ["an unknown chat type", {}, { ...directContext, ChatType: undefined }, ""],
+  ],
+)("names the model of a failed connection for the owner: %s", (_label, facts, sessionCtx, name) => {
+  const payload = buildKnownAgentRunFailureReplyPayload({
+    err: new FailoverError("Sanitized provider failure", {
+      rawError: "connect ECONNREFUSED 127.0.0.1:8000",
+      code: "ECONNREFUSED",
+      reason: "timeout",
+      provider: "local",
+      model: "my-model",
+      ...facts,
+    }),
+    sessionCtx,
+    ownerTurn: true,
+    resolvedVerboseLevel: "off",
+  });
+  expect(payload?.text).toBe(
+    `⚠️ ${name}Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run \`openclaw logs --follow\`. Check the conversation for any completed work before trying again.`,
   );
-  expect(failure({ provider: "openrouter", model: "openrouter/auto" })).toMatch(
-    /^⚠️ openrouter\/auto request failed: Couldn't connect/,
-  );
-  expect(failure({})).toMatch(/^⚠️ Couldn't connect to the AI service\./);
-  expect(
-    failure({ provider: "gpufarm", model: "qwen3.8-27b", rawError: "408 connection error" }),
-  ).toMatch(/^⚠️ Couldn't connect to the AI service\./);
 });
-
-it.each(["group", "channel", undefined])(
-  "keeps model names out of a connection failure without a known direct chat: %s",
-  (ChatType) => {
-    const text = knownReply(
-      new FailoverError("Sanitized provider failure", {
-        rawError: "connect ECONNREFUSED 127.0.0.1:8000",
-        code: "ECONNREFUSED",
-        reason: "timeout",
-        provider: "gpufarm",
-        model: "qwen3.8-27b",
-      }),
-      { ...directContext, ChatType },
-      "owner",
-    )?.text;
-    expect(text).toMatch(/^⚠️ Couldn't connect to the AI service\./);
-    expect(text).not.toMatch(/gpufarm|qwen/);
-  },
-);
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
 it.each([

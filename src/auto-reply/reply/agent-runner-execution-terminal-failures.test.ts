@@ -303,7 +303,10 @@ it("names the model in a direct reply, not the saved warning", async () => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(refusedConnection());
     const { runId, outcome } = await runRawTurn({
       sessionKey: target.sessionKey,
-      followupRun: { ...createFollowupRun(target), providerFailureAudience: "owner" },
+      followupRun: {
+        ...createFollowupRun({ ...target, senderIsOwner: true }),
+        providerFailureAudience: "owner",
+      },
       sessionCtx: { Provider: "slack", Surface: "slack", ChatType: "direct", MessageSid: "dm" },
     });
     assert(outcome.kind === "rejected");
@@ -325,15 +328,6 @@ it("names the model in a direct reply, not the saved warning", async () => {
         content: expect.not.stringContaining("secondary"),
       }),
     ]);
-    const history = projectChatDisplayMessages(
-      await readSessionMessagesAsync(target, { mode: "full", reason: "refused connection" }),
-    );
-    expect(history.at(-1)).toMatchObject({
-      openclawRunError: { runId, summary: expect.stringContaining("Couldn't connect") },
-    });
-    expect(history.at(-1)?.openclawRunError).toMatchObject({
-      summary: expect.not.stringContaining("secondary"),
-    });
   });
 });
 
@@ -345,19 +339,19 @@ it.each(["Control UI", "internal event", "details-off"])(
     const { text } = await finalPayload({
       sessionCtx: { Provider: "discord", ChatType: "direct", MessageSid: "dm" },
       followupRun: {
-        ...createFollowupRun(
-          surface === "internal event"
-            ? {
-                internalEventExecution: {
-                  onStarted: vi.fn(),
-                  onTerminal: vi.fn(),
-                  onTerminalEvent: vi.fn(),
-                },
-              }
-            : surface === "details-off"
-              ? { config: { messages: { providerErrorDetails: { direct: false } } } }
-              : {},
-        ),
+        ...createFollowupRun({
+          senderIsOwner: true,
+          ...(surface === "internal event" && {
+            internalEventExecution: {
+              onStarted: vi.fn(),
+              onTerminal: vi.fn(),
+              onTerminalEvent: vi.fn(),
+            },
+          }),
+          ...(surface === "details-off" && {
+            config: { messages: { providerErrorDetails: { direct: false } } },
+          }),
+        }),
         providerFailureAudience: "owner",
       },
     });

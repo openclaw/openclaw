@@ -53,7 +53,8 @@ import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-ex
 import {
   appendAudienceFailureDetail,
   isNonDirectConversationContext,
-  resolveAudienceFailureModels,
+  isOwnerTurn,
+  nameFailedConnection,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
 import {
@@ -218,7 +219,7 @@ export async function handleAgentExecutionError(params: {
         : markAgentRunFailureReplyPayload(
             { ...payload, text },
             isGenericRunnerFailure,
-            liveText !== undefined,
+            liveText !== undefined && liveText !== payload.text,
           ),
       postCompactionModelFailure,
     };
@@ -488,14 +489,6 @@ export async function handleAgentExecutionError(params: {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
-          connectionFailureModels: run.internalEventExecution
-            ? ""
-            : resolveAudienceFailureModels(
-                failoverFacts,
-                turn.followupRun.providerFailureAudience,
-                turn.sessionCtx,
-                runtimeConfig,
-              ),
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
         },
@@ -522,7 +515,17 @@ export async function handleAgentExecutionError(params: {
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
   return await settleFailure(
-    failure ? { ...reply, failure } : reply,
+    {
+      ...reply,
+      ...(failure ? { failure } : {}),
+      liveText: nameFailedConnection({
+        text: reply.text,
+        facts: failoverFacts,
+        ownerTurn: isOwnerTurn(turn.followupRun),
+        sessionCtx: turn.sessionCtx,
+        config: runtimeConfig,
+      }),
+    },
     terminalMetadata,
     deferPendingExec,
   );
