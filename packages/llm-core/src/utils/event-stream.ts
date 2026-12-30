@@ -169,6 +169,7 @@ type AssistantEventTiming = TextArrival & {
   firstTextLength?: number;
   tail?: TextArrival;
   trackTextAppends?: boolean | "deferred";
+  compactText?: boolean;
   textAppends?: TextAppend;
   deferredText?:
     | (() => AssistantEventTiming)
@@ -216,31 +217,53 @@ function combineTextTiming(
   start: AssistantEventTiming,
   end: AssistantEventTiming,
   prefix: string,
-  suffixLength: number,
+  suffix: string,
   prefixBuffered?: boolean,
   suffixBuffered?: boolean,
 ): AssistantEventTiming {
+  const suffixLength = suffix.length;
+  const latest = start.last > end.last ? start : end;
+  const leadingBlank =
+    start.compactText ||
+    ((start.firstTextLength ?? prefix.length) === prefix.length && !/\S/u.test(prefix));
   const trackTextAppends =
     start.trackTextAppends === true ||
     end.trackTextAppends === true ||
     start.trackTextAppends ||
-    end.trackTextAppends ||
-    (suffixLength &&
-    (start.firstTextLength ?? prefix.length) === prefix.length &&
-    !/\S/u.test(prefix)
-      ? "deferred"
-      : undefined);
+    end.trackTextAppends;
   const tracking =
     trackTextAppends ||
-    start.textAppends ||
+    (start.textAppends && !start.compactText) ||
     end.textAppends ||
     start.pendingOutput ||
     end.pendingOutput ||
     start.snapshotAt !== undefined ||
     end.snapshotAt !== undefined ||
     Boolean(prefixBuffered) !== Boolean(suffixBuffered);
+  const compactText =
+    leadingBlank &&
+    !tracking &&
+    !end.firstTextLength &&
+    !start.deferredText &&
+    !end.deferredText &&
+    !start.replayGroup &&
+    !end.replayGroup;
   let textAppends = start.textAppends;
-  if (tracking && prefix && suffixLength) {
+  if (compactText && suffixLength) {
+    const previous = textAppends ?? textArrivals(start, prefix.length, prefixBuffered);
+    const length = prefix.length + suffixLength;
+    if (!previous.previous && !/\S/u.test(suffix)) {
+      textAppends = { ...previous, end: length };
+    } else if (previous.previous?.previous) {
+      textAppends = {
+        ...unverifiedArrival(latest, suffixBuffered),
+        end: length,
+        previous: previous.previous,
+      };
+    } else {
+      textAppends = { ...textArrival(end, suffixBuffered), end: length, previous };
+    }
+  } else if ((tracking || leadingBlank) && suffixLength) {
     textAppends ??= textArrivals(
       start,
       prefix.length,
@@ -295,14 +318,13 @@ function combineTextTiming(
       };
     }
   }
-  const latest = start.last > end.last ? start : end;
-
   const firstBuffered = prefix ? prefixBuffered : suffixBuffered;
   const combined: AssistantEventTiming = {
     ...textArrival(start, firstBuffered),
     lastOrder: latest.lastOrder ?? latest.order,
     last: latest.last,
-    trackTextAppends,
+    compactText,
+    trackTextAppends: trackTextAppends || (leadingBlank && !compactText ? "deferred" : undefined),
     tail: textAppends
       ? undefined
       : start.firstTextLength !== undefined || end.firstTextLength !== undefined
@@ -319,7 +341,7 @@ function combineTextTiming(
           left,
           materializeTiming(end),
           prefix,
-          suffixLength,
+          suffix,
           prefixBuffered,
           suffixBuffered,
         ),
@@ -704,7 +726,8 @@ export function updateAssistantTextPrefix(
       originals.push(next);
     }
 
-    const visibleOffset = typeof event.delta === "string" ? event.delta.search(/\S/u) : 0;
+    const delta = typeof event.delta === "string" ? event.delta : "";
+    const visibleOffset = delta.search(/\S/u);
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
@@ -806,7 +829,7 @@ export function updateAssistantTextPrefix(
           }
         : undefined;
       let proof =
-        end > visibleOffset && (!first || (!foundLive && !part.pendingOutput))
+        (!first || (!foundLive && !part.pendingOutput)) && /\S/u.test(delta.slice(start, end))
           ? project?.()
           : undefined;
       let arrival = proof?.arrival ?? textArrival(part);
@@ -815,7 +838,7 @@ export function updateAssistantTextPrefix(
         const suppliedByLive =
           includesLive && (arrival.unverifiedText || arrival.order !== part.order);
         const pendingOutput = suppliedByLive ? undefined : part.pendingOutput;
-        foundLive ||= limit > visibleOffset && !pendingOutput;
+        foundLive ||= !pendingOutput && /\S/u.test(delta.slice(offset, limit));
         live = {
           ...arrival,
           replayGroup: part.replayGroup,
@@ -883,6 +906,7 @@ export function updateAssistantTextPrefix(
         ...textArrival(length === 0 && first ? first : times),
         trackTextAppends:
           times.trackTextAppends || (visibleOffset === -1 ? ("deferred" as const) : undefined),
+        compactText: undefined,
         tail: undefined,
         firstTextLength: length,
         textAppends: live,
@@ -1385,7 +1409,7 @@ export class AssistantMessageEventStream
             start,
             end,
             previous.delta,
-            event.delta.length,
+            event.delta,
             previous.buffered,
             event.buffered,
           );

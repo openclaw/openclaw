@@ -7469,6 +7469,49 @@ it.each([
   );
 });
 
+it.each([false, true])(
+  "pending text before a projected live range: lookahead=%s",
+  async (lookahead) => {
+    const clock = producerClock();
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => source,
+        output: [{ from: lookahead ? /Label(?=:)/u : /Label/u, to: "Reply" }],
+      }),
+      callContext(model, "after-draft"),
+    )(model, { messages: [] });
+    for (const [ms, delta] of [
+      [10, "draft"],
+      [20, " "],
+      [40, "Label"],
+      [60, ":"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      const event = { type: "text_delta" as const, contentIndex: 0, delta };
+      recordAssistantEventSnapshot(
+        event,
+        undefined,
+        false,
+        ms === 10 ? "text" : undefined,
+        undefined,
+        true,
+      );
+      source.push(event);
+    }
+    clock.mockReturnValue(start + 100);
+    finishTextAt100(source, model, " Label:");
+    expect(await collectTextDelivery(stream)).toEqual([["draft Reply:", false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: " Reply:" }]);
+    expect(await exportedTiming()).toEqual(
+      lookahead
+        ? { first: undefined, bound: 60, generation: undefined }
+        : { first: 40, bound: undefined, generation: 60 },
+    );
+  },
+);
+
 it("pending whole-capture checks scale with input length", async () => {
   const model = makeCompletionsModel();
   const measure = async (count: number) => {

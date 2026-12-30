@@ -39,6 +39,40 @@ describe("queued assistant text appends", () => {
     off.end(message);
     expect(duplicate.getAssistantEventTimes(copy)).toBeUndefined();
   });
+  it.each([1, 1000])(
+    "bounds passive ranges after leading whitespace across %i appends",
+    async (count) => {
+      const { stream, message } = fixture();
+      const delta = (text: string) => ({
+        type: "text_delta" as const,
+        contentIndex: 0,
+        delta: text,
+      });
+      stream.push(delta("\n"), 10);
+      for (let i = 0; i < count; i++) {
+        stream.push(delta(" "), 20);
+      }
+      stream.push(delta("Hello"), 60);
+      for (let i = 0; i < count; i++) {
+        stream.push(delta("!"), 90);
+      }
+      const text = "\n" + " ".repeat(count) + "Hello" + "!".repeat(count);
+      message.content = [{ type: "text", text }];
+      stream.end(message);
+      expect(await stream.result()).toBe(message);
+      const events = await collect(stream);
+      expect(events).toEqual([delta(text)]);
+      const [queued] = events;
+      assert.isDefined(queued);
+      const timing = getAssistantEventTimes(queued);
+      expect(timing).toMatchObject({ first: 60, last: 90 });
+      let ranges = 0;
+      for (let part = timing?.textAppends; part; part = part.previous) {
+        ranges++;
+      }
+      expect(ranges).toBeLessThanOrEqual(3);
+    },
+  );
   it.each([true, false])(
     "keeps mixed delivery after spaces without timing: buffered=%s",
     async (buffered) => {
