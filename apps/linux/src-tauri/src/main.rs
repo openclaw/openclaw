@@ -1079,7 +1079,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| "Installer lock is unavailable.".to_string())?;
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let cli = {
+        let (cli, healthy) = {
             let runtime = bundled_runtime::seed(app)?;
             let cli = match OpenClawCli::discover() {
                 Ok(cli) => cli,
@@ -1098,18 +1098,10 @@ impl DesktopState {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            let setup = runtime_action::fresh(&cli, &runtime, &|| {
+            let healthy = runtime_action::fresh(&cli, &runtime, &|| {
                 self.runtime_operation_is_current(app, selection)
             })?;
-            if setup == runtime_action::FreshSetup::WaitingForMaintenance {
-                self.inner
-                    .navigation
-                    .lock()
-                    .expect("navigation")
-                    .mark_onboarding_pending();
-                return Ok(first_run::waiting_for_maintenance());
-            }
-            cli
+            (cli, healthy)
         };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let cli = {
@@ -1152,8 +1144,16 @@ impl DesktopState {
             })?
             .mark_onboarding_pending();
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let readiness =
-            gateway::status(&cli).and_then(|snapshot| gateway::dashboard(&cli, snapshot));
+        let readiness = {
+            if !healthy {
+                return Ok(GatewaySnapshot {
+                    installed: true,
+                    setup_error: Some("The Gateway is installed. Wait for database maintenance to finish, then choose Continue to check it again.".into()),
+                    ..GatewaySnapshot::unconfigured()
+                });
+            }
+            gateway::status(&cli).and_then(|snapshot| gateway::dashboard(&cli, snapshot))
+        };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let readiness = gateway::ensure_ready(&cli);
         let ready = readiness.map_err(|error| {

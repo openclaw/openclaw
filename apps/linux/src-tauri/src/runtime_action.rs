@@ -348,18 +348,12 @@ pub(crate) fn inspect(cli: &OpenClawCli) -> Result<Observation, String> {
     parse_status(status_output(cli, false)?)
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum FreshSetup {
-    Ready,
-    WaitingForMaintenance,
-}
-
 /// Explicit first-run setup records an existing managed launcher only after successful health checks.
 pub(crate) fn fresh(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     is_current: &dyn Fn() -> bool,
-) -> Result<FreshSetup, String> {
+) -> Result<bool, String> {
     let launcher = read_launcher(cli)?;
     let terminal_cli = cli;
     let selected_cli = select_cli(cli, runtime)?;
@@ -417,7 +411,7 @@ pub(crate) fn fresh(
         Duration::from_secs(600),
     )?
     else {
-        return Ok(FreshSetup::WaitingForMaintenance);
+        return Ok(false);
     };
     if let Some(launcher) = launcher {
         check_current(is_current)?;
@@ -426,7 +420,7 @@ pub(crate) fn fresh(
         })?;
     }
     collect_after_healthy(cli, runtime, &confirmed, &healthy, is_current);
-    Ok(FreshSetup::Ready)
+    Ok(true)
 }
 
 /// An explicit confirmation is the only admission path for an existing service.
@@ -469,13 +463,18 @@ fn perform(
     confirmed.admit(fresh)?;
     inspect(cli)?.unchanged_from(confirmed, fresh)?;
     check_current(is_current)?;
-    let result = install(cli, runtime, confirmed, fresh).and_then(|()| {
+    let result = install(cli, runtime, confirmed).and_then(|()| {
         let deadline = Instant::now() + health_timeout;
         loop {
             check_current(is_current)?;
             let output = status_output(cli, true)?;
-            let maintenance =
-                fresh && !output.status.success() && startup_maintenance(&output.stdout);
+            let maintenance = cfg!(target_os = "linux")
+                && fresh
+                && !output.status.success()
+                && serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|failure| {
+                    failure["ok"] == false
+                        && failure["error"]["code"] == "STATE_DATABASE_OFFLINE_MAINTENANCE"
+                });
             if !maintenance {
                 let observed = parse_status(output)?;
                 if observed.check_health(runtime, fresh)? {
@@ -583,7 +582,6 @@ fn install(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     confirmed: &Observation,
-    fresh: bool,
 ) -> Result<(), ActivationError> {
     let mut command = cli
         .command([
@@ -619,7 +617,7 @@ fn install(
         command.arg("--allow-unconfigured");
     }
     let output = run_output(command, "Gateway runtime installation")?;
-    if let Some(guidance) = install_guidance(&output.stdout, fresh) {
+    if let Some(guidance) = install_guidance(&output.stdout, confirmed.absent()) {
         return Err(ActivationError::Guidance(guidance));
     }
     let output = require_success(output, "Gateway runtime installation")?;
@@ -633,25 +631,15 @@ fn install(
 
 fn install_guidance(stdout: &[u8], fresh: bool) -> Option<String> {
     let result: Value = serde_json::from_slice(stdout).ok()?;
-    let error = result.get("error")?.as_str()?;
-    let unsafe_directory = cfg!(target_os = "linux")
-        && fresh
-        && error
-            .strip_prefix("Gateway install blocked: ")
-            .is_some_and(|reason| {
-                reason
-                    .strip_prefix("Error: ")
-                    .unwrap_or(reason)
-                    .starts_with("SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]")
-            });
-    if result.get("ok").and_then(Value::as_bool) == Some(true)
-        || (!unsafe_directory
-            && result.get("result").and_then(Value::as_str)
-                != Some("container-shares-host-manager"))
-    {
+    if result["ok"] != false {
         return None;
     }
-    let mut lines = vec![error];
+    match result["result"].as_str()? {
+        "container-shares-host-manager" => {}
+        "unsafe-permissions" if fresh && cfg!(target_os = "linux") => {}
+        _ => return None,
+    }
+    let mut lines = vec![result.get("error")?.as_str()?];
     lines.extend(
         result
             .get("hints")
@@ -661,22 +649,6 @@ fn install_guidance(stdout: &[u8], fresh: bool) -> Option<String> {
             .filter_map(Value::as_str),
     );
     Some(lines.join("\n"))
-}
-
-fn startup_maintenance(stdout: &[u8]) -> bool {
-    let Ok(status) = serde_json::from_slice::<Value>(stdout) else {
-        return false;
-    };
-    cfg!(target_os = "linux")
-        && status["ok"] == false
-        && status["error"]["type"] == "cli_error"
-        && status["error"]["message"].as_str().is_some_and(|message| {
-            message.starts_with(
-                "Gateway status failed: shared state database inspection was interrupted at ",
-            ) && message.contains(
-                ": OpenClaw state is undergoing offline maintenance by sqlite-maintenance process ",
-            )
-        })
 }
 
 fn status_output(cli: &OpenClawCli, probe: bool) -> Result<Output, String> {
@@ -827,9 +799,7 @@ pub(crate) fn install_launcher(
         return Err("The CLI entry point must belong to its managed installation.".into());
     }
     let path = crate::cli::managed_launcher(prefix);
-    crate::bundled_runtime::runtime_dir_builder()
-        .recursive(true)
-        .create(path.parent().ok_or(CHANGED)?)
+    crate::bundled_runtime::create_runtime_dir(path.parent().ok_or(CHANGED)?, true)
         .map_err(|error| error.to_string())?;
     let original = match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => LauncherFile {

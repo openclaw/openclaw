@@ -179,7 +179,7 @@ fn seed_at(
         verify_payload(&destination, manifest_bytes, &manifest, false)?;
     } else {
         let staging = store.join(format!(".stage-{}", uuid::Uuid::new_v4()));
-        runtime_dir_builder().create(&staging)?;
+        create_runtime_dir(&staging, false)?;
         let result: RuntimeResult<()> = (|| {
             for file in manifest.files.keys() {
                 let output = staging.join(file);
@@ -380,16 +380,14 @@ fn resolve_home(prefix: &Path) -> RuntimeResult<PathBuf> {
     Ok(resolved.join(name))
 }
 
-pub(crate) fn runtime_dir_builder() -> fs::DirBuilder {
-    let builder = fs::DirBuilder::new();
+pub(crate) fn create_runtime_dir(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
     #[cfg(target_os = "linux")]
-    let builder = {
+    {
         use std::os::unix::fs::DirBuilderExt;
-        let mut private = builder;
-        private.mode(0o700);
-        private
-    };
-    builder
+        builder.mode(0o700);
+    }
+    builder.recursive(recursive).create(path)
 }
 
 fn ensure_directory(path: &Path) -> RuntimeResult<()> {
@@ -399,7 +397,7 @@ fn ensure_directory(path: &Path) -> RuntimeResult<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            runtime_dir_builder().create(path).map_err(Into::into)
+            create_runtime_dir(path, false).map_err(Into::into)
         }
         _ => Err(format!(
             "Runtime directory is unavailable or redirected: {}",

@@ -204,6 +204,9 @@ fn fresh_setup_exposes_only_gateway_owned_cli_before_baseline_and_preserves_pare
     }
 }
 
+#[cfg(target_os = "linux")]
+const MAINTENANCE: &str = r#"{"ok":false,"error":{"type":"cli_error","code":"STATE_DATABASE_OFFLINE_MAINTENANCE","message":"busy"}}"#;
+
 #[test]
 fn fresh_setup_initializes_pending_profile_before_gateway_install() {
     let fixture = Fixture::new();
@@ -227,8 +230,11 @@ fn fresh_setup_initializes_pending_profile_before_gateway_install() {
     )
     .unwrap();
 
-    fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap();
-
+    #[cfg(target_os = "linux")]
+    fs::write(fixture.0.join("startup-refusal"), MAINTENANCE).unwrap();
+    assert!(fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap());
+    #[cfg(target_os = "linux")]
+    assert!(fixture.0.join("observed-refusal").exists());
     assert_eq!(fixture.installs(), 1);
     assert_eq!(
         fs::read_to_string(fixture.0.join("setup-calls")).unwrap(),
@@ -295,47 +301,33 @@ fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of
 
 #[cfg(target_os = "linux")]
 #[test]
-fn fresh_install_shows_the_unsafe_folder_and_safe_repair_instead_of_reinstalling() {
-    for prefix in ["Error: ", ""] {
+fn fresh_activation_keeps_repair_guidance_and_only_defers_maintenance() {
+    let guidance = "Check /home/test/.config before using chmod go-w.";
+    let blocked = serde_json::json!({"ok":false,"result":"unsafe-permissions","error":guidance});
+    let corrupt =
+        r#"{"ok":false,"error":{"type":"cli_error","message":"database disk image is malformed"}}"#;
+    for (file, failure) in [
+        ("install-refusal", blocked.to_string()),
+        ("startup-refusal", MAINTENANCE.into()),
+        ("startup-refusal", corrupt.into()),
+    ] {
         let fixture = Fixture::new();
         fixture.write_state(&fixture.absent());
-        let guidance = format!("Gateway install blocked: {prefix}SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service directory (~/.config/systemd/user) or its nearest existing ancestor \"/home/test/.config\" is group/world-writable. Inspect ownership and permissions locally. Do not use recursive chmod or sudo to bypass this check.");
-        let refusal = serde_json::json!({"action":"install", "ok":false, "error":guidance});
-        fs::write(fixture.0.join("install-refusal"), refusal.to_string()).unwrap();
-        let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
-        let expected = format!("Bundled runtime activation failed: {guidance}");
-        assert_eq!(error, expected);
-        assert_eq!(fixture.installs(), 1);
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn fresh_install_rechecks_only_transient_startup_maintenance_without_reinstalling() {
-    let busy = "OpenClaw state is undergoing offline maintenance by sqlite-maintenance process 42, started now; retry when it finishes.";
-    let corrupt = "database disk image is malformed";
-    for (reason, expired) in [(busy, false), (busy, true), (corrupt, false)] {
-        let fixture = Fixture::new();
-        fixture.write_state(&fixture.absent());
-        let message = format!("Gateway status failed: shared state database inspection was interrupted at /home/test/state.db: {reason}");
-        let refusal =
-            serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}});
-        fs::write(fixture.0.join("startup-refusal"), refusal.to_string()).unwrap();
+        fs::write(fixture.0.join(file), &failure).unwrap();
         let cli = fixture.cli();
         let runtime = fixture.runtime();
-        if expired {
-            let confirmed = inspect(&cli).unwrap();
-            let health =
-                perform(&cli, &runtime, &confirmed, true, &|| true, Duration::ZERO).unwrap();
-            assert!(health.is_none());
-        } else if reason == busy {
-            assert_eq!(fresh(&cli, &runtime, &|| true).unwrap(), FreshSetup::Ready);
-        } else {
-            assert!(fresh(&cli, &runtime, &|| true)
+        let confirmed = inspect(&cli).unwrap();
+        let result = perform(&cli, &runtime, &confirmed, true, &|| true, Duration::ZERO);
+        match failure.as_str() {
+            MAINTENANCE => assert!(result.unwrap().is_none()),
+            _ if file == "install-refusal" => {
+                let expected = format!("Bundled runtime activation failed: {guidance}");
+                assert_eq!(result.unwrap_err(), expected);
+            }
+            _ => assert!(result
                 .unwrap_err()
-                .contains(corrupt));
+                .contains("database disk image is malformed")),
         }
-        assert!(fixture.0.join("observed-refusal").is_file());
         assert_eq!(fixture.installs(), 1);
     }
 }

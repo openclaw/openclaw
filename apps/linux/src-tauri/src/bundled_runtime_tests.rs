@@ -171,9 +171,11 @@ fn fresh_runtime_and_launcher_directories_are_private_without_changing_existing_
     install_launcher(&fixture.prefix, &runtime, &entry, Purpose::Gateway).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&fixture.root), 0o775);
+    let version = runtime.executable.parent().unwrap().parent().unwrap();
     for path in ["", "tools", "tools/desktop-runtime", "bin"] {
         assert_eq!(mode(&fixture.prefix.join(path)), 0o700, "{path}");
     }
+    assert_eq!(mode(version), 0o700);
 }
 
 #[cfg(target_os = "macos")]
