@@ -48,17 +48,14 @@ public final class OpenClawOnDeviceAnswers {
 
     let deviceName: String
     @ObservationIgnored private let model: any OpenClawOnDeviceModel
-    @ObservationIgnored private let timeLimit: Duration
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var isOutOfTime = false
     @ObservationIgnored private var loadedChat: Chat?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored weak var viewModel: OpenClawChatViewModel?
 
-    public init(model: any OpenClawOnDeviceModel, deviceName: String, timeLimit: Duration = .seconds(90)) {
+    public init(model: any OpenClawOnDeviceModel, deviceName: String) {
         self.model = model
         self.deviceName = deviceName
-        self.timeLimit = timeLimit
     }
 
     var canStart: Bool {
@@ -163,8 +160,7 @@ public final class OpenClawOnDeviceAnswers {
         let chat = Chat(gatewayID: store.gatewayID, sessionKey: sessionKey, agentID: agentID)
         let answering = Answering(commandID: commandID, chat: chat)
         self.answering = answering
-        self.isOutOfTime = false
-        let task = Task {
+        self.task = Task {
             var failure: (any Error)?
             var turn: OpenClawOnDeviceTurn?
             if let question = await store.holdForOnDeviceAnswer(id: commandID) {
@@ -184,7 +180,7 @@ public final class OpenClawOnDeviceAnswers {
                         questionMessageID: messageID,
                         answerMessageID: answering.answerMessageID)
                 } catch {
-                    failure = self.isOutOfTime ? OpenClawOnDeviceModelError.timedOut : error
+                    failure = error
                 }
             }
             do {
@@ -204,13 +200,6 @@ public final class OpenClawOnDeviceAnswers {
             self.liveText = ""
             self.task = nil
             self.viewModel?.onDeviceAnswerSettled(in: chat, failure: failure)
-        }
-        self.task = task
-        Task { [timeLimit] in
-            try? await Task.sleep(for: timeLimit)
-            guard self.task == task else { return }
-            self.isOutOfTime = true
-            task.cancel()
         }
     }
 

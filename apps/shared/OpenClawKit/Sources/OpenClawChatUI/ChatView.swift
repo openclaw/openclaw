@@ -1798,13 +1798,11 @@ extension OpenClawChatView {
     /// sent message does (`ChatReadingPosition.turnSent`), unless the reader is elsewhere in the history.
     private func queuedMessageJoinedTranscript(previous: [UUID], held: [UUID]) {
         let left = Set(previous).subtracting(held).filter { self.viewModel.outboxState(for: $0)?.isFailed != true }
-        // Asking for an answer here is the person's own tap, like Send: it shows wherever they were reading.
         let asked = self.viewModel.onDeviceAnsweringMessageID.map(left.contains) == true
         guard !left.isEmpty, self.hasPerformedInitialScroll, self.searchMessageID == nil,
               asked || self.scroll.pinnedHistory == nil && self.scroll.isAtLiveEdge,
               let joined = self.viewModel.transcriptMessages.last(where: { left.contains($0.id) })
         else { return }
-        // Far from the end the new row is not laid out, so nothing would bring it into view.
         if asked, self.scroll.pinnedHistory != nil || !self.scroll.isAtLiveEdge {
             self.jumpToLatest()
             return

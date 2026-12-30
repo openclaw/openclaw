@@ -19,13 +19,12 @@ public enum OpenClawOnDeviceModelError: Error, Equatable {
     case declined
     case unsupportedLanguage
     case unavailable
-    case timedOut
     case notSaved
 
     var isFinal: Bool {
         switch self {
         case .tooLong, .needsAgent, .declined, .unsupportedLanguage: true
-        case .unavailable, .timedOut, .notSaved: false
+        case .unavailable, .notSaved: false
         }
     }
 }

@@ -71,12 +71,11 @@ private struct Chat {
 
     init(
         _ scripted: ScriptedOnDeviceModel,
-        timeLimit: Duration = .seconds(90),
         sessionKey: String = "main",
         isRecorded: Bool = true) async throws
     {
         (self.store, self.databases, _) = try makeOutboxStore()
-        self.answers = OpenClawOnDeviceAnswers(model: scripted, deviceName: "iPhone", timeLimit: timeLimit)
+        self.answers = OpenClawOnDeviceAnswers(model: scripted, deviceName: "iPhone")
         self.answers.isEnabled = true
         self.model = await makeOutboxViewModel(
             transport: self.transport, outbox: self.store, sessionKey: sessionKey)
@@ -252,19 +251,6 @@ struct ChatOnDeviceAnswersTests {
         #expect(await chat.store.loadCommands().isEmpty)
     }
 
-    @Test func `an answer that takes too long gives up`() async throws {
-        let gate = OutboxTestGate()
-        let chat = try await Chat(
-            ScriptedOnDeviceModel([.say("Hm"), .wait(gate)]), timeLimit: .milliseconds(50))
-        let question = try await chat.queue("Take your time")
-        chat.model.answerOnDevice(question)
-        await gate.waitUntilStarted()
-        try await waitForOutboxState { chat.model.errorText != nil }
-        await gate.release()
-        try await chat.settled()
-        #expect(await chat.store.loadCommands().map(\.status) == [.queued])
-    }
-
     @Test func `asking the agent instead moves the question back to the queue once`() async throws {
         let chat = try await Chat(ScriptedOnDeviceModel([.say("It has to wait for the connection.")]))
         let question = try await chat.queue("What is on my calendar?")
@@ -340,16 +326,19 @@ struct ChatOnDeviceAnswersTests {
     }
 
     @Test func `an answer declined because of the chat above it is tried once with the question alone`() async throws {
-        let scripted = ScriptedOnDeviceModel([.fail(.declined)], [.say("Once upon a time")])
+        let scripted = ScriptedOnDeviceModel([.say("Paris")], [.fail(.declined)], [.say("Once upon a time")])
         let chat = try await Chat(scripted)
-        _ = try await chat.queue("Something the model refuses")
+        try await chat.model.answerOnDevice(chat.queue("Capital of France?"))
+        try await chat.settled()
+        _ = try await chat.queue("Still waiting for the agent")
         let story = try await chat.queue("Tell me a story")
         chat.model.answerOnDevice(story)
         try await chat.settled()
 
-        #expect(scripted.prompts.map(\.history.count) == [1, 0])
+        // The message still waiting is not part of the chat.
+        #expect(scripted.prompts.map { $0.history.map(\.text) } == [[], ["Capital of France?", "Paris"], []])
         #expect(scripted.prompts.last?.question == "Tell me a story")
-        #expect(chat.model.onDeviceTurns.map(\.readWholeChat) == [false])
+        #expect(chat.model.onDeviceTurns.last?.readWholeChat == false)
     }
 
     @Test func `the hold keeps back its own chat and no other, and refuses attempted messages`() async throws {
@@ -596,9 +585,9 @@ struct ChatOnDeviceAnswersTests {
         #expect(chat.model.canAnswerOnDevice(question))
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: [(false, false), (true, false), (false, true)])
     func `forgetting a Gateway erases its local answers from storage and from the open app`(
-        whileAnswering: Bool) async throws
+        whileAnswering: Bool, byOlderBuild: Bool) async throws
     {
         let gate = OutboxTestGate()
         let chat = try await Chat(ScriptedOnDeviceModel([.say("Yes")], [.say("Also"), .wait(gate)]))
@@ -611,7 +600,15 @@ struct ChatOnDeviceAnswersTests {
             await gate.waitUntilStarted()
         }
 
-        try chat.databases.removeGatewayData(gatewayID: "gw-test")
+        if byOlderBuild {
+            // It marks the irreversible phase without knowing this table.
+            try chat.databases.stageGatewayRemoval(gatewayID: "gw-test")
+            try await chat.databases.stateQueue.write { db in
+                try db.execute(sql: "UPDATE forgotten_gateways SET cleanup_phase = 2")
+            }
+        } else {
+            try chat.databases.removeGatewayData(gatewayID: "gw-test")
+        }
         chat.answers.forget(gatewayID: "gw-test")
         await gate.release()
         try await chat.settled()

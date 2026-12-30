@@ -248,6 +248,7 @@ extension OpenClawClientDatabases {
     }
 
     static func registerOnDeviceTurnsMigration(_ migrator: inout DatabaseMigrator) {
+        // As with composer drafts, the trigger lets an older build's Forget erase these.
         migrator.registerMigration("client-state-on-device-turns-v15") { db in
             try db.execute(sql: """
             CREATE TABLE on_device_turns(
@@ -264,6 +265,12 @@ extension OpenClawClientDatabases {
                 PRIMARY KEY(gateway_id, id)
             ) STRICT;
             CREATE INDEX on_device_turns_chat ON on_device_turns(gateway_id, session_key, asked_at);
+            CREATE TRIGGER on_device_turns_forget
+            AFTER UPDATE OF cleanup_phase ON forgotten_gateways
+            WHEN NEW.cleanup_phase = 2 AND NEW.gateway_id IS NOT NULL
+            BEGIN
+                DELETE FROM on_device_turns WHERE gateway_id = NEW.gateway_id;
+            END;
             """)
         }
     }

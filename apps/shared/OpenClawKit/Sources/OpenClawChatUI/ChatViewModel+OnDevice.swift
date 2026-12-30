@@ -104,7 +104,8 @@ extension OpenClawChatViewModel {
     private func onDeviceHistory(before messageID: UUID) -> [OpenClawOnDevicePrompt.Message] {
         self.addingOnDeviceTurns(to: self.transcriptMessages).prefix { $0.id != messageID }.compactMap { message in
             let role = message.role.lowercased()
-            guard role == "user" || role == "assistant", !message.isNestedToolActivity else { return nil }
+            guard role == "user" || role == "assistant", !message.isNestedToolActivity,
+                  !self.messageQueue.holds(message.id) else { return nil }
             let text = ChatMessageVisibleText.visibleText(in: message).trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : .init(role: role == "user" ? .person : .reply, text: text)
         }
@@ -119,10 +120,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "The answer couldn’t be saved. Your message is still queued.")
             return
         }
-        let format = failure as? OpenClawOnDeviceModelError == .timedOut
-            ? String(localized: "This %@ took too long to answer.")
-            : String(localized: "This %@ couldn’t answer. Try again.")
-        self.errorText = String(format: format, name)
+        self.errorText = String(format: String(localized: "This %@ couldn’t answer. Try again."), name)
     }
 
     func deleteOnDeviceTurn(_ turnID: String) {
