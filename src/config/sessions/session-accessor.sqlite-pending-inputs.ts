@@ -350,7 +350,7 @@ export function readSessionInputCompletion(
 ): SessionInputCompletion | undefined {
   const actor = readSessionActorTransactionState(database, scope);
   let row = actor?.completions.get(scope.idempotencyKey);
-  if (!row && !actor?.completionsComplete) {
+  if (scope.idempotencyKey.startsWith("rc1.") || (!row && !actor?.completionsComplete)) {
     row = executeSqliteQueryTakeFirstSync(
       database.db,
       getSessionKysely(database.db)
@@ -363,6 +363,12 @@ export function readSessionInputCompletion(
   }
   if (!row) {
     return undefined;
+  }
+  if (
+    scope.idempotencyKey.startsWith("rc1.") &&
+    asOptionalRecord(JSON.parse(row.outcome_json))?.kind === "recording-refused"
+  ) {
+    throw new SessionPendingInputCustodyError("Recording admission is closed.");
   }
   // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.
   const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;

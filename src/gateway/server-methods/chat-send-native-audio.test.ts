@@ -79,6 +79,25 @@ it.each(["audio/wav", "", ";rate=24000"])(
   },
 );
 
+it("rejects a tagged clip from an older tab even after Retry renews its ID", async () => {
+  const params = attachmentParams("fresh-retry", "clip.wav", wav);
+  const result = await normalizeChatSendRequest({
+    client: null,
+    params: {
+      ...params,
+      attachments: [
+        {
+          type: "native-audio",
+          mimeType: "audio/wav",
+          content: wav.toString("base64"),
+          recordingRevision: "rc1." + "a".repeat(43) + "." + "b".repeat(43),
+        },
+      ],
+    },
+  });
+  expectRpcFailure(result, expect.stringMatching(/refresh.*recording/i));
+});
+
 it("rejects a new recording before offload when Labs is off", async () => {
   await withOpenClawTestState({ label: "recording-disabled" }, async (state) => {
     const params = attachmentParams("disabled-recording", "clip.wav", wav);

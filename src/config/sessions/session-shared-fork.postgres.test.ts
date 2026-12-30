@@ -11,6 +11,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { verifyRecordingDecision } from "./recording-decision.test-support.js";
 import { compareSharedForkSelection } from "./session-shared-fork-selection.test-support.js";
 import { compareSharedHistories } from "./session-shared-history.test-support.js";
 import { compareSharedMessageForks } from "./session-shared-message-fork.test-support.js";
@@ -41,6 +42,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL shared forks", () => {
       await closeOpenClawAgentDatabasesAsync();
     }
   };
+
+  it("closes both prepared recording writers before allowing one successor", () =>
+    verifyRecordingDecision(withDatabase));
 
   it(
     "keeps shared forks identical to independent copies through every kind of edit",

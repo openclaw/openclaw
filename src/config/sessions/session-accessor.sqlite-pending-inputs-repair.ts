@@ -130,6 +130,9 @@ export class UnreadableInputCompletionError extends Error {}
 
 function isFinalRepairReceipt(json: string): boolean {
   const outcome = safeParseJsonRecord(json);
+  if (outcome?.kind === "recording-refused") {
+    return true;
+  }
   if (!outcome) {
     throw new UnreadableInputCompletionError("Doctor could not read a saved input result.");
   }

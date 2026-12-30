@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
+import { resolveRecordingDelivery } from "../../config/sessions/session-pending-input-withdrawal.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
@@ -351,6 +352,38 @@ export async function runChatSendPreAdmission(
     sessionRoutingChanged,
   } = session;
 
+  let alreadyAdmitted = false;
+  if (request.p.recordingAttempt) {
+    const refuse = () => {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Check delivery before sending this recording. Refresh this tab if needed.",
+        ),
+      );
+      return false;
+    };
+    if (
+      !entry ||
+      sessionKey !== request.p.sessionKey ||
+      session.agentId !== request.p.agentId ||
+      entry.sessionId !== request.p.sessionId
+    ) {
+      return refuse();
+    }
+    const decision = await resolveRecordingDelivery(
+      { sessionKey, sessionId: entry.sessionId, agentId: session.agentId, storePath },
+      clientRunId,
+      false,
+      () => params.assertCurrent?.(),
+    );
+    alreadyAdmitted = decision === "accepted" || decision === "queued";
+    if (decision !== "fresh" && !alreadyAdmitted) {
+      return refuse();
+    }
+  }
   const consumeNewDispatchDecision = () => {
     if (sessionRoutingChanged(cfg)) {
       respondChatSessionRoutingChanged(respond);
@@ -524,5 +557,16 @@ export async function runChatSendPreAdmission(
     return false;
   }
 
+  if (alreadyAdmitted) {
+    respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "Recording already admitted. Check delivery before continuing.",
+      ),
+    );
+    return false;
+  }
   return consumeChatSendCurrent(params, consumeNewDispatchDecision);
 }

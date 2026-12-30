@@ -367,6 +367,7 @@ export function sessionQueueTargetPolicy(
   method: string,
 ): Readonly<Pick<SessionTargetPolicy, "queueTarget" | "fields">> | undefined {
   switch (method) {
+    case "chat.recording.recover":
     case "chat.pendingInputs.dismiss":
     case "chat.pendingInputs.own":
     case "session.suggestions.add":

@@ -163,6 +163,7 @@ export type ChatHistoryMethod =
   | "chat.startup"
   | "chat.message.get"
   | "chat.predict"
+  | "chat.recording.recover"
   | "chat.pendingInputs.dismiss";
 
 export function respondChatHistoryUnavailable(

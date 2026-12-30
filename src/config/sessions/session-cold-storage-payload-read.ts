@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
+  iterateSessionColdRecords,
   readSessionColdChunks,
   readVerifiedSessionColdChunk,
   readVerifiedSessionColdChunks,
@@ -11,6 +12,23 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import type { InheritedTranscriptMessage } from "./session-transcript-anchor-read.types.js";
 import { readInheritedThrough } from "./transcript-header.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+
+export function hasArchivedRecordingInput(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+  key: string,
+) {
+  const archive = readSessionColdTranscript(database.db, sessionId);
+  if (!archive) {
+    return false;
+  }
+  for (const record of iterateSessionColdRecords(database.db, database.path, archive)) {
+    if (record.kind === "identity" && record.row.message_idempotency_key === key) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function createSessionColdPayloadReader(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,

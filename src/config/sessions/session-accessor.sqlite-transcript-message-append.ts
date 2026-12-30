@@ -406,6 +406,11 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     pathSelection?: TranscriptPathSelection;
+    assertFreshRecording?: (
+      database: OpenClawAgentDatabase,
+      scope: ResolvedTranscriptScope,
+      key: string,
+    ) => void;
   },
   turn?: TranscriptMessageTurnContext,
   deferMentionInvitations?: (commit: SessionMentionInvitationCommit) => void,
@@ -499,6 +504,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
   }
 
+  if (!pending && idempotencyKey?.startsWith("rc1.") && idempotencyKey.endsWith(":user")) {
+    if (!projection?.assertFreshRecording) {
+      throw new Error("Recording admission requires the session writer.");
+    }
+    projection.assertFreshRecording(database, resolved, idempotencyKey);
+  }
   if (pending?.alreadyPromoted && !pending.stageRelocation) {
     const committed = readTranscriptMessageByEventId(database, resolved, pending.inputId);
     if (!committed) {
