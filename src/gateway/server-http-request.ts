@@ -492,9 +492,9 @@ export function createGatewayHttpRequestHandler(
         matches = scopedRequestPath === route,
       ) => {
         if (matches) {
-          addAdmittedStage(true, () => {
+          addRequestStage(true, () => {
             setGatewayHttpRoute(res, route);
-            return stage();
+            return runWithGatewayHttpWorkAdmission(res, stage);
           });
         }
       };

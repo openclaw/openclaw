@@ -12,6 +12,10 @@ import {
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
+import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
   preparePendingAgentDatabase,
@@ -161,6 +165,12 @@ it("reports only the matched HTTP route template at response finish", async () =
     expect.soft(end, path).toHaveBeenCalledOnce();
     end.mockClear();
   }
+  onTestFinished(() => resetGatewayWorkAdmission());
+  markGatewayRestartDraining();
+  const rejected = await fetch(origin + "/v1/responses", { method: "POST" });
+  await rejected.text();
+  expect(rejected.status).toBe(503);
+  expect(end.mock.calls).toEqual([[503, false, "/v1/responses"]]);
 });
 
 it("retries a protected session-entry probe after background agent preparation", async () => {
