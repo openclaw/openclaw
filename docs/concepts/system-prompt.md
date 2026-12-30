@@ -61,9 +61,10 @@ agent can spawn them.
 To change the voice of your agent, edit `SOUL.md`; see the
 [SOUL.md personality guide](/concepts/soul).
 
-Provider plugins can add their own guidance above or below the cached part of the prompt,
-and replace the `interaction_style`, `tool_call_style`, and `execution_bias` sections. For a
-change that applies to every model, use the `before_prompt_build` hook.
+Provider plugins can add guidance above or below the cached part of the prompt and replace
+`interaction_style`, `execution_bias`, and the narration in `tool_call_style`. OpenClaw
+keeps its approval instructions when a provider replaces tool narration. For a change that
+applies to every model, use the `before_prompt_build` hook.
 
 ## Workspace bootstrap injection
 
