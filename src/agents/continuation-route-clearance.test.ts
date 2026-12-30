@@ -224,6 +224,21 @@ it("stops waiting for a stalled worker read at its deadline", async () => {
   expect(execute).not.toHaveBeenCalled();
 });
 
+it.each([20, 2_000])("waits for the configured %i ms before giving up", async (timeoutMs) => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "continuation.route-clearance": timeoutMs }));
+  vi.spyOn(historyWorker, "withSessionHistoryWorkerDatabase").mockReturnValue(
+    new Promise(() => {}),
+  );
+  const startedAt = performance.now();
+  expect(await prepareContinuationRouteClearance(route)).toBeUndefined();
+  const waited = performance.now() - startedAt;
+  if (timeoutMs < 1_000) {
+    expect(waited).toBeLessThan(1_000);
+  } else {
+    expect(waited).toBeGreaterThan(1_500);
+  }
+});
+
 it("leaves a replaced database file to the claim's own read", async () => {
   const { path } = openOpenClawAgentDatabase({ agentId: "main" });
   openOpenClawAgentDatabase({ agentId: "main", path: `${path}.foreign` });

@@ -1,5 +1,6 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   readSqliteDatabaseScopedWriteTokenForPath,
@@ -12,7 +13,6 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 type ContinuationRouteClearance = { isCurrent: () => boolean };
 
 const CLEARANCE_READ_ATTEMPTS = 2;
-const CLEARANCE_DEADLINE_MS = 1_000;
 
 export async function prepareContinuationRouteClearance(
   hint: ContinuationRouteHint,
@@ -24,7 +24,7 @@ export async function prepareContinuationRouteClearance(
   const none = () => undefined;
   return raceWithTimeout(
     readContinuationRouteClearance({ ...hint, agentId: hint.agentId, sessionKey: hint.sessionKey }),
-    CLEARANCE_DEADLINE_MS,
+    resolveTimeoutMs("continuation.route-clearance", 1_000),
     none,
     { ref: false, signal, onAbort: none },
   ).catch(none);
