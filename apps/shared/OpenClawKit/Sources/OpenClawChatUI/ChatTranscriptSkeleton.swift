@@ -6,6 +6,8 @@ extension OpenClawChatView {
         GeometryReader { proxy in
             ChatTranscriptLoadingPlaceholder(columnLayout: ChatColumnLayout(paneWidth: proxy.size.width))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Loading…"))
     }
 }
 #endif

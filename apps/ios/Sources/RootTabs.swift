@@ -183,7 +183,12 @@ struct RootTabs: View {
     var body: some View {
         self.rootPresentation(
             self.rootLifecycle(
-                self.rootOverlays(self.launchContent)))
+                self.rootOverlays(self.sidebarSplitContent)))
+            .onChange(of: self.completionLaunchResult, initial: true) { _, result in
+                guard let result else { return }
+                if result != .ready { self.showSidebarDestination(.sessions) }
+                self.appModel.finishCompletionLaunch(result)
+            }
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
@@ -207,19 +212,8 @@ struct RootTabs: View {
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
     }
 
-    @ViewBuilder
-    private var launchContent: some View {
-        if let launch = self.appModel.completionLaunch, launch != .deferred {
-            OpenClawProBackground()
-                .overlay { OpenClawChatView.loadingTranscript }
-                .onChange(of: self.appModel.completionLaunchResult(for: launch), initial: true) { _, result in
-                    guard let result else { return }
-                    if result != .ready { self.selectSidebarDestination(.sessions) }
-                    self.appModel.finishCompletionLaunch(result)
-                }
-        } else {
-            self.sidebarSplitContent
-        }
+    private var completionLaunchResult: NodeAppModel.CompletionLaunchResult? {
+        self.appModel.completionLaunch.flatMap { self.appModel.completionLaunchResult(for: $0) }
     }
 
     private var chatOwnerTaskIdentity: ChatOwnerTaskIdentity {
@@ -992,9 +986,11 @@ extension RootTabs {
             self.showSettings(path: path)
             return
         }
-        if self.appModel.completionLaunch == .deferred {
-            self.appModel.cancelCompletionLaunch()
-        }
+        self.appModel.cancelCompletionLaunch()
+        self.showSidebarDestination(destination)
+    }
+
+    private func showSidebarDestination(_ destination: SidebarDestination) {
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
         if destination != .chat { self.artifactStage.close() }
@@ -1004,7 +1000,7 @@ extension RootTabs {
 
     private func handleOpenChatRequest(_ requestID: Int) {
         guard self.appModel.consumeOpenChatRequest(requestID) else { return }
-        self.selectSidebarDestination(.chat)
+        self.showSidebarDestination(.chat)
     }
 
     private func handleLiveVoiceStartRequest() {

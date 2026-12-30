@@ -141,6 +141,9 @@ struct AgentFinishedNotificationTests {
         }
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         model.handleAgentFinishedTap(push)
+        model.cancelCompletionLaunch()
+        #expect(model.completionLaunch == nil)
+        model.handleAgentFinishedTap(push)
         let launch = try #require(model.completionLaunch)
         #expect(launch == .resolving)
         model.setScenePhase(.active)

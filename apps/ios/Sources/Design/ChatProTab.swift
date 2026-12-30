@@ -99,8 +99,13 @@ struct ChatProTab: View {
             reasoningVisible: reasoningVisible)
     }
 
+    private var isWaitingForAlertChat: Bool {
+        guard let launch = self.appModel.completionLaunch else { return false }
+        return launch != .deferred
+    }
+
     private var viewModel: OpenClawChatViewModel? {
-        self.appModel.chatPresentation.viewModel
+        self.isWaitingForAlertChat ? nil : self.appModel.chatPresentation.viewModel
     }
 
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
@@ -494,7 +499,8 @@ struct ChatProTab: View {
 
     /// Beside the system's vertical bar, the navigation bar draws the title and the agent's avatar leads it.
     private var showsTitleInNavigationBar: Bool {
-        self.usesVerticalToolbar && self.childKey == nil && self.viewModel?.isNewChatDraft != true
+        !self.isWaitingForAlertChat && self.usesVerticalToolbar && self.childKey == nil &&
+            self.viewModel?.isNewChatDraft != true
     }
 
     /// The floating header centers the main chat's agent. System bars show every chat's agent beside its title.
@@ -784,12 +790,16 @@ struct ChatProTab: View {
                             height: OpenClawProMetric.compactControlSize)
                         .accessibilityHidden(true)
                 }
-                self.headerAgentIdentity
-                    .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
-                    // Over the identity's frame, so the main chat's agent stays centered.
-                    .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
-                if !self.isMainChat { self.peoplePill }
-                if self.offersChatActions { self.chatActionsMenu }
+                if self.isWaitingForAlertChat {
+                    Spacer()
+                } else {
+                    self.headerAgentIdentity
+                        .frame(maxWidth: .infinity, alignment: self.isMainChat ? .center : .leading)
+                        // Over the identity's frame, so the main chat's agent stays centered.
+                        .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
+                    if !self.isMainChat { self.peoplePill }
+                    if self.offersChatActions { self.chatActionsMenu }
+                }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
             .padding(.vertical, 4)
@@ -802,23 +812,25 @@ struct ChatProTab: View {
         if let headerSidebarAction {
             OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
-        ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
-            self.headerAgentIdentity.modifier(self.coveredBarItem)
-        }
-        .axisBehavior(.horizontalOnly)
-        .sharedBackgroundVisibility(.hidden)
-        if self.viewModel?.sessionViewers.isEmpty == false {
-            ToolbarItem(placement: .topBarTrailing) {
-                self.peoplePill.modifier(self.coveredBarItem)
+        if !self.isWaitingForAlertChat {
+            ToolbarItem(placement: self.showsTitleInNavigationBar ? .topBarLeading : .principal) {
+                self.headerAgentIdentity.modifier(self.coveredBarItem)
             }
+            .axisBehavior(.horizontalOnly)
             .sharedBackgroundVisibility(.hidden)
-        }
-        if self.offersChatActions {
-            ToolbarItem(placement: .topBarTrailing) {
-                self.chatActionsMenu.modifier(self.coveredBarItem)
+            if self.viewModel?.sessionViewers.isEmpty == false {
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.peoplePill.modifier(self.coveredBarItem)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
-            .axisBehavior(.verticalPreferred)
-            .sharedBackgroundVisibility(.hidden)
+            if self.offersChatActions {
+                ToolbarItem(placement: .topBarTrailing) {
+                    self.chatActionsMenu.modifier(self.coveredBarItem)
+                }
+                .axisBehavior(.verticalPreferred)
+                .sharedBackgroundVisibility(.hidden)
+            }
         }
     }
 
@@ -928,12 +940,17 @@ struct ChatProTab: View {
                 .id(presentationID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else {
-            OpenClawProBackground()
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    if !self.usesNativeToolbar {
-                        self.chatHeader.toastTopBar().padding(.top, OpenClawChatView.headerTopPadding)
-                    }
+            VStack(spacing: 0) {
+                if !self.usesNativeToolbar {
+                    self.chatHeader.toastTopBar().padding(.top, OpenClawChatView.headerTopPadding)
                 }
+                if self.isWaitingForAlertChat {
+                    OpenClawChatView.loadingTranscript.padding(.top, self.compactToolbarInset)
+                } else {
+                    Color.clear
+                }
+            }
+            .background(OpenClawProBackground())
         }
     }
 
