@@ -55,6 +55,7 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
     queuedThreadStarter?: QueuedThreadStarter;

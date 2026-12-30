@@ -362,6 +362,8 @@ Some channels can restrict tools **inside a specific group/room/channel**, on to
 - `tools`: `allow`, `alsoAllow`, and `deny` for the whole group.
 - `toolsBySender`: per-sender overrides. Keys use `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, or `"*"`. Use primary channel ids (`msteams`, not `teams`). Run `openclaw doctor --fix` to migrate retired unprefixed keys.
 
+QQBot uses `toolPolicy` instead of these keys. See [QQBot](/channels/qqbot).
+
 <Warning>
 Members can change the handles and display names that `username:` and `name:` match. Use `id:` keys for entries that grant extra tools or override group `deny` rules.
 </Warning>

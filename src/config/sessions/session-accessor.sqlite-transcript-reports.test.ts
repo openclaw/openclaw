@@ -966,9 +966,11 @@ describe("SQLite report payload selection", () => {
     });
     onUpdate.mockClear();
     const beforeSuccessorFallback = transcriptSnapshot(db);
-    await expect(abortPartial("superseded-without-answer")).rejects.toThrow(
-      "session writer claim changed before transcript persistence",
-    );
+    for (const previousWriterRunId of [undefined, "older-run"]) {
+      await expect(
+        abortPartial("superseded-without-answer", { previousWriterRunId }),
+      ).rejects.toThrow("session writer claim changed before transcript persistence");
+    }
     await expect(abortPartial("stopped-success")).resolves.toEqual({
       ok: true,
       value: { skipped: true },

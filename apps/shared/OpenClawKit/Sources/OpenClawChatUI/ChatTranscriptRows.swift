@@ -194,7 +194,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         }
 
         #if os(iOS)
-        if ChatTaskNotice.waiting(in: message) == false { return nil }
+        if ChatTaskNotice.waiting(in: message) == false, message.subagentCompletions == nil { return nil }
         #endif
 
         if role == "user", message.provenance?.kind == "internal_system" {

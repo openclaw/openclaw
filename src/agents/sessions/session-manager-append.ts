@@ -470,7 +470,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       throw committed.viewFailure;
     }
     const needsReload =
-      committed.result?.adoptedMessageId ||
+      (committed.result?.adoptedMessageId && !committed.result.appended) ||
       committed.result?.reloadAfterAppend ||
       (committed.result?.effectiveParentId !== undefined &&
         committed.result.effectiveParentId !== entry.parentId);
@@ -521,8 +521,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }) => void,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     if (persistenceResult?.adoptedMessageId) {
-      reload();
       canonicalEntry.id = persistenceResult.adoptedMessageId;
+    }
+    if (persistenceResult?.adoptedMessageId && !persistenceResult.appended) {
+      reload();
     } else if (
       persistenceResult?.reloadAfterAppend ||
       (persistenceResult?.effectiveParentId !== undefined &&

@@ -6,10 +6,16 @@ import {
   resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
+import {
+  copyAssistantEventTimes,
+  captureStreamToolTiming,
+  shareStreamTimingInterest,
+} from "@openclaw/llm-core/event-stream";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -34,7 +40,12 @@ import {
   type GoogleThinkingInputLevel,
 } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
-import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import {
+  REASONING_GENERATION_KEYS,
+  resolveRequestThinking,
+  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
+} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -43,6 +54,7 @@ import { createCodeRegionResolver } from "../shared/text/code-regions.js";
 import { assertProviderStreamEvent } from "./provider-stream-event-normalization.js";
 export { stripReasoningReplayPayload } from "./provider-reasoning-replay.js";
 export { recordSuppressedReasoning } from "@openclaw/llm-core/diagnostics";
+export { copyAssistantEventTimes };
 export {
   applyOpenAICompletionsToolReasoning,
   resolveOpenAICompletionsResponseFormat,
@@ -68,6 +80,7 @@ export {
   extractToolResultText,
   formatToolResultText,
   isImageWithMediaPayload,
+  providerRequestObservation,
   sortPromptCacheToolsByName,
   splitSystemPromptRelocatableBoundary,
   stripSystemPromptCacheBoundary,
@@ -165,6 +178,7 @@ function wrapPlainTextToolCallStream(
   source: Awaited<ReturnType<StreamFn>>,
   context: Parameters<StreamFn>[1],
   model: Model,
+  observeTools: boolean | undefined,
 ): Awaited<ReturnType<StreamFn>> {
   const toolNames = new Set(
     (context.tools ?? []).map((tool) => tool.name).filter((name) => name.trim()),
@@ -175,10 +189,13 @@ function wrapPlainTextToolCallStream(
   const matcher = createProviderToolNameMatcher(toolNames);
   const resolveProtectedRanges = createCodeRegionResolver();
   const output = createAssistantMessageEventStream();
+  shareStreamTimingInterest(source, output);
 
   void (async () => {
     try {
       const normalizedEvents = normalizePlainTextToolCallStreamEvents(source, {
+        projectEventTiming: copyAssistantEventTimes,
+        resolveQueueToolTiming: captureStreamToolTiming(source, observeTools),
         createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
         matcher,
         normalizeTerminalMessage: ({ allowPromotion, message, preserveEmptyTextBlocks }) =>
@@ -226,7 +243,12 @@ export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | un
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     return mapAssistantMessageStream(underlying(model, context, options), (stream) =>
-      wrapPlainTextToolCallStream(stream, context, model),
+      wrapPlainTextToolCallStream(
+        stream,
+        context,
+        model,
+        providerRequestObservation.timingInterest(options),
+      ),
     );
   };
 }
@@ -473,9 +495,9 @@ export function retainOpenAICompatibleReasoningOptions(
   source: unknown = payload.reasoning,
 ) {
   const options = { ...asOptionalRecord(source) };
-  delete options.enabled;
-  delete options.effort;
-  delete options.max_tokens;
+  for (const key of REASONING_GENERATION_KEYS) {
+    delete options[key];
+  }
   if (Object.keys(options).length) {
     payload.reasoning = options;
   } else {
@@ -492,6 +514,7 @@ export function resolveOpenAICompatibleEffortTiers<
   tiers: readonly T[],
   selectedLevel = level,
   extraParams?: ProviderWrapStreamFnContext["extraParams"],
+  options?: Parameters<StreamFn>[2],
 ) {
   const map = model.thinkingLevelMap;
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
@@ -554,7 +577,7 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     clearsEffort,
-    configuredThinking: body?.thinking,
+    configuredThinking: resolveRequestThinking(options, body?.thinking),
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has
@@ -780,21 +803,26 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       (typeof params.thinkingLevel === "function"
         ? params.thinkingLevel(model)
         : params.thinkingLevel);
-    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
-      if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
-        payload.thinking = { type: "disabled" };
-        delete payload.reasoning_effort;
-        delete payload.reasoning;
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: false });
-        return;
+    const enabled = !isDisabledDeepSeekV4ThinkingLevel(thinkingLevel);
+    const patchThinking = (payload: Record<string, unknown>, preserveClear = false) => {
+      payload.thinking = { type: enabled ? "enabled" : "disabled" };
+      if (!preserveClear) {
+        if (enabled) {
+          payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
+        } else {
+          delete payload.reasoning_effort;
+        }
       }
-
-      payload.thinking = { type: "enabled" };
-      payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
+      if (!enabled) {
+        delete payload.reasoning;
+      }
       normalizeOpenAICompatibleReasoningReplay(payload, {
-        thinkingEnabled: true,
+        thinkingEnabled: enabled,
         shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
       });
+    };
+    return streamWithPayloadPolicy(underlying, model, context, options, patchThinking, undefined, {
+      reconcileCopy: (payload) => patchThinking(payload, true),
     });
   };
 }
@@ -935,6 +963,30 @@ export {
   resolveMoonshotThinkingType,
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 export { streamWithPayloadPatch };
+
+/** @internal Bundled reasoning wrappers reconcile edits and host-verified clears. Standalone replacements get the full patch. */
+export function streamWithOpenAICompatibleReasoningPatch(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patchPayload: (payload: Record<string, unknown>) => void,
+  reconcile: (
+    payload: Record<string, unknown>,
+    restore: () => void,
+    source: "edit" | "copy",
+  ) => void,
+): ReturnType<StreamFn> {
+  return streamWithPayloadPolicy(
+    underlying,
+    model,
+    context,
+    options,
+    patchPayload,
+    (payload, restore) => reconcile(payload, restore, "edit"),
+    { reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy") },
+  );
+}
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */
 export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */
