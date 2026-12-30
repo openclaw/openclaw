@@ -76,12 +76,17 @@ export async function preflightConfiguredNpmPluginTargets(
         try {
           const selected = await resolveNpmInstallSpecsForUpdateChannel({
             ...target,
+            config: params.config,
             timeoutMs: params.timeoutMs,
           });
           requiredSpec = selected.installSpec;
           const resolution = selected.npmResolution
             ? { ok: true as const, metadata: selected.npmResolution }
-            : await resolveNpmSpecMetadata({ spec: requiredSpec, timeoutMs: params.timeoutMs });
+            : await resolveNpmSpecMetadata({
+                spec: requiredSpec,
+                installTimeoutMs: params.timeoutMs,
+                config: params.config,
+              });
           if (!resolution.ok) {
             failure =
               resolution.category === "metadata-env"

@@ -163,6 +163,7 @@ type PluginUpdateVersionOutcomeParams = {
   nextVersion?: string;
   sourceFallbackSuffix: string;
   checkNewerExactPinnedClawHubDefaultLine?: boolean;
+  config?: Pick<OpenClawConfig, "timeouts">;
   updateChannel?: UpdateChannel;
   timeoutMs?: number;
 };
@@ -204,6 +205,7 @@ export async function buildPluginUpdateVersionOutcome(
           currentVersion: params.currentVersion,
           recordedSpec: params.record.spec,
           probeNpmVersion: npmProbeVersion,
+          config: params.config,
           updateChannel: params.updateChannel,
           timeoutMs: params.timeoutMs,
         })

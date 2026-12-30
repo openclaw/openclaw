@@ -36,6 +36,12 @@ if (argv[0] === 'view' && process.argv[5] === 'first-metadata-miss' && fs.readFi
   event('unavailable');
   process.stderr.write('E404 fixture metadata unavailable');
   process.exitCode = 1;
+ } else if (argv[0] === 'view' && process.argv[5] === 'slow-beta') {
+  const version = argv[1].endsWith('@latest') ? '2.0.0' : '2.1.0-beta.1';
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({...pkg, version}));
+    event('complete');
+  }, delay);
 } else if (argv[0] === 'view') {
   process.stdout.write(JSON.stringify(pkg));
   event('complete');
@@ -104,6 +110,49 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+it.each([
+  { work: 37, configured: undefined, expected: 60_000 },
+  { work: 125_000, configured: undefined, expected: 125_000 },
+  { work: 125_000, configured: 5000, expected: 5000 },
+  { work: 37, configured: 180_000, expected: 180_000 },
+])(
+  "selects the delayed beta release with $work ms for work and $expected ms for metadata",
+  async ({ work, configured, expected }) => {
+    await withPluginState("delayed-beta", async (state) => {
+      fixture.child = await state.writeText("npm-child.cjs", npmChildSource);
+      fixture.events = state.path("events.jsonl");
+      fixture.calls = [];
+      fixture.mode = "slow-beta";
+      fixture.delay = 100;
+      vi.stubEnv("NPM_CONFIG_GLOBALCONFIG", await state.writeText("global-npmrc", ""));
+      const result = await updateNpmInstalledPlugins({
+        config: {
+          timeouts:
+            configured === undefined
+              ? {}
+              : { "infra.install-source-utils.npm-spec-metadata": configured },
+          plugins: {
+            installs: { [pluginId]: { source: "npm", spec: pluginId, version: "1.0.0" } },
+          },
+        },
+        updateChannel: "beta",
+        timeoutMs: work,
+        dryRun: true,
+      });
+      expect(result.outcomes).toMatchObject([
+        { pluginId, status: "updated", nextVersion: "2.1.0-beta.1" },
+      ]);
+      const views = fixture.calls.filter((call) => npmCommandArgs(call.argv)?.[0] === "view");
+      for (const tag of ["beta", "latest"]) {
+        expect(views.some((call) => npmCommandArgs(call.argv)?.[1] === pluginId + "@" + tag)).toBe(
+          true,
+        );
+      }
+      expect(views.map((call) => call.timeoutMs)).toEqual(views.map(() => expected));
+    });
+  },
+);
 
 it.each([
   "ordinary",

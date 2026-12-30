@@ -64,7 +64,11 @@ describe("core update plugin availability", () => {
       },
     ]);
     expect(mocks.metadata).toHaveBeenCalledTimes(2);
-    expect(mocks.metadata).toHaveBeenLastCalledWith({ spec: "@example/second", timeoutMs: 1000 });
+    expect(mocks.metadata).toHaveBeenLastCalledWith({
+      spec: "@example/second",
+      installTimeoutMs: 1000,
+      config: params.config,
+    });
   });
 
   it("preserves an unclassified metadata failure", async () => {

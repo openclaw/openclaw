@@ -14,6 +14,7 @@ import {
 } from "semver";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SpawnResult } from "../process/exec.js";
 import { resolveUserPath, tryParseJson } from "../utils.js";
 import { resolveArchiveKind } from "./archive.js";
@@ -75,23 +76,35 @@ async function runNpmMetadataCommand(
   });
 }
 
-function resolveNpmViewTimeoutMs(timeoutMs?: number): number {
-  return timeoutMs ?? resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000);
+export type NpmMetadataLookupOptions = {
+  timeoutMs?: number;
+  installTimeoutMs?: number;
+  config?: Pick<OpenClawConfig, "timeouts">;
+  signal?: AbortSignal;
+};
+
+function npmViewCommandOptions(params: NpmMetadataLookupOptions) {
+  return {
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs(
+        "infra.install-source-utils.npm-spec-metadata",
+        Math.max(params.installTimeoutMs ?? 0, 60_000),
+        params.config,
+      ),
+    signal: params.signal,
+  };
 }
 
-export async function loadNpmPackageVersions({
-  packageName,
-  timeoutMs,
-  ...commandOptions
-}: {
-  packageName: string;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<string[] | null> {
-  const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
-    ...commandOptions,
-    timeoutMs: resolveNpmViewTimeoutMs(timeoutMs),
-  });
+export async function loadNpmPackageVersions(
+  params: NpmMetadataLookupOptions & {
+    packageName: string;
+  },
+): Promise<string[] | null> {
+  const versions = await runNpmMetadataCommand(
+    ["view", params.packageName, "versions", "--json"],
+    npmViewCommandOptions(params),
+  );
   if (versions.code !== 0) {
     return null;
   }
@@ -154,11 +167,11 @@ export function normalizeNpmViewMetadata(value: unknown, spec: string): NpmSpecR
   };
 }
 
-export async function resolveNpmSpecMetadata(params: {
-  spec: string;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): Promise<
+export async function resolveNpmSpecMetadata(
+  params: NpmMetadataLookupOptions & {
+    spec: string;
+  },
+): Promise<
   | {
       ok: true;
       metadata: NpmSpecResolution;
@@ -171,10 +184,7 @@ export async function resolveNpmSpecMetadata(params: {
 > {
   const res = await runNpmMetadataCommand(
     ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
-    {
-      timeoutMs: resolveNpmViewTimeoutMs(params.timeoutMs),
-      signal: params.signal,
-    },
+    npmViewCommandOptions(params),
   );
   if (res.code !== 0) {
     const raw = formatNpmCommandFailureOutput(res);

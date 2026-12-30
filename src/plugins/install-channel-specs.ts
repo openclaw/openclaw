@@ -1,4 +1,5 @@
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
+import type { NpmMetadataLookupOptions } from "../infra/install-source-utils.js";
 import {
   isExactSemverVersion,
   isPrereleaseSemverVersion,
@@ -133,6 +134,7 @@ type ChannelInstallParams = {
   coreVersion?: string;
   versionBoundToCore?: boolean;
   timeoutMs?: number;
+  config?: NpmMetadataLookupOptions["config"];
   followStableChannel?: boolean;
 };
 
@@ -166,10 +168,11 @@ function resolveCoreBoundNpmSpec(
 export async function resolveNpmInstallSpecsForUpdateChannel(
   params: ChannelInstallParams,
 ): Promise<NpmChannelInstallSpecs> {
+  const lookup = { installTimeoutMs: params.timeoutMs, config: params.config };
   if (params.followStableChannel) {
     const installSpec = resolveCoreBoundNpmSpec(params, true)!;
     const { resolveNpmSpecMetadata } = await import("../infra/install-source-utils.js");
-    const result = await resolveNpmSpecMetadata({ spec: installSpec, timeoutMs: params.timeoutMs });
+    const result = await resolveNpmSpecMetadata({ spec: installSpec, ...lookup });
     if (!result.ok && result.category === "metadata-env") {
       throw new NpmChannelResolutionError(`Could not resolve ${installSpec}: ${result.error}`);
     }
@@ -199,7 +202,7 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
   const resolveTag = async (tag: "beta" | "latest") => {
     const result = await resolveNpmSpecMetadata({
       spec: `${target.name}@${tag}`,
-      timeoutMs: params.timeoutMs,
+      ...lookup,
     });
     if (!result.ok) {
       if (result.category === "metadata-env") {
@@ -231,7 +234,7 @@ export async function resolveNpmInstallSpecsForUpdateChannel(
           packageName: target.name,
           selected: selected.metadata,
           coreVersion: params.coreVersion,
-          timeoutMs: params.timeoutMs,
+          lookup,
         });
   if (compatible?.version) {
     return {
@@ -254,7 +257,7 @@ async function resolveNewestCompatibleBetaChannelVersion(params: {
   packageName: string;
   selected: NpmSpecResolution;
   coreVersion?: string;
-  timeoutMs?: number;
+  lookup: NpmMetadataLookupOptions;
 }): Promise<NpmSpecResolution | null> {
   const hostVersion = params.coreVersion?.trim();
   if (!hostVersion || !params.selected.version) {
@@ -284,7 +287,7 @@ async function resolveNewestCompatibleBetaChannelVersion(params: {
     isCandidate: (version) =>
       !isPrereleaseSemverVersion(version) || resolvePrereleaseChannel(version) === "beta",
     isCompatible: (resolution) => !validate(resolution),
-    timeoutMs: params.timeoutMs,
+    lookup: params.lookup,
     onInspectFailure: (spec, error, category) => {
       if (category === "metadata-env") {
         throw new NpmChannelResolutionError(`Could not resolve ${spec}: ${error}`);

@@ -26,6 +26,7 @@ export async function reconcileUnchangedUpdate(params: {
         currentVersion: params.currentVersion,
         recordedSpec: params.record.spec,
         probeNpmVersion: params.resolution.version,
+        config: params.config,
         updateChannel: params.updateChannel,
         timeoutMs: params.timeoutMs,
       })

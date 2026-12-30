@@ -530,6 +530,78 @@ describe("runGatewayLoop", () => {
     },
   );
 
+  describe.each(["startup restart", "stop"] as const)("%s hard-exit watchdog", (phase) => {
+    it.each([
+      { graceMs: undefined, processOwner: true, delayMs: 327_000 },
+      { graceMs: 2_147_000_000, processOwner: true, delayMs: 2_147_483_647 },
+      { graceMs: 2_147_000_000, processOwner: false, delayMs: undefined },
+    ])("arms for $delayMs ms (grace=$graceMs, process owner=$processOwner)", async (row) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        row.graceMs === undefined
+          ? undefined
+          : JSON.stringify({
+              "gateway.shutdown": 600_000,
+              "gateway.service-stop": 610_000,
+              "cli.hard-exit-watchdog-grace": row.graceMs,
+            }),
+      );
+      const hardExit = vi.fn();
+      await mocks.armShutdownHardExitWatchdog.withImplementation(
+        ({ delayMs }) => {
+          const timer = setTimeout(hardExit, delayMs);
+          return { reportPending: vi.fn(), cancel: vi.fn(async () => clearTimeout(timer)) };
+        },
+        async () => {
+          await testLoop.withLifecycleClock(async () => {
+            await testLoop.withIsolatedSignals(async ({ captureSignal }) => {
+              const starting = testLoop.createLifecycleGate();
+              const closing = testLoop.createLifecycleGate();
+              const { exited } = launchLoop(
+                async () => {
+                  await starting.wait();
+                  return testLoop.createGatewayServer(closing.wait);
+                },
+                { ownsProcessLifecycle: row.processOwner },
+              );
+              await starting.entered;
+              if (phase === "stop") {
+                starting.release();
+                await vi.advanceTimersByTimeAsync(0);
+              }
+              try {
+                captureSignal(phase === "stop" ? "SIGTERM" : "SIGUSR2")();
+                await vi.advanceTimersByTimeAsync(1);
+                if (phase === "stop") {
+                  await closing.entered;
+                } else {
+                  expect(mocks.markGatewayRestartHandled).toHaveBeenCalledOnce();
+                }
+                expect(hardExit).not.toHaveBeenCalled();
+                if (row.delayMs === undefined) {
+                  expect(mocks.armShutdownHardExitWatchdog).not.toHaveBeenCalled();
+                } else {
+                  expect(mocks.armShutdownHardExitWatchdog).toHaveBeenCalled();
+                  for (const [watchdog] of mocks.armShutdownHardExitWatchdog.mock.calls) {
+                    expect(watchdog.delayMs).toBe(row.delayMs);
+                  }
+                }
+              } finally {
+                if (phase === "startup restart") {
+                  captureSignal("SIGTERM")();
+                }
+                starting.release();
+                closing.release();
+                await vi.advanceTimersByTimeAsync(0);
+                await exited;
+              }
+            });
+          });
+        },
+      );
+    });
+  });
+
   it("expires a queued startup restart using the refreshed budget after an update upgrade", async () => {
     mocks.peekGatewayRestartReason.mockReturnValue(undefined);
     process.env.OPENCLAW_SYSTEMD_UNIT = "openclaw-gateway.service";

@@ -821,6 +821,7 @@ export async function ensureOnboardingPluginInstalled(
       try {
         npmSpecs = await resolveNpmInstallSpecsForUpdateChannel({
           spec: npmSpec,
+          config: next,
           updateChannel,
           officialPackageName: entry.trustedSourceLinkedOfficialInstall
             ? parseRegistryNpmSpec(npmSpec)?.name

@@ -5,6 +5,7 @@ import { expectedNpmCommand } from "../test-utils/npm-command.js";
 import { npmCommandFailureCases } from "../test-utils/npm-spec-install-test-helpers.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import {
+  loadNpmPackageVersions,
   packNpmSpecToArchive,
   resolveArchiveSourcePath,
   resolveNpmPackArchiveMetadata,
@@ -117,25 +118,48 @@ it.each([
 describe("resolveNpmSpecMetadata", () => {
   it.each([
     { configured: undefined, timeoutMs: undefined, expected: 60_000 },
+    { configured: undefined, installTimeoutMs: 37, expected: 60_000 },
+    { configured: undefined, installTimeoutMs: 120_000, expected: 120_000 },
+    { configured: 15_000, installTimeoutMs: 120_000, expected: 15_000 },
+    { configured: 90_000, installTimeoutMs: 37, expected: 90_000 },
     { configured: 15_000, timeoutMs: undefined, expected: 15_000 },
     { configured: 90_000, timeoutMs: 120_000, expected: 120_000 },
     { configured: 90_000, timeoutMs: 5000, expected: 5000 },
   ])(
     "passes the metadata budget ($expected ms) to npm view",
-    async ({ configured, timeoutMs, expected }) => {
+    async ({ configured, timeoutMs, installTimeoutMs, expected }) => {
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
         JSON.stringify({ "infra.install-source-utils.npm-spec-metadata": configured }),
       );
       try {
         mockPackCommandResult({ stdout: JSON.stringify(packFields) });
+        const options = { timeoutMs, installTimeoutMs };
         await expect(
-          resolveNpmSpecMetadata({ spec: packFields.name, timeoutMs }),
+          resolveNpmSpecMetadata({ spec: packFields.name, ...options }),
         ).resolves.toMatchObject({ ok: true });
-        expect(runCommandWithTimeoutMock).toHaveBeenCalledWith(
-          expect.arrayContaining(["view", packFields.name]),
-          expect.objectContaining({ timeoutMs: expected }),
-        );
+        mockPackCommandResult({ stdout: JSON.stringify([packFields.version]) });
+        await expect(
+          loadNpmPackageVersions({ packageName: packFields.name, ...options }),
+        ).resolves.toEqual([packFields.version]);
+        for (const args of [
+          [
+            "view",
+            packFields.name,
+            "name",
+            "version",
+            "dist.integrity",
+            "dist.shasum",
+            "openclaw",
+            "--json",
+          ],
+          ["view", packFields.name, "versions", "--json"],
+        ]) {
+          expect(runCommandWithTimeoutMock).toHaveBeenCalledWith(
+            expectedNpmCommand(args),
+            expect.objectContaining({ timeoutMs: expected }),
+          );
+        }
       } finally {
         vi.unstubAllEnvs();
       }

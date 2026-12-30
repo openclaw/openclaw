@@ -1,5 +1,4 @@
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { withInstallActivity } from "../infra/install-progress.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
@@ -75,16 +74,12 @@ export async function installPluginFromNpmSpec(
   }
   const parsedSpec = parsed.parsed;
 
-  const metadataTimeoutMs = resolveTimeoutMs(
-    "infra.install-source-utils.npm-spec-metadata",
-    Math.max(timeoutMs, 60_000),
-    params.config,
-  );
+  const lookup = { installTimeoutMs: timeoutMs, config: params.config, signal: params.signal };
   const preparedMetadata = params.npmMetadata?.spec === spec ? params.npmMetadata : undefined;
   const metadataResult = preparedMetadata
     ? { ok: true as const, metadata: preparedMetadata.metadata }
     : await withInstallActivity(logger, "resolve", () =>
-        resolveNpmSpecMetadata({ spec, timeoutMs: metadataTimeoutMs, signal: params.signal }),
+        resolveNpmSpecMetadata({ spec, ...lookup }),
       );
   if (!metadataResult.ok) {
     return {
@@ -115,8 +110,7 @@ export async function installPluginFromNpmSpec(
         : await resolveTrustedOfficialPrereleaseResolution({
             spec: parsedSpec,
             resolvedPrereleaseVersion: npmResolution.version,
-            timeoutMs: metadataTimeoutMs,
-            signal: params.signal,
+            lookup,
           })
       : null;
     if (trustedResolution) {
@@ -148,8 +142,7 @@ export async function installPluginFromNpmSpec(
       parsedSpec,
       expectedPluginId,
       currentResolution: npmResolution,
-      timeoutMs: metadataTimeoutMs,
-      signal: params.signal,
+      lookup,
       logger,
     });
     if (compatibleResolution) {

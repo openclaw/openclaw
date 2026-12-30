@@ -200,6 +200,7 @@ async function resolveOfficialManagedInstallSpec(params: {
     clawhub ??
     (await resolveNpmInstallSpecsForUpdateChannel({
       spec: request.spec,
+      config: params.config,
       updateChannel,
       officialPackageName: packageName,
       coreVersion: VERSION,

@@ -297,6 +297,7 @@ export async function resolveNewerExactPinnedNpmDefaultLine(params: {
   currentVersion: string | undefined;
   recordedSpec: string | undefined;
   probeNpmVersion: string | undefined;
+  config?: Pick<OpenClawConfig, "timeouts">;
   updateChannel?: UpdateChannel;
   timeoutMs?: number;
 }): Promise<{ packageName: string; registryLine: "beta" | "latest"; version: string } | undefined> {
@@ -312,6 +313,7 @@ export async function resolveNewerExactPinnedNpmDefaultLine(params: {
 
   const specs = await resolveNpmInstallSpecsForUpdateChannel({
     spec: packageName,
+    config: params.config,
     updateChannel: params.updateChannel,
     timeoutMs: params.timeoutMs,
   }).catch(() => undefined);
@@ -321,9 +323,11 @@ export async function resolveNewerExactPinnedNpmDefaultLine(params: {
   const registryLine = specs.channelTag ?? "latest";
   const metadataResult = specs.npmResolution
     ? { ok: true as const, metadata: specs.npmResolution }
-    : await resolveNpmSpecMetadata({ spec: specs.installSpec, timeoutMs: params.timeoutMs }).catch(
-        () => undefined,
-      );
+    : await resolveNpmSpecMetadata({
+        spec: specs.installSpec,
+        installTimeoutMs: params.timeoutMs,
+        config: params.config,
+      }).catch(() => undefined);
   if (
     !metadataResult?.ok ||
     metadataResult.metadata.name !== packageName ||
