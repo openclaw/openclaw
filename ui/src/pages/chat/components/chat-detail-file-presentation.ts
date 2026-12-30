@@ -1,5 +1,8 @@
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
+import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
 import { type EditorId, openEditor } from "../../../lib/editor-links.ts";
+import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
+import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
 import type { createAttachmentDownload } from "./chat-attachment-download.ts";
 import type { createFileCopy } from "./chat-file-copy.ts";
 import type { FileReadingMode, FileViewControls } from "./chat-file-reader-controls.ts";
@@ -27,6 +30,8 @@ type FilePresentationState = {
   fileSearchOpen: boolean;
   fileWrap: boolean;
   fileReadingMode: FileReadingMode;
+  fileReadingModeExplicit: boolean;
+  filePreviewRenderer?: FileViewControls["filePreviewRenderer"];
   fileWrapBeforeEdit: boolean | null;
   fileReadingModeBeforeEdit: FileReadingMode | null;
   fileReadingModeBeforeSearch: FileReadingMode | null;
@@ -44,6 +49,7 @@ export function createFilePresentationState(mobile: boolean): FilePresentationSt
     fileSearchOpen: false,
     fileWrap: mobile && loadFileWrapPreference(),
     fileReadingMode: "highlighted",
+    fileReadingModeExplicit: false,
     fileWrapBeforeEdit: null,
     fileReadingModeBeforeEdit: null,
     fileReadingModeBeforeSearch: null,
@@ -168,6 +174,9 @@ export function createFilePresentationActions(context: {
       return;
     }
     if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      if (isComposingKeyboardEvent(event)) {
+        return;
+      }
       event.preventDefault();
       moveFileSearch(event.shiftKey ? -1 : 1);
     }
@@ -194,8 +203,20 @@ export function createFilePresentationActions(context: {
     if (mode === "preview") {
       closeFileSearch("outside");
     }
+    presentation.fileReadingModeExplicit = true;
     presentation.fileReadingMode = mode;
     context.invalidate();
+  };
+
+  const openWorkspaceFile = (target: MarkdownFileLinkTarget) => {
+    if (!target.documentRelative) {
+      context.props.onOpenWorkspaceFile?.(target);
+      return;
+    }
+    const content = context.content();
+    if (content?.kind === "file" && content.sessionFileSource) {
+      context.props.onOpenWorkspaceFile?.({ ...target, relativeTo: content });
+    }
   };
 
   const handlePanelClick = (event: MouseEvent) => {
@@ -205,7 +226,7 @@ export function createFilePresentationActions(context: {
     ) {
       context.interact("link");
     }
-    handleSidebarClick(event, context.props);
+    handleSidebarClick(event, { ...context.props, onOpenWorkspaceFile: openWorkspaceFile });
   };
 
   const handlePanelKeyDown = (event: KeyboardEvent) => {
@@ -232,7 +253,7 @@ export function createFilePresentationActions(context: {
       context.fileCopy.copy("contents");
       return;
     }
-    handleSidebarKeydown(event, context.props);
+    handleSidebarKeydown(event, { ...context.props, onOpenWorkspaceFile: openWorkspaceFile });
   };
 
   function resetFilePresentation(
@@ -249,15 +270,18 @@ export function createFilePresentationActions(context: {
           !context.htmlPreview.file &&
           !/\.(?:md|markdown|mkd)$/i.test(content.name) &&
           content.mimeType !== "text/markdown" &&
-          content.mimeType !== "image/svg+xml";
+          !isSvgImageMediaPath(content.name, content.mimeType);
     presentation.fileWrapBeforeEdit = null;
+    presentation.fileReadingModeExplicit = false;
     presentation.fileReadingMode =
       content?.kind === "file" &&
       navigation?.line == null &&
       content.line == null &&
       (/\.(?:md|markdown|mkd)$/i.test(content.name) ||
         content.mimeType === "text/markdown" ||
-        (context.props.filePresentation !== "mobile" && content.mimeType === "image/svg+xml"))
+        presentation.filePreviewRenderer ||
+        (context.props.filePresentation !== "mobile" &&
+          isSvgImageMediaPath(content.name, content.mimeType)))
         ? "preview"
         : "highlighted";
     presentation.fileReadingModeBeforeEdit = null;
@@ -324,7 +348,8 @@ export function createFilePresentationActions(context: {
         context.htmlPreview.showPreview();
       } else if (
         /\.(?:md|markdown|mkd)$/i.test(request.file.name) ||
-        request.file.mimeType === "text/markdown"
+        request.file.mimeType === "text/markdown" ||
+        presentation.filePreviewRenderer
       ) {
         changeFileReadingMode("preview");
       }
@@ -402,8 +427,8 @@ export function renderFilePanelPresentation(context: {
     invalidate: () => void;
   };
 }): SidebarPanelProps {
-  const content = context.props.content;
   const state = context.state;
+  const content = state.visibleContent;
   const { presentation } = context;
   const file = context.htmlPreview.file;
   const matches = context.actions.fileSearchMatches();
@@ -433,10 +458,11 @@ export function renderFilePanelPresentation(context: {
       workspace: context.props.fileWorkspace ?? undefined,
       onCloseSearch: context.actions.closeFileSearch,
       readingMode: presentation.fileReadingMode,
+      filePreviewRenderer: presentation.filePreviewRenderer,
       imagePreview:
         context.props.filePresentation !== "mobile" &&
         content?.kind === "file" &&
-        content.mimeType === "image/svg+xml"
+        isSvgImageMediaPath(content.name, content.mimeType)
           ? { content: state.fileSavedContent }
           : undefined,
       markdown:
@@ -449,6 +475,7 @@ export function renderFilePanelPresentation(context: {
                 remoteImages: false,
                 codeBlockInteraction: "interactive",
                 fileLinks: true,
+                documentFileLinks: Boolean(content.sessionFileSource && content.path),
                 sessionLinks: true,
                 interactiveImages: context.props.onOpenImage !== null,
               },
@@ -511,6 +538,7 @@ export function renderFilePanelPresentation(context: {
     fileBack: context.props.fileBack ?? undefined,
     onClose: context.actions.close,
     onOpenImage: context.props.onOpenImage ?? undefined,
+    onBrowseFiles: context.props.onBrowseFiles ?? undefined,
     onViewRawText: context.actions.showRawText,
     onClick: context.actions.handlePanelClick,
     onKeydown: context.actions.handlePanelKeyDown,
@@ -520,6 +548,7 @@ export function renderFilePanelPresentation(context: {
 }
 
 export const chatDetailPanelProperties = {
+  registerPanelHost: { default: undefined, attribute: false },
   attachmentChat: { default: undefined, attribute: false },
   onScrollPortRef: { default: undefined, attribute: false },
   panelPresentation: { default: undefined, attribute: false },
@@ -540,6 +569,7 @@ export const chatDetailPanelProperties = {
   allowExternalEmbedUrls: { default: false },
   embedded: { default: false },
   onOpenWorkspaceFile: { default: null, attribute: false },
+  onBrowseFiles: { default: null, attribute: false },
   onOpenSessionLink: { default: null, attribute: false },
   onRevealInWorkspace: { default: null, attribute: false },
   onOpenImage: { default: null, attribute: false },

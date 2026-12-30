@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import * as ts from "typescript/ast";
@@ -108,8 +109,6 @@ const migratedBundledPluginSessionAccessorFiles = new Set([
   "extensions/discord/src/monitor/native-command-model-picker-ui.ts",
   "extensions/discord/src/monitor/thread-session-close.ts",
   "extensions/feishu/src/reasoning-preview.ts",
-  "extensions/memory-core/src/dreaming-phases.ts",
-  "extensions/memory-core/src/dreaming-narrative.ts",
   "extensions/mattermost/src/mattermost/model-picker.ts",
   "extensions/matrix/src/matrix/monitor/handler.ts",
   "extensions/matrix/src/session-route.ts",
@@ -136,9 +135,6 @@ const migratedSessionAccessorWriteFiles = new Set([
   "src/agents/embedded-agent-subscribe.handlers.compaction.runtime.ts",
   "src/agents/embedded-agent-runner/run/attempt.ts",
   "src/agents/live-model-switch.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-checkpoint.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-marking.ts",
-  "src/agents/main-session-recovery/main-session-restart-recovery-store.ts",
   "src/agents/session-suspension.ts",
   "src/auto-reply/reply/abort.ts",
   "src/agents/subagents/registry/subagent-control.ts",
@@ -214,7 +210,6 @@ const migratedMemoryHostSessionCorpusFiles = new Set([
 const memoryHostSessionCorpusFunctionNames = new Set([
   "listSessionTranscriptCorpusEntriesForAgentSync",
   "listSessionTranscriptCorpusEntriesForAgent",
-  "loadDreamingNarrativeTranscriptPathSetForAgent",
   "loadSessionTranscriptClassificationForAgent",
   "listSessionFilesForAgent",
 ]);
@@ -223,6 +218,20 @@ const legacyMemoryHostSessionCorpusNames = new Set([
   "loadSessionTranscriptClassificationForSessionsDir",
   "readSessionTranscriptClassificationStore",
 ]);
+
+const sessionAccessorSyntaxTrigger = new RegExp(
+  [
+    ...legacyReaderNames,
+    ...legacyWriterNames,
+    ...legacyTranscriptWriterNames,
+    ...legacyLifecycleCleanupNames,
+    ...sessionStoreRuntimeFileBackedCompatNames,
+    ...embeddedAgentSessionFileRuntimeNames,
+    ...materializingSessionEntryAccessorNames,
+    ...legacyMemoryHostSessionCorpusNames,
+    "runEmbeddedAgent",
+  ].join("|"),
+);
 
 type BoundaryViolation = { line: number; reason: string };
 const sessionAccessorDebtCountsSchema = z.record(z.string(), z.record(z.string(), z.number()));
@@ -506,7 +515,6 @@ export function findSessionAccessorWriteBoundaryViolations(
   facts: SessionAccessorSyntaxFacts,
 ) {
   return findNamedBoundaryViolations(facts, legacyWriterNames, "legacy session store writer", {
-    // These owners forward released SDK callbacks; internal calls remain forbidden.
     import: (declaration, specifier) =>
       ts.isStringLiteral(declaration.moduleSpecifier) &&
       declaration.moduleSpecifier.text === "../../plugin-sdk/session-store-runtime.js" &&
@@ -551,8 +559,6 @@ export const findSessionLifecycleCleanupBoundaryViolations = namedBoundaryRule(
   "legacy session store lifecycle cleanup",
 );
 
-// Source roots shared by the enforced boundary checks in main() and the debt
-// ratchet below; keeping one list prevents the two scans from drifting apart.
 const readSourceRootPaths = [
   "packages/memory-host-sdk/src/host",
   "extensions/discord/src/monitor",
@@ -662,14 +668,9 @@ export function findMemoryHostSessionCorpusBoundaryViolations(
   return violations;
 }
 
-// Debt ratchet: the boundary checks above only scan files already on the
-// migrated lists, so unmigrated files could quietly gain new legacy call
-// sites. The checked-in baseline locks each unmigrated file's current legacy
-// call-site count per concern; any drift from the baseline fails the guard.
 const sessionAccessorDebtBaselineRelativePath = "scripts/lib/session-accessor-debt-baseline.json";
 const debtBaselineRegenCommand = "pnpm lint:tmp:session-accessor-boundary:gen";
 
-// Keys sorted alphabetically so the generated baseline JSON stays deterministic.
 const sessionAccessorDebtConcerns = {
   embeddedAgentSessionTarget: {
     sourceRootPaths: ["extensions/voice-call/src"],
@@ -750,14 +751,17 @@ export async function collectSessionAccessorFindings(repoRoot: string) {
       ...enforcementConcerns.flatMap((concern) => [...concern.migratedFiles]),
     ]),
   ];
-  // Broad roots subsume narrow roots and explicit migrated files. The shared
-  // collector keeps only a batch of trees; facts live for one file, not the corpus.
   const sourceRoots = roots.filter(
     (root) => !roots.some((other) => other !== root && root.startsWith(`${other}/`)),
   );
   await collectFileViolations({
     repoRoot,
     sourceRoots: resolveSourceRoots(repoRoot, sourceRoots),
+    skipFile: (fileName) => {
+      const content = readFileSync(fileName, "utf8");
+      // Escaped identifiers and string keys need the decoded syntax walk.
+      return !content.includes("\\") && !sessionAccessorSyntaxTrigger.test(content);
+    },
     findViolations: (content, fileName, sourceFile) => {
       const filePath = path.relative(repoRoot, fileName);
       const relativePath = normalizeRelativePath(filePath);
@@ -833,9 +837,6 @@ export function compareSessionAccessorDebt(
 }
 type DebtComparison = ReturnType<typeof compareSessionAccessorDebt>;
 
-// Improvements fail the guard too: passing silently would leave the baseline
-// stale, letting a later change reintroduce legacy call sites up to the old
-// count without tripping the ratchet.
 export function formatSessionAccessorDebtImprovements(
   improvements: DebtComparison["improvements"],
 ) {
@@ -882,7 +883,6 @@ function compareMigratedFilePaths(left: string, right: string, sourceRootPaths: 
   if (rootOrder !== 0) {
     return rootOrder;
   }
-  // Recursive directory walks visit nested files before same-prefix sibling files.
   const leftTraversalPath = left.replaceAll("/", "\0");
   const rightTraversalPath = right.replaceAll("/", "\0");
   return leftTraversalPath < rightTraversalPath

@@ -43,8 +43,6 @@ async function readTerminalMemorySearchResult(
   source: ActiveMemoryTranscriptSource,
   toolsAllow: readonly string[],
 ): Promise<TerminalMemorySearchResult | undefined> {
-  // memory_get consumes a path discovered by another tool; it is not an
-  // independent fallback that should delay terminal unavailability.
   const recallPathNames = new Set(
     toolsAllow
       .map((toolName) => normalizeLowercaseStringOrEmpty(toolName))
@@ -117,7 +115,6 @@ export function watchTerminalMemorySearchResult(params: {
           params.getTranscriptSources(),
           params.toolsAllow,
         );
-        // Execution can settle while this transcript read is still in flight.
         if (signal.aborted) {
           return;
         }
@@ -128,7 +125,6 @@ export function watchTerminalMemorySearchResult(params: {
         }
       } catch (error) {
         rethrowIncognitoSessionError(error);
-        // Transcript polling is opportunistic; normal timeout handling remains authoritative.
       }
       await sleepWithAbort(TERMINAL_MEMORY_SEARCH_POLL_INTERVAL_MS, signal, { ref: false }).catch(
         () => undefined,

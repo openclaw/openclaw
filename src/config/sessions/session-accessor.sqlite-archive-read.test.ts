@@ -8,6 +8,7 @@ import { buffer as consumeBuffer } from "node:stream/consumers";
 import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
@@ -160,7 +161,6 @@ it("pages the unique run generation and rejects replaced, deleted, corrupt, or a
       "successor",
       archive("successor", answerFor("next-run", "x".repeat(MAX_TASK_ARCHIVE_RECORD_BYTES))),
     );
-    // The capped candidate cannot establish whether the readable match is unique.
     await expectUnavailable(
       "Archived transcript is unavailable because a record exceeds the task-history read capacity.",
     );
@@ -215,7 +215,6 @@ it("pages the unique run generation and rejects replaced, deleted, corrupt, or a
       [root, 1],
       [reply, 1027],
     ]);
-    // Duplicate IDs resolve to the latest node; a cycle discards the whole path.
     const latest = { ...reply, message: { ...reply.message, content: "Latest" } };
     replaceEvents([root, reply, latest]);
     expectEntries(await readPage(), [
@@ -259,7 +258,6 @@ it("pages the unique run generation and rejects replaced, deleted, corrupt, or a
     expectEntries(beginning, [[user, 1]]);
     expect(beginning?.nextCursor).toBeUndefined();
 
-    // Raw JSON keeps last-key, Unicode, and whitespace semantics under the page byte budget.
     const largeText = "x".repeat(2048);
     const smallAnswer = JSON.stringify(answer);
     const failure = {
@@ -595,7 +593,7 @@ it("retains exact multiline imported events through deletion and final-answer lo
     expect(deletion.deleted).toBe(true);
     expect(deletion.archivedTranscripts).toHaveLength(1);
     const archivePath = deletion.archivedTranscripts[0]!.archivedPath;
-    expect(archiveCompression.readSessionArchiveContentSync(archivePath)).toBe(
+    expect(readSessionArchiveText(archivePath)).toBe(
       `${rows.map((row) => row.event_json).join("\n")}\n`,
     );
     await expect(history.findSessionTranscriptArchiveEventReadOnly(scope, runId)).resolves.toEqual({
@@ -614,7 +612,6 @@ it("reads a short final answer beyond the runtime string limit while the caller 
       type: "message",
       message: { role: "user", content: "x".repeat(64 * 1024) },
     }) + "\n";
-  // The September 2026 failure was the runtime's single-string limit, not an archive byte limit.
   const historyRows = Math.ceil((bufferConstants.MAX_STRING_LENGTH + 1) / historyLine.length);
   const compressed = Readable.from([
     JSON.stringify({ type: "session", id: sessionId }) + "\n",

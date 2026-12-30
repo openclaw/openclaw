@@ -71,7 +71,6 @@ it.each([
       VALUES ('agent:main:main', '{"type":"observation","pluginId":null,"accountId":null,"senderKind":"unknown"}', 'cli', 1, 1, 1);`);
       seedSql`INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('history', 0, ${transcript}, 1)`.run();
     } else {
-      // The observed turn-less 70ca91f3 store has these first-use memory rows.
       seed.exec(`
           INSERT INTO memory_index_meta (key, value) VALUES ('memory_index_meta_v1', '{"model":"fts-only","provider":"none"}'), ('memory_vector_rebuild_v1', 'clean');
         `);
@@ -122,7 +121,7 @@ it.each([
       await expect(ready).resolves.toEqual({ schemaPublicationDeferred: false });
     }
     if (refused || scenario === "recorded-secondary") {
-      expect(fs.readFileSync(pathname)).toEqual(before);
+      expect(fs.readFileSync(pathname).equals(before), pathname).toBe(true);
     } else {
       using migrated = new DatabaseSync(pathname, { readOnly: true });
       const sql = sessionSqlFixture(migrated);

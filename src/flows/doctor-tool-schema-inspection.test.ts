@@ -4,10 +4,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as mcpConfig from "../agents/agent-bundle-mcp-runtime-config.js";
 import { createMcpProofPluginRegistry } from "../agents/mcp-connection-resolver.test-fixtures.js";
 import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
+import * as doctorMetadata from "../commands/doctor/shared/plugin-metadata-snapshot-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as discovery from "../plugins/discovery.js";
 import * as manifests from "../plugins/manifest-registry.js";
+import {
+  getPluginCache,
+  getPluginCacheRetirementSignal,
+  type PluginCache,
+} from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import * as pluginMigrations from "../plugins/plugin-state-migration-readiness.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import * as pluginTools from "../plugins/tools.js";
@@ -24,6 +31,8 @@ afterEach(() => {
 
 it.each([
   { mode: "doctor", fails: false, variant: "tools" },
+  { mode: "lint", fails: false, variant: "deferred" },
+  { mode: "lint", fails: false, variant: "rejected-deferral" },
   { mode: "lint", fails: true, variant: "tools" },
   { mode: "doctor", fails: false, variant: "missing-provider-collision" },
   { mode: "doctor", fails: false, variant: "provider-collision" },
@@ -39,7 +48,9 @@ it.each([
     const collision = variant.endsWith("collision");
     const withoutPluginTools = variant === "provider-without-tools";
     const toolName = collision ? "web_search" : "fleet_tool";
-    const providerOnly = variant !== "tools" && variant !== "missing-provider-collision";
+    const deferred = variant === "deferred" || variant === "rejected-deferral";
+    const providerOnly =
+      !deferred && variant !== "tools" && variant !== "missing-provider-collision";
     const providerFirst = variant === "early-duplicate-provider-collision";
     const providerPluginId = providerFirst ? "a-search-provider" : "z-search-provider";
     const duplicateProvider = variant === "duplicate-provider-collision" || providerFirst;
@@ -57,6 +68,18 @@ it.each([
         },
       },
       async (state) => {
+        const pendingPluginId = variant === "tools" && !fails ? "pending-tool" : undefined;
+        const migrationReason = "Package convergence must wait for the updating parent.";
+        if (pendingPluginId) {
+          vi.spyOn(pluginMigrations, "readPluginStateMigrationReadinessAsync").mockResolvedValue([
+            {
+              pluginId: pendingPluginId,
+              reason: migrationReason,
+              command: "openclaw update repair",
+              requiresStateMigration: true,
+            },
+          ]);
+        }
         const events = state.path("doctor-tool-events.jsonl");
         const unexpectedProbe = state.path("requester-server-probed");
         const ids = [
@@ -64,6 +87,7 @@ it.each([
           "fleet-tool",
           "failed-tool",
           "excluded-tool",
+          ...(pendingPluginId ? [pendingPluginId] : []),
           ...(providerOnly && !providerFirst ? [providerPluginId] : []),
         ];
         const paths = ids.map((id) => {
@@ -132,7 +156,12 @@ module.exports = { id, register(api) {
           tools: {
             allow: withoutPluginTools
               ? ["web_search", "requester__*"]
-              : [toolName, "failed_tool", "requester__*"],
+              : [
+                  toolName,
+                  "failed_tool",
+                  "requester__*",
+                  ...(pendingPluginId ? ["pending_tool"] : []),
+                ],
           },
         });
         const cfg: OpenClawConfig = {
@@ -184,6 +213,24 @@ module.exports = { id, register(api) {
         const rejectColdRead = vi.fn(() => {
           throw new Error("cold plugin metadata read after inspection preparation");
         });
+        const observedCaches = new Set<PluginCache>();
+        const deferredDisposals: Array<() => Promise<void>> = [];
+        const metadataAliveDuringRelease: boolean[] = [];
+        const deferralFailure = new Error("caller refused inspection disposal");
+        const createScope = doctorMetadata.createDoctorPluginMetadataSnapshotScope;
+        vi.spyOn(doctorMetadata, "createDoctorPluginMetadataSnapshotScope").mockImplementation(
+          (params) => {
+            const scope = createScope(params);
+            return {
+              ...scope,
+              run: (selection, operation) =>
+                scope.run(selection, () => {
+                  observedCaches.add(getPluginCache());
+                  return operation();
+                }),
+            };
+          },
+        );
         const acquireInspection = pluginTools.acquirePluginToolInspectionRegistry;
         const loadMcpConfig = mcpConfig.loadSessionMcpConfig;
         vi.spyOn(pluginTools, "acquirePluginToolInspectionRegistry").mockImplementation(
@@ -201,7 +248,18 @@ module.exports = { id, register(api) {
                 return loadMcpConfig(request);
               });
             }
-            return inspection;
+            const release = inspection.release;
+            return {
+              ...inspection,
+              release: async () => {
+                metadataAliveDuringRelease.push(
+                  [...observedCaches].every(
+                    (cache) => !getPluginCacheRetirementSignal(cache).aborted,
+                  ),
+                );
+                await release();
+              },
+            };
           },
         );
         const operation = withPluginRuntimeRegistryScope(caller.registry, () =>
@@ -210,10 +268,20 @@ module.exports = { id, register(api) {
             cfg,
             runtime: defaultRuntime,
             env: process.env,
+            ...(deferred
+              ? {
+                  deferInspectionDisposal: (dispose: () => Promise<void>) => {
+                    if (variant === "rejected-deferral") {
+                      throw deferralFailure;
+                    }
+                    deferredDisposals.push(dispose);
+                  },
+                }
+              : {}),
           }),
         );
-        if (fails) {
-          await expect(operation).rejects.toBe(detectorFailure);
+        if (fails || variant === "rejected-deferral") {
+          await expect(operation).rejects.toBe(fails ? detectorFailure : deferralFailure);
         } else {
           const findings = await operation;
           const expectFinding = (fields: Partial<HealthFinding>) =>
@@ -238,8 +306,20 @@ module.exports = { id, register(api) {
           if (!withoutPluginTools) {
             expectFinding({
               target: "failed-tool",
+              message: expect.stringContaining("because registration failed"),
               requirement: expect.stringContaining("fixture registration unavailable"),
             });
+          }
+          if (pendingPluginId) {
+            expect(findings.filter((finding) => finding.target === pendingPluginId)).toEqual([
+              expect.objectContaining({
+                severity: "warning",
+                message:
+                  "Plugin pending-tool tool schemas were not inspected because its data/settings upgrade is unfinished.",
+                requirement: "plugin-state-migration",
+                fixHint: expect.stringContaining('Run "openclaw update repair"'),
+              }),
+            ]);
           }
           if (variant === "cleanup-errors") {
             expectFinding({
@@ -247,6 +327,21 @@ module.exports = { id, register(api) {
               requirement: expect.stringContaining("Plugin tool inspection cleanup failed"),
             });
           }
+        }
+        if (variant === "deferred") {
+          try {
+            expect(deferredDisposals).toHaveLength(1);
+            expect(observedCaches.size).toBeGreaterThan(0);
+            for (const cache of observedCaches) {
+              expect(getPluginCacheRetirementSignal(cache).aborted).toBe(false);
+            }
+          } finally {
+            await Promise.all(deferredDisposals.map((dispose) => dispose()));
+          }
+        }
+        expect(metadataAliveDuringRelease).toEqual([true]);
+        for (const cache of observedCaches) {
+          expect(getPluginCacheRetirementSignal(cache).aborted).toBe(true);
         }
         expect(rejectColdRead).not.toHaveBeenCalled();
         expect(resolveRequester).not.toHaveBeenCalled();

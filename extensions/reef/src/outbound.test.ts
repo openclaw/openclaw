@@ -94,16 +94,18 @@ describe("reefOutboundAdapter", () => {
       authoritySignal: firstAuthority.signal,
     });
     firstAuthority.activate({ flow, friends: {}, reviews: {} } as never);
-    const stale = reefMessageAdapter.send.text({ cfg: {}, to: "reef:alice", text: "stale" });
-    await Promise.race([guardEntered.promise, stale]);
-    expect(classifier.classify).toHaveBeenCalledOnce();
-
+    const stale = reefMessageAdapter.send
+      .text({ cfg: {}, to: "reef:alice", text: "stale" })
+      .catch((error: unknown) => error);
     const replacementAuthority = createReefRuntimeAuthority();
-    const replacement = { flow: {}, friends: {}, reviews: {} } as never;
-    replacementAuthority.activate(replacement);
     try {
+      await Promise.race([guardEntered.promise, stale]);
+      expect(classifier.classify).toHaveBeenCalledOnce();
+
+      const replacement = { flow: {}, friends: {}, reviews: {} } as never;
+      replacementAuthority.activate(replacement);
       guardPaused.resolve();
-      const staleResult = await stale.catch((error: unknown) => error);
+      const staleResult = await stale;
 
       expect(relay.sendEnvelope).not.toHaveBeenCalled();
       expect(staleResult).toBeInstanceOf(PlatformMessageNotDispatchedError);
@@ -111,24 +113,76 @@ describe("reefOutboundAdapter", () => {
     } finally {
       replacementAuthority.release();
       firstAuthority.release();
+      guardPaused.resolve();
+      await stale;
     }
   });
 
   it("terminally rejects unapproved Reef peers", async () => {
     const { flow, trusted } = await createFlow();
     await trusted.remove("alice");
-    createReefRuntimeAuthority().activate({ flow, friends: {}, reviews: {} } as never);
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      const error = await reefMessageAdapter.send.text(message).catch((caught: unknown) => caught);
 
-    const error = await reefMessageAdapter.send.text(message).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
+      expect(error).toMatchObject({
+        cause: {
+          name: "ReefOutboundRejectedError",
+          message: expect.stringContaining("not approved"),
+        },
+        retryable: false,
+      });
+    } finally {
+      authority.release();
+    }
+  });
 
-    expect(error).toBeInstanceOf(PlatformMessageNotDispatchedError);
-    expect(error).toMatchObject({
-      cause: {
-        name: "ReefOutboundRejectedError",
-        message: expect.stringContaining("not approved"),
-      },
-      retryable: false,
+  it("keeps only held conversation turns queued for reply correlation", async () => {
+    const { flow, stores, relay } = await createFlow({
+      verdicts: [{ ...allow, decision: "review" }],
     });
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      for (const preparedMessageId of [undefined, messageId]) {
+        await expect(
+          reefMessageAdapter.send.text({ ...message, preparedMessageId }),
+        ).rejects.toMatchObject({
+          cause: { reviewOutcome: "pending" },
+          pendingReview: expect.stringMatching(/^[a-f0-9]{64}$/),
+          retryable: preparedMessageId !== undefined,
+          ...(preparedMessageId ? { retryAfterReview: true } : {}),
+        });
+      }
+      const held = (await stores.reviews.list()).find((review) => review.id === messageId);
+      await flow.decideReview(held!.approvalDigest, true);
+      await expect(
+        reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+      ).rejects.toMatchObject({ retryAfterReview: true });
+      expect(relay.sendEnvelope).toHaveBeenCalledOnce();
+    } finally {
+      authority.release();
+    }
+    await expect(
+      reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+    ).rejects.toMatchObject({ retryWhenConnected: true });
+  });
+
+  it("stops old queued holds without losing identified turns or unrelated retries", () => {
+    const recover = (failure: string, preparedMessageId?: string) =>
+      reefMessageAdapter.durableFinal.admitDeferredDelivery({
+        cfg: {},
+        channel: "reef",
+        to: "alice",
+        phase: "recovery",
+        priorFailure: { message: failure, preparedMessageId },
+      }).status;
+    const held = "review approval pending | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED";
+    expect(recover(held)).toBe("permanent_rejection");
+    expect(recover(held, messageId)).toBe("allowed");
+    expect(recover("guard unavailable")).toBe("allowed");
   });
 
   it("keeps guard availability failures retryable before dispatch", async () => {

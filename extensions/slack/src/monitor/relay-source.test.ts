@@ -242,9 +242,6 @@ const PROXY_ENV_KEYS = [
   "no_proxy",
 ] as const;
 
-// Second self-signed loopback certificate for an https:// proxy hop. It is never
-// added to the default CA store, so trust for the proxy can only come from the
-// managed-proxy CA file.
 const PROXY_TEST_TLS_CERT = `-----BEGIN CERTIFICATE-----
 MIIBtTCCAVugAwIBAgIUN8NgmbHQwympZgnlu0iBZS3MF7EwCgYIKoZIzj0EAwIw
 ITEfMB0GA1UEAwwWc2xhY2stcmVsYXktcHJveHkudGVzdDAgFw0yNjA5MTAxNzI1
@@ -339,7 +336,6 @@ async function createRelayProxyFixture(
     clientSocket.once("close", () => proxyClosed.resolve());
     connectStarted.resolve();
     if (options.stall) {
-      // CONNECT detaches HTTP's half-close handler; finish after the client aborts.
       clientSocket.once("end", () => clientSocket.end());
       clientSocket.resume();
       return;
@@ -396,7 +392,6 @@ async function createRelayProxyFixture(
   };
 }
 
-/** Greets the next relay connection with hello plus one routed event; resolves with its ack. */
 function expectRelayAck(relay: WebSocketServer, deliveryId: string): Promise<unknown> {
   const ack = deferred<unknown>();
   relay.once("connection", (socket) => {
@@ -409,7 +404,6 @@ function expectRelayAck(relay: WebSocketServer, deliveryId: string): Promise<unk
   return ack.promise;
 }
 
-/** Runs the relay monitor against a fixture; `stopped` settles with the monitor's rejection, if any. */
 function startRelayMonitor(
   fixture: { url: string },
   setStatus?: (status: Record<string, unknown>) => void,
@@ -568,7 +562,6 @@ describe("Slack relay proxy environment", () => {
         }
       });
       try {
-        // The second disconnect is the backoff retry after the first 407.
         await secondDisconnect.promise;
         expect(fixture.connects).toEqual([
           { target: fixture.target, authorizationPresent: false, proxyAuthorization: "invalid" },
@@ -580,6 +573,7 @@ describe("Slack relay proxy environment", () => {
             lastError: expect.stringContaining("HTTP/1.1 407 Proxy Authentication Required"),
           });
         }
+        expect(disconnects[1]?.lastDisconnect).toEqual(disconnects[0]?.lastDisconnect);
         expect(fixture.relayConnections()).toBe(0);
         expect(fixture.upgrades).toEqual([]);
         expect(monitor.acceptRelayEvent).not.toHaveBeenCalled();

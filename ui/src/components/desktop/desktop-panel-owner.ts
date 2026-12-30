@@ -28,12 +28,11 @@ import {
 import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state.ts";
 import { projectDesktopPanelView } from "./desktop-panel-view-data.ts";
 import { DesktopSessionOwner } from "./desktop-session-owner.ts";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
+import { desktopSourceForEnvironment, sameDesktopTarget } from "./desktop-source.ts";
 import { createDesktopHostSetupOwner } from "./host-desktop-setup.ts";
 
 registerDesktopEnglish();
 
-/** Synchronous authority for connections, credentials, and source selection; Solid owns rendering. */
 export function createDesktopPanel(
   host: SolidBridgeElement<DesktopPanelInputs>,
   scheduleAfterRender: (callback: () => void | (() => void)) => void,
@@ -50,7 +49,6 @@ export function createDesktopPanel(
   let errorText: string | null = null;
   let noticeText: string | null = null;
   let disconnectedReason: string | null = null;
-  // Presentation facts only; connection admission and recovery remain with the native owner.
   let connectionTransition: "connecting" | "taking-control" | "switching-to-viewing" = "connecting";
   let connectionFailure: "error" | "lost" | "closed" | null = null;
   let desktopApps: WorkerDesktopAppId[] = [];
@@ -64,10 +62,8 @@ export function createDesktopPanel(
   const recheck = () => void refreshEnvironments(undefined, undefined, true);
   const hostSetup = createDesktopHostSetupOwner(host, notify, recheck);
   let controlTakeoverRecoveryUsed = false;
-  // Automatic resolution follows the session; an explicit choice owns its pop-out target.
   let selection: "pending" | "resolved" | "explicit" | "picker" = "pending";
   const usesAutomaticSource = () => selection === "pending" || selection === "resolved";
-  const automaticPicker = () => usesAutomaticSource() && host.embedded && host.sessionKey !== null;
   const sessionSource = new DesktopSessionOwner(
     host,
     notify,
@@ -79,7 +75,6 @@ export function createDesktopPanel(
       }
     },
     () => {
-      // Inventory refresh advances operationId; active viewers and credential prompts keep their owner.
       if (
         (phase === "picker" || (phase === "inventory-error" && usesAutomaticSource())) &&
         !host.suppressed &&
@@ -91,9 +86,11 @@ export function createDesktopPanel(
     () =>
       (phase === "picker" && !loading) || phase === "inventory-error"
         ? null
-        : (currentId ?? (usesAutomaticSource() ? host.requestedSource : null)),
+        : (currentId ??
+          (usesAutomaticSource() && typeof host.requestedSource === "string"
+            ? host.requestedSource
+            : null)),
     (error) => {
-      // Failed refreshes keep an attached viewer, but cannot strand initial target loading.
       if (usesAutomaticSource() && (phase === "picker" || phase === "inventory-error")) {
         sessionSource.invalidate();
         operation += 1;
@@ -116,7 +113,6 @@ export function createDesktopPanel(
   const lifecycle = createDesktopPanelLifecycle(host, scheduleAfterRender, {
     dockLayout,
     reconcile,
-    // Inventory and target events admit connection changes in the synchronous owner.
     subscribeClient: (client) => sessionSource.subscribe(client),
     handleToggleRequest: (event) => handleToggleRequest(event),
     detach,
@@ -153,7 +149,6 @@ export function createDesktopPanel(
     }
     const gatewayAvailabilityChanged =
       next.client !== previous?.client || next.available !== previous?.available;
-    // Embedded source props track placement without replacing a picker's explicit choice.
     const contextChanged =
       gatewayAvailabilityChanged ||
       next.sessions !== previous?.sessions ||
@@ -161,10 +156,9 @@ export function createDesktopPanel(
       next.documentMode !== previous?.documentMode ||
       next.sessionKey !== previous?.sessionKey ||
       next.documentControl !== previous?.documentControl ||
-      (next.requestedSource !== previous?.requestedSource &&
+      (!sameDesktopTarget(next.requestedSource, previous?.requestedSource ?? null) &&
         (!host.embedded || host.suppliedEnvironments !== null || usesAutomaticSource()));
     if ((host.documentMode || host.embedded) && contextChanged) {
-      // Release input and invalidate pending work before resolving a different session or machine.
       returnToPicker("pending");
       if (host.available && (!host.embedded || (host.presented && host.refreshOnPresentation))) {
         void refreshEnvironments();
@@ -241,6 +235,10 @@ export function createDesktopPanel(
     if (!host.embedded) {
       dockLayout.setOpen(true);
     }
+    // A new human step opens its exact source view-only, even if a previous
+    // request left this same desktop under manual control. Reopening the same
+    // pending step preserves its viewer; reconnect never answers the question.
+    handoff.beginRequiredAction(detail, () => returnToPicker("explicit"));
     const environmentId = detail?.environmentId ?? (detail?.open === true ? currentId : null);
     if (environmentId) {
       void connectRequestedEnvironment(environmentId, Boolean(detail?.environmentId));
@@ -280,7 +278,6 @@ export function createDesktopPanel(
   }
 
   function disconnectConnection(retainViewer = false): void {
-    // Native close can precede Solid mounting; each Solid owner handles its disposal.
     if (active) {
       controls.audio.close();
       controls.pictureInPicture.close();
@@ -336,7 +333,7 @@ export function createDesktopPanel(
       const inventory = await inventoryRequest.result;
       if (inventory && inventoryRequest.isCurrent()) {
         requestedSource = inventory.selectedSource;
-        hostSetup.set(automaticPicker() ? (inventory.hostSetup ?? null) : null);
+        hostSetup.set(usesAutomaticSource() ? (inventory.hostSetup ?? null) : null);
         environments = inventory.environments;
         notify();
         refreshed = true;
@@ -345,7 +342,6 @@ export function createDesktopPanel(
       if (inventoryRequest.isCurrent()) {
         errorText = t("desktop.errors.listFailed", { error: formatUiError(error) });
         if (host.requestedSource !== null || host.sessionKey !== null) {
-          // Keep an explicit target through retry; an unresolved session has no environment yet.
           phase = "inventory-error";
         }
       }
@@ -372,7 +368,6 @@ export function createDesktopPanel(
     environmentId: string,
     explicit = true,
   ): Promise<void> {
-    // Showing a live source must not release its current input controller.
     if (
       environmentId === currentId &&
       (phase === "connecting" || phase === "connected" || phase === "credentials")
@@ -503,11 +498,10 @@ export function createDesktopPanel(
         return;
       }
       if (!target) {
-        throw new Error("Desktop render target is unavailable");
+        throw new Error(t("desktop.unavailable"));
       }
       controls.audio.connect(pending.observed, client.gatewayUrl);
       const connection = await host.desktopClientFactory().connect({
-        // noVNC applies this to a same-document element; retain live theme inheritance.
         background: "var(--bg)",
         isCurrent: () => pending.operationId === operation,
         wsUrl: pending.observed.wsPath,
@@ -515,6 +509,8 @@ export function createDesktopPanel(
         credentials,
         viewOnly: !pending.observed.control,
         canResize: pending.observed.canResize,
+        platform: environments.find((e) => e.id === pending.environmentId)?.platform,
+        onClipboardChange: notify,
         sizingMode,
         target,
         onConnect: () => {
@@ -649,6 +645,7 @@ export function createDesktopPanel(
         {
           host,
           surfaceRef: lifecycle.surfaceRef,
+          clipboardText: keyboardTarget()?.clipboardText,
           environments,
           currentId,
           phase,

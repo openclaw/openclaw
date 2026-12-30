@@ -115,22 +115,32 @@ function retainedAccountDraft(mode?: "retire" | "permitted-default" | "provider-
     neutral.models.push(extra);
     connected.models.push(extra);
   }
-  const select = (value: string) => {
-    if (!find("account-option", value)) {
-      find("account-group-toggle")!.click();
+  const accountToggle = () =>
+    draw().querySelector<HTMLButtonElement>(".chat-controls__account-trigger")!;
+  const openAccounts = () => {
+    const picker = draw().querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
+    if (!picker.open) {
+      picker.querySelector<HTMLElement>("summary")!.click();
       flush();
     }
+    if (accountToggle().getAttribute("aria-expanded") !== "true") {
+      accountToggle().click();
+      flush();
+    }
+  };
+  const select = (value: string) => {
+    openAccounts();
     find("account-option", value)!.click();
   };
   const chooseAccount = async () => {
-    await vi.waitFor(() => expect(blocked()).toContain("No provider credential"));
+    await vi.waitFor(() => expect(blocked()).toContain("No account is available for this model."));
     await waitForModelControl(control, context, "main", agent);
-    find("account-group-toggle")!.click();
+    await vi.waitFor(() => expect(accountToggle()).not.toBeNull());
+    openAccounts();
     await vi.waitFor(() => expect(draw().textContent).toContain(account.label));
     select(`account:${account.authProfileId}`);
-    return {
-      completion: vi.waitFor(() => expect(blocked()).not.toBe("Loading models…")),
-    };
+    expect(control.metadataRead).toBeDefined();
+    return { completion: control.metadataRead };
   };
   return {
     ...fixture,
@@ -140,6 +150,8 @@ function retainedAccountDraft(mode?: "retire" | "permitted-default" | "provider-
     connected,
     select,
     chooseAccount,
+    accountToggle,
+    openAccounts,
     connect: async () => {
       const { completion } = await chooseAccount();
       preview.resolve(connected);
@@ -155,7 +167,7 @@ it("retires a consumed personal-account model before the next configured draft",
   expect(f.model()).toContain("anthropic/alternate@");
   f.control.retireDraftSelection();
   expect(f.model()).toBe("");
-  expect(f.find("account-group-toggle")?.textContent).toContain("Automatic");
+  expect(f.accountToggle()?.textContent).toContain("Account: Auto");
 });
 
 it("keeps a personal account when Default uses the role-permitted provider rather than the agent default", async () => {
@@ -172,6 +184,8 @@ it("keeps a deliberate provider switch when leaving a personal account for a cac
   const f = retainedAccountDraft("provider-switch");
   await f.connect();
   const reads = f.request.mock.calls.filter(([method]) => method === "models.list").length;
+  f.find("model-provider-toggle", "openai")!.click();
+  flush();
   f.find("model-option", "openai/other")!.click();
   expect(f.model()).toBe("openai/other");
   expect(f.savePreference).toHaveBeenLastCalledWith(
@@ -242,7 +256,7 @@ it("does not complete a retained account preview before its replacement is accep
   const f = retainedAccountDraft();
   await f.connect();
   f.select("automatic");
-  await vi.waitFor(() => expect(f.blocked()).toContain("No provider credential"));
+  await vi.waitFor(() => expect(f.blocked()).toContain("No account is available for this model."));
   invalidateModelCatalogCache(f.context.gateway.snapshot.client!, {
     agentId: "main",
     authProfileId: f.account.authProfileId,
@@ -254,11 +268,11 @@ it("does not complete a retained account preview before its replacement is accep
       : Promise.resolve({ profileId: "person-a", accounts: [f.account], links: [] }),
   );
 
-  f.find("account-group-toggle")!.click();
+  f.openAccounts();
   await vi.waitFor(() => expect(f.draw().textContent).toContain(f.account.label));
   f.select(`account:${f.account.authProfileId}`);
   expect(modelOption(f.draw(), "anthropic/model")).not.toBeNull();
-  expect(f.blocked()).toBe("Loading models…");
+  expect(f.blocked()).toBe("Models unavailable");
   expect(f.ready()).toBe(false);
   expect(f.find("account-selection")?.dataset.chatAccountSelection).toBe("automatic");
   replacement.resolve(f.connected);
@@ -317,6 +331,39 @@ it.each(["agent", "client", "identity", "handshake", "disconnect"])(
   },
 );
 
+it("uses the models the Gateway sends when the same connection returns", async () => {
+  const model = testModel("fixture", "before", { name: "Before", available: true });
+  const agent = { id: "main", model: { primary: "fixture/before" } };
+  const { control, context, request, load, draw } = setupModel([model], agent);
+  load();
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/before")).not.toBeNull());
+  request.mockClear();
+  const { snapshot } = context.gateway;
+  const observer = createGatewayMetadataObserver(() => true);
+  for (const phase of ["reconnecting", "connected"] as const) {
+    const previous = { ...snapshot };
+    observer.captureTarget({ agentId: "main" });
+    Object.assign(snapshot, { phase, hello: { ...snapshot.hello } });
+    observer.synchronize(previous, snapshot);
+    control.invalidate(false);
+  }
+  load();
+  observer.receive(
+    {
+      type: "event",
+      event: "models.snapshot",
+      payload: {
+        target: { agentId: "main" },
+        scope: { agentId: "main" },
+        catalog: { models: [{ ...model, id: "after", name: "After" }] },
+      },
+    },
+    snapshot,
+  );
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/after")).not.toBeNull());
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("enables a cooled-down model on reopen without a catalog event", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const model = testModel("example", "model", {
@@ -329,7 +376,7 @@ it("enables a cooled-down model on reopen without a catalog event", async () => 
   const option = () => find("model-option", "example/model");
   onTestFinished(() => clock.mockRestore());
   load();
-  await vi.waitFor(() => expect(option()?.disabled).toBe(true));
+  await vi.waitFor(() => expect(option()?.getAttribute("aria-disabled")).toBe("true"));
   request.mockResolvedValueOnce({
     models: [
       { ...model, available: true, unavailableReason: undefined, unavailableUntil: undefined },
@@ -337,25 +384,25 @@ it("enables a cooled-down model on reopen without a catalog event", async () => 
   });
   clock.mockReturnValue(12_000);
   find("model-select", "true")!.click();
-  await vi.waitFor(() => expect(option()?.disabled).toBe(false));
+  await vi.waitFor(() => expect(option()?.getAttribute("aria-disabled")).toBeNull());
 });
 
 it("selects a usable retained account after refresh failure without changing saved preferences", async () => {
   const f = retainedAccountDraft();
   const { completion } = await f.chooseAccount();
-  expect(f.blocked()).toBe("Loading models…");
+  expect(f.blocked()).toBe("Models unavailable");
   f.preview.resolve({ ...f.connected, refreshFailed: true });
   await completion;
   expect(f.blocked()).toBeUndefined();
   expect(f.ready()).toBe(true);
   expect(f.find("model-catalog-state")).toBeNull();
-  expect(f.find("account-group-toggle")?.textContent).toContain(f.account.label);
+  expect(f.accountToggle()?.textContent).toContain(f.account.label);
   expect(f.model()).toBe(`anthropic/model@${f.account.authProfileId}`);
   expect(f.control.selected).toBe("");
   f.select("automatic");
-  await vi.waitFor(() => expect(f.blocked()).toContain("No provider credential"));
+  await vi.waitFor(() => expect(f.blocked()).toContain("No account is available for this model."));
   expect(f.model()).toBe("");
-  expect(f.find("account-group-toggle")?.textContent).toContain("Automatic");
+  expect(f.accountToggle()?.textContent).toContain("Account: Auto");
   expect(f.savePreference).not.toHaveBeenCalled();
   expect(
     f.request.mock.calls.some(([method]) => /users\.(selectModelAccount|prefs\.set)/.test(method)),
@@ -386,9 +433,9 @@ it("retires a pending personal-account preview when the user identity changes", 
   f.control.load(f.context, "main", true, { agent: f.agent });
   f.preview.resolve(f.connected);
   await completion;
-  await vi.waitFor(() => expect(f.blocked()).toContain("No provider credential"));
+  await vi.waitFor(() => expect(f.blocked()).toContain("No account is available for this model."));
   expect(f.model()).toBe("");
-  expect(f.find("account-group-toggle")?.textContent).toContain("Automatic");
+  expect(f.accountToggle()?.textContent).toContain("Account: Auto");
 });
 
 it("retains its neutral auth gate through pending, rejected and failed refreshes, isolated from a session projection", async () => {
@@ -403,18 +450,18 @@ it("retains its neutral auth gate through pending, rejected and failed refreshes
   );
   const client = context.gateway.snapshot.client!;
   load();
-  await vi.waitFor(() => expect(blocked()).toContain("No provider credential"));
+  await vi.waitFor(() => expect(blocked()).toContain("No account is available for this model."));
   const scope = { agentId: "main", sessionKey: "agent:main:locked" };
   const release = subscribeChatMetadata(client, scope, () => {});
   beginChatMetadataPublication(client, scope).publish({
     commands: [],
     models: [{ ...model, available: true, unavailableReason: undefined }],
   });
-  expect(blocked()).toContain("No provider credential");
+  expect(blocked()).toContain("No account is available for this model.");
   const pending = deferred<{ models: ModelCatalogEntry[] }>();
   request.mockReturnValueOnce(pending.promise);
   emitCatalogChanged();
-  expect(blocked()).toContain("No provider credential");
+  expect(blocked()).toContain("No account is available for this model.");
   pending.resolve({ models: [{ ...model, unavailableReason: "auth-failed" }] });
   await vi.waitFor(() => expect(blocked()).toContain("Authentication failed"));
   request.mockRejectedValueOnce(new Error("transport failed"));
@@ -422,7 +469,9 @@ it("retains its neutral auth gate through pending, rejected and failed refreshes
   await vi.waitFor(() => {
     const container = draw();
     expect(find("model-select", "true")?.getAttribute("aria-busy")).toBe("false");
-    expect(container.textContent).toContain("No models available");
+    expect(container.querySelector("[data-chat-model-auth-state]")?.textContent).toContain(
+      "Authentication failed",
+    );
   });
   expect(blocked()).toContain("Authentication failed");
   request.mockResolvedValueOnce({
@@ -465,6 +514,105 @@ describe("model selection policy", () => {
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
   const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
 
+  it.each([
+    { model: "fixture/previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "fixture/previous", partial: { refreshFailed: true } },
+    { model: "previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "previous", partial: { refreshFailed: true } },
+  ])(
+    "retains saved model and effort across an incomplete catalog %j",
+    async ({ model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
+      const previous = testModel("fixture", "previous", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+      });
+      let catalog: ModelCatalogResult = { models, ...partial };
+      const prefs = identityPreferences(true, async () => catalog);
+      const draft = prefs.make();
+      const control = draft.place.modelControl;
+      onTestFinished(() => {
+        control.reset();
+        disposeWorktreeDraft(draft);
+      });
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      const writes = vi.spyOn(draft.gateway, "persistModelPreference");
+      await loadModelCatalog(client, scope);
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      expect(writes).not.toHaveBeenCalled();
+      expect(prefs.stored()).toMatchObject(saved);
+      catalog = { models: [...models, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      expect(control).toMatchObject({ selected: "fixture/previous", thinkingLevel: "high" });
+    },
+  );
+
+  it.each([
+    { identified: true, model: "openai/gpt-5.6-sol", partial: { pendingProviders: ["openai"] } },
+    { identified: false, model: "gpt-5.6-sol", partial: { refreshFailed: true } },
+  ])(
+    "keeps unresolved model and effort through speed edits %j",
+    async ({ identified, model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
+      const fallback = testModel("openai", "gpt-5.6-luna", {
+        available: true,
+        supportsFastMode: true,
+      });
+      const previous = testModel("openai", "gpt-5.6-sol", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+        supportsFastMode: true,
+      });
+      let catalog: ModelCatalogResult = { models: [fallback], ...partial };
+      const prefs = identityPreferences(identified, async () => catalog);
+      const draft = prefs.make();
+      const drafts = [draft];
+      onTestFinished(() =>
+        drafts.forEach((item) => {
+          item.place.modelControl.reset();
+          disposeWorktreeDraft(item);
+        }),
+      );
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      await loadModelCatalog(client, scope);
+      const control = draft.place.modelControl;
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      for (const speed of ["on", "off"] as const) {
+        const controls = control.renderProps({
+          agentId: "main",
+          context: draft.context,
+          sending: false,
+        });
+        controls.onFastModeSelect?.(speed, controls.sessionKey);
+        await vi.waitFor(() =>
+          expect(prefs.stored()).toMatchObject({ ...saved, fastMode: speed === "on" }),
+        );
+      }
+      catalog = { models: [fallback, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      const next = prefs.make(draft.context.gateway);
+      drafts.push(next);
+      await next.place.modelControl.metadataRead;
+      expect(next.place.modelControl).toMatchObject({
+        selected: "openai/gpt-5.6-sol",
+        thinkingLevel: "high",
+        fastMode: false,
+      });
+    },
+  );
+
   it("requires a permitted choice when URL intent is forbidden and policy has no default", async () => {
     const { context, request, control, draw, blocked } = setupModel(models, agent);
     const wire = deferred<ModelCatalogResult>();
@@ -487,7 +635,11 @@ describe("model selection policy", () => {
   });
 
   it.each([
-    { event: "config.changed" as const, payload: {}, clearsChoices: false },
+    {
+      event: "chat.metadata.changed" as const,
+      payload: { modelCatalogChanged: true },
+      clearsChoices: false,
+    },
     {
       event: "chat.metadata.changed" as const,
       payload: { modelSelectionChanged: true },
@@ -513,10 +665,11 @@ describe("model selection policy", () => {
         }
         if (attempt === 1) {
           expect(checking.querySelector('[data-chat-model-catalog-state="error"]')).toBeNull();
-          expect(checking.querySelector(".btn__spinner")).not.toBeNull();
+          expect(checking.querySelector('[data-chat-model-catalog-state="loading"]')).toBeNull();
+          expect(checking.querySelector(".btn__spinner")).toBeNull();
         }
         if (clearsChoices) {
-          expect(blocked()).toBe("Loading models…");
+          expect(blocked()).toBe("Models unavailable");
         }
         wire.reject(new Error("Catalog unavailable"));
         await expect(control.metadataRead).rejects.toThrow("Catalog unavailable");
@@ -552,7 +705,7 @@ describe("model selection policy", () => {
         control.load(next.context, "main", true, { agent });
         const pending = control.metadataRead;
         expect(model()).toBe("fixture/previous");
-        expect(blocked()).toBe("Loading models…");
+        expect(blocked()).toBe("Models unavailable");
         const waiting = draw();
         expect(waiting.textContent).not.toContain("previous");
         expect(waiting.textContent).not.toContain("Previous model");
@@ -616,7 +769,6 @@ describe("model selection policy", () => {
             return [key, localStorage.getItem(key)];
           }),
         );
-      // This owner promise includes identity hydration and its initial browser mirror.
       await first.gateway.persistPreference("main", "/repo", saved);
       await loadModelCatalog(client, scope);
       control.reset();
@@ -625,13 +777,13 @@ describe("model selection policy", () => {
       const stored = structuredClone(prefs.stored());
       expect(stored).toMatchObject(saved);
       const browser = browserBytes();
-      const writes = vi.spyOn(first.gateway, "persistPreference");
+      const writes = vi.spyOn(first.gateway, "persistModelPreference");
 
       catalog = restricted;
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
-      // Adopt uses the accepted cached receipt; join any real queued writer it started.
       for (const result of writes.mock.results) {
         await result.value;
       }
@@ -646,6 +798,7 @@ describe("model selection policy", () => {
       expect(writes).not.toHaveBeenCalled();
 
       catalog = { ...restricted, models: [...models, savedModel] };
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       const next = prefs.make(first.context.gateway);
@@ -653,9 +806,10 @@ describe("model selection policy", () => {
       expect(next.place.modelControl).toMatchObject({ ...savedControls, selected: model });
       expect(prefs.stored()).toEqual(stored);
 
-      const repairs = vi.spyOn(next.gateway, "persistPreference");
+      const repairs = vi.spyOn(next.gateway, "persistModelPreference");
       first.request.mockClear();
       catalog = { models };
+      invalidateModelCatalogCache(client);
       next.place.modelControl.invalidate();
       await loadModelCatalog(client, scope);
       next.place.adoptAgentDefaults();

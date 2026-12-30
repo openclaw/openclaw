@@ -55,8 +55,6 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => ({
   resolveProviderAuthProfileMetadataAsync: async () => ({ accountId: "synthetic-account" }),
 }));
 
-// Only the destination and DNS fixture change. Acquisition, guarded fetch,
-// dispatcher preparation, redirects, and the physical HTTP request stay real.
 vi.mock("../src/plugin-sdk/ssrf-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/plugin-sdk/ssrf-runtime.js")>();
   return {
@@ -149,7 +147,6 @@ beforeEach(() => {
   transport.resolveAuth.mockReset().mockResolvedValue(resolvedAuth(profileId));
   vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");
   vi.stubEnv("OPENAI_API_KEY", "");
-  // Hold catalog deadlines while deferred auth/DNS and worker admission settle.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 afterEach(() => {
@@ -350,7 +347,6 @@ it.each([
             gate.release();
           }
           if (boundary === "snapshot") {
-            // Direct handlers reject here; the transport owns the error response.
             await expect(pending).rejects.toThrow(
               "Profile authority requires live state, not a discovery snapshot",
             );
@@ -370,7 +366,6 @@ it.each([
             if (saved) {
               return;
             }
-            // Unlink removes the default, not the retained credential or an explicit self-owned selection.
             const pinned = await readModels({ authProfileId: selected });
             expect(pinned.mock.calls[0]?.[0]).toBe(true);
             expect(requests).toHaveLength(1);

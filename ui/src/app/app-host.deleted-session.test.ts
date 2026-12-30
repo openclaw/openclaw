@@ -7,9 +7,9 @@ import {
   writeDurableComposerDraft,
 } from "../lib/chat/composer-draft-store.runtime.ts";
 import { requestResult } from "../lib/chat/control-ui-database.runtime.ts";
-import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
-import "../lib/toast-host.tsx";
 import { createStoredChatOutboxReader } from "../lib/chat/outbox-store-projection.ts";
+import "../lib/toast-host.tsx";
+import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import {
   readStoredOutboxStore,
   storageTargetForGateway,
@@ -439,7 +439,7 @@ describe("OpenClaw shell deleted-session recovery", () => {
       } else {
         await vi.waitFor(() =>
           expect(toast.textContent).toContain(
-            failure === "rejection" ? "delete rejected" : "Gateway connection replaced",
+            failure === "rejection" ? "delete rejected" : "The connection changed",
           ),
         );
       }
@@ -507,7 +507,6 @@ describe("OpenClaw shell deleted-session recovery", () => {
       });
       attachOwner(shell);
       await h.sessions.refresh({ force: true });
-      // A is deleted externally unless this client owns the optional local RPC.
       h.setRows([h.sibling]);
       if (priorLocalDelete) {
         const deletion = h.sessions.delete(h.alpha.key);
@@ -532,7 +531,6 @@ describe("OpenClaw shell deleted-session recovery", () => {
       expect.soft(replace).not.toHaveBeenCalled();
       expect.soft(drafts.read()).toBe(draft);
       await h.sessions.refresh({ force: true });
-      // The same delivery path must still retire B when B itself is confirmed deleted.
       h.setRows([h.sibling]);
       const currentDelete = { ...payload, sessionId: replacement.sessionId };
       h.emitEvent({ type: "event", event: "sessions.changed", payload: currentDelete });

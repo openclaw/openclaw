@@ -10,12 +10,20 @@ on:
       - scripts/docker/sandbox/Dockerfile
       - scripts/docker/sandbox/Dockerfile.common
       - scripts/sandbox-common-setup.sh
+      - scripts/sandbox-image-build.sh
+      - scripts/e2e/sandbox-node-smoke.sh
+      - skills/meme-maker/scripts/meme.mjs
+      - skills/meme-maker/references/templates.json
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - scripts/docker/sandbox/Dockerfile
       - scripts/docker/sandbox/Dockerfile.common
       - scripts/sandbox-common-setup.sh
+      - scripts/sandbox-image-build.sh
+      - scripts/e2e/sandbox-node-smoke.sh
+      - skills/meme-maker/scripts/meme.mjs
+      - skills/meme-maker/references/templates.json
 
 permissions:
   contents: read
@@ -34,9 +42,20 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  sandbox-base-arm64:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+      - name: Run a detached skill in the standard sandbox
+        run: bash scripts/e2e/sandbox-node-smoke.sh
+
   sandbox-common-smoke:
     if: (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.OPENCLAW_CI_ON_PUSH == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ${{ vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ${{ (vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat') && 'ubuntu-24.04' || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -47,17 +66,8 @@ jobs:
       - name: Set up Docker Builder
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build minimal sandbox base (USER sandbox)
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          timeout --kill-after=30s 5m docker build -t openclaw-sandbox-smoke-base:trixie-slim - <<'EOF'
-          FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
-          RUN useradd --create-home --shell /bin/bash sandbox
-          USER sandbox
-          WORKDIR /home/sandbox
-          EOF
+      - name: Run a detached skill in the standard sandbox
+        run: bash scripts/e2e/sandbox-node-smoke.sh
 
       - name: Build sandbox-common image (root for installs, sandbox at runtime)
         shell: bash
@@ -67,10 +77,61 @@ jobs:
           BASE_IMAGE="openclaw-sandbox-smoke-base:trixie-slim" \
             TARGET_IMAGE="openclaw-sandbox-common-smoke:trixie-slim" \
             PACKAGES="ca-certificates" \
+            NODE_MAJOR=22 \
             INSTALL_BUN=0 \
             INSTALL_BREW=0 \
             FINAL_USER=sandbox \
             scripts/sandbox-common-setup.sh
 
           timeout --kill-after=30s 2m docker run --rm openclaw-sandbox-common-smoke:trixie-slim sh -lc \
-            'set -e; test "$(id -un)" = sandbox; node --version; pnpm --version'
+            'set -e; test "$(id -un)" = sandbox; dpkg -S /usr/bin/node; node --version | grep -E "^v22[.]"; npm --version; pnpm --version'
+
+      - name: Verify the common image with Node and pnpm disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_without_node() {
+            BASE_IMAGE="$1" TARGET_IMAGE="$2" PACKAGES=ca-certificates \
+              INSTALL_NODE=0 INSTALL_PNPM=0 INSTALL_BUN=0 INSTALL_BREW=0 \
+              scripts/sandbox-common-setup.sh
+          }
+          build_without_node openclaw-sandbox-smoke-base:trixie-slim openclaw-sandbox-common-no-node:trixie-slim
+          timeout --kill-after=30s 2m docker run --rm --read-only --network none \
+            openclaw-sandbox-common-no-node:trixie-slim sh -ec '
+              test "$(id -un)" = sandbox
+              for tool in node npm pnpm; do
+                if command -v "$tool"; then exit 1; fi
+              done
+            '
+
+          timeout --kill-after=30s 2m docker build -t openclaw-sandbox-custom-node:trixie-slim - <<'DOCKERFILE'
+          FROM openclaw-sandbox-common-smoke:trixie-slim AS custom-node
+          FROM openclaw-sandbox-smoke-base:trixie-slim
+          USER root
+          COPY --from=custom-node /usr/bin/node /opt/custom/node
+          RUN cp /opt/custom/node /usr/bin/node && rm /opt/custom/node
+          USER sandbox
+          DOCKERFILE
+          build_without_node openclaw-sandbox-custom-node:trixie-slim openclaw-sandbox-common-custom-node:trixie-slim
+          timeout --kill-after=30s 2m docker run --rm --read-only --network none \
+            openclaw-sandbox-common-custom-node:trixie-slim /bin/sh -lc '
+              set -eu
+              test "$(command -v node)" = /usr/bin/node
+              node --version | grep -q "^v22[.]"
+            '
+
+      - name: Launch Chromium with system fonts as sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          playwright_version="$(node -p 'require("./package.json").dependencies["playwright-core"]')"
+          timeout --kill-after=30s 5m docker run --rm \
+            --env "PLAYWRIGHT_VERSION=$playwright_version" \
+            openclaw-sandbox-common-smoke:trixie-slim sh -lc '
+              set -eu
+              npm exec --yes --package="playwright-core@$PLAYWRIGHT_VERSION" -- playwright-core install --only-shell chromium
+              npm exec --yes --package="playwright-core@$PLAYWRIGHT_VERSION" -- playwright-core screenshot --browser chromium "data:text/html,%3Cp%3EBrowser%20font%20smoke%3C%2Fp%3E" /tmp/browser-smoke.png
+              font="$(find /usr/share/fonts -type f \( -name "*.ttf" -o -name "*.otf" -o -name "*.ttc" \) -print -quit)"
+              test -n "$font" && test -r "$font"
+            '

@@ -5,7 +5,6 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-// Compact reset times for chat/status lines; long windows fall back to a date.
 function formatResetRemaining(targetMs?: number): string | null {
   if (!targetMs) {
     return null;

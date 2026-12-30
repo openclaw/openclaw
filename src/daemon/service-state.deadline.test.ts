@@ -198,7 +198,6 @@ it.each(refusals)("joins readers before propagating expired %s refusal", async (
   void pending.then(onSettled, onSettled);
   await entered.promise;
   runtime.reject(expire(error));
-  // Let owner rejection handlers run while the sibling remains pending.
   await setImmediate();
   try {
     expect(settled).toBe(false);

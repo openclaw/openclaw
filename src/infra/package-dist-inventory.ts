@@ -25,8 +25,6 @@ export {
 const PACKAGE_DIST_INVENTORY_SCAN_CONCURRENCY = 32;
 const LEGACY_QA_CHANNEL_DIR = ["qa", "channel"].join("-");
 const LEGACY_QA_LAB_DIR = ["qa", "lab"].join("-");
-// The build keeps source-shaped SDK declarations for local boundary projects,
-// but the npm package ships flat declarations and must not inventory the old tree.
 const OMITTED_DIST_PREFIXES = [
   "dist/plugin-sdk/src/",
   "dist/qa-runtime-",
@@ -38,7 +36,6 @@ const OMITTED_DIST_PREFIXES = [
 const OMITTED_PLUGIN_SDK_TEST_NAMES = [
   "agent-runtime-test-contracts",
   "channel-contract-testing",
-  "channel-target-testing",
   "channel-test-helpers",
   "compiled-subprocess-testing",
   "plugin-test-api",
@@ -134,7 +131,6 @@ function collectPackageDistExclusionRules(rootPackageJson: unknown): PackageDist
     const normalized = normalizeRelativePath(entry);
     const match = /^!dist\/extensions\/([^/]+)\/\*\*$/u.exec(normalized);
     if (match?.[1]) {
-      // Preserve literal root and descendant exclusion alongside package-file glob rules.
       excludedFiles.add(`dist/extensions/${match[1]}`);
       excludedPrefixes.add(`dist/extensions/${match[1]}/`);
     }
@@ -195,7 +191,6 @@ function isOmittedDistSubtree(relativePath: string, rules: PackageDistExclusionR
     return isLegacyPluginDependencyDirPath(relativePath);
   }
   return (
-    // npm directory exclusions can select the root itself or its trailing-slash subtree.
     isPackageFilesExcludedDistPath(relativePath, rules) ||
     isPackageFilesExcludedDistPath(`${relativePath}/`, rules) ||
     isLegacyPluginDependencyDirPath(relativePath) ||
@@ -369,7 +364,6 @@ export async function readPackageDistContentInventoryIfPresent(
   if (parsed !== undefined) {
     return parsePackageDistContentInventory(parsed);
   }
-  // The filename inventory advertises the capability. No release-version guesses.
   const files = await readPackageDistInventoryIfPresent(packageRoot);
   if (files?.includes(PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH)) {
     throw new Error(

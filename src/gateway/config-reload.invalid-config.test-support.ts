@@ -14,7 +14,6 @@ import {
   makeZeroDebounceHookWrite,
 } from "./config-reload.test-support.js";
 
-// Share the reload suite's database-worker, audit, and lifecycle fixtures.
 export function registerInvalidConfigReloadTests(tempDirs: { make(prefix: string): string }) {
   it("skips schema-invalid saves using the Gateway's prepared plugin metadata", async () => {
     const root = tempDirs.make("openclaw-invalid-reload-");
@@ -42,7 +41,7 @@ export function registerInvalidConfigReloadTests(tempDirs: { make(prefix: string
 
     for (const [invalidConfig, issuePath] of [
       [{ agents: { defaults: { timeoutSeconds: -5 } } }, "agents.defaults.timeoutSeconds"],
-      [{ gateway: { port: "abc" } }, "gateway.port"],
+      [{ sessions: { allowThreadTargets: true } }, "<root>"],
     ] as const) {
       await writeFile(configPath, JSON.stringify(invalidConfig));
       harness.watcher.emit("change");

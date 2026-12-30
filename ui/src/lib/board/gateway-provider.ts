@@ -10,7 +10,9 @@ import type {
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { sleepWithAbort } from "@openclaw/retry";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { formatUiError } from "../format-error.ts";
+import { isGatewaySessionTargetChangedError } from "../gateway-errors.ts";
 import { isBoardSnapshot } from "../protocol-validators.generated/board.js";
 import {
   normalizeSessionKeyForUiComparison,
@@ -54,6 +56,7 @@ export class GatewayBoardProvider implements BoardProvider {
   private refreshLoop: Promise<void> | undefined;
   private refreshRequested = false;
   private userRefreshRequested = false;
+  private deferredReply?: Promise<boolean>;
   private readonly changedWidgets = new Set<string>();
   private stateGeneration = 0;
   private wakeRetryDelay: (() => void) | undefined;
@@ -68,6 +71,7 @@ export class GatewayBoardProvider implements BoardProvider {
     private readonly session: BoardGetParams,
     private client: BoardGatewayClient,
     private connected = true,
+    private readonly hasDemand?: (reply: Promise<boolean>) => boolean,
   ) {
     this.snapshotSignal = new ValueSignal(emptyBoardSnapshot(this.sessionKey));
     this.snapshot$ = this.snapshotSignal;
@@ -83,12 +87,21 @@ export class GatewayBoardProvider implements BoardProvider {
     return this.session.sessionKey;
   }
 
+  private refreshHold(client: BoardGatewayClient) {
+    const reply = pendingReconnectReply(client);
+    return reply && !this.hasDemand?.(reply) ? reply : undefined;
+  }
+
   attachClient(client: BoardGatewayClient, connected = true): void {
     if (this.disposed || (client !== this.client && this.retiredClients.has(client))) {
       return;
     }
     const connectionChanged = connected !== this.connected;
-    const connectionActivated = connected && !this.connected;
+    const connectionActivated =
+      connected && (!this.connected || (this.deferredReply && !this.refreshHold(client)));
+    if (connectionChanged || client !== this.client || connectionActivated) {
+      this.deferredReply = undefined;
+    }
     this.connected = connected;
     if (!connected) {
       this.wakeRetryDelay?.();
@@ -105,7 +118,6 @@ export class GatewayBoardProvider implements BoardProvider {
       }
       return;
     }
-    // Gateway clients never become current again after a replacement; stale leases must not roll back the shared transport.
     this.retiredClients.add(this.client);
     this.unsubscribe?.();
     this.client = client;
@@ -186,6 +198,7 @@ export class GatewayBoardProvider implements BoardProvider {
     }
     this.disposed = true;
     this.connected = false;
+    this.deferredReply = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.clientGeneration += 1;
@@ -271,6 +284,10 @@ export class GatewayBoardProvider implements BoardProvider {
     );
   }
 
+  retrySnapshot(): Promise<void> {
+    return this.requestRefresh(undefined, true);
+  }
+
   refreshWidgetFrame(name: string): Promise<void> {
     return this.requestRefresh(name, true);
   }
@@ -325,7 +342,6 @@ export class GatewayBoardProvider implements BoardProvider {
   }
 
   private attachGatewayEvents(client: BoardGatewayClient): void {
-    // Gateway event subscriptions return teardown; this is not a native DOM listener.
     this.unsubscribe = client.addEventListener((event) => {
       if (this.disposed || client !== this.client) {
         return;
@@ -339,8 +355,6 @@ export class GatewayBoardProvider implements BoardProvider {
         return;
       }
       if (event.event === "board.command") {
-        // The dashboard tool emits its admitted conversation pair, while board
-        // store events use the snapshot's observer-scoped key.
         const payload = event.payload as
           | (Partial<BoardCommandEvent> & { agentId?: string })
           | undefined;
@@ -363,8 +377,6 @@ export class GatewayBoardProvider implements BoardProvider {
       const received = resolveUiConversationIdentity({}, sessionKey, agentId);
       return requested.sessionKey === received.sessionKey && requested.agentId === received.agentId;
     }
-    // Board replies acknowledge an owner-scoped event key. Retain that key for
-    // events; RPCs keep the prepared owner/key pair, never the observer alias.
     if (!this.snapshotLoaded) {
       const scoped = parseAgentSessionKey(sessionKey);
       return Boolean(
@@ -385,6 +397,9 @@ export class GatewayBoardProvider implements BoardProvider {
       return Promise.resolve();
     }
     this.refreshRequested = true;
+    if (userRequested) {
+      this.deferredReply = undefined;
+    }
     this.userRefreshRequested ||= userRequested;
     if (changedWidget) {
       this.changedWidgets.add(changedWidget);
@@ -392,7 +407,10 @@ export class GatewayBoardProvider implements BoardProvider {
     this.wakeRetryDelay?.();
     this.refreshLoop ??= this.runRefreshLoop().finally(() => {
       this.refreshLoop = undefined;
-      if (this.refreshRequested && (this.connected || this.userRefreshRequested)) {
+      if (
+        this.refreshRequested &&
+        ((this.connected && !this.deferredReply) || this.userRefreshRequested)
+      ) {
         void this.requestRefresh();
       }
     });
@@ -406,13 +424,26 @@ export class GatewayBoardProvider implements BoardProvider {
         this.refreshRequested = false;
         return;
       }
-      // Preserve pending board changes without polling a disconnected client;
-      // the next attached live connection owns the replacement refresh.
-      if (!this.connected && !this.userRefreshRequested) {
-        return;
+      if (!this.userRefreshRequested) {
+        if (!this.connected) {
+          return;
+        }
+        const reply = this.refreshHold(this.client);
+        if (reply) {
+          if (this.deferredReply !== reply) {
+            this.deferredReply = reply;
+            void reply.then((current) => {
+              if (this.deferredReply === reply) {
+                this.deferredReply = undefined;
+                if (current && this.connected && this.refreshRequested) {
+                  void this.requestRefresh();
+                }
+              }
+            });
+          }
+          return;
+        }
       }
-      // A manual refresh permits one offline request, never a follow-up after
-      // that request completes and discovers a disconnected Gateway.
       this.userRefreshRequested = false;
       const changedWidgets = new Set(this.changedWidgets);
       this.changedWidgets.clear();
@@ -427,8 +458,6 @@ export class GatewayBoardProvider implements BoardProvider {
           this.refreshRequested = true;
           continue;
         }
-        // A completed request satisfies any manual refresh that joined it;
-        // only a newer board change should require a follow-up request.
         this.userRefreshRequested = false;
         if (stateGeneration !== this.stateGeneration) {
           this.refreshRequested = true;
@@ -441,8 +470,6 @@ export class GatewayBoardProvider implements BoardProvider {
           changedWidgets.add(name);
         }
         this.changedWidgets.clear();
-        // Requests made while board.get was in flight are satisfied by this
-        // fresh snapshot. A state-generation change above still forces a reread.
         this.refreshRequested = false;
         this.setSnapshot(snapshot, changedWidgets);
         retry.delayMs = 1_000;
@@ -460,17 +487,17 @@ export class GatewayBoardProvider implements BoardProvider {
         }
         if (
           error instanceof GatewayProtocolRequestError &&
+          !isGatewaySessionTargetChangedError(error, "board.get") &&
           (error.gatewayCode === "FORBIDDEN" ||
-            (error.gatewayCode === "UNAVAILABLE" && !error.retryable))
+            (!error.retryable &&
+              (error.gatewayCode === "UNAVAILABLE" || error.gatewayCode === "INVALID_REQUEST")))
         ) {
-          if (!this.snapshotRevalidated || error.gatewayCode === "FORBIDDEN") {
+          if (!this.snapshotRevalidated || error.gatewayCode !== "UNAVAILABLE") {
             this.snapshotLoaded = false;
             this.snapshotSignal.set(emptyBoardSnapshot(this.sessionKey));
           }
           this.snapshotRevalidated = true;
           this.cacheSnapshot(null, Date.now());
-          // A definitive rejection consumes this refresh. Only a newer event,
-          // connection generation, or explicit refresh can request another one.
           this.refreshRequested =
             this.stateGeneration !== stateGeneration || this.userRefreshRequested;
           continue;
@@ -482,7 +509,6 @@ export class GatewayBoardProvider implements BoardProvider {
           return;
         }
         const delayMs = retry.delayMs;
-        // Carry backoff across failed loop iterations; successful refreshes reset it above.
         retry.delayMs = Math.min(delayMs * 2, 30_000);
         await this.waitForRetry(delayMs);
         continue;
@@ -547,8 +573,30 @@ export class GatewayBoardProvider implements BoardProvider {
         previous.revision === widget.revision &&
         previous.instanceId === widget.instanceId
       ) {
+        if (
+          widget.contentKind === "plugin" &&
+          widget.pluginKind === "session:report" &&
+          widget.instanceId !== undefined &&
+          previous.contentKind === "plugin" &&
+          previous.pluginKind === widget.pluginKind &&
+          !widget.frameUrl &&
+          !widget.viewTicket &&
+          !previous.frameUrl &&
+          !previous.viewTicket
+        ) {
+          const fields = Object.keys(widget);
+          if (
+            fields.length === Object.keys(previous).length &&
+            fields.every(
+              (key) =>
+                key === "props" || Object.is(Reflect.get(widget, key), Reflect.get(previous, key)),
+            )
+          ) {
+            return previous;
+          }
+          return { ...widget, props: previous.props };
+        }
         if (preserveMissingViewContracts && widget.viewGeneration === undefined) {
-          // Mutation snapshots omit the view contract minted by board.get.
           const preserved = {
             ...widget,
             ...(previous.frameUrl !== undefined ? { frameUrl: previous.frameUrl } : {}),
@@ -563,6 +611,9 @@ export class GatewayBoardProvider implements BoardProvider {
             ...(previous.sandboxPort !== undefined ? { sandboxPort: previous.sandboxPort } : {}),
             ...(previous.sandboxOrigin !== undefined
               ? { sandboxOrigin: previous.sandboxOrigin }
+              : {}),
+            ...(previous.sandboxShellHtml !== undefined
+              ? { sandboxShellHtml: previous.sandboxShellHtml }
               : {}),
           };
           copyBoardWidgetTicketReceipt(preserved, previous, receivedAtMs);
@@ -592,7 +643,6 @@ export class GatewayBoardProvider implements BoardProvider {
 
   private cacheSnapshot(snapshot: BoardSnapshot | null, receivedAtMs: number): void {
     let expired = false;
-    // Mutation snapshots retain older ticket receipts; cache TTLs start at this publication.
     const cached = snapshot && {
       ...snapshot,
       widgets: snapshot.widgets.map((widget) => {
@@ -617,8 +667,6 @@ export class GatewayBoardProvider implements BoardProvider {
   private publishAppViewGeneration(): void {
     const snapshot = this.snapshotSignal.value;
     if (snapshot.widgets.some((widget) => widget.contentKind === "mcp-app")) {
-      // Retained cells need a new widget identity to observe the connection
-      // generation and cancel pending loads or renewals from the retired socket.
       this.snapshotSignal.set({
         ...snapshot,
         widgets: snapshot.widgets.map((widget) =>

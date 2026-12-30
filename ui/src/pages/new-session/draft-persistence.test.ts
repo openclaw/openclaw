@@ -52,8 +52,6 @@ vi.mock("../../lib/chat/composer-draft-store.runtime.ts", () => ({
   retireDurableComposerDraft: store.retireDurableComposerDraft,
 }));
 
-// Mock the static helper to refresh the lazily imported store seam. This file's
-// isolated UI lane prevents that refresh from perturbing sibling singletons.
 vi.mock("../chat/durable-composer-persistence.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof Composer>();
   store.hydrateDurableComposerAttachments.mockImplementation(
@@ -94,12 +92,10 @@ function modelSelection(
 }
 
 async function resolvePendingRead(result: StoreReadResult) {
-  // The read is issued behind the store's lazy import; wait for it to land.
   await vi.waitFor(() => expect(store.pendingReads.length).toBeGreaterThan(0));
   store.pendingReads.shift()?.(result);
 }
 
-// Drain the restore's promise chain (store load, read, write) in one macrotask.
 function settle() {
   return new Promise((resolve) => {
     setTimeout(resolve, 0);
@@ -125,7 +121,6 @@ function waitForWrite(snapshot: Partial<Parameters<typeof writeSnapshot>[0]>) {
   return vi.waitFor(() => expectLastWrite(snapshot));
 }
 
-// The gateway/place states are untouched by draft persistence and typing paths.
 function createFlow(route?: string, active = false) {
   const flow = new DraftSubmissionFlow(
     {} as DraftGatewayState,
@@ -150,6 +145,46 @@ afterEach(() => {
 });
 
 describe("NewSessionDraftPersistence restore race", () => {
+  it.each([undefined, "read-only", "guarded", "workspace", "full"] as const)(
+    "restores permission %s, saves a new choice immediately and resets the draft",
+    async (permissionMode) => {
+      const flow = createFlow("permission-draft", true);
+      try {
+        await restore(storedDraft("Saved prompt", "saved", 7, { permissionMode }));
+        expect(flow.permissionMode).toBe(permissionMode);
+        flow.setMessage("Edited prompt");
+        flow.draftPersistence.persistNow();
+        await waitForWrite({ text: "Edited prompt", permissionMode });
+        const selectedPermission = permissionMode === "read-only" ? undefined : "read-only";
+        flow.setPermissionMode(selectedPermission);
+        expectLastWrite({ text: "Edited prompt", permissionMode: selectedPermission });
+        flow.resetDraft();
+        expect(flow.permissionMode).toBeUndefined();
+      } finally {
+        flow.disconnect();
+      }
+    },
+  );
+
+  it.each([undefined, "read-only"] as const)(
+    "preserves a newer permission choice %s while restoring saved content",
+    async (permissionMode) => {
+      const flow = createFlow("pending-permission", true);
+      try {
+        flow.setPermissionMode(permissionMode);
+        flow.draftPersistence.persistNow();
+        expect(writeSnapshot).not.toHaveBeenCalled();
+        await restore(storedDraft("Keep saved content", "saved", 7, { permissionMode: "full" }));
+        expect(flow.message).toBe("Keep saved content");
+        expect(flow.permissionMode).toBe(permissionMode);
+        flow.draftPersistence.persistNow();
+        await waitForWrite({ text: "Keep saved content", permissionMode });
+      } finally {
+        flow.disconnect();
+      }
+    },
+  );
+
   it("preserves a newer edit when stored attachment hydration succeeds late", async () => {
     const flow = createFlow();
     const hydrationEntered = createDeferred();
@@ -171,7 +206,6 @@ describe("NewSessionDraftPersistence restore race", () => {
       const mentions = [{ profileId: "new-alex", start: 0, end: 5 }];
       flow.setMessage("@Alex newer edit", mentions);
       hydration.resolve([]);
-      // The restore registered its continuation before this await.
       await hydration.promise;
       expect(flow).toMatchObject({ message: "@Alex newer edit", mentions });
       expect(restoreSelection).not.toHaveBeenCalled();
@@ -194,7 +228,7 @@ describe("NewSessionDraftPersistence restore race", () => {
       if (restoration !== "pending") {
         flow.draftPersistence.captureSubmission();
       }
-      flow.draftPersistence.noteModelSelectionMutation();
+      flow.draftPersistence.noteSelectionMutation("model");
       const saved = storedDraft("Keep saved content", "saved", 10);
       if (restoration !== "pending") {
         await restore(saved);
@@ -208,7 +242,7 @@ describe("NewSessionDraftPersistence restore race", () => {
         await restore(restoration === "read" ? { status: "storage-failed" } : saved);
         flow.draftPersistence.persistNow();
         expect(writeSnapshot).not.toHaveBeenCalled();
-        flow.draftPersistence.noteModelSelectionMutation();
+        flow.draftPersistence.noteSelectionMutation("model");
       }
       await resolvePendingRead(saved);
       await vi.waitFor(() => expect(flow.message).toBe("Keep saved content"));
@@ -218,7 +252,7 @@ describe("NewSessionDraftPersistence restore race", () => {
     },
   );
 
-  it("persists a model-only edit after a submission capture fails without consuming the draft", async () => {
+  it("immediately persists a model-only edit after a failed submission capture", async () => {
     const flow = createFlow();
     let selected = "openai/first";
     modelSelection(flow, () => ({ agentId: "main", model: selected, thinkingLevel: "low" }));
@@ -226,15 +260,14 @@ describe("NewSessionDraftPersistence restore race", () => {
     await restore({ status: "not-found" });
     flow.setMessage("Still unsent");
     flow.draftPersistence.captureSubmission();
-    // A rejected/no-result create keeps this same unsent mutation and text.
     selected = "openai/second";
-    flow.draftPersistence.noteModelSelectionMutation();
-    flow.draftPersistence.persistNow();
-    await waitForWrite({
+    flow.draftPersistence.noteSelectionMutation("model");
+    const selectedWrite = writeSnapshot.mock.calls.at(-1)?.[0];
+    flow.disconnect();
+    expect(selectedWrite).toMatchObject({
       text: "Still unsent",
       modelSelection: expect.objectContaining({ model: selected }),
     });
-    flow.disconnect();
   });
 
   it("retires accepted model intent only while the submitted mutation still owns the view", async () => {
@@ -297,7 +330,6 @@ describe("NewSessionDraftPersistence restore race", () => {
       const revision = Date.now() + 1000;
       first.resolve({ status: "persisted", revision, writeId: "retired:first" });
       await settle();
-      // The later retirement is deliberately still pending: CAS cannot fence this interval.
       expect(writeSnapshot).not.toHaveBeenCalled();
       second.resolve({ status: "persisted", revision: revision + 1, writeId: "retired:second" });
       await settle();
@@ -504,7 +536,6 @@ describe("NewSessionDraftPersistence restore race", () => {
     const flow = createFlow("agent:route-a", true);
     await restore({ status: "not-found" });
     flow.setMessage("typed on route a");
-    // Route switch: the page persists, resets the composer, then activates.
     flow.draftPersistence.persistNow();
     flow.resetDraft();
     flow.draftPersistence.activateRoute("agent:route-b");

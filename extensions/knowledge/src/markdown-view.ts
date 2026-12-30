@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
+import { t } from "./i18n/index.js";
 import { markdown, type LinkResolution } from "./markdown-links.js";
 
-// True when `href` holds a C0 control character, space or DEL.
 const hasControlOrSpace = (href: string) => {
   for (let i = 0; i < href.length; i++) {
     const code = href.charCodeAt(i);
@@ -12,7 +12,6 @@ const hasControlOrSpace = (href: string) => {
   return false;
 };
 
-/** Render portable page content without granting it native-plugin privileges. */
 export function markdownView(
   source: string,
   openRecord: (id: string) => void,
@@ -64,8 +63,6 @@ export function markdownView(
   for (const link of root.querySelectorAll("a")) {
     const href = link.getAttribute("href") ?? "";
     link.removeAttribute("href");
-    // Only explicit web/mail links leave the app; protocol-relative URLs,
-    // file/data/javascript links and unknown relative paths stay inert.
     if (/^(https?:\/\/|mailto:)/i.test(href) && !hasControlOrSpace(href)) {
       link.href = href;
       link.target = "_blank";
@@ -81,7 +78,10 @@ export function markdownView(
       });
     } else if (resolved) {
       link.className = "knowledge-unresolved-link";
-      link.title = resolved.status === "ambiguous" ? "Ambiguous page link" : "Page unavailable";
+      link.title =
+        resolved.status === "ambiguous"
+          ? t("knowledge.markdown.ambiguousLink")
+          : t("knowledge.common.pageUnavailable");
       link.setAttribute("aria-disabled", "true");
     }
   }

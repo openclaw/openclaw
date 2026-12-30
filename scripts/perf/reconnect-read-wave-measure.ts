@@ -1,8 +1,6 @@
-// Build the Gateway first (pnpm build); this measures dist/entry.js, never a dev server.
-// Synthetic state only. Run with node --enable-source-maps --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -26,10 +24,7 @@ import { resolveModelCatalogConnect } from "../../packages/gateway-client/src/mo
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
-import {
-  publicKeyRawBase64UrlFromEd25519Pem,
-  signEd25519Payload,
-} from "../../src/infra/ed25519-signature.ts";
+import { signEd25519Payload } from "../../src/infra/ed25519-signature.ts";
 import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.ts";
 import { toErrorObject } from "../lib/error-format.mts";
 import { stopChild, stopGatewayGracefully } from "../lib/gateway-bench-child.ts";
@@ -41,6 +36,7 @@ import {
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { createSyntheticDevice } from "./synthetic-gateway-device.ts";
 
 const observerArgs: unknown = JSON.parse(
   new URL(import.meta.url).searchParams.get("args") ?? "null",
@@ -108,7 +104,6 @@ async function observeGateway() {
     "private benchmark child required",
   );
   writeFileSync(path.join(output, "gateway.pid"), `${process.pid}\n`);
-  // The existing IPC profiler tracks workers without exposing a debug listener or product RPC.
   await import("../lib/gateway-bench-profile-preload.ts");
   const { onInternalDiagnosticEvent, waitForDiagnosticEventsDrained } =
     await import("../../src/infra/diagnostic-events.ts");
@@ -488,7 +483,6 @@ async function observeGateway() {
       });
   });
   process.channel?.unref();
-  // An awaited probe in a preload would prevent the CLI entry from starting.
   void waitForInitialProbe({
     port,
     path: "/readyz",
@@ -558,17 +552,7 @@ async function runController() {
     defaults: { ...cfg.agents?.defaults, model: "openai/gpt-4.1" },
   };
   writeFileSync(configPath, JSON.stringify(cfg));
-  const devices = Array.from({ length: clientCount + 1 }, () => {
-    const pair = generateKeyPairSync("ed25519");
-    const publicKey = publicKeyRawBase64UrlFromEd25519Pem(
-      pair.publicKey.export({ type: "spki", format: "pem" }),
-    );
-    return {
-      publicKey,
-      id: createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex"),
-      privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }),
-    };
-  });
+  const devices = Array.from({ length: clientCount + 1 }, createSyntheticDevice);
   const peers = new Set<Peer>();
   const writers = new Set<Peer>();
   const writerLifetimes = new Set<AbortController>();
@@ -702,7 +686,6 @@ async function runController() {
       caps: [
         "agent-kind",
         "approvals",
-        "task-suggestions",
         "terminal-offset-seq",
         "terminal-session-metadata",
         "terminal-upload-path-style",
@@ -836,7 +819,6 @@ async function runController() {
     peers.clear();
   };
   try {
-    // Pair devices and seed boards outside the measured process, then restart with all workers cold.
     await launch("pairing");
     for (let index = 0; index <= clientCount; index++) {
       const peer = await connect(index, "setup");
@@ -1011,7 +993,6 @@ async function runController() {
         release();
         throw error;
       });
-      // Observe rejection immediately; the final await below remains the verdict.
       void writing.catch(() => {});
       const connections = await Promise.allSettled(
         Array.from({ length: clientCount }, async (_, index) => {
@@ -1075,7 +1056,6 @@ async function runController() {
       writers.delete(writer);
       writerLifetimes.delete(writerLifetime);
       if (values.retention) {
-        // Existing five-second shared-response retention is allowed to settle outside timings.
         await delay(5100);
         await command(gateway, { action: "retain", point: "settled", window: label });
       }

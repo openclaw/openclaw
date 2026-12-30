@@ -2,19 +2,23 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildLlamaCppModel,
+  DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE,
+  DEFAULT_LLAMA_CPP_MODEL_ID,
   DEFAULT_LLAMA_CPP_MODEL_URI,
+  resolveLegacyLlamaCppModelCacheDir,
   LLAMA_CPP_PROVIDER_ID,
 } from "./defaults.js";
 import { authContext, GIB, mocks, modelPath, tempRoot } from "./setup.test-support.js";
 
 const { runLlamaCppSetup } = await import("./setup.js");
 
-function authoredChatContext(source: string, confirm = true): ProviderAuthContext {
+function authoredChatContext(source: string, confirm = true, id = "selected"): ProviderAuthContext {
   const ctx = authContext(confirm);
-  const model = buildLlamaCppModel({ id: "selected", name: "Selected GGUF", source });
+  const model = buildLlamaCppModel({ id, name: "Selected GGUF", source });
   ctx.config.models = {
     providers: {
       [LLAMA_CPP_PROVIDER_ID]: {
@@ -25,11 +29,40 @@ function authoredChatContext(source: string, confirm = true): ProviderAuthContex
       },
     },
   };
-  ctx.config.agents = { defaults: { model: { primary: "llama-cpp/selected" } } };
+  ctx.config.agents = { defaults: { model: { primary: `llama-cpp/${id}` } } };
   return ctx;
 }
 
 describe("llama.cpp authored model setup", () => {
+  it.each([true, false])(
+    "reuses the legacy file only for the default source (default=%s)",
+    async (useDefault) => {
+      vi.spyOn(os, "homedir").mockReturnValue(tempRoot);
+      const dir = resolveLegacyLlamaCppModelCacheDir();
+      await fs.mkdir(dir, { recursive: true });
+      const legacy = path.join(dir, DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE);
+      await fs.writeFile(legacy, "GGUF");
+      const source = useDefault
+        ? DEFAULT_LLAMA_CPP_MODEL_URI
+        : "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf#e87f176479d0855a907a41277aca2f8ee7a09523";
+      const ctx = authoredChatContext(source, true, DEFAULT_LLAMA_CPP_MODEL_ID);
+      await runLlamaCppSetup(ctx);
+      expect(mocks.prepareServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          chatModel: expect.objectContaining({
+            id: DEFAULT_LLAMA_CPP_MODEL_ID,
+            path: useDefault ? legacy : modelPath,
+          }),
+        }),
+      );
+      if (!useDefault) {
+        expect(mocks.ensureModel).toHaveBeenCalledWith(
+          expect.objectContaining({ source, download: true }),
+        );
+      }
+    },
+  );
+
   it.each([
     "llama-cpp/selected",
     "Chosen",
@@ -48,7 +81,7 @@ describe("llama.cpp authored model setup", () => {
     const result = await runLlamaCppSetup(ctx);
 
     expect(result.defaultModel).toBe("llama-cpp/selected");
-    expect(result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.models[0]?.id).toBe(
+    expect(result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.models?.[0]?.id).toBe(
       "selected",
     );
   });
@@ -95,7 +128,7 @@ describe("llama.cpp authored model setup", () => {
         }),
       );
       expect(result.defaultModel).toBe("llama-cpp/selected");
-      expect(result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.models[0]).toEqual(
+      expect(result.configPatch?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.models?.[0]).toEqual(
         selected,
       );
       expect(mocks.ensureModel).toHaveBeenCalledWith(
@@ -112,7 +145,7 @@ describe("llama.cpp authored model setup", () => {
     ctx.config.memory = { search: { provider: "local" } };
     const before = structuredClone(ctx.config);
 
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
 
     expect(ctx.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: expect.stringContaining("Download Selected GGUF") }),
@@ -130,7 +163,7 @@ describe("llama.cpp authored model setup", () => {
   ])("explains why the authored source %s cannot be used", async (source, reason) => {
     const ctx = authoredChatContext(source);
 
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
 
     expect(ctx.prompter.note).toHaveBeenCalledWith(
       expect.stringContaining(reason),

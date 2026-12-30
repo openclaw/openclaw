@@ -1,5 +1,3 @@
-// Keep this barrel thin and generic-only.
-
 export type {
   ChannelGroupContext,
   ChannelMessageActionName,

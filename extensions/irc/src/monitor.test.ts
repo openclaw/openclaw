@@ -12,6 +12,7 @@ import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ircPlugin } from "./channel.js";
 import { onIrcTestLine, startIrcTestServer } from "./irc-server.test-support.js";
 import { monitorIrcProvider } from "./monitor.js";
 import { getIrcRuntime, setIrcRuntime } from "./runtime.js";
@@ -73,7 +74,6 @@ async function withIngressQueue<T>(
 function observeIngressCompletion(queue: IrcIngressQueue): Promise<string> {
   const completed = createDeferred<string>();
   const complete = queue.complete.bind(queue);
-  // An empty pending list also hides active claims; observe the real terminal write.
   queue.complete = async (idOrClaim, ...args) => {
     const result = await complete(idOrClaim, ...args);
     if (result) {
@@ -208,7 +208,6 @@ function installMonitorRuntime(debug = vi.fn(), verbose = false) {
   });
   vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
     async ({ replyOptions }) => {
-      // Let the real ingress lifecycle complete the claim at reply-lane adoption.
       await replyOptions?.turnAdoptionLifecycle?.onAdopted();
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     },
@@ -240,6 +239,36 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
+    await withIngressQueue(async (_queue, resources) => {
+      const core = createPluginRuntimeMock();
+      vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
+        async ({ dispatcherOptions }) => {
+          await dispatcherOptions.deliver(
+            { text: "Bird", mediaUrls: ["/work/bird.png", "https://example.org/bird"] },
+            { kind: "final" },
+          );
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      setIrcRuntime(core);
+      const server = await resources.server(startMonitorServer());
+      await resources.monitor({
+        config: monitorConfig(server.port, "bot", { dmPolicy: "open", allowFrom: ["*"] }),
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      });
+      server.sendInbound("bot");
+      await withinTest(
+        vi.waitFor(() =>
+          expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
+            "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
+          ]),
+        ),
+        signal,
+      );
+    });
+  });
+
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);
@@ -416,9 +445,7 @@ describe("irc monitor reconnect", () => {
   ])(
     "reports disconnected status and recovers after $failure",
     async ({ loginError, error, silent }, { signal }) => {
-      vi.useFakeTimers({
-        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
-      });
+      vi.useFakeTimers();
       onTestFinished(() => {
         vi.useRealTimers();
       });
@@ -515,8 +542,6 @@ describe("irc monitor reconnect", () => {
         expect(completedId).toBe(enqueueSpy.mock.calls[0]?.[0]);
         expect(await ingressQueue.listPending({ limit: "all" })).toEqual([]);
         expect(await ingressQueue.listClaims()).toEqual([]);
-        // Let the delayed send finish before shutdown can suppress it.
-        // Peer-observed QUIT follows any reply bytes queued on the replacement socket.
         await monitor.stop();
         await withTimeout(server.replacementQuitReceived, 3000, "replacement IRC QUIT");
         expect(
@@ -535,6 +560,37 @@ describe("irc monitor reconnect", () => {
 });
 
 describe("irc monitor inbound target", () => {
+  it.for(["allowlist", "open"] as const)(
+    "honors an empty channel sender list over wildcard and account senders with %s group policy",
+    async (groupPolicy, { signal }) => {
+      await withIngressQueue(async (ingressQueue, resources) => {
+        const core = installMonitorRuntime();
+        const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+        const server = await resources.server(startMonitorServer());
+        await resources.monitor({
+          config: monitorConfig(server.port, "bot", {
+            groupPolicy,
+            groupAllowFrom: ["*"],
+            groups: {
+              "*": { allowFrom: ["*"], requireMention: false },
+              "#ops": { allowFrom: [], requireMention: false },
+            },
+          }),
+        });
+
+        const denied = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#ops");
+        await withinTest(denied, signal);
+        expect(dispatch).not.toHaveBeenCalled();
+
+        const allowed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#other");
+        await withinTest(allowed, signal);
+        expect(dispatch).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
   it("maps a channel with a colonless body through the monitor boundary", async () => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const debug = vi.fn();
@@ -566,6 +622,50 @@ describe("irc monitor inbound target", () => {
       const diagnostics = JSON.stringify(debug.mock.calls);
       expect(diagnostics).not.toContain("hello");
       expect(diagnostics).not.toContain(noticeText);
+    });
+  });
+
+  it("applies per-sender tool limits to turns that arrive through the monitor", async ({
+    signal,
+  }) => {
+    await withIngressQueue(async (ingressQueue, resources) => {
+      const core = installMonitorRuntime();
+      const dispatch = vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher);
+      const server = await resources.server(startMonitorServer());
+      const config = monitorConfig(server.port, "bot", {
+        ...openInboundConfig,
+        groups: {
+          "#openclaw": {
+            requireMention: false,
+            tools: { deny: ["browser"] },
+            toolsBySender: {
+              "*": { deny: ["canary__*"] },
+              "id:owner!ident@example.org": { deny: ["gateway"] },
+            },
+          },
+        },
+      });
+      await resources.monitor({ config });
+
+      const policies: Record<string, unknown> = {};
+      for (const nick of ["member", "owner"]) {
+        const completed = observeIngressCompletion(ingressQueue);
+        server.sendInbound("#openclaw", false, nick);
+        await withinTest(completed, signal);
+        const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
+        expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
+        policies[nick] = ircPlugin.groups?.resolveToolPolicy?.({
+          cfg: config as never,
+          groupId: ctx?.GroupSubject,
+          senderId: ctx?.SenderId,
+          senderName: ctx?.SenderName,
+        });
+      }
+
+      expect(policies).toEqual({
+        member: { deny: ["canary__*"] },
+        owner: { deny: ["gateway"] },
+      });
     });
   });
 

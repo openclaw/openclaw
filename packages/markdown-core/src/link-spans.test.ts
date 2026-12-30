@@ -1,0 +1,22 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { expect, it, vi } from "vitest";
+import { findMarkdownLinkSourceSpans } from "./link-spans.js";
+
+vi.mock("mdast-util-from-markdown", { spy: true });
+
+it("skips plain text and checklists but keeps links, references and autolinks", () => {
+  expect(findMarkdownLinkSourceSpans("plain https://example.org &lt;tag&gt; &#91;label]")).toEqual(
+    [],
+  );
+  expect(findMarkdownLinkSourceSpans("- [x] done\n- [ ] next")).toEqual([]);
+  expect(findMarkdownLinkSourceSpans("](/path) ]: text")).toEqual([]);
+  expect(fromMarkdown).not.toHaveBeenCalled();
+
+  expect(findMarkdownLinkSourceSpans("x [a](b)")).toEqual([[2, 8]]);
+  expect(findMarkdownLinkSourceSpans("x <https://example.org>")).toEqual([[2, 23]]);
+  expect(findMarkdownLinkSourceSpans("[id]\n\n[id]: /url")).toEqual([
+    [0, 4],
+    [6, 16],
+  ]);
+  expect(fromMarkdown).toHaveBeenCalledTimes(3);
+});

@@ -9,107 +9,58 @@ read_when:
 
 ## Output formats
 
-TTS voice delivery is channel-capability driven. Channel plugins advertise
-whether voice-style TTS should ask providers for a native `voice-note` target or
-keep normal `audio-file` synthesis, and whether the channel transcodes
-non-native output before sending.
+| Target                                | Format                                                                                                |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Feishu / Matrix / Telegram / WhatsApp | Voice notes prefer **Opus** (`opus_48000_64` from ElevenLabs, `opus` from OpenAI).                    |
+| Other channels                        | **MP3** (`mp3_44100_128` from ElevenLabs, `mp3` from OpenAI).                                         |
+| Talk / telephony                      | Provider-native **PCM** (Inworld 22050 Hz, Google 24 kHz), or `ulaw_8000` from Gradium for telephony. |
 
-One-off speech requests from the agent tool and `/tts` commands use the same
-channel delivery rules as automatic replies.
+Generated audio is saved with your other media and removed by normal media cleanup. See
+[Media playback](/nodes/media-playback) for player formats and limits.
 
-Telegram also advertises captioned final TTS. With `tts.mode: "final"` and
-Auto-TTS set to `always` (or eligible `inbound` mode), streamed text is held
-until synthesis finishes and sent as the voice-note caption. Text beyond
-Telegram's caption limit follows the voice note as a normal text message. If
-synthesis or a proven pre-send delivery step fails, OpenClaw sends the visible
-text instead. When that fallback follows an immediate delivery result, it comes
-before later replies from the same turn. Channels that buffer sends until the
-turn settles may send the fallback after their buffered replies. `tagged` mode
-keeps its normal streaming behavior. Speech inside a `[[tts:text]]` block remains
-audio-only and is delivered after the streamed text, including when a separate
-final reply remains and when `tts.mode` is `"all"`.
+### Conversion with ffmpeg
 
-Visible captions and their text fallbacks preserve whitespace inside code blocks.
-When streamed and final answers differ only in paragraph separators, OpenClaw
-delivers the final answer once, preserving its paragraph spacing. Spaces, tabs,
-and indentation within lines remain significant when comparing answers.
+Install `ffmpeg` on the Gateway host when a channel must convert the provider's audio to
+Opus. If conversion fails, Feishu sends the original audio as a file. WhatsApp has no
+fallback, so the send fails.
 
-After synthesis, OpenClaw persists batch TTS output in the media store under
-`tool-speech-synthesis`. The reply uses that stable media path instead of a
-provider temporary file, and normal media maintenance prunes expired output.
-Local CLI providers may still use `{{OutputPath}}` as scratch space before
-OpenClaw imports the completed bytes. See [Media playback](/nodes/media-playback)
-for inline-player formats and limits.
+| Provider      | Audio file                                                | Voice note                | Telephony              |
+| ------------- | --------------------------------------------------------- | ------------------------- | ---------------------- |
+| Google Gemini | WAV                                                       | Opus (needs `ffmpeg`)     | PCM, 24 kHz            |
+| Gradium       | WAV                                                       | Opus                      | `ulaw_8000`, 8 kHz     |
+| Inworld       | MP3                                                       | Opus                      | PCM, 22050 Hz          |
+| Local CLI     | Configured `outputFormat`                                 | Opus (needs `ffmpeg`)     | PCM, 16 kHz (`ffmpeg`) |
+| Microsoft     | `outputFormat`, default `audio-24khz-48kbitrate-mono-mp3` | Same as the audio file    | Not supported          |
+| MiniMax       | MP3, 32 kHz                                               | Opus (needs `ffmpeg`)     | Not supported          |
+| OpenAI        | MP3, or `responseFormat`                                  | Opus, or `responseFormat` | PCM, 24 kHz            |
+| xAI           | MP3, or `wav`, `pcm`, `mulaw`, `alaw`                     | MP3                       | PCM, 24 kHz            |
+| Xiaomi MiMo   | MP3, or WAV                                               | Opus (needs `ffmpeg`)     | Not supported          |
 
-| Target                                | Format                                                                                                                                |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Feishu / Matrix / Telegram / WhatsApp | Voice-note replies prefer **Opus** (`opus_48000_64` from ElevenLabs, `opus` from OpenAI). 48 kHz / 64 kbps balances clarity and size. |
-| Other channels                        | **MP3** (`mp3_44100_128` from ElevenLabs, `mp3` from OpenAI). 44.1 kHz / 128 kbps is the default balance for speech.                  |
-| Talk / telephony                      | Provider-native **PCM** (Inworld 22050 Hz, Google 24 kHz), or `ulaw_8000` from Gradium for telephony.                                 |
-
-Per-provider notes:
-
-- **Feishu / WhatsApp transcoding:** when a voice-note reply lands as MP3/WebM/WAV/M4A or another likely audio file, the channel plugin transcodes it to 48 kHz Ogg/Opus with `ffmpeg` (`libopus`, 64 kbps) before sending the native voice message. WhatsApp sends the result through the Baileys `audio` payload with `ptt: true` and `audio/ogg; codecs=opus`. On transcode failure: Feishu catches the error and falls back to sending the original file as a plain attachment; WhatsApp has no fallback, so the send itself fails rather than posting an incompatible PTT payload.
-- **MiniMax:** MP3 (`speech-2.8-hd` model, 32 kHz sample rate) for normal audio attachments; transcoded to 48 kHz Opus with `ffmpeg` for channel-advertised voice-note targets.
-- **Xiaomi MiMo:** MP3 by default, or WAV when configured; transcoded to 48 kHz Opus with `ffmpeg` for channel-advertised voice-note targets.
-- **Local CLI:** uses the configured `outputFormat`. Voice-note targets are converted to Ogg/Opus and telephony output is converted to raw 16 kHz mono PCM with `ffmpeg`.
-- **Google Gemini:** returns raw 24 kHz PCM. OpenClaw wraps it as WAV for audio attachments, transcodes it to 48 kHz Opus for voice-note targets, and returns PCM directly for Talk/telephony.
-- **Gradium:** WAV for audio attachments, Opus for voice-note targets, and `ulaw_8000` at 8 kHz for telephony.
-- **Inworld:** MP3 for normal audio attachments, native `OGG_OPUS` for voice-note targets, and raw `PCM` at 22050 Hz for Talk/telephony.
-- **xAI:** MP3 by default; audio-file synthesis may use `mp3`, `wav`, `pcm`, `mulaw`, or `alaw` for both buffered and streaming output. Voice-note targets use MP3 for streaming and buffered fallback because xAI's `pcm`, `mulaw`, and `alaw` outputs are headerless raw audio. Buffered synthesis uses xAI's batch REST `/v1/tts` endpoint; `textToSpeechStream` uses native `wss://api.x.ai/v1/tts`. This is not the realtime voice contract. Native Opus voice-note format is not supported.
-- **Microsoft:** uses `microsoft.outputFormat` (default `audio-24khz-48kbitrate-mono-mp3`).
-  - The bundled transport accepts an `outputFormat`, but not all formats are available from the service.
-  - Output format values follow Microsoft Speech output formats (including Ogg/WebM Opus).
-  - Telegram `sendVoice` accepts OGG/MP3/M4A; use OpenAI/ElevenLabs if you need guaranteed Opus voice messages.
-  - If the configured Microsoft output format fails, OpenClaw retries with MP3.
-  - When no explicit voice override is set and the default English voice is used, OpenClaw auto-switches to a Chinese neural voice (`zh-CN-XiaoxiaoNeural`, `zh-CN` locale) if the reply text is CJK-dominant.
-
-OpenAI and ElevenLabs choose output formats per channel as listed above. An
-explicit OpenAI `responseFormat` overrides that selection; a format that is not
-voice-note compatible may be delivered as an audio file or transcoded by a
-channel that supports conversion.
+- **Microsoft:** the service does not support every format. If the configured one fails, OpenClaw retries with MP3. For guaranteed Opus voice messages, use OpenAI or ElevenLabs. With the default English voice, mostly Chinese, Japanese, or Korean text uses `zh-CN-XiaoxiaoNeural`.
+- **OpenAI:** a `responseFormat` that does not work for voice notes may arrive as an audio file.
 
 ## Auto-TTS behavior
 
-When `tts.auto` is enabled, OpenClaw:
+When `tts.auto` is on, OpenClaw speaks replies, except:
 
-- Keeps terminal slash and plugin command replies text-only, including with
-  `auto: "always"`. Explicit speech requests such as `/tts audio` and `/tts latest`
-  still send audio. Commands that continue into an assistant run keep the normal
-  auto-TTS behavior for the assistant's answer.
-- Skips TTS if the reply already contains structured media.
-- Skips very short replies (under 10 chars).
-- Skips replies dominated by fenced code; inline code and surrounding prose remain eligible for speech.
-- Summarizes long replies when summaries are enabled, using
-  `summaryModel` (or `agents.defaults.model.primary`).
-  Summary model access uses the replying agent's credentials and ownership.
-- Attaches the generated audio to the reply.
-- In `mode: "final"`, sends TTS after streamed text completes. Channels without
-  captioned-final support receive an audio-only supplement; Telegram puts text
-  within its caption limit on the voice note and sends overflow as follow-up
-  text. Generated media goes through the same channel media normalization as
-  normal reply attachments.
+- Replies to slash commands and plugin commands. `/tts audio` and `/tts latest` still send audio.
+- Replies that already contain media.
+- Replies under 10 characters.
+- Replies that are mostly fenced code.
 
-In the Control UI, delayed speech attaches to its original answer, including
-after a reload. Publishing the answer text does not consume its pending speech
-supplement; a final message-tool reply retains its separate delivery custody.
+With `mode: "final"`, audio is sent after the text is complete. On Telegram, the text
+becomes the caption of the voice note, and text beyond the caption limit follows as a
+message. Telegram therefore holds the text until the audio is ready, except in `tagged`
+mode. If the audio fails, the text is sent alone.
 
-If the reply exceeds `maxLength`, OpenClaw never skips audio outright:
+Text inside `[[tts:text]]` is only spoken, never shown.
 
-- **Summary on** (default) and a summary model is available: summarizes the
-  text to roughly `maxLength` chars, then synthesizes the summary.
-- **Summary off**, summarization fails, or no API key is available for the
-  summary model: truncates the text to `maxLength` chars and synthesizes the
-  truncated text.
+### Long replies
 
-```text
-Reply -> TTS enabled?
-  no  -> send text
-  yes -> has media / short?
-          yes -> send text
-          no  -> length > limit?
-                   no  -> TTS -> attach audio
-                   yes -> summary enabled and available?
-                            no  -> truncate -> TTS -> attach audio
-                            yes -> summarize -> TTS -> attach audio
-```
+If a reply is longer than `maxLength` (default 1,500 characters):
+
+- **Summary on** (default): OpenClaw summarizes it to about `maxLength` characters with `summaryModel` (or `agents.defaults.model.primary`), then speaks the summary.
+- **Summary off or failed:** OpenClaw cuts the text at `maxLength` and speaks that.
+
+The full text is still sent. See [Per-user preferences](/tools/tts/commands#per-user-preferences)
+for both settings.

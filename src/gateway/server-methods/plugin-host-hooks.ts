@@ -1,5 +1,7 @@
+import { performance } from "node:perf_hooks";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   ErrorCodes,
   formatValidationErrors,
@@ -15,7 +17,9 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
   listControlUiPluginDescriptors,
@@ -24,10 +28,12 @@ import {
   listControlUiPluginWidgetKinds,
 } from "../control-ui-plugin-tabs.js";
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
+import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
+import type { RespondFn } from "./response-types.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -50,13 +56,17 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         return;
       }
       const scopes = client?.connect.scopes ?? [];
+      const gateway = context.getRuntimeConfig().gateway;
+      const advertised = methods.listAdvertisedMethods();
       const result: PluginsUiDescriptorsResult = {
         ok: true,
         generation: getPluginRegistryVersion(getPluginRegistryForContext()),
         descriptors: listControlUiPluginDescriptors(scopes),
-        methods: methods.listAdvertisedMethods(),
+        methods: isOpenClawIdEnabled(gateway?.openclawId)
+          ? advertised
+          : advertised.filter((method) => !method.startsWith("openclawId.")),
         controlUiTabs: listControlUiPluginTabs(scopes, {
-          requireGatewayAuthGrant: context.getRuntimeConfig().gateway?.auth?.mode !== "none",
+          requireGatewayAuthGrant: gateway?.auth?.mode !== "none",
         }),
         controlUiWidgetKinds: listControlUiPluginWidgetKinds(scopes),
         controlUiLinkReaders: listControlUiLinkReaders(scopes, methods),
@@ -69,9 +79,28 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
     "plugins.sessionAction",
     validatePluginsSessionActionParams,
     async (options) => {
-      const { params, client, respond, context } = options;
-      // A reload can refuse the selected action between quiesce and publish. Wait
-      // for it once, then select and authorize again from the current registry.
+      const { params, client, context } = options;
+      let actionIdentity: { pluginId: string; actionId: string } | undefined;
+      let handlerMs = 0;
+      let reloadWaitMs = 0;
+      const respond: RespondFn = (ok, payload, error) =>
+        options.respond(
+          ok,
+          payload,
+          error,
+          actionIdentity
+            ? {
+                ...actionIdentity,
+                actionOutcome: !ok
+                  ? "dispatch-error"
+                  : isRecord(payload) && payload.ok === false
+                    ? "application-error"
+                    : "success",
+                handlerMs: Math.max(0, Math.round(handlerMs)),
+                reloadWaitMs: Math.max(0, Math.round(reloadWaitMs)),
+              }
+            : undefined,
+        );
       const dispatch = async (afterReplacement: boolean): Promise<void> => {
         const reject = (message: string) =>
           respondError(respond, ErrorCodes.INVALID_REQUEST, message);
@@ -101,8 +130,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           reject("plugins.sessionAction pluginId and actionId must be non-empty");
           return;
         }
-        // Requests are pinned to their admitted registry; after waiting out a reload,
-        // select from the live attached registry the reload published or restored.
         const registry =
           (afterReplacement ? context.getGatewayMethodRegistry?.()?.pluginRegistry : undefined) ??
           getPluginRegistryForContext();
@@ -120,13 +147,15 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           );
           return;
         }
+        actionIdentity = {
+          pluginId: truncateUtf16Safe(registration.pluginId, 240),
+          actionId: truncateUtf16Safe(registration.action.id, 240),
+        };
         const scopes = Array.isArray(client?.connect.scopes) ? client.connect.scopes : [];
         const requiredScopes =
           registration.action.requiredScopes && registration.action.requiredScopes.length > 0
             ? registration.action.requiredScopes
             : [WRITE_SCOPE];
-        // Recheck the selected registration after async router admission, using the same
-        // scope implications so the two authorization gates cannot diverge.
         const missingScope = requiredScopes.find(
           (scope) => !authorizeOperatorScopesForRequiredScope(scope, scopes).allowed,
         );
@@ -134,6 +163,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
           respond(false, undefined, missingScopeErrorShape({ missingScope, requiredScopes }));
           return;
         }
+        let handlerStartedAt: number | undefined;
         try {
           if (params.payload !== undefined && !isPluginJsonValue(params.payload)) {
             reject("plugin session action payload must be JSON-compatible");
@@ -152,7 +182,8 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               return;
             }
           }
-          const result = await registration.action.handler({
+          handlerStartedAt = performance.now();
+          const action = {
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
@@ -161,8 +192,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             client: {
               ...(client?.connId ? { connId: client.connId } : {}),
               scopes: [...scopes],
-              // Live policy, not snapshots: role config and the profile roster can
-              // change while an awaited action runs, and handlers check right before effects.
               allowsAgent: (agentId: string) => {
                 const roleAgents = resolveOperatorRoleAgents(
                   client ?? null,
@@ -173,7 +202,64 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
-          });
+          };
+          const { agentId } = action;
+          const target =
+            agentId &&
+            sessionKey &&
+            authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
+              ? { agentId, sessionKey }
+              : undefined;
+          const result = await withSessionActionModelScope(
+            {
+              pluginId,
+              target,
+              ownerConnId: client?.connId,
+              captureOperator: async () => {
+                action.client.assertCurrent();
+                return captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Plugin model completion requires its current Gateway binding."),
+                  retainInherited: true,
+                });
+              },
+              retainSession: options.sessionMutationAuthorization?.retain,
+              resolveStopTarget: (selected) => {
+                const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(selected);
+                if (sharing) {
+                  return {
+                    ...selected,
+                    storePath: sharing.storageTarget.storePath,
+                    sessionId: sharing.target?.entry.sessionId,
+                  };
+                }
+                return {
+                  prepare: async () => {
+                    const read = await (
+                      await import("../session-sharing-preparation.js")
+                    ).prepareSessionMutationFacts({
+                      ...selected,
+                      cfg: context.getRuntimeConfig(),
+                      allowMissing: true,
+                    });
+                    try {
+                      return {
+                        ...selected,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      };
+                    } finally {
+                      read.release();
+                    }
+                  },
+                };
+              },
+            },
+            () => registration.action.handler(action),
+          );
+          handlerMs += performance.now() - handlerStartedAt;
+          handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {
             reject("plugin session action result must be an object");
             return;
@@ -196,8 +282,6 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             return;
           }
           if (!wireResult.ok) {
-            // Plugin failures are successful RPCs with ok:false; transport errors
-            // are reserved for invalid protocol data or failed dispatch.
             respond(
               true,
               {
@@ -219,9 +303,14 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             ...(wireResult.reply !== undefined ? { reply: wireResult.reply } : {}),
           });
         } catch (error) {
+          if (handlerStartedAt !== undefined) {
+            handlerMs += performance.now() - handlerStartedAt;
+          }
           if (isPluginReloadingError(error)) {
             if (!afterReplacement) {
+              const replacementStartedAt = performance.now();
               await error.replacement;
+              reloadWaitMs += performance.now() - replacementStartedAt;
               return dispatch(true);
             }
             respondError(respond, ErrorCodes.UNAVAILABLE, `plugin ${pluginId} is reloading`, {

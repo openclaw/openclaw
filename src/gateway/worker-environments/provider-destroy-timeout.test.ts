@@ -1,6 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as support from "./service.test-support.js";
 
@@ -18,6 +18,22 @@ async function prepareEntrance(entrance: "destroy" | "bootstrap-failure", id: st
       : service.createWithRequest({ profileId: "development", idempotencyKey: id });
 }
 
+async function waitForProviderStart(
+  started: Promise<void>,
+  operation: Promise<unknown>,
+  signal: AbortSignal,
+) {
+  vi.setTimerTickMode("interval");
+  try {
+    await racePromiseWithAbortSignal(
+      awaitGateBeforeSettlement(started, operation, "Teardown settled before the provider started"),
+      signal,
+    );
+  } finally {
+    vi.setTimerTickMode("manual");
+  }
+}
+
 support.setupWorkerEnvironmentServiceSuite();
 
 it.for([
@@ -31,7 +47,6 @@ it.for([
     const finish = createDeferred();
     const destroy = vi.fn(async () => {
       started.resolve();
-      // A test timeout does not unwind finally; release provider ownership on cancellation.
       await racePromiseWithAbortSignal(finish.promise, signal);
     });
     const resolveDestroyTimeoutMs = vi.fn(() => {
@@ -45,7 +60,6 @@ it.for([
       support.createProvider({ destroy, resolveDestroyTimeoutMs }),
       override ? { providerCallTimeoutMs: 1_000 } : undefined,
     );
-    // Keep the monotonic clock shared with real SQLite workers on its native epoch.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let settled = false;
     const operation = run(service)
@@ -54,7 +68,7 @@ it.for([
         settled = true;
       });
     try {
-      await support.waitForFast(() => started.promise);
+      await waitForProviderStart(started.promise, operation, signal);
       if (!override) {
         await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
         expect(settled).toBe(false);
@@ -119,12 +133,11 @@ it("keeps timed-out teardown queued and rejects a stale owner before retry side 
   const service = support.createService(
     support.createProvider({ destroy, resolveDestroyTimeoutMs }),
   );
-  // Keep the monotonic clock shared with real SQLite workers on its native epoch.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const first = service.destroy(initial.environmentId).catch((error: unknown) => error);
   let second: Promise<unknown> | undefined;
   try {
-    await support.waitForFast(() => started.promise);
+    await waitForProviderStart(started.promise, first, signal);
     await vi.advanceTimersByTimeAsync(21);
     expect(await first).toMatchObject({ code: "provider_failure" });
     expect(support.testState.store.get(initial.environmentId)?.lastError).toBe(

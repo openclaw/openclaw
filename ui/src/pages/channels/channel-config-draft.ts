@@ -1,0 +1,302 @@
+import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
+import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  collectBaseArrayPaths,
+  formatConfigPatchPath,
+} from "../../../../src/config/patch-replace-paths.js";
+import { isSecretRefShape } from "../../../../src/config/redact-snapshot.secret-ref.js";
+import type { ConfigSnapshot, ConfigUiHints } from "../../api/types.ts";
+import {
+  resolveChannelConfigValue,
+  type ChannelConfigBase,
+  type ChannelConfigEdit,
+} from "../../lib/channels/index.ts";
+import {
+  configChildValue,
+  isEnvPlaceholder,
+  isSecretConfigField,
+  pruneEmptyConfigForm,
+  REDACTED_SENTINEL,
+  removePathValue,
+  setPathValue,
+} from "../../lib/config-form-utils.ts";
+import { coerceConfigFormValues } from "../../lib/config/config-draft-model.ts";
+import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
+import { storedSecretSource } from "../../lib/config/stored-secret-source.ts";
+
+export function applyChannelConfigEdits(
+  base: Record<string, unknown> | null,
+  channelId: string,
+  edits: readonly ChannelConfigEdit[],
+): Record<string, unknown> {
+  const root = {
+    channels: { [channelId]: structuredClone(base ?? {}) },
+  };
+  for (const { path, value } of edits) {
+    if (value === undefined) {
+      removePathValue(root, path);
+    } else {
+      setPathValue(root, path, structuredClone(value));
+    }
+  }
+  return root.channels[channelId] ?? {};
+}
+
+function savedAt(
+  base: Record<string, unknown> | null,
+  channelId: string,
+  path: ReadonlyArray<string | number>,
+): unknown {
+  let node: unknown = { channels: { [channelId]: base ?? {} } };
+  for (const segment of path) {
+    node = configChildValue(node, segment);
+  }
+  return node;
+}
+
+function emptiesStoredSecret(
+  base: Record<string, unknown> | null,
+  channelId: string,
+  path: ReadonlyArray<string | number>,
+  value: unknown,
+): boolean {
+  return (
+    (value === undefined || value === "") && savedAt(base, channelId, path) === REDACTED_SENTINEL
+  );
+}
+
+function writesOverReference(
+  snapshot: ConfigSnapshot | null | undefined,
+  path: ReadonlyArray<string | number>,
+  hints: ConfigUiHints = {},
+): boolean {
+  let node: unknown = resolveEditableSnapshotConfig(snapshot);
+  for (const segment of path) {
+    if (isRecord(node) && isSecretRefShape(node)) {
+      return true;
+    }
+    node = configChildValue(node, segment);
+  }
+  if (isRecord(node) && isSecretRefShape(node)) {
+    return true;
+  }
+  if (typeof node === "string" && isEnvPlaceholder(node)) {
+    return isSecretConfigField(path, hints);
+  }
+  return node === REDACTED_SENTINEL && storedSecretSource(snapshot, path).kind !== "literal";
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function keepStoredSecrets(params: {
+  base: Record<string, unknown> | null;
+  snapshot: ConfigSnapshot | null | undefined;
+  hints?: ConfigUiHints;
+  channelId: string;
+  path: ReadonlyArray<string | number>;
+  value: unknown;
+}): { value: unknown } | undefined {
+  const { base, snapshot, channelId } = params;
+  const keep = (path: ReadonlyArray<string | number>, value: unknown): unknown => {
+    if (
+      emptiesStoredSecret(base, channelId, path, value) ||
+      (value !== REDACTED_SENTINEL && writesOverReference(snapshot, path, params.hints))
+    ) {
+      return savedAt(base, channelId, path);
+    }
+    if (Array.isArray(value)) {
+      return value.map((item, index) => keep([...path, index], item));
+    }
+    if (!isRecord(value)) {
+      return value;
+    }
+    const saved = savedAt(base, channelId, path);
+    const kept: Record<string, unknown> = {};
+    for (const key of new Set([
+      ...Object.keys(value),
+      ...(isRecord(saved) ? Object.keys(saved) : []),
+    ])) {
+      const next = keep([...path, key], value[key]);
+      if (next !== undefined) {
+        kept[key] = next;
+      }
+    }
+    return kept;
+  };
+  const value = keep(params.path, params.value);
+  return sameValue(value, savedAt(base, channelId, params.path)) ? undefined : { value };
+}
+
+function diffInto(
+  base: Record<string, unknown>,
+  target: Record<string, unknown>,
+  parentPath: string,
+  replacePaths: string[],
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(base), ...Object.keys(target)])) {
+    const path = formatConfigPatchPath(parentPath, key);
+    if (!Object.hasOwn(target, key)) {
+      patch[key] = null;
+      replacePaths.push(...collectBaseArrayPaths(base[key], path));
+      continue;
+    }
+    const baseValue = base[key];
+    const targetValue = target[key];
+    if (!Object.hasOwn(base, key)) {
+      patch[key] = structuredClone(targetValue);
+    } else if (isRecord(baseValue) && isRecord(targetValue)) {
+      const child = diffInto(baseValue, targetValue, path, replacePaths);
+      if (Object.keys(child).length > 0) {
+        patch[key] = child;
+      }
+    } else if (!sameValue(baseValue, targetValue)) {
+      patch[key] = structuredClone(targetValue);
+      if (Array.isArray(baseValue)) {
+        replacePaths.push(path);
+      }
+    }
+  }
+  return patch;
+}
+
+export function buildChannelConfigPatch(params: {
+  base: Record<string, unknown> | null;
+  channelId: string;
+  edits: readonly ChannelConfigEdit[];
+  schema: unknown;
+}): { patch: Record<string, unknown>; replacePaths: string[] } | null {
+  const { channelId, edits, schema } = params;
+  const base = params.base ?? {};
+  const edited = { channels: { [channelId]: applyChannelConfigEdits(base, channelId, edits) } };
+  const coerced = isRecord(schema) ? coerceConfigFormValues(edited, schema) : edited;
+  const original = { channels: { [channelId]: base } };
+  const pruned = pruneEmptyConfigForm(asNullableRecord(coerced) ?? edited, original);
+  const target = asNullableRecord(asNullableRecord(pruned.channels)?.[channelId]);
+  const replacePaths: string[] = [];
+  const changes = diffInto(base, target ?? {}, `channels.${channelId}`, replacePaths);
+  if (Object.keys(changes).length === 0) {
+    return null;
+  }
+  return { patch: { channels: { [channelId]: changes } }, replacePaths };
+}
+
+type ConfigPath = ChannelConfigBase["path"];
+
+function readConfigPath(root: unknown, path: ConfigPath): unknown {
+  let node = root;
+  for (const segment of path) {
+    if (Array.isArray(node) && typeof segment === "number") {
+      node = node[segment];
+    } else if (isRecord(node) && Object.hasOwn(node, segment)) {
+      node = node[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return node;
+}
+
+const sameConfigValue = (left: unknown, right: unknown) =>
+  left === undefined || right === undefined ? left === right : jsonSchemaValuesEqual(left, right);
+
+const startsWith = (path: ConfigPath, prefix: ConfigPath) =>
+  prefix.length <= path.length && prefix.every((segment, index) => path[index] === segment);
+
+function channelConfigEditBase(
+  saved: Readonly<Record<string, unknown>>,
+  path: ConfigPath,
+): ChannelConfigBase {
+  let node: unknown = saved;
+  for (const [index, segment] of path.entries()) {
+    if (Array.isArray(node) || typeof segment === "number") {
+      const unit = path.slice(0, index);
+      return { path: unit, value: structuredClone(readConfigPath(saved, unit)) };
+    }
+    node = isRecord(node) && Object.hasOwn(node, segment) ? node[segment] : undefined;
+  }
+  return { path: [...path], value: structuredClone(node) };
+}
+
+export function findChannelConfigConflicts(
+  bases: readonly ChannelConfigBase[],
+  saved: Readonly<Record<string, unknown>>,
+): ConfigPath[] {
+  return bases
+    .filter((base) => !sameConfigValue(base.value, readConfigPath(saved, base.path)))
+    .map((base) => base.path);
+}
+
+export function rebaseChannelConfigEdits(
+  bases: readonly ChannelConfigBase[],
+  saved: Readonly<Record<string, unknown>>,
+): ChannelConfigBase[] {
+  return bases.map((base) => ({
+    path: base.path,
+    value: structuredClone(readConfigPath(saved, base.path)),
+  }));
+}
+
+export function dropConflictingChannelConfigEdits(
+  edits: readonly ChannelConfigEdit[],
+  bases: readonly ChannelConfigBase[],
+  conflicts: readonly ConfigPath[],
+): { edits: ChannelConfigEdit[]; bases: ChannelConfigBase[] } {
+  const overlaps = (path: ConfigPath) =>
+    conflicts.some((conflict) => startsWith(path, conflict) || startsWith(conflict, path));
+  return {
+    edits: edits.filter((edit) => !overlaps(edit.path)),
+    bases: bases.filter((base) => !overlaps(base.path)),
+  };
+}
+
+type ChannelEditState = {
+  configForm?: Record<string, unknown> | null;
+  configSnapshot?: ConfigSnapshot | null;
+  configUiHints?: ConfigUiHints;
+};
+
+export function keptChannelEdits(
+  state: ChannelEditState,
+  channelId: string,
+  root: Record<string, unknown> | null,
+  edits: readonly ChannelConfigEdit[],
+): ChannelConfigEdit[] {
+  const base = resolveChannelConfigValue(root, channelId);
+  return edits.flatMap((edit) => {
+    const { path, value } = edit;
+    const kept = keepStoredSecrets({
+      base,
+      snapshot: state.configSnapshot,
+      hints: state.configUiHints,
+      channelId,
+      path,
+      value,
+    });
+    return kept ? [{ ...edit, value: kept.value }] : [];
+  });
+}
+
+export function editChannelField(
+  channels: {
+    editConfig: (channelId: string, edit: ChannelConfigEdit, base?: ChannelConfigBase) => void;
+    restoreConfigField: (channelId: string, path: ChannelConfigEdit["path"]) => void;
+  },
+  state: ChannelEditState,
+  channelId: string,
+  edit: ChannelConfigEdit,
+): void {
+  const [kept] = keptChannelEdits(state, channelId, state.configForm ?? {}, [edit]);
+  const saved = resolveEditableSnapshotConfig(state.configSnapshot);
+  if (kept) {
+    channels.editConfig(
+      channelId,
+      kept,
+      saved ? channelConfigEditBase(saved, edit.path) : undefined,
+    );
+  } else {
+    channels.restoreConfigField(channelId, edit.path);
+  }
+}

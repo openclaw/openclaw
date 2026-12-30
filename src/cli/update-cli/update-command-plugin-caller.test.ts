@@ -1,4 +1,3 @@
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
@@ -54,10 +53,12 @@ vi.mock("../../process/exec.js", async (importOriginal) => ({
   }),
   runCommandWithTimeout: transport.command,
 }));
-// Doctor transports are inert; plugin/config persistence and executor custody are real.
 vi.mock("./update-command-doctor-child.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-doctor-child.js")>()),
-  inspectUpdateDoctorChildSupport: async () => true,
+  inspectUpdateDoctorChildSupport: async () => ({
+    doctorConfigWrites: true,
+    doctorRetirementOnly: true,
+  }),
   withUpdateDoctorChild: async (
     params: Parameters<typeof import("./update-command-doctor-child.js").withUpdateDoctorChild>[0],
     operation: Parameters<
@@ -138,7 +139,6 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
   let assertOriginalCurrent: (() => void) | undefined;
   let runAtPublication: ReturnType<typeof getUpdateRun>;
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {
-    // The CLI terminal owner publishes only after the real executor closes.
     expect(assertOriginalCurrent).toThrow();
     runAtPublication = getUpdateRun(created.runId, { env: state.env });
   });
@@ -153,7 +153,6 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
     throw new Error("Unexpected external command");
   });
 
-  // Real snapshots restore a dropped channel, forcing a plugin commit without a fetch.
   const authoredChannels = { telegram: { enabled: false } };
   await state.writeConfig({ plugins: { enabled: false }, channels: authoredChannels });
   let configSnapshot = await readConfigFileSnapshot({ skipPluginValidation: true });
@@ -208,7 +207,6 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
   };
   const execution = () =>
     withUpdateCommandExecutor(created.runId, async (executor) => {
-      // Revoke the real executor, never a synthetic plugin lease.
       const fence = await executor.enter(state.root, { preflight: true });
       run.executorFence = fence;
       assertOriginalCurrent = fence.assertCurrent;
@@ -228,11 +226,11 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
           preUpdatePluginInstallRecords,
           updateStepTimeoutMs: 1_000,
         });
-        const unlink = fsSync.unlinkSync.bind(fsSync);
+        const unlink = fs.unlink.bind(fs);
         const unlinkSpy =
           scenario === "host-link-recovery" && !recovering
-            ? vi.spyOn(fsSync, "unlinkSync").mockImplementation((file) => {
-                unlink(file);
+            ? vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+                await unlink(file);
                 if (file === peerLink) {
                   captureBoundary();
                   releaseUpdateCommandPreflightForHandoff(fence);
@@ -309,8 +307,6 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
           completed = await finishUpdate(params, { candidateRuntime });
         } catch (cause) {
           refused = cause;
-          // Neither refusal nor its later diagnostic can rewrite history after
-          // the original executor has relinquished mutation authority.
           expect(readRun()).toEqual(runAtConvergence);
           expect(json).not.toHaveBeenCalled();
           throw cause;
@@ -367,7 +363,6 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
     expect(await readConfig()).toBe(
       scenario === "registry-revoked" ? configAtRegistryRead : originalConfig,
     );
-    // A revoked caller cannot compensate even a tentative commit; preserve its exact row.
     if (scenario === "config-revoked") {
       expect(indexAtRevocation).toBeDefined();
       expect(readIndex()).toEqual(indexAtRevocation);
@@ -383,7 +378,7 @@ async function exercisePersistence(state: OpenClawTestState, scenario: (typeof s
     const reported = json.mock.calls[0]?.[0];
     assert(terminalFailure instanceof UpdateCommandPendingRecoveryFailure);
     expect(terminalFailure.cause).toBe(refused);
-    expect(reported).toEqual({ ...terminalFailure.result, reportPath: expect.any(String) });
+    expect(reported).toEqual(terminalFailure.result);
     expect(reported).toMatchObject({
       status: "error",
       reason: "update-recovery-pending",

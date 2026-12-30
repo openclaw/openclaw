@@ -1,10 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/**
- * Shared MCP config coercion helpers.
- *
- * MCP transport setup uses these functions to normalize loose JSON config into
- * string records/arrays while dropping unsafe host environment variables.
- */
 import {
   isDangerousHostEnvVarName,
   isDangerousHostInheritedEnvVarName,
@@ -12,9 +6,6 @@ import {
 } from "../infra/host-env-security.js";
 
 const MCP_EXPLICIT_CREDENTIAL_ENV_KEYS = new Set([
-  // Explicit MCP server credentials are operator-configured auth inputs, not
-  // inherited host config pivots. If policy adds credential keys, add only
-  // direct credentials here; keep loader/search/config pivots blocked.
   "AMQP_URL",
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
@@ -66,11 +57,9 @@ function toMcpFilteredStringRecord(
     }
     onDroppedEntry?.(key, entry);
   }
-  // Preserve the distinction between empty config and env keys dropped for safety.
   return entries.length > 0 || droppedByKey ? Object.fromEntries(entries) : undefined;
 }
 
-/** Coerces string/number/boolean entries from a config object into strings. */
 export function toMcpStringRecord(
   value: unknown,
   options?: { onDroppedEntry?: (key: string, value: unknown) => void },
@@ -78,7 +67,6 @@ export function toMcpStringRecord(
   return toMcpFilteredStringRecord(value, options?.onDroppedEntry);
 }
 
-/** Coerces MCP env config while dropping dangerous inherited host env names. */
 export function toMcpEnvRecord(
   value: unknown,
   options?: { onDroppedEntry?: (key: string, value: unknown) => void },

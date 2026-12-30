@@ -1,0 +1,99 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { createWorkspaceMemoryFileClient } from "openclaw/plugin-sdk/agent-workspace-runtime";
+import { afterEach, expect, it, vi } from "vitest";
+import { commitMemoryContent } from "./memory-file-write.js";
+import { serveMemoryFiles } from "./remote/memory-files-worker.js";
+import { createMemoryCoreTestHarness } from "./test-helpers.js";
+
+const { createTempWorkspace } = createMemoryCoreTestHarness();
+afterEach(() => vi.restoreAllMocks());
+
+async function publish(workspaceDir: string, workspaceFileMode?: "0660") {
+  await commitMemoryContent({
+    filePath: path.join(workspaceDir, "MEMORY.md"),
+    tempPrefix: "memory",
+    content: "# Memory\n",
+    workspaceFileMode,
+  });
+  return [path.join(workspaceDir, "MEMORY.md")];
+}
+
+it.skipIf(process.platform === "win32").each([
+  [undefined, 0o000, 0o600],
+  ["0660", 0o022, 0o640],
+  ["0660", 0o077, 0o600],
+] as const)(
+  "preserves directories and creates named outputs using policy %s and host umask %i",
+  async (policy, mask, expected) => {
+    const workspace = await createTempWorkspace("workspace-mode-");
+    vi.spyOn(process, "umask").mockReturnValue(mask);
+    await fs.chmod(workspace, 0o770);
+    const sharedDirectories = new Set([workspace]);
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (sharedDirectories.has(String(args[0]))) {
+        vi.spyOn(handle, "chmod").mockRejectedValue(
+          Object.assign(new Error("non-owner directory chmod denied"), { code: "EPERM" }),
+        );
+      }
+      return handle;
+    });
+    const files = await publish(workspace, policy);
+    expect((await fs.stat(workspace)).mode & 0o7777).toBe(0o770);
+    for (const file of files) {
+      expect((await fs.stat(file)).mode & 0o777).toBe(expected);
+      await fs.chmod(file, 0o620);
+    }
+    await publish(workspace, policy);
+
+    for (const file of files) {
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o620);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "carries configured policy to the remote host before applying that host's umask",
+  async () => {
+    const workspace = await createTempWorkspace("remote-workspace-mode-");
+    const umask = vi.spyOn(process, "umask").mockReturnValue(0o077);
+    const files = createWorkspaceMemoryFileClient({
+      workspaceDir: "/gateway/workspace",
+      remoteWorkspaceDir: workspace,
+      signal: new AbortController().signal,
+      subscribe: async () => {},
+      request: async (request) => {
+        umask.mockReturnValue(0o022);
+        const output = new PassThrough();
+        await serveMemoryFiles({ workspace, input: Readable.from([request]), output });
+        umask.mockReturnValue(0o077);
+        return String(output.read());
+      },
+    });
+    await files.maintenance!.commitContent({
+      filePath: "/gateway/workspace/MEMORY.md",
+      tempPrefix: "memory",
+      content: "# Shared\n",
+      workspaceFileMode: "0660",
+    });
+    expect((await fs.stat(path.join(workspace, "MEMORY.md"))).mode & 0o777).toBe(0o640);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "retains inherited named ACL access in the file mask",
+  async () => {
+    const workspace = await createTempWorkspace("workspace-acl-");
+    execFileSync("setfacl", ["-m", "d:u:65534:rwX,d:m::rwx", workspace]);
+    vi.spyOn(process, "umask").mockReturnValue(0o007);
+    for (const file of await publish(workspace, "0660")) {
+      const acl = execFileSync("getfacl", ["-cpn", file], { encoding: "utf8" });
+      expect(acl).toContain("user:65534:rwx\t#effective:rw-");
+      expect(acl).toContain("mask::rw-");
+    }
+  },
+);

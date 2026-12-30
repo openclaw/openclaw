@@ -12,7 +12,6 @@ export type RetainedOperation<T> = {
   service(): void;
 };
 
-/** One producer settlement serves awaited callers and its named synchronous consumer. */
 export function createRetainedOperation<T>(
   service: () => void,
   options: { observeRejection?: boolean } = {},
@@ -23,7 +22,6 @@ export function createRetainedOperation<T>(
 } {
   const completion = Promise.withResolvers<T>();
   let outcome: RetainedOutcome<T> = Object.freeze({ status: "pending" });
-  // A synchronous consumer can observe rejection without ever awaiting result.
   if (options.observeRejection !== false) {
     void completion.promise.catch(() => undefined);
   }
@@ -81,7 +79,6 @@ function driveRetainedOperation<T, U>(
   return completion.operation;
 }
 
-/** Transform settled facts without making Promise reactions part of their progress. */
 export function mapRetainedOperation<T, U>(
   source: RetainedOperation<T>,
   receive: (value: T) => U,
@@ -97,7 +94,6 @@ export function mapRetainedOperation<T, U>(
   });
 }
 
-/** Sequence operations while retaining the continuation's captured caller context. */
 export function flatMapRetainedOperation<T, U>(
   source: RetainedOperation<T>,
   next: (value: T) => RetainedOperation<U>,
@@ -126,7 +122,6 @@ export function flatMapRetainedOperation<T, U>(
   });
 }
 
-/** Join the owner's real cleanup; that owner chooses how simultaneous failures combine. */
 export function finallyRetainedOperation<T>(
   source: RetainedOperation<T>,
   cleanup: (outcome: Exclude<RetainedOutcome<T>, { status: "pending" }>) => RetainedOperation<void>,

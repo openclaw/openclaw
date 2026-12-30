@@ -1,7 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
+import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { generateUUID } from "../../../lib/uuid.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
 import {
@@ -31,10 +33,11 @@ import {
 } from "./webrtc-support.ts";
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
-// Realtime defines no replay window, so evicting terminal IDs could execute a
-// very late duplicate. End an extreme session instead of weakening dedupe.
+const NO_ACTIVE_RESPONSE_CANCEL_ERROR = "Cancellation failed: no active response found";
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 const utf8Encoder = new TextEncoder();
+
+type WebRtcConsult = { abortController: AbortController; runId?: string; stopped: boolean };
 
 export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private peer: RTCPeerConnection | null = null;
@@ -44,6 +47,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private inputMeter: RealtimeTalkMediaStreamMeter | null = null;
   private closed = false;
   private responseState: "idle" | "requested" | "active" = "idle";
+  private outputAudioPlaying = false;
+  private stopCancelEventId: string | null = null;
   private responseCreatePending = false;
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
@@ -51,7 +56,8 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private readonly completedToolCallIds = new Set<string>();
   private readonly offerExchange = new RealtimeTalkWebRtcOfferExchange();
   private readonly camera: RealtimeTalkCameraOwner;
-  private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consults = new Map<string, WebRtcConsult>();
+  private readonly consultDetachController = new AbortController();
   private readonly controlAbortController = new AbortController();
   private starting = false;
   private startupError: Error | null = null;
@@ -83,7 +89,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.audio.setAttribute("playsinline", "");
     this.audio.style.display = "none";
     document.body.append(this.audio);
-    // Native WebRTC listeners share the transport lifetime, including late media events.
     const listenerOptions = { signal: this.controlAbortController.signal };
     const onTrack = (event: RTCTrackEvent) => {
       const stream = event.streams[0];
@@ -104,8 +109,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           });
         };
         play(!event.track.muted);
-        // iOS can deliver the remote track muted until media starts flowing.
-        // Retrying on unmute gives Safari a second chance to attach the live stream.
         listen(event.track, "unmute", () => play(true), {
           once: true,
           ...listenerOptions,
@@ -121,8 +124,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (!this.isCurrentPeer(peer)) {
       return this.cancelledStart();
     }
-    // Camera frames travel only as explicit describe_view data-channel events.
-    // Keeping video off the peer prevents unintended continuous camera upload.
     for (const track of media.getAudioTracks()) {
       peer.addTrack(track, media);
     }
@@ -205,8 +206,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     return "cancelled";
   }
 
-  stop(options?: { emitClosed?: boolean }): void {
+  stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void {
     const emitClosed = !this.closed && options?.emitClosed !== false;
+    const disposition = options?.disposition ?? "detach";
     this.closed = true;
     try {
       if (emitClosed) {
@@ -226,10 +228,14 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.inputMeter = null;
       this.audio?.remove();
       this.audio = null;
-      for (const controller of this.consultAbortControllers) {
-        controller.abort();
+      if (disposition === "abort") {
+        for (const { abortController } of this.consults.values()) {
+          abortController.abort();
+        }
+      } else {
+        this.consultDetachController.abort();
       }
-      this.consultAbortControllers.clear();
+      this.consults.clear();
       this.completedToolCallIds.clear();
       this.responseOutcomes.reset();
       this.responseState = "idle";
@@ -249,8 +255,17 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         this.startupError = new Error(detail);
       }
     } finally {
-      // A terminal peer failure still owns browser media if status delivery fails.
       this.stop({ emitClosed: !wasStarting });
+    }
+  }
+
+  stopAnswer(): void {
+    if (this.responseState === "active") {
+      this.stopCancelEventId = `openclaw-stop-cancel-${generateUUID()}`;
+      this.send({ type: "response.cancel", event_id: this.stopCancelEventId });
+    }
+    if (this.outputAudioPlaying) {
+      this.send({ type: "output_audio_buffer.clear" });
     }
   }
 
@@ -290,9 +305,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           return;
         }
         try {
+          this.stop({ emitClosed: false });
           this.ctx.callbacks.onStatus?.("idle");
         } finally {
-          this.stop();
+          this.ctx.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
         }
         return;
       case "input_transcript.added":
@@ -323,10 +339,7 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
           if (!this.emitTranscript("user", event.transcript, true, event.item_id)) {
             return;
           }
-          if (
-            this.consultAbortControllers.size > 0 &&
-            shouldAutoControlRealtimeVoiceAgentText(event.transcript)
-          ) {
+          if (this.consults.size > 0 && shouldAutoControlRealtimeVoiceAgentText(event.transcript)) {
             void steerRealtimeTalkActiveConsult({
               ctx: this.ctx,
               text: event.transcript,
@@ -369,14 +382,19 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         break;
       case "response.function_call_arguments.delta":
       case "response.function_call_arguments.done":
-        // Tool argument events are provisional and can also arrive for interrupted
-        // responses. Only the completed response owns executable calls.
         break;
       case "input_audio_buffer.speech_started":
         this.ctx.callbacks.onStatus?.("listening", "Speech detected");
         return;
       case "input_audio_buffer.speech_stopped":
         this.ctx.callbacks.onStatus?.("thinking", "Processing speech");
+        return;
+      case "output_audio_buffer.started":
+        this.outputAudioPlaying = true;
+        return;
+      case "output_audio_buffer.stopped":
+      case "output_audio_buffer.cleared":
+        this.outputAudioPlaying = false;
         return;
       case "response.created":
         this.responseState = "active";
@@ -419,7 +437,16 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       case "error":
       case "conversation.item.input_audio_transcription.failed":
-        // ASR runs independently; its failure cannot settle a pending response request.
+        if (
+          event.type === "error" &&
+          this.stopCancelEventId !== null &&
+          isRecord(event.error) &&
+          event.error.event_id === this.stopCancelEventId &&
+          event.error.message === NO_ACTIVE_RESPONSE_CANCEL_ERROR
+        ) {
+          this.stopCancelEventId = null;
+          return;
+        }
         if (event.type === "error" && this.responseState === "requested") {
           this.responseState = "idle";
         }
@@ -511,18 +538,23 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     if (name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       return;
     }
-    const abortController = new AbortController();
-    this.consultAbortControllers.add(abortController);
+    const consult: WebRtcConsult = { abortController: new AbortController(), stopped: false };
+    this.consults.set(callId, consult);
     try {
       await submitRealtimeTalkConsult({
         ctx: this.ctx,
         callId,
         args,
-        signal: abortController.signal,
-        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+        signal: consult.abortController.signal,
+        detachSignal: this.consultDetachController.signal,
+        onRun: (runId) => {
+          consult.runId = runId;
+        },
+        isStopped: () => consult.stopped,
+        submit: (toolCallId, result, options) => this.submitToolResult(toolCallId, result, options),
       });
     } finally {
-      this.consultAbortControllers.delete(abortController);
+      this.consults.delete(callId);
     }
   }
 
@@ -544,7 +576,6 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       if (this.closed) {
         return;
       }
-      // Camera consent and identity can change while the preview becomes ready.
       if (this.camera.video !== video || !this.camera.hasUsableTrack()) {
         failCapture("camera is off");
         return;
@@ -558,7 +589,25 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     }
   }
 
-  private submitToolResult(callId: string, result: unknown): void {
+  markConsultsStopped(runId: string | null): () => void {
+    const marked = [...this.consults.values()].filter(
+      (consult) => !consult.stopped && (runId === null || consult.runId === runId),
+    );
+    for (const consult of marked) {
+      consult.stopped = true;
+    }
+    return () => {
+      for (const consult of marked) {
+        consult.stopped = false;
+      }
+    };
+  }
+
+  private submitToolResult(
+    callId: string,
+    result: unknown,
+    options?: { suppressResponse: true },
+  ): void {
     if (this.closed) {
       return;
     }
@@ -570,7 +619,9 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         output: JSON.stringify(result),
       },
     });
-    this.requestResponseCreate();
+    if (!options?.suppressResponse) {
+      this.requestResponseCreate();
+    }
   }
 
   private requestResponseCreate(): void {

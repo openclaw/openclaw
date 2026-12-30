@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  coerceSecretRef,
   normalizeRequiredSecretInput,
   normalizeSecretInputString,
   type SecretInput,
@@ -45,7 +46,6 @@ export function normalizeNodeHostCloudflareAccessConfig(
   };
 }
 
-/** Persist conventional environment fallback as refs, never as copied plaintext. */
 export function nodeHostCloudflareAccessConfigFromEnv(
   env: NodeJS.ProcessEnv,
 ): NodeHostCloudflareAccessConfig | undefined {
@@ -63,6 +63,31 @@ export function nodeHostCloudflareAccessConfigFromEnv(
     clientId: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_ID_ENV },
     clientSecret: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_SECRET_ENV },
   };
+}
+
+export function retainNodeHostCloudflareAccessEnv(params: {
+  value: NodeHostCloudflareAccessConfig;
+  gateway: { host: string; port: number };
+  environment: Record<string, string | undefined>;
+  installed: { programArguments: string[]; environment?: Record<string, string | undefined> };
+}): void {
+  const args = params.installed.programArguments;
+  const endpoint = ["--host", params.gateway.host, "--port", String(params.gateway.port), "--tls"];
+  const start = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run") + 2;
+  if (!endpoint.every((arg, index) => args[start + index] === arg)) {
+    return;
+  }
+  for (const input of [params.value.clientId, params.value.clientSecret]) {
+    const ref = coerceSecretRef(input);
+    if (
+      ref?.source === "env" &&
+      (ref.id === CF_ACCESS_CLIENT_ID_ENV || ref.id === CF_ACCESS_CLIENT_SECRET_ENV)
+    ) {
+      params.environment[ref.id] ??= normalizeSecretInputString(
+        params.installed.environment?.[ref.id],
+      );
+    }
+  }
 }
 
 export async function resolveNodeHostCloudflareAccess(params: {

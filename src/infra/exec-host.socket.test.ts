@@ -9,6 +9,7 @@ import path from "node:path";
 import timers from "node:timers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveNodeExecTimeouts } from "../agents/exec-tool-timeout.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { requestExecHostViaSocket, type ExecHostRequest } from "./exec-host.js";
 
@@ -22,7 +23,6 @@ const denial = {
   error: { code: "UNAVAILABLE", message: "Denied by host policy", reason: "security=deny" },
 };
 
-// This peer proves the TypeScript transport, not Swift policy or native execution.
 async function withExecPeer(
   run: (peer: {
     dir: string;
@@ -145,6 +145,7 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
   it.each([
     [30_000, 45_000],
     [1_000, 20_000],
+    [5_000, 11_000],
   ])(
     "receives a late reply within command budget %s plus approval and grace",
     async (timeoutMs, elapsed) => {
@@ -154,6 +155,8 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
           received.resolve(socket);
         });
         const controller = new AbortController();
+        const { invokeDeadlineMs } = resolveNodeExecTimeouts(timeoutMs / 1000, 1800, "app");
+        const deadline = setTimeout(() => controller.abort(), invokeDeadlineMs);
         const completed = vi.fn();
         const pending = requestExecHostViaSocket({
           socketPath,
@@ -168,11 +171,12 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
           socket.end(`${JSON.stringify({ type: "exec-res", ...success })}\n`);
           await pending;
           expect(completed).toHaveBeenCalledExactlyOnceWith(success);
-          expect(vi.getTimerCount()).toBe(0);
         } finally {
+          clearTimeout(deadline);
           controller.abort();
           await pending;
         }
+        expect(vi.getTimerCount()).toBe(0);
       });
     },
   );
@@ -203,7 +207,6 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
         };
         onRequest(async (socket, received, id) => {
           expect(received).toEqual(request);
-          // Respond on a later event-loop turn: write EOF is not response EOF.
           await new Promise<void>((resolve) => {
             setImmediate(resolve);
           });
@@ -217,6 +220,45 @@ describe.runIf(process.platform !== "win32")("exec host real UDS boundary", () =
       });
     },
   );
+
+  it.each([1_048_576, 1_048_577])("bounds the full signed request at %s bytes", async (bytes) => {
+    await withExecPeer(async ({ socketPath, onRequest }) => {
+      const request = { command: ["/bin/echo", ""] };
+      const overhead = Buffer.byteLength(
+        JSON.stringify({
+          type: "exec",
+          id: crypto.randomUUID(),
+          nonce: "0".repeat(32),
+          ts: Date.now(),
+          hmac: "0".repeat(64),
+          requestJson: JSON.stringify(request),
+        }),
+      );
+      request.command[1] = "x".repeat(bytes - overhead);
+      let received = false;
+      onRequest(async (socket, actual, id) => {
+        received = true;
+        expect(actual).toEqual(request);
+        socket.end(`${JSON.stringify({ type: "exec-res", id, ...success })}\n`);
+      });
+      const result = await requestExecHostViaSocket({
+        socketPath,
+        token,
+        request,
+        timeoutMs: 1_000,
+      });
+      if (bytes === 1_048_576) {
+        expect(result).toEqual(success);
+        expect(received).toBe(true);
+      } else {
+        expect(result).toMatchObject({
+          ok: false,
+          error: { code: "INVALID_REQUEST", reason: "too-large" },
+        });
+        expect(received).toBe(false);
+      }
+    });
+  });
 
   it.each(["close", "malformed matching response", "timeout"] as const)(
     "characterizes the outcome after a signed request starts a child and then %s",

@@ -1,8 +1,10 @@
-// Verifies harness lifecycle content capture on harness and child run diagnostics.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
-import { resetDiagnosticEventsForTest } from "../../infra/diagnostic-events.js";
+import {
+  resetDiagnosticEventsForTest,
+  waitForDiagnosticEventsDrained,
+} from "../../infra/diagnostic-events.js";
 import { runWithDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
 import {
   runAgentHarnessLifecycleAttempt,
@@ -16,10 +18,27 @@ import {
   createFinalAssistant,
   createFinalizationParams,
   createLifecycleHarness,
-  flushDiagnosticEvents,
 } from "./lifecycle.test-support.js";
 
+async function captureLifecycleEvents(
+  run: () => Promise<unknown>,
+  diagnostics = captureDiagnosticEvents(),
+) {
+  try {
+    await run();
+    await waitForDiagnosticEventsDrained();
+    return diagnostics.events;
+  } finally {
+    diagnostics.unsubscribe();
+    clearRuntimeConfigSnapshot();
+  }
+}
+
 describe("AgentHarness lifecycle content capture", () => {
+  beforeEach(() => {
+    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
+  });
+
   afterEach(() => {
     resetAgentEventsForTest();
     clearRuntimeConfigSnapshot();
@@ -27,30 +46,21 @@ describe("AgentHarness lifecycle content capture", () => {
   });
 
   it("captures the finalization assistant answer under captureContent", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
     const params = createFinalizationParams();
     const harness = createLifecycleHarness({ pluginId: "codex-plugin" });
-    const diagnostics = captureDiagnosticEvents();
-    try {
-      await runAgentHarnessLifecycleFinalization(harness, params, async () => ({
+    const events = await captureLifecycleEvents(() =>
+      runAgentHarnessLifecycleFinalization(harness, params, async () => ({
         assistant: createFinalAssistant(),
-      }));
-      await flushDiagnosticEvents();
-    } finally {
-      diagnostics.unsubscribe();
-      clearRuntimeConfigSnapshot();
-    }
-
-    const completed = diagnostics.events.find(
-      ({ event }) => event.type === "harness.run.completed",
+      })),
     );
+
+    const completed = events.find(({ event }) => event.type === "harness.run.completed");
     expect(completed?.privateData.harnessContent).toMatchObject({ finalResponse: "done" });
   });
 
   it.each(["attempt", "finalization"] as const)(
     "forwards captured content to the plugin harness child run span (%s)",
     async (operation) => {
-      setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
       const harness = createLifecycleHarness({
         runAttempt: async () => ({
           ...createAttemptResult(),
@@ -58,27 +68,24 @@ describe("AgentHarness lifecycle content capture", () => {
           currentAttemptCompletedAssistant: createFinalAssistant(),
         }),
       });
-      const diagnostics = captureDiagnosticEvents((event) => event.type === "run.completed");
-      try {
-        await runWithDiagnosticTraceContext(createDiagnosticTrace(), () =>
-          operation === "attempt"
-            ? runAgentHarnessLifecycleAttempt(harness, createAttemptParams())
-            : runAgentHarnessLifecycleFinalization(
-                harness,
-                createFinalizationParams(),
-                async () => ({
-                  assistant: createFinalAssistant(),
-                }),
-              ),
-        );
-        await flushDiagnosticEvents();
-      } finally {
-        diagnostics.unsubscribe();
-        clearRuntimeConfigSnapshot();
-      }
+      const events = await captureLifecycleEvents(
+        () =>
+          runWithDiagnosticTraceContext(createDiagnosticTrace(), () =>
+            operation === "attempt"
+              ? runAgentHarnessLifecycleAttempt(harness, createAttemptParams())
+              : runAgentHarnessLifecycleFinalization(
+                  harness,
+                  createFinalizationParams(),
+                  async () => ({
+                    assistant: createFinalAssistant(),
+                  }),
+                ),
+          ),
+        captureDiagnosticEvents((event) => event.type === "run.completed"),
+      );
 
-      expect(diagnostics.events).toHaveLength(1);
-      expect(diagnostics.events[0]?.privateData.messageContent).toEqual({
+      expect(events).toHaveLength(1);
+      expect(events[0]?.privateData.messageContent).toEqual({
         userPrompt: "hello",
         finalResponse: "done",
       });
@@ -86,12 +93,10 @@ describe("AgentHarness lifecycle content capture", () => {
   );
 
   it("excludes commentary-phase text from the captured finalization answer", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
     const params = createFinalizationParams();
     const harness = createLifecycleHarness({ pluginId: "codex-plugin" });
-    const diagnostics = captureDiagnosticEvents();
-    try {
-      await runAgentHarnessLifecycleFinalization(harness, params, async () => ({
+    const events = await captureLifecycleEvents(() =>
+      runAgentHarnessLifecycleFinalization(harness, params, async () => ({
         assistant: {
           ...createFinalAssistant(),
           content: [
@@ -107,23 +112,16 @@ describe("AgentHarness lifecycle content capture", () => {
             },
           ],
         },
-      }));
-      await flushDiagnosticEvents();
-    } finally {
-      diagnostics.unsubscribe();
-      clearRuntimeConfigSnapshot();
-    }
-
-    const completed = diagnostics.events.find(
-      ({ event }) => event.type === "harness.run.completed",
+      })),
     );
+
+    const completed = events.find(({ event }) => event.type === "harness.run.completed");
     expect(completed?.privateData.harnessContent).toMatchObject({
       finalResponse: "Task complete.",
     });
   });
 
   it("captures only the canonical final answer, not pre-tool commentary", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
     const finalAssistant = {
       ...createFinalAssistant(),
       content: [{ type: "text" as const, text: "final answer" }],
@@ -135,22 +133,16 @@ describe("AgentHarness lifecycle content capture", () => {
       currentAttemptCompletedAssistant: finalAssistant,
     };
     const harness = createLifecycleHarness({ runAttempt: async () => result });
-    const diagnostics = captureDiagnosticEvents();
-    try {
-      await runAgentHarnessLifecycleAttempt(harness, createAttemptParams());
-      await flushDiagnosticEvents();
-    } finally {
-      diagnostics.unsubscribe();
-      clearRuntimeConfigSnapshot();
-    }
+    const events = await captureLifecycleEvents(() =>
+      runAgentHarnessLifecycleAttempt(harness, createAttemptParams()),
+    );
 
-    expect(diagnostics.events[1]?.privateData.harnessContent).toEqual({
+    expect(events[1]?.privateData.harnessContent).toEqual({
       finalResponse: "final answer",
     });
   });
 
   it("captures the raw final answer rather than the delivery-sanitized projection", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
     const finalAssistant = {
       ...createFinalAssistant(),
       content: [{ type: "text" as const, text: "Hello.\n\nHello." }],
@@ -162,44 +154,30 @@ describe("AgentHarness lifecycle content capture", () => {
       currentAttemptCompletedAssistant: finalAssistant,
     };
     const harness = createLifecycleHarness({ runAttempt: async () => result });
-    const diagnostics = captureDiagnosticEvents();
-    try {
-      await runAgentHarnessLifecycleAttempt(harness, createAttemptParams());
-      await flushDiagnosticEvents();
-    } finally {
-      diagnostics.unsubscribe();
-      clearRuntimeConfigSnapshot();
-    }
+    const events = await captureLifecycleEvents(() =>
+      runAgentHarnessLifecycleAttempt(harness, createAttemptParams()),
+    );
 
-    expect(diagnostics.events[1]?.privateData.harnessContent).toEqual({
+    expect(events[1]?.privateData.harnessContent).toEqual({
       finalResponse: "Hello.\n\nHello.",
     });
   });
 
   it("does not capture pre-tool commentary as a final answer", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
     const result = {
       ...createAttemptResult(),
       assistantTexts: ["I will use a tool first."],
       currentAttemptAssistant: undefined,
     };
     const harness = createLifecycleHarness({ runAttempt: async () => result });
-    const diagnostics = captureDiagnosticEvents();
-    try {
-      await runAgentHarnessLifecycleAttempt(harness, createAttemptParams());
-      await flushDiagnosticEvents();
-    } finally {
-      diagnostics.unsubscribe();
-      clearRuntimeConfigSnapshot();
-    }
+    const events = await captureLifecycleEvents(() =>
+      runAgentHarnessLifecycleAttempt(harness, createAttemptParams()),
+    );
 
-    expect(diagnostics.events[1]?.privateData.harnessContent).toBeUndefined();
+    expect(events[1]?.privateData.harnessContent).toBeUndefined();
   });
 
   it("bounds captured harness prompts and responses before diagnostic dispatch", async () => {
-    setRuntimeConfigSnapshot({ diagnostics: { otel: { enabled: true, captureContent: true } } });
-    // Mirrors the private per-field budget in src/infra/diagnostic-content.ts; the
-    // production constant stays unexported because only tests would consume it.
     const MAX_DIAGNOSTIC_CONTENT_CHARS = 128 * 1024;
     const oversizedContent = `${"x".repeat(MAX_DIAGNOSTIC_CONTENT_CHARS - 1)}🚀tail`;
     const params = { ...createAttemptParams(), prompt: oversizedContent };
@@ -215,7 +193,7 @@ describe("AgentHarness lifecycle content capture", () => {
     const diagnostics = captureDiagnosticEvents();
     try {
       await runAgentHarnessLifecycleAttempt(harness, params);
-      await flushDiagnosticEvents();
+      await waitForDiagnosticEventsDrained();
     } finally {
       diagnostics.unsubscribe();
     }

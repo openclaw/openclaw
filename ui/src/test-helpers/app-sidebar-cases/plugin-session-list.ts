@@ -7,11 +7,11 @@ import {
   type ControlUiPluginOwner,
   ControlUiPluginRuntime,
 } from "../../plugins/control-ui-runtime.ts";
+import { loadViewScope } from "../../plugins/control-ui-view.solid.tsx";
 import * as S from "../app-sidebar.ts";
 import { createTestGatewayClient } from "../gateway-client.ts";
 import { gatewayHelloForMethods } from "../gateway-methods.ts";
 import { patchRows, settleRoster, toggleRoster } from "./roster.test-support.ts";
-import "../../plugins/control-ui-view.solid.tsx";
 import "../../plugins/control-ui-contributions.solid.tsx";
 
 function div(parent: HTMLElement, data: Record<string, string> = {}, text = "") {
@@ -50,6 +50,8 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
       accessories: new Map(),
       widgets: new Map(),
       inlineViews: new Map(),
+      noticeViews: new Map(),
+      filePreviewRenderers: new Map(),
       replacements: new Map(),
     },
     selections: new Map(),
@@ -59,6 +61,7 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
     owner.abort.abort();
     runtime.dispose();
   });
+  await loadViewScope.preload();
   const host = createControlUiPluginHost(() => context, runtime, owner);
   const createReplacement = (id: string): ControlUiReplacement<"session-list"> => ({
     id,
@@ -104,7 +107,6 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
   await settleRoster(sidebar);
   await vi.waitFor(() => expect(keys()).toEqual(initialKeys));
   const firstReplacement = find('[data-plugin-replacement="sessions"]');
-  expect(firstReplacement).not.toBeNull();
   const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
   replacement = createReplacement("other-sessions");
   pluginListeners.forEach((notify) => notify());

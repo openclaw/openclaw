@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { Maintenance } from "./maintenance.js";
 import { RegistryClient } from "./registry-client.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
 import {
@@ -13,14 +16,19 @@ import {
   hostApi,
   operatorContext,
   toolContext,
+  withUserMessage,
   afterTest,
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
 
+vi.mock("openclaw/plugin-sdk/resource-profile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/resource-profile")>()),
+  getResourceProfile: vi.fn(() => "standard"),
+}));
+
 const tempDirs = useTestTempDirs();
 
-/** Host-like service scheduler with a manual clock. */
 function fakeScheduler(start: any) {
   const jobs = new Map(),
     scheduler = {
@@ -49,7 +57,6 @@ function fakeScheduler(start: any) {
   return scheduler;
 }
 
-// Stores: main's own, a named team store for ops, and an unprovisioned idle agent.
 async function fixture(maintenance: object = {}, writesEnabled = true) {
   const base = tempDirs.make("knowledge-maintenance-");
   const host = hostApi(base, {
@@ -86,10 +93,66 @@ const remember = (service: any, context: any, text: any) =>
       excerpt: `User: ${text}`,
       items: [{ text, kind: "fact", infer_subject: false }],
     },
-    context,
+    withUserMessage(context, `User: ${text}`),
   );
 const page = (service: any, context: any, title: any, type = "company") =>
   service.save_page({ requestId: randomUUID(), title, type, body: "Page.\n" }, context);
+
+it.each([false, true])(
+  "resumes only unfinished imports after activation (initial read fails: %s)",
+  async (readFails) => {
+    const { host, boot } = await fixture({ enabled: false });
+    const id = randomUUID();
+    host.host.config.agents.list.push({ id: "added-later" });
+    const on = vi.fn();
+    const register = vi.fn();
+    const run = vi.fn().mockRejectedValue(new Error("Model unavailable"));
+    const scheduler = fakeScheduler(Date.now());
+    host.api.pluginConfig = { ...host.api.pluginConfig, memoryImportId: id };
+    host.api.on = on;
+    host.api.registerGatewayMethod = register;
+    host.api.runtime.agent.runCommandFromIngress = run;
+    const lookup = vi.fn().mockResolvedValue({
+      id,
+      agents: [
+        { id: "main", status: "imported" },
+        { id: "ops", status: readFails ? "failed" : "importing" },
+        { id: "removed", status: "pending" },
+        { id: "idle", status: "pending" },
+      ],
+    });
+    if (readFails) {
+      lookup.mockRejectedValueOnce(new Error("Storage unavailable"));
+    }
+    host.api.runtime.state.openKeyedStoreV2 = vi.fn().mockReturnValue({
+      lookup,
+      register: vi.fn(),
+    });
+    await boot(scheduler);
+    expect(scheduler.jobs.size).toBe(0);
+    const activate = on.mock.calls.find(([name]) => name === "gateway_start")?.[1];
+    await activate();
+    if (readFails) {
+      const respond = vi.fn();
+      const request = (action: string) =>
+        register.mock.calls.find(([name]) => name === `knowledge.memoryImport.${action}`)?.[1]({
+          respond,
+        });
+      await request("status");
+      expect(respond).toHaveBeenCalledWith(true, { agents: [], unavailable: true });
+      expect(scheduler.jobs.size).toBe(0);
+      const plugins = host.host.config.plugins;
+      Object.assign(plugins, { slots: { memory: "knowledge" } });
+      Object.assign(plugins.entries, { "memory-core": { enabled: false } });
+      plugins.entries.knowledge.config.memoryImportId = id;
+      await expect(request("switchBack")).rejects.toThrow("Enable Memory Core");
+      expect(host.writes).toHaveLength(0);
+      await request("retry");
+    }
+    await scheduler.fire("knowledge-memory-import");
+    expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(["ops", "idle"]);
+  },
+);
 
 it("stopping the service ends maintenance: a pass in flight neither re-arms nor records state afterwards", async () => {
   const f = await fixture(),
@@ -109,7 +172,6 @@ it("stopping the service ends maintenance: a pass in flight neither re-arms nor 
 });
 
 it("stopping while a pass is paused settles maintenance before closing the registry", async () => {
-  // Passthrough spies record each call's receiver, result and global call order.
   const callSpy = vi.spyOn(RegistryClient.prototype, "call"),
     closeSpy = vi.spyOn(RegistryClient.prototype, "close"),
     storesStopSpy = vi.spyOn(Stores.prototype, "stop"),
@@ -129,12 +191,10 @@ it("stopping while a pass is paused settles maintenance before closing the regis
     paused = new Promise<void>((resolve) => {
       release = resolve;
     });
-  // A failed assertion must not leave the pass, and so its service stop, paused.
   afterTest(() => release());
   const pauseSettled = vi.fn();
   const service = await f.boot(scheduler);
   await remember(service, toolContext(f.host.api, "main"), "I prefer short replies.");
-  // The pass pauses after relink, before it records its state.
   releaseSpy.mockImplementationOnce(async () => {
     entered();
     await paused;
@@ -188,7 +248,6 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   const c = (await remember(service, group, "Atlas Labs joined the group call.")).items[0].id;
   const atlas = await page(service, main, "Atlas Labs"),
     nimbus = await page(service, ops, "Nimbus Works");
-  // A page in another store or partition is never a target.
   await page(service, ops, "Atlas Labs");
   const groupAtlas = await page(service, group, "Atlas Labs");
 
@@ -217,7 +276,7 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   expect(status.lastRun!.linked).toBe(3);
   expect(status.nextRunAt).toBe("2026-10-20T12:00:00.000Z");
   const entities = async (ctx: any, id: any) =>
-    (await service.record({ id, includeMetadata: true }, ctx)).record!.metadata!.entities;
+    (await service.record_detail({ id, includeMetadata: true }, ctx)).record!.metadata!.entities;
   expect(await entities(main, a)).toStrictEqual([atlas.id]);
   expect(await entities(ops, b)).toStrictEqual([nimbus.id]);
   expect(
@@ -233,7 +292,6 @@ it("a scheduled pass links across every store and partition, skips unprovisioned
   expect(again.lastRun!.linked, "A repeat pass links nothing new").toBe(0);
   expect(again.lastRun!.slot).toBe("2026-10-20T12:00:00.000Z");
 
-  // The Gateway is down across the 13:00 slot; the next start catches up once.
   await f.lifecycles[0].stop();
   const later = fakeScheduler(Date.parse("2026-10-20T13:40:00Z")),
     restarted = await f.boot(later);
@@ -281,7 +339,7 @@ it("a pass leaves claims it cannot link for the review scribe and never reaches 
   expect(Object.keys(status.lastRun!), "a pass records no review").not.toContain("review");
   expect(Object.keys(status), "status names no review automation").not.toContain("reviewJobId");
   expect(getCron, "maintenance never looks up or queues an automation").not.toHaveBeenCalled();
-  const record = (await service.record({ id: left, includeMetadata: true }, main)).record!;
+  const record = (await service.record_detail({ id: left, includeMetadata: true }, main)).record!;
   expect(record.metadata!.entities ?? [], "the preference stays unlinked").toStrictEqual([]);
 });
 
@@ -289,4 +347,182 @@ it("a maintenance reviewJobId is not a configuration key", () => {
   expect(() => parsePolicy({ maintenance: { reviewJobId: "review-job" } })).toThrow(
     /configuration is invalid/,
   );
+});
+
+it.each([
+  { writesEnabled: true, maintenance: { enabled: true } },
+  { writesEnabled: false, maintenance: { enabled: true } },
+  { writesEnabled: true, maintenance: { enabled: false } },
+])("lean service start performs no registry or storage I/O: %j", async (policy) => {
+  vi.mocked(getResourceProfile).mockReturnValue("lean");
+  const registry = vi.spyOn(RegistryClient.prototype, "call"),
+    storage = vi.spyOn(StorageClient.prototype, "call");
+  afterTest(() => {
+    vi.mocked(getResourceProfile).mockReturnValue("standard");
+    registry.mockRestore();
+    storage.mockRestore();
+  });
+  const services: any[] = [],
+    host = hostApi(tempDirs.make("knowledge-unused-"), {
+      policy,
+      extra: { registerService: (service: any) => services.push(service) },
+    });
+  afterTest(() => services[0]?.stop());
+  createKnowledgeService(host.api);
+  await services[0].start({ scheduler: fakeScheduler(Date.now()) });
+  expect(registry).not.toHaveBeenCalled();
+  expect(storage).not.toHaveBeenCalled();
+  expect(existsSync(host.stateRoot), "unused startup does not create the registry").toBe(false);
+});
+
+it("lean maintenance status as first use loads saved results before responding", async () => {
+  const f = await fixture(),
+    first = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),
+    seeded = await f.boot(first),
+    context = operatorContext(f.host.api);
+  await first.fire("knowledge-maintenance");
+  const saved = await seeded.maintenance_status({}, context);
+  expect(saved.lastRun).not.toBeNull();
+  await f.lifecycles[0].stop();
+  vi.mocked(getResourceProfile).mockReturnValue("lean");
+  afterTest(() => vi.mocked(getResourceProfile).mockReturnValue("standard"));
+  const next = fakeScheduler(Date.parse("2026-10-20T13:20:00Z")),
+    restarted = await f.boot(next);
+  expect(next.jobs.size).toBe(0);
+  const status = await restarted.maintenance_status({}, context);
+  expect(status.lastRun).toEqual(saved.lastRun);
+  expect(next.jobs.size).toBe(1);
+  expect(next.jobs.get("knowledge-maintenance").at).toBe(next.clock + 60_000);
+});
+
+it("lean first use activates maintenance once, including same-instance restart with cached facts", async () => {
+  vi.mocked(getResourceProfile).mockReturnValue("lean");
+  const start = vi.spyOn(Maintenance.prototype, "start"),
+    registry = vi.spyOn(RegistryClient.prototype, "call"),
+    storage = vi.spyOn(StorageClient.prototype, "call");
+  afterTest(() => {
+    vi.mocked(getResourceProfile).mockReturnValue("standard");
+    start.mockRestore();
+    registry.mockRestore();
+    storage.mockRestore();
+  });
+  const f = await fixture(),
+    scheduler = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),
+    service = await f.boot(scheduler);
+  expect(registry, "existing stores are not opened by service startup").not.toHaveBeenCalled();
+  expect(storage).not.toHaveBeenCalled();
+  const context = operatorContext(f.host.api);
+  await service.status({}, context);
+  await start.mock.results[0]!.value;
+  await service.status({}, context);
+  expect(start).toHaveBeenCalledOnce();
+  expect(scheduler.jobs.size).toBe(1);
+  expect(new Set(storage.mock.contexts).size, "only the demanded store is opened").toBe(1);
+  await f.lifecycles[0].stop();
+  const later = fakeScheduler(scheduler.clock);
+  await f.lifecycles[0].start({ scheduler: later });
+  expect(start).toHaveBeenCalledOnce();
+  await service.status({}, context);
+  expect(start).toHaveBeenCalledTimes(2);
+  await start.mock.results[1]!.value;
+  expect(later.jobs.size, "cached registry facts still count as first use").toBe(1);
+});
+
+it.each(["load", "save"] as const)(
+  "lean stop joins paused maintenance initialization %s before registry close",
+  async (stage) => {
+    vi.mocked(getResourceProfile).mockReturnValue("lean");
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>(),
+      // oxlint-disable-next-line typescript/unbound-method -- Forwarded with the original receiver via apply below.
+      call = RegistryClient.prototype.call,
+      calls = vi.spyOn(RegistryClient.prototype, "call"),
+      close = vi.spyOn(RegistryClient.prototype, "close");
+    afterTest(() => {
+      release.resolve();
+      vi.mocked(getResourceProfile).mockReturnValue("standard");
+      calls.mockRestore();
+      close.mockRestore();
+    });
+    let paused = false;
+    calls.mockImplementation(function (this: RegistryClient, ...args) {
+      const reply = call.apply(this, args);
+      if (args[0] !== "maintenance" || paused || args.length > 1 !== (stage === "save")) {
+        return reply;
+      }
+      paused = true;
+      return reply.then(async (value) => {
+        entered.resolve();
+        await release.promise;
+        return value;
+      });
+    });
+    const f = await fixture(),
+      scheduler = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),
+      service = await f.boot(scheduler);
+    await service.status({}, operatorContext(f.host.api));
+    await entered.promise;
+    const settled = vi.fn(),
+      stopped = f.lifecycles[0].stop().then(settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    release.resolve();
+    await stopped;
+    expect(close).toHaveBeenCalledOnce();
+    expect(scheduler.jobs.size, "stopped initialization never arms a stale job").toBe(0);
+    for (const registry of calls.mock.contexts) {
+      if (!(registry instanceof RegistryClient)) {
+        throw new Error("Expected the real registry client");
+      }
+      expect(Reflect.get(registry, "worker")).toBeUndefined();
+    }
+  },
+);
+
+it("lean restart joins old initialization without arming its scheduler", async () => {
+  vi.mocked(getResourceProfile).mockReturnValue("lean");
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>(),
+    // oxlint-disable-next-line typescript/unbound-method -- Forwarded with the original receiver via apply below.
+    call = RegistryClient.prototype.call,
+    calls = vi.spyOn(RegistryClient.prototype, "call"),
+    start = vi.spyOn(Maintenance.prototype, "start");
+  afterTest(() => {
+    release.resolve();
+    vi.mocked(getResourceProfile).mockReturnValue("standard");
+    calls.mockRestore();
+    start.mockRestore();
+  });
+  let paused = false;
+  calls.mockImplementation(function (this: RegistryClient, ...args) {
+    const reply = call.apply(this, args);
+    if (args[0] !== "maintenance" || paused) {
+      return reply;
+    }
+    paused = true;
+    return reply.then(async (value) => {
+      entered.resolve();
+      await release.promise;
+      return value;
+    });
+  });
+  const f = await fixture(),
+    first = fakeScheduler(Date.parse("2026-10-20T10:20:00Z")),
+    service = await f.boot(first),
+    context = operatorContext(f.host.api);
+  await service.status({}, context);
+  await entered.promise;
+  const stopped = f.lifecycles[0].stop(),
+    next = fakeScheduler(first.clock);
+  await f.lifecycles[0].start({ scheduler: next });
+  await service.status({}, context);
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(next.jobs.size).toBe(0);
+  release.resolve();
+  await stopped;
+  await start.mock.results[1]!.value;
+  expect(first.jobs.size).toBe(0);
+  expect(next.jobs.size).toBe(1);
+  expect((await service.status({}, context)).store).toBe("ready");
 });

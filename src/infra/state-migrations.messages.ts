@@ -1,11 +1,9 @@
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import {
-  listAgentDatabaseAdmissionRefusals,
-  listAgentDatabaseStartupFtsRepairs,
-} from "../state/agent-database-admission.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import type {
   LegacyStateMigrationStepPlan,
   LegacyStateMigrationStepReceipt,
@@ -17,14 +15,15 @@ import { normalizeUpdateFailureFacts, type UpdateFailureFact } from "./update-fa
 
 type NoticeSource = { notices?: readonly string[] } | undefined;
 
-const STARTUP_MIGRATION_FOLLOW_UP =
-  'Run "openclaw doctor --fix" against the same state/config, then restart the gateway.';
+function startupMigrationFollowUp(): string {
+  return `Run "${formatRecoveryCommand("openclaw doctor --fix")}" against the same state/config, then restart the gateway.`;
+}
 
 export function formatStartupMigrationFailure(errors: readonly string[]): string {
   return [
     "OpenClaw startup migrations did not complete cleanly; refusing to report the gateway ready.",
     ...errors.map((error) => `- ${error}`),
-    STARTUP_MIGRATION_FOLLOW_UP,
+    startupMigrationFollowUp(),
   ].join("\n");
 }
 
@@ -46,45 +45,33 @@ function boundStartupMigrationDetails(details: string): string {
   });
 }
 
-/** The running Gateway owns this boot fact; status and Doctor must not rerun migrations to infer it. */
 export function recordStartupMigrationWarnings(warnings: readonly string[]): void {
   if (warnings.length === 0) {
     return;
   }
   const details = formatStartupMigrationDetails(warnings);
-  // Keep this boot fact until restart: a repeated preflight can skip already-checked migrations.
-  // Bound model-visible diagnostics; the startup log retains the full redacted report.
   const summary = boundStartupMigrationDetails(details);
   if (startupMigrationDetails !== summary) {
     startupMigrationDetails = summary;
     createSubsystemLogger("state-migrations").warn(
-      `Startup migration warnings; continuing with degraded state.\n${details}\n${STARTUP_MIGRATION_FOLLOW_UP}`,
+      `Startup migration warnings; continuing with degraded state.\n${details}\n${startupMigrationFollowUp()}`,
     );
   }
 }
 
 export function readStartupMigrationWarning(includeSensitive = true): string | undefined {
-  // Admission owns preparation outcomes; pending work is not a retained migration failure.
   const admissionWarnings = listAgentDatabaseAdmissionRefusals()
     .filter((refusal) => refusal.code !== "agent-database-inspection-pending")
     .map((refusal) => `${refusal.reason}\n${refusal.repairHint}`);
-  const repairs = listAgentDatabaseStartupFtsRepairs();
-  const needsAttention = Boolean(startupMigrationDetails || admissionWarnings.length);
-  const details = [
-    startupMigrationDetails,
-    formatStartupMigrationDetails([...admissionWarnings, ...repairs]),
-  ]
+  const details = [startupMigrationDetails, formatStartupMigrationDetails(admissionWarnings)]
     .filter(Boolean)
     .join("\n");
   if (!details) {
     return undefined;
   }
-  // Migration errors can contain host paths; read-only status keeps only the repair hint.
   return includeSensitive
-    ? `${boundStartupMigrationDetails(details)}${needsAttention ? `\n${STARTUP_MIGRATION_FOLLOW_UP}` : ""}`
-    : needsAttention
-      ? `Startup migrations need attention. ${STARTUP_MIGRATION_FOLLOW_UP}`
-      : "Startup rebuilt stale search indexes; see startup log.";
+    ? `${boundStartupMigrationDetails(details)}\n${startupMigrationFollowUp()}`
+    : `Startup migrations need attention. ${startupMigrationFollowUp()}`;
 }
 
 export function mergeNotices(sources: NoticeSource[]): string[] {
@@ -109,6 +96,7 @@ export function createLegacyStateMigrationStepReceipt(
             : "skipped",
     changes: result.changes,
     warnings: result.warnings,
+    ...(result.leaseLoss ? { leaseLoss: result.leaseLoss } : {}),
     ...(result.deferred?.length ? { deferred: result.deferred } : {}),
     ...(result.sqliteFamilies?.length ? { sqliteFamilies: result.sqliteFamilies } : {}),
     ...(result.refusedAgentDatabasePaths?.length
@@ -146,7 +134,14 @@ export class DoctorStateMigrationRefusalError extends Error {
         .toSorted((left, right) => Number(isBlocked(left)) - Number(isBlocked(right)))
         .flatMap((receipt) =>
           receipt.refusal
-            ? [{ check: receipt.id, code: receipt.refusal.code, message: receipt.refusal.message }]
+            ? [
+                {
+                  check: receipt.id,
+                  code: receipt.refusal.code,
+                  message: receipt.refusal.message,
+                  leaseLoss: receipt.leaseLoss,
+                },
+              ]
             : [],
         ),
     );
@@ -163,7 +158,6 @@ export class DoctorStateMigrationRefusalError extends Error {
           ? "Doctor stopped because an agent database ownership mismatch remains. Independent state repairs were run; repairs requiring the refused database were skipped. Resolve the reported ownership mismatch before retrying."
           : "Doctor stopped because a state migration refused to continue. Resolve the reported migration failure before retrying. Later repairs were not run.",
         ...failureFacts.map(formatUpdateFailureFact),
-        // Actionable commands must survive the persisted failure facts' length limit.
         ...mergeNotices(refused).map((notice) => formatStartupMigrationDetails([notice])),
       ].join("\n"),
     );
@@ -173,7 +167,6 @@ export class DoctorStateMigrationRefusalError extends Error {
   }
 }
 
-/** Call after the writer closes its receipts, never from its per-step callback. */
 export function throwIfDoctorStateMigrationRefused(
   stepReceipts: readonly LegacyStateMigrationStepReceipt[] = [],
 ): void {

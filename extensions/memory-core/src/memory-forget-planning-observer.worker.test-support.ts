@@ -82,7 +82,6 @@ if (!parentPort) {
   throw new Error("Forget planner observation requires its actual worker port");
 }
 const port = parentPort;
-// The canonical server accepts one task at a time. Ignore samples, resources, and exchange replies.
 const observeInput = (message: unknown) => {
   const envelope = asOptionalRecord(message);
   if (
@@ -123,7 +122,5 @@ port.postMessage = (...args) => {
   return Reflect.apply(postMessage, port, args);
 };
 
-// Install the real server before starting observation. Its message listener queues the
-// handler as a microtask, so this listener records the envelope before native reads run.
 await import("./memory/manager-search.worker.js");
 port.on("message", observeInput);

@@ -29,7 +29,7 @@ final class VoiceWakeManager {
     var triggerWords: [String] = VoiceWakePreferences.loadTriggerWords()
     var lastTriggeredCommand: String?
 
-    private let audioEngine = AVAudioEngine()
+    @ObservationIgnored private var audioEngine: AVAudioEngine?
     private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -114,7 +114,7 @@ final class VoiceWakeManager {
                 self.recognitionTask != nil ||
                 self.commandTask != nil ||
                 self.audioSessionIsActive ||
-                self.audioEngine.isRunning
+                self.audioEngine?.isRunning == true
             if hasRecognitionPipeline {
                 self.isListening = false
                 self.tearDownRecognitionPipeline()
@@ -204,9 +204,11 @@ final class VoiceWakeManager {
             return
         }
 
+        let audioEngine = self.audioEngine ?? AVAudioEngine()
+        self.audioEngine = audioEngine
         do {
             try self.configureOwnedAudioSession()
-            try self.startRecognition()
+            try self.startRecognition(using: audioEngine)
             self.isListening = true
             self.statusText = String(localized: "Listening")
         } catch {
@@ -226,10 +228,10 @@ final class VoiceWakeManager {
         self.tearDownRecognitionPipeline()
     }
 
-    private func startRecognition() throws {
+    private func startRecognition(using audioEngine: AVAudioEngine) throws {
         guard self.isEnabled, self.suppressionReasons.isEmpty else { return }
 
-        self.invalidatePendingCommand()
+        self.cancelPendingCommand()
         self.recognitionGeneration &+= 1
         let recognitionGeneration = self.recognitionGeneration
         self.recognitionTask?.cancel()
@@ -239,7 +241,7 @@ final class VoiceWakeManager {
         request.shouldReportPartialResults = true
         self.recognitionRequest = request
 
-        let inputNode = self.audioEngine.inputNode
+        let inputNode = audioEngine.inputNode
         inputNode.removeTap(onBus: 0)
 
         let recordingFormat = inputNode.outputFormat(forBus: 0)
@@ -253,8 +255,8 @@ final class VoiceWakeManager {
             format: recordingFormat,
             block: SpeechRecognitionAudioTap.make(request: request))
 
-        self.audioEngine.prepare()
-        try self.audioEngine.start()
+        audioEngine.prepare()
+        try audioEngine.start()
 
         let handler = self.makeRecognitionResultHandler(recognitionGeneration: recognitionGeneration)
         self.recognitionTask = self.speechRecognizer?.recognitionTask(with: request, resultHandler: handler)
@@ -264,19 +266,19 @@ final class VoiceWakeManager {
         // Speech can deliver buffered results after cancellation. Retire the
         // callback owner before any task or audio teardown begins.
         self.recognitionGeneration &+= 1
-        self.invalidatePendingCommand()
+        self.cancelPendingCommand()
         let hadRecognitionPipeline = self.recognitionRequest != nil
 
         self.recognitionTask?.cancel()
         self.recognitionTask = nil
 
-        if self.audioEngine.isRunning {
-            self.audioEngine.stop()
+        if let audioEngine = self.audioEngine, audioEngine.isRunning {
+            audioEngine.stop()
         }
         if hadRecognitionPipeline {
             // Accessing inputNode initializes RemoteIO. Only touch it after
             // startRecognition created a request and may have installed a tap.
-            self.audioEngine.inputNode.removeTap(onBus: 0)
+            self.audioEngine?.inputNode.removeTap(onBus: 0)
         }
         self.recognitionRequest = nil
 
@@ -323,8 +325,10 @@ final class VoiceWakeManager {
         }
 
         guard let transcript else { return }
-        guard let cmd = Self.extractCommand(
-            from: transcript, segments: segments, triggers: self.activeTriggerWords)
+        guard let cmd = WakeWordGate.match(
+            transcript: transcript,
+            segments: segments,
+            config: WakeWordGateConfig(triggers: self.activeTriggerWords, minPostTriggerGap: 0.45))?.command
         else { return }
 
         if self.lastDispatched?.generation == recognitionGeneration,
@@ -365,19 +369,21 @@ final class VoiceWakeManager {
             self.suppressionReasons.isEmpty
     }
 
-    func invalidatePendingCommand() {
-        self.commandTask?.cancel()
-        self.commandTask = nil
+    /// Tears down recognition and restarts active listening, beyond canceling a pending command.
+    func discardCaptureForRouteChange() {
+        // A route change also retires buffered recognition results. Canceling only
+        // the send task lets the old microphone capture dispatch into the new chat.
+        let wasListening = self.isListening
+        self.isListening = false
+        self.tearDownRecognitionPipeline()
+        if wasListening {
+            self.scheduleStart()
+        }
     }
 
-    nonisolated static func extractCommand(
-        from transcript: String,
-        segments: [WakeWordSegment],
-        triggers: [String],
-        minPostTriggerGap: TimeInterval = 0.45) -> String?
-    {
-        let config = WakeWordGateConfig(triggers: triggers, minPostTriggerGap: minPostTriggerGap)
-        return WakeWordGate.match(transcript: transcript, segments: segments, config: config)?.command
+    private func cancelPendingCommand() {
+        self.commandTask?.cancel()
+        self.commandTask = nil
     }
 
     private func configureOwnedAudioSession() throws {
@@ -442,6 +448,10 @@ extension VoiceWakeManager {
             segments: segments,
             errorText: errorText,
             recognitionGeneration: recognitionGeneration ?? self.recognitionGeneration)
+    }
+
+    var _test_hasAudioEngine: Bool {
+        self.audioEngine != nil
     }
 
     func _test_recognitionGeneration() -> UInt64 {

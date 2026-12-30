@@ -76,7 +76,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.preferredProvider.mockResolvedValue(undefined);
   mocks.providerChoice.mockReturnValue(null);
-  // These provider fixtures expose no CLI backends; policy checks need no plugin discovery.
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [],
     resolvePluginSetupRegistry: () => createEmptyPluginSetupRegistry(),
@@ -151,15 +150,12 @@ describe("promptAuthConfig", () => {
 
     const result = await promptAuthConfig({}, makeRuntime(), noopPrompter);
 
-    expect(result.agents?.defaults?.modelPolicy?.allow).toEqual([
-      "anthropic/claude-sonnet-4-6",
-      "openai/gpt-5.5",
-    ]);
+    expect(result.agents?.defaults?.modelPolicy).toBeUndefined();
     expect(result.agents?.defaults?.model).toEqual({ primary: "openai/gpt-5.5" });
     expect(result.agents?.defaults?.models).toEqual(models);
   });
 
-  it.each([false, true])("writes selected-agent policy (legacy primary: %s)", async (legacy) => {
+  it.each([false, true])("writes selected-agent model (legacy primary: %s)", async (legacy) => {
     const primary = "openai/gpt-5.5";
     const shared = { primary: "anthropic/claude-sonnet-4-6" };
     const config = legacy
@@ -178,7 +174,7 @@ describe("promptAuthConfig", () => {
     });
     const result = await promptAuthConfig(config, makeRuntime(), noopPrompter, target);
     expect(result.agents?.entries?.OPS?.model).toEqual({ primary });
-    expect(result.agents?.entries?.OPS?.modelPolicy?.allow).toEqual([primary]);
+    expect(result.agents?.entries?.OPS?.modelPolicy).toBeUndefined();
     expect(result.agents?.defaults?.model).toEqual(
       legacy ? { primary: "anthropic/claude-sonnet-4-6" } : undefined,
     );
@@ -188,6 +184,20 @@ describe("promptAuthConfig", () => {
       agentId: "ops",
       agentDir: "/tmp/ops-agent",
     });
+  });
+
+  it("keeps fallbacks when the unscoped prompt returns the saved policy", async () => {
+    const model = { primary: "openai/gpt-5.5", fallbacks: ["anthropic/claude-sonnet-4-6"] };
+    const allow = ["openai/gpt-5.5", "anthropic/*"];
+    const config: OpenClawConfig = {
+      meta: { migrations: { modelPolicyAllowlist: true } },
+      agents: { defaults: { model, modelPolicy: { allow } } },
+    };
+    mocks.authChoice.mockResolvedValue("skip");
+    mocks.allowlist.mockResolvedValue({ models: allow });
+    const result = await promptAuthConfig(config, makeRuntime(), noopPrompter);
+    expect(result.agents?.defaults?.model).toEqual(model);
+    expect(result.agents?.defaults?.modelPolicy?.allow).toEqual(allow);
   });
 
   it("retries provider selection before loading the installed provider's manifest catalog", async () => {

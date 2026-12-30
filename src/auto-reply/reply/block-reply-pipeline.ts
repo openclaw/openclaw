@@ -26,8 +26,10 @@ export type BlockReplyPipeline = {
   stop: () => void;
   hasBuffered: () => boolean;
   didStream: () => boolean;
-  /** True only after a final-answer lane payload is sent. */
-  didStreamTerminalReply?: (minimumAssistantMessageIndex?: number) => boolean;
+  didStreamTerminalReply?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   isAborted: () => boolean;
   hasSentPayload: (payload: ReplyPayload) => boolean;
   getSourceRecovery?: (payload: ReplyPayload) => readonly BlockReplySource[] | undefined;
@@ -35,7 +37,10 @@ export type BlockReplyPipeline = {
   isFinalPayloadRetryBlocked?: (payload: ReplyPayload) => boolean;
   getSentMediaUrls: () => readonly string[];
   getRetryBlockedMediaUrls?: () => readonly string[];
-  hasRetryBlockedTerminalDelivery?: (minimumAssistantMessageIndex?: number) => boolean;
+  hasRetryBlockedTerminalDelivery?: (
+    minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex?: number,
+  ) => boolean;
   hasRetryBlockedDelivery: () => boolean;
 };
 
@@ -48,7 +53,10 @@ function createBlockReplyCoalescer(params: {
   const { minChars, maxChars, idleMs, joiner } = config;
 
   let bufferText = "";
-  let bufferSource: Pick<ReplyPayloadMetadata, "blockSourceText" | "blockSourceRange"> = {};
+  let bufferSource: Pick<
+    ReplyPayloadMetadata,
+    "blockSourceText" | "blockSourceRange" | "streamedSourceBoundary"
+  > = {};
   let bufferedPayload: ReplyPayload | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
 
@@ -97,9 +105,12 @@ function createBlockReplyCoalescer(params: {
     await onFlush(payload);
   };
 
+  const separatorFor = (text: string) =>
+    bufferText.endsWith("\n") || text.startsWith("\n") ? "" : joiner;
+
   const canMergeBufferedTextWithMedia = (payload: ReplyPayload, text: string) =>
     Boolean(bufferText) &&
-    (!text || bufferText.length + joiner.length + text.length <= maxChars) &&
+    (!text || bufferText.length + separatorFor(text).length + text.length <= maxChars) &&
     bufferedPayload !== undefined &&
     [bufferedPayload, payload].every(
       (part) =>
@@ -111,7 +122,9 @@ function createBlockReplyCoalescer(params: {
     (!payload.replyToId || bufferedPayload.replyToId === payload.replyToId);
 
   const mergeSource = (text: string, source: typeof bufferSource): typeof bufferSource => ({
-    // Source coverage excludes the transport joiner.
+    streamedSourceBoundary: bufferText
+      ? bufferSource.streamedSourceBoundary
+      : source.streamedSourceBoundary,
     blockSourceText:
       bufferSource.blockSourceText !== undefined || source.blockSourceText !== undefined
         ? (bufferSource.blockSourceText ?? bufferText) + (source.blockSourceText ?? text)
@@ -123,7 +136,7 @@ function createBlockReplyCoalescer(params: {
   });
 
   const mergeBufferedTextWithMedia = (payload: ReplyPayload, text: string): ReplyPayload => {
-    const mergedText = text ? `${bufferText}${joiner}${text}` : bufferText;
+    const mergedText = text ? `${bufferText}${separatorFor(text)}${text}` : bufferText;
     const mergedSource = mergeSource(text, text ? (getReplyPayloadMetadata(payload) ?? {}) : {});
     const mergedPayload: ReplyPayload = {
       ...bufferedPayload,
@@ -153,6 +166,7 @@ function createBlockReplyCoalescer(params: {
     const source = {
       blockSourceText: getReplyPayloadMetadata(payload)?.blockSourceText,
       blockSourceRange: getReplyPayloadMetadata(payload)?.blockSourceRange,
+      streamedSourceBoundary: getReplyPayloadMetadata(payload)?.streamedSourceBoundary,
     };
     if (reply.hasMedia) {
       if (canMergeBufferedTextWithMedia(payload, text)) {
@@ -177,7 +191,6 @@ function createBlockReplyCoalescer(params: {
         bufferedPayload.isCompactionNotice !== payload.isCompactionNotice ||
         bufferedPayload.isFallbackNotice !== payload.isFallbackNotice ||
         isReplyPayloadStatusNotice(bufferedPayload) !== isReplyPayloadStatusNotice(payload));
-    // Flush before changing reply target, audio mode, or visibility class.
     if (
       bufferText &&
       (replyToConflict ||
@@ -191,7 +204,7 @@ function createBlockReplyCoalescer(params: {
       bufferedPayload = payload;
     }
 
-    let nextText = bufferText ? `${bufferText}${joiner}${text}` : text;
+    let nextText = bufferText ? `${bufferText}${separatorFor(text)}${text}` : text;
     const replaceSource = nextText.length > maxChars;
     if (replaceSource) {
       if (bufferText) {
@@ -205,7 +218,6 @@ function createBlockReplyCoalescer(params: {
       nextText = text;
     }
 
-    // Overflow replaces even a buffer populated by synchronous onFlush reentry.
     bufferSource = replaceSource ? source : mergeSource(text, source);
     bufferText = nextText;
     if (bufferText.length >= maxChars) {
@@ -249,9 +261,6 @@ function createBlockReplyPayloadKey(payload: ReplyPayload): string {
 }
 
 export function createBlockReplyContentKey(payload: ReplyPayload): string {
-  // Content-only key used for final-payload suppression after block streaming.
-  // This intentionally ignores replyToId so a streamed threaded payload and the
-  // later final payload still collapse when they carry the same content.
   return JSON.stringify(createBlockReplyContentIdentity(payload));
 }
 
@@ -270,7 +279,6 @@ export function createBlockReplyPipeline(params: {
   ) => Promise<void> | void;
   timeoutMs: number;
   coalescing?: BlockStreamingCoalescing;
-  /** Buffer audio until its voice presentation metadata has arrived. */
   isAudioPayload?: (payload: ReplyPayload) => boolean;
 }): BlockReplyPipeline {
   const { onBlockReply, coalescing, isAudioPayload } = params;
@@ -351,7 +359,6 @@ export function createBlockReplyPipeline(params: {
     attempts.push(attempt);
     blockAttemptsByMessage.set(index, attempts);
 
-    // Preserve outbound order by chaining sends; abort after timeout to avoid stale blocks.
     let timeoutSignal: AbortSignal | undefined;
     sendChain = sendChain
       .then(async () => {
@@ -423,7 +430,7 @@ export function createBlockReplyPipeline(params: {
         shouldAbort: () => aborted,
         onFlush: (payload) => {
           bufferedAssistantMessageIndex = undefined;
-          sendPayload(payload, /* bypassSeenCheck */ true);
+          sendPayload(payload, true);
         },
       })
     : null;
@@ -447,7 +454,7 @@ export function createBlockReplyPipeline(params: {
       const finalPayload = seenAudioAsVoice
         ? copyReplyPayloadMetadata(payload, { ...payload, audioAsVoice: true })
         : payload;
-      sendPayload(finalPayload, /* bypassSeenCheck */ true);
+      sendPayload(finalPayload, true);
     }
     bufferedPayloads.length = 0;
   };
@@ -463,9 +470,6 @@ export function createBlockReplyPipeline(params: {
       assistantMessageIndex !== bufferedAssistantMessageIndex &&
       coalescer.hasBuffered()
     ) {
-      // Logical assistant blocks must not be merged together by the generic
-      // coalescer. Force-flush the previous buffered block before starting a
-      // new assistant-message block.
       flushBufferedAssistantBlock();
     }
     const payloadKey = createBlockReplyPayloadKey(payload);
@@ -491,7 +495,6 @@ export function createBlockReplyPipeline(params: {
       flushBufferedAssistantBlock();
       return;
     }
-    // Buffered audio is an ordering boundary, even when voice metadata arrives later.
     flushBuffered();
     const hasNonTextContent = hasOutboundReplyContent(
       { ...payload, text: undefined, mediaUrl: undefined, mediaUrls: undefined },
@@ -502,7 +505,7 @@ export function createBlockReplyPipeline(params: {
       return;
     }
     void coalescer?.flush({ force: true });
-    sendPayload(payload, /* bypassSeenCheck */ false);
+    sendPayload(payload, false);
   };
 
   const flush = async (options?: { force?: boolean }) => {
@@ -512,9 +515,6 @@ export function createBlockReplyPipeline(params: {
     await sendChain;
   };
 
-  // A final payload joins every text item of its physical assistant message, and each item
-  // streamed under its own index (hidden commentary items take indexes without blocks), so
-  // also match item runs back to the message start.
   const matchingTerminalAttempts = function* (payload: ReplyPayload) {
     const index = getReplyPayloadMetadata(payload)?.assistantMessageIndex;
     if (index === undefined) {
@@ -538,11 +538,13 @@ export function createBlockReplyPipeline(params: {
   const hasAttempt = (
     predicate: (attempt: BlockAttempt) => boolean,
     minimumAssistantMessageIndex?: number,
+    refusedAssistantMessageIndex = Infinity,
   ) => {
     for (const [index, attempts] of blockAttemptsByMessage) {
       if (
         (minimumAssistantMessageIndex === undefined ||
           (index ?? 0) >= minimumAssistantMessageIndex) &&
+        (index ?? 0) < refusedAssistantMessageIndex &&
         attempts.some(predicate)
       ) {
         return true;
@@ -557,10 +559,11 @@ export function createBlockReplyPipeline(params: {
     stop: () => coalescer?.stop(),
     hasBuffered: () => coalescer?.hasBuffered() || bufferedPayloads.length > 0,
     didStream: () => didStream,
-    didStreamTerminalReply: (minimumAssistantMessageIndex = 0) =>
+    didStreamTerminalReply: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminalDeliveryConfirmed === true,
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     isAborted: () => aborted,
     hasSentExactPayload: (payload) =>
@@ -626,10 +629,11 @@ export function createBlockReplyPipeline(params: {
     },
     getSentMediaUrls: () => Array.from(sentMediaUrls),
     hasRetryBlockedDelivery: () => hasAttempt(hasBlockReplyDeliveryCustody),
-    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex = 0) =>
+    hasRetryBlockedTerminalDelivery: (minimumAssistantMessageIndex, refusedAssistantMessageIndex) =>
       hasAttempt(
         (attempt) => attempt.terminal && hasBlockReplyDeliveryCustody(attempt),
         minimumAssistantMessageIndex,
+        refusedAssistantMessageIndex,
       ),
     getRetryBlockedMediaUrls: () =>
       Array.from(

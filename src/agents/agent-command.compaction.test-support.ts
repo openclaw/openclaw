@@ -1,4 +1,3 @@
-/** Shared mocks and per-file lifecycle for agent-command compaction tests. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +21,7 @@ import { defaultRuntime } from "../runtime.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import type { runAgentAttempt } from "./command/attempt-execution.runtime.js";
 import { acceptCompactionSuccessor } from "./embedded-agent-runner/compaction-successor.js";
+import { claimAgentSessionWriter } from "./embedded-agent-runner/run/session-bootstrap.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent.js";
 import type { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelFallbackRunOptions } from "./model-fallback-attempt.js";
@@ -32,8 +32,6 @@ import { waitForSessionMaintenance } from "./session-maintenance/coordinator.js"
 type ProviderModelNormalizationParams = { provider: string; context: { modelId: string } };
 type LoadManifestModelCatalogParams = Parameters<typeof loadManifestModelCatalog>[0];
 type RunAgentAttempt = typeof runAgentAttempt;
-type RunSessionCompaction =
-  (typeof import("../auto-reply/reply/agent-runner-memory.js"))["runSessionCompactionIfNeeded"];
 type RunMemoryFlush =
   (typeof import("../auto-reply/reply/agent-runner-memory.js"))["runMemoryFlushIfNeeded"];
 type CaptureSessionDiffBaseline =
@@ -54,12 +52,6 @@ const compactionTestState = vi.hoisted(() => ({
     sessionEntry: params.sessionEntry,
     outcome: "completed" as const,
   })),
-  runSessionCompactionIfNeededMock: vi.fn<RunSessionCompaction>(
-    async (params) => params.sessionEntry,
-  ),
-  runSessionPreflightCompactionMock: vi.fn<RunSessionCompaction>(
-    async (params) => params.sessionEntry,
-  ),
   deliverAgentCommandResultMock: vi.fn(),
   emitAgentEventMock: vi.fn(),
   deliveryFreshEntries: [] as Array<SessionEntry | undefined>,
@@ -120,16 +112,16 @@ vi.mock("./model-selection-config.js", async (importOriginal) => ({
 }));
 
 vi.mock("./model-catalog.js", async () => {
-  const { buildPreparedModelCatalogSnapshot } =
-    await vi.importActual<typeof import("./model-catalog.js")>("./model-catalog.js");
+  const actual = await vi.importActual<typeof import("./model-catalog.js")>("./model-catalog.js");
   return {
-    buildPreparedModelCatalogSnapshot,
+    ...actual,
     loadManifestModelCatalog: (params: LoadManifestModelCatalogParams) =>
       compactionTestState.loadManifestModelCatalogMock(params),
   };
 });
 
-vi.mock("./model-catalog.runtime.js", () => ({
+vi.mock("./model-catalog.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-catalog.runtime.js")>()),
   loadProviderScopedThinkingCatalog: vi.fn(async () => []),
   loadPreparedModelCatalogSnapshot: vi.fn(async () => ({
     entries: [],
@@ -137,20 +129,24 @@ vi.mock("./model-catalog.runtime.js", () => ({
   })),
 }));
 
-vi.mock("./provider-model-normalization.runtime.js", () => ({
+vi.mock("./provider-model-normalization.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-model-normalization.runtime.js")>()),
   normalizeProviderModelIdWithRuntime: (params: {
     provider: string;
     context: { modelId: string };
   }) => compactionTestState.normalizeProviderModelIdWithRuntimeMock(params),
 }));
 
-vi.mock("./harness/runtime-plugin.js", () => ({
+vi.mock("./harness/runtime-plugin.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/runtime-plugin.js")>()),
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
 
-vi.mock("./runtime-plugins.js", async () => {
+vi.mock("./runtime-plugins.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime-plugins.js")>();
   const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
   return {
+    ...actual,
     withAgentPluginRegistry: ({ run }: { run: () => unknown }) => run(),
     loadAgentRuntimePluginRegistryHandle: () => createEmptyPluginRegistry(),
     acquireAgentRuntimePluginRegistry: async () => {
@@ -160,7 +156,8 @@ vi.mock("./runtime-plugins.js", async () => {
   };
 });
 
-vi.mock("./workspace.js", () => ({
+vi.mock("./workspace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./workspace.js")>()),
   ensureAgentWorkspace: vi.fn(async () => undefined),
 }));
 
@@ -183,11 +180,13 @@ vi.mock("../acp/control-plane/manager.js", () => ({
   }),
 }));
 
-vi.mock("../skills/runtime/remote.js", () => ({
+vi.mock("../skills/runtime/remote.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/runtime/remote.js")>()),
   getRemoteSkillEligibility: () => ({ enabled: false, reason: "test" }),
 }));
 
-vi.mock("../skills/runtime/session-snapshot.js", () => ({
+vi.mock("../skills/runtime/session-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/runtime/session-snapshot.js")>()),
   resolveReusableWorkspaceSkillSnapshot: () => ({
     shouldRefresh: true,
     snapshot: {
@@ -200,7 +199,8 @@ vi.mock("../skills/runtime/session-snapshot.js", () => ({
 }));
 
 // mock-isolation: Compaction fixtures must not open the host approval store or discover executable nodes.
-vi.mock("./exec-defaults.js", () => ({
+vi.mock("./exec-defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./exec-defaults.js")>()),
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
 
@@ -239,13 +239,10 @@ vi.mock("./command/cli-compaction.js", () => ({
     compactionTestState.runCliTurnCompactionLifecycleMock(...args),
 }));
 
-vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
+vi.mock("../auto-reply/reply/agent-runner-memory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/agent-runner-memory.js")>()),
   runMemoryFlushIfNeeded: (params: Parameters<RunMemoryFlush>[0]) =>
     compactionTestState.runMemoryFlushIfNeededMock(params),
-  runSessionCompactionIfNeeded: (params: Parameters<RunSessionCompaction>[0]) =>
-    params.beforeCompaction
-      ? compactionTestState.runSessionPreflightCompactionMock(params)
-      : compactionTestState.runSessionCompactionIfNeededMock(params),
 }));
 
 vi.mock("../infra/agent-events.js", async () => {
@@ -269,8 +266,6 @@ vi.mock("./command/delivery.runtime.js", () => ({
 let agentCommand: typeof import("./agent-command.js").agentCommand;
 let agentCommandFromGatewayIngress: typeof import("./agent-command.js").agentCommandFromGatewayIngress;
 
-// Each leaf calls this during collection; hooks must belong to that file even
-// when the shared worker has already evaluated a support module.
 export function registerAgentCommandCompactionTestHooks(): void {
   beforeAll(async () => {
     ({ agentCommand, agentCommandFromGatewayIngress } = await import("./agent-command.js"));
@@ -278,16 +273,12 @@ export function registerAgentCommandCompactionTestHooks(): void {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    // Failed tests can leave once queues unconsumed. Reset only fixture-owned
-    // mocks; Vitest restores their constructor implementations along with clearing queues.
     for (const mock of [
       compactionTestState.runAgentAttemptMock,
       compactionTestState.loadManifestModelCatalogMock,
       compactionTestState.normalizeProviderModelIdWithRuntimeMock,
       compactionTestState.runCliTurnCompactionLifecycleMock,
       compactionTestState.runMemoryFlushIfNeededMock,
-      compactionTestState.runSessionCompactionIfNeededMock,
-      compactionTestState.runSessionPreflightCompactionMock,
       compactionTestState.deliverAgentCommandResultMock,
       compactionTestState.captureSessionDiffBaselineMock,
     ]) {
@@ -315,6 +306,7 @@ export function registerAgentCommandCompactionTestHooks(): void {
       },
       agents: {
         defaults: {
+          model: { primary: "openai/gpt-5.5" },
           models: {
             "openai/gpt-5.5": {},
           },
@@ -399,12 +391,11 @@ function readCompactionLifecyclePhases(): Array<string | undefined> {
 
 const COMPACTION_ERROR =
   "CLI transcript compaction failed for openai/gpt-5.5: Summarization failed: Connection error.";
-const GATEWAY_INGRESS_ARGS = [defaultRuntime, undefined, {}] as const;
+const GATEWAY_INGRESS_ARGS = [defaultRuntime, undefined] as const;
 
-// Vitest rewrites imported references, but not re-export specifiers. Materialize
-// these runtime bindings after its hoisted mocks register, or exports become undefined.
 const compactionTestRuntime = {
   acceptCompactionSuccessor,
+  claimAgentSessionWriter,
   loadSessionEntry,
   patchSessionEntryCore,
   appendTranscriptEvent,

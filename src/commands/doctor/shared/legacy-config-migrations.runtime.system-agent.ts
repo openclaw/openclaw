@@ -1,4 +1,3 @@
-// Restores legacy ambient ownership and removes the retired system-agent alias.
 import { parseLegacyAgentRoster } from "../../../config/legacy.roster.js";
 import {
   ensureRecord,
@@ -33,7 +32,6 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
     return config && id.trim() ? [{ id: normalizeAgentId(id), config }] : [];
   });
   const marked = entries.filter((entry) => entry.config.default === true);
-  // The runtime already resolves sole agents and honored legacy default markers.
   if (
     entries.length < 2 ||
     marked.length > 1 ||
@@ -48,7 +46,6 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
   return { agentId: selected.id };
 }
 
-// Missing optional ownership is Doctor advice, not a runtime validation issue.
 export function findLegacySystemAgentOwnerIssue(raw: unknown) {
   const root = getRecord(raw);
   return root && resolveMissingLegacySystemAgent(root)
@@ -89,7 +86,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_SYSTEM_AGENT: LegacyConfigMigratio
       const defaults = ensureRecord(ensureRecord(raw, "agents"), "defaults");
       ensureRecord(defaults, "systemAgent").agentId = agentId;
       changes.push(
-        `Set agents.defaults.systemAgent.agentId to ${agentId} for legacy ambient operations.`,
+        `Set agents.defaults.systemAgent.agentId to ${agentId} for background tasks. Messages with no matching binding can now go to ${agentId} without asking you to choose an agent. To route them to a different agent, add a matching rule in bindings.`,
       );
     },
   },

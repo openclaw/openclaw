@@ -25,8 +25,7 @@ import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
 
 it("refreshes a retained pane from a persisted profile-only selection through the Gateway lifecycle broadcaster", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot({});
-    // The picker supplies prepared capabilities; omission would start unrelated catalog discovery.
+    setRuntimeConfigSnapshot({ agents: { defaults: { model: "anthropic/claude-opus-4-6" } } });
     const model = {
       provider: "anthropic",
       id: "claude-opus-4-6",
@@ -78,7 +77,7 @@ it("refreshes a retained pane from a persisted profile-only selection through th
       } as unknown as ApplicationContext,
       routeState: { routeId: "chat" },
       activeSessionKey: sessionKey,
-      desktopNavigationExpanded: false,
+      showNavigation() {},
       lastLocalePrefSignature: null,
       outboxStoreImport: { load: async () => undefined },
       shellNavigation: {

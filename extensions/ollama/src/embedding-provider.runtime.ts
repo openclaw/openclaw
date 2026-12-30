@@ -1,12 +1,13 @@
-import type {
-  EmbeddingProvider,
-  EmbeddingProviderCallOptions,
+import {
+  EMBEDDING_DEADLINE_CONTROL,
+  type AcquireConfiguredProviderLocalService,
+  type EmbeddingProvider,
+  type EmbeddingProviderCallOptions,
 } from "openclaw/plugin-sdk/embedding-providers";
 import {
   sanitizeAndNormalizeEmbedding,
   type RemoteEmbeddingClient,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveMemorySecretInputString } from "openclaw/plugin-sdk/memory-core-host-secret";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import {
@@ -28,22 +29,12 @@ import {
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { DEFAULT_OLLAMA_EMBEDDING_MODEL, OLLAMA_CLOUD_BASE_URL } from "./defaults.js";
+import { formatOllamaModelPullHint } from "./model-errors.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
-import { resolveOllamaApiBase } from "./provider-models.js";
+import { buildOllamaBaseUrlSsrFPolicy, resolveOllamaApiBase } from "./provider-models.js";
 
 export type OllamaEmbeddingProvider = EmbeddingProvider;
-
-type MemoryCoreAcquireLocalService = (
-  target: {
-    providerId: string;
-    baseUrl: string;
-    headers?: HeadersInit;
-    /** Reports managed-companion readiness waits; request work stays outside. */
-    onReadinessWait?: (waiting: boolean) => void;
-  },
-  signal?: AbortSignal | null,
-) => Promise<{ release: () => void } | undefined>;
 
 type OllamaEmbeddingOptions = {
   config: OpenClawConfig;
@@ -59,14 +50,13 @@ type OllamaEmbeddingOptions = {
   local?: unknown;
   dimensions?: number;
   taskType?: unknown;
-  acquireLocalService?: MemoryCoreAcquireLocalService;
+  acquireLocalService?: AcquireConfiguredProviderLocalService;
 };
 
 export type OllamaEmbeddingClient = Omit<RemoteEmbeddingClient, "fetchImpl"> & {
   outputDimensionality?: number;
-  localServiceTarget?: Parameters<MemoryCoreAcquireLocalService>[0];
-  acquireLocalService?: MemoryCoreAcquireLocalService;
-  /** Provider ownership permits the guard to check its narrow Podman origin exception. */
+  localServiceTarget?: Parameters<AcquireConfiguredProviderLocalService>[0];
+  acquireLocalService?: AcquireConfiguredProviderLocalService;
   allowPodmanHostGatewayLinkLocal?: boolean;
   embedBatch: (texts: string[]) => Promise<number[][]>;
 };
@@ -100,6 +90,18 @@ function normalizeOllamaEmbedding(vec: unknown[], outputDimensionality?: number)
   if (!selected.every((value): value is number => typeof value === "number")) {
     throw new Error("Ollama embed response contains a non-number embedding value");
   }
+  if (outputDimensionality !== undefined && vec.length < outputDimensionality) {
+    throw Object.assign(
+      new Error(
+        `Ollama embeddings expected ${outputDimensionality} dimensions, got ${vec.length}; reduce or omit memory.search.outputDimensionality or request dimensions.`,
+      ),
+      {
+        code: "INVALID_EMBEDDING_RESPONSE",
+        expectedDimensions: outputDimensionality,
+        actualDimensions: vec.length,
+      },
+    );
+  }
   return sanitizeAndNormalizeEmbedding(selected);
 }
 
@@ -132,7 +134,6 @@ function resolveConfiguredProvider(options: OllamaEmbeddingOptions) {
   return config ? { providerId, config } : undefined;
 }
 
-type OllamaEmbeddingBaseUrlOrigin = "remote-config" | "provider-config" | "default";
 type OllamaEmbeddingSourceResolution = "unset" | "opt-out" | { apiKey: string };
 
 function resolveSourcedOllamaEmbeddingKey(params: {
@@ -141,8 +142,6 @@ function resolveSourcedOllamaEmbeddingKey(params: {
   resolvedSecretRef?: boolean;
 }): OllamaEmbeddingSourceResolution {
   if (params.configString !== undefined) {
-    // Resolved SecretRefs are opaque credentials, even when their values happen
-    // to match an ambient env marker or the synthetic local-auth placeholder.
     if (params.resolvedSecretRef || !isNonSecretApiKeyMarker(params.configString)) {
       return { apiKey: params.configString };
     }
@@ -207,21 +206,6 @@ async function resolveOllamaEmbeddingResolvedKeys(
   return { remote, provider, env };
 }
 
-function resolveOllamaEmbeddingBaseUrl(params: {
-  remoteBaseUrl?: string;
-  providerConfig: ReturnType<typeof resolveConfiguredProvider>;
-}): { baseUrl: string; origin: OllamaEmbeddingBaseUrlOrigin } {
-  const remoteBaseUrl = params.remoteBaseUrl?.trim();
-  if (remoteBaseUrl) {
-    return { baseUrl: resolveOllamaApiBase(remoteBaseUrl), origin: "remote-config" };
-  }
-  const providerBaseUrl = readProviderBaseUrl(params.providerConfig?.config);
-  if (providerBaseUrl) {
-    return { baseUrl: resolveOllamaApiBase(providerBaseUrl), origin: "provider-config" };
-  }
-  return { baseUrl: resolveOllamaApiBase(undefined), origin: "default" };
-}
-
 function normalizeOllamaHostKey(baseUrl: string): string | undefined {
   const parsed = URL.parse(baseUrl);
   if (!parsed) {
@@ -246,16 +230,11 @@ async function resolveOllamaEmbeddingClient(
   options: OllamaEmbeddingOptions,
 ): Promise<OllamaEmbeddingClientConfig> {
   const providerConfig = resolveConfiguredProvider(options);
-  const { baseUrl, origin: baseUrlOrigin } = resolveOllamaEmbeddingBaseUrl({
-    remoteBaseUrl: options.remote?.baseUrl,
-    providerConfig,
-  });
-  const model = normalizeEmbeddingModel(options.model, options.provider);
+  const remoteBaseUrl = options.remote?.baseUrl?.trim();
   const providerOwnedHost = resolveOllamaApiBase(readProviderBaseUrl(providerConfig?.config));
-  // Provider keys and headers belong to this origin only; a remote override
-  // must neither resolve nor inherit another host's configured credentials.
-  const providerOwnsHost =
-    baseUrlOrigin !== "remote-config" || areOllamaHostsEquivalent(baseUrl, providerOwnedHost);
+  const baseUrl = remoteBaseUrl ? resolveOllamaApiBase(remoteBaseUrl) : providerOwnedHost;
+  const model = normalizeEmbeddingModel(options.model, options.provider);
+  const providerOwnsHost = !remoteBaseUrl || areOllamaHostsEquivalent(baseUrl, providerOwnedHost);
   const remoteHeaderNames = new Set(
     Object.keys(options.remote?.headers ?? {}).map((headerName) => headerName.toLowerCase()),
   );
@@ -280,8 +259,6 @@ async function resolveOllamaEmbeddingClient(
     "Content-Type": "application/json",
     ...headerOverrides,
   };
-  // Explicit HTTP auth owns its request; resolving a competing bearer can leak
-  // another tenant's key or fail on a SecretRef that is already inactive.
   const hasAuthorizationHeader = Object.entries(headers).some(
     ([name, value]) => name.toLowerCase() === "authorization" && value.trim().length > 0,
   );
@@ -307,11 +284,13 @@ async function resolveOllamaEmbeddingClient(
   return {
     baseUrl,
     headers,
-    ssrfPolicy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
+    ssrfPolicy: providerOwnsHost
+      ? buildOllamaBaseUrlSsrFPolicy(baseUrl)
+      : ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
     allowPodmanHostGatewayLinkLocal: providerOwnsHost,
     model,
     outputDimensionality: options.dimensions,
-    ...(localService && baseUrlOrigin !== "remote-config"
+    ...(localService && !remoteBaseUrl
       ? {
           localServiceTarget: {
             providerId: providerConfig.providerId,
@@ -327,6 +306,12 @@ async function resolveOllamaEmbeddingClient(
 export async function createOllamaEmbeddingProvider(
   options: OllamaEmbeddingOptions,
 ): Promise<{ provider: OllamaEmbeddingProvider; client: OllamaEmbeddingClient }> {
+  if (
+    options.dimensions !== undefined &&
+    (!Number.isSafeInteger(options.dimensions) || options.dimensions <= 0)
+  ) {
+    throw new Error("Ollama embedding dimensions must be a positive integer.");
+  }
   const client = await resolveOllamaEmbeddingClient(options);
   const embedUrl = `${client.baseUrl.replace(/\/$/, "")}/api/embed`;
 
@@ -335,15 +320,13 @@ export async function createOllamaEmbeddingProvider(
     callOptions?: EmbeddingProviderCallOptions,
   ): Promise<number[][]> => {
     const signal = callOptions?.signal;
-    const deadlineControl = callOptions?.[MEMORY_SEARCH_DEADLINE_CONTROL];
+    const deadlineControl = callOptions?.[EMBEDDING_DEADLINE_CONTROL];
     const localServiceLease =
       client.localServiceTarget && client.acquireLocalService
         ? await client.acquireLocalService(
             deadlineControl
               ? {
                   ...client.localServiceTarget,
-                  // The managed service's own readiness budget covers a cold start;
-                  // report the wait so the memory_search deadline does not consume it.
                   onReadinessWait: (waiting: boolean) =>
                     deadlineControl.report(waiting ? "pause" : "resume"),
                 }
@@ -368,8 +351,6 @@ export async function createOllamaEmbeddingProvider(
       });
       try {
         if (!response.ok) {
-          // Reflected provider text can include request credentials; force tool-payload
-          // redaction even when the operator disables general log redaction.
           const detail = await readProviderResponseErrorText(
             response,
             OLLAMA_EMBED_ERROR_BODY_LIMIT_BYTES,
@@ -377,7 +358,7 @@ export async function createOllamaEmbeddingProvider(
           ).catch(() => "unknown error");
           const recovery =
             response.status === 404 && /model.*not found/i.test(detail)
-              ? ` Run \`ollama pull ${client.model}\` on the configured Ollama host.`
+              ? ` ${formatOllamaModelPullHint(client.model)}`
               : "";
           throw new Error(`Ollama embed HTTP ${response.status}: ${detail}${recovery}`);
         }
@@ -431,6 +412,7 @@ export async function createOllamaEmbeddingProvider(
   const provider: OllamaEmbeddingProvider = {
     id: "ollama",
     model: client.model,
+    dimensions: client.outputDimensionality,
     embed: async (input, optionsValue) => {
       const text = typeof input === "string" ? input : input.text;
       return optionsValue?.inputType === "query"

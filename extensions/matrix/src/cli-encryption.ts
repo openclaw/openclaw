@@ -99,8 +99,6 @@ async function setupMatrixEncryption(params: {
       status,
     };
   } finally {
-    // Publishing enables Gateway crypto startup; release every CLI client first.
-    // Keep the configured encryption choice even when bootstrap or status fails.
     if (encryptionChanged) {
       await publishConfig((current) =>
         updateMatrixAccountConfig(current, accountId, { encryption: true }),
@@ -160,7 +158,6 @@ export function registerMatrixEncryptionCommands(root: Command): void {
           onJson: (result) => ({ success: result.bootstrap.success, ...result }),
           shouldFail: (result) => !result.bootstrap.success,
           errorPrefix: "Encryption setup failed",
-          onJsonError: (message) => ({ success: false, error: message }),
         });
       },
     );

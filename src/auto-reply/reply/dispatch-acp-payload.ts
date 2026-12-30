@@ -5,9 +5,10 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { resolveStatusTtsSnapshot } from "../../tts/status-config.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
+import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import type { AcpSourceRange } from "../reply-payload.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
@@ -34,7 +35,7 @@ export async function maybeApplyAcpTts(params: {
   if (params.skipTts || isReplyPayloadStatusNotice(params.payload)) {
     return params.payload;
   }
-  const ttsStatus = resolveStatusTtsSnapshot({
+  const { autoMode } = resolveTtsSettingsSnapshot({
     cfg: params.cfg,
     preparedTtsPreferences: params.preparedTtsPreferences,
     sessionAuto: params.ttsAuto,
@@ -42,7 +43,7 @@ export async function maybeApplyAcpTts(params: {
     channelId: params.channel,
     accountId: params.accountId,
   });
-  if (!ttsStatus || (ttsStatus.autoMode === "inbound" && !params.inboundAudio)) {
+  if (autoMode === "off" || (autoMode === "inbound" && !params.inboundAudio)) {
     return params.payload;
   }
   if (
@@ -97,28 +98,44 @@ export function getAcpBlockTranscriptText(
   const recoveredSources = new Set(
     blocks.filter((block) => block.delivered === "final").map((block) => block.source),
   );
-  // Final recovery confirms a source only after its buffered and visible parts are covered.
   recoveredSources.delete(pendingBlockSource);
   for (const block of blocks) {
     if (block.payload.text && !block.delivered) {
       recoveredSources.delete(block.source);
     }
   }
-  return blocks
-    .flatMap((block) => {
-      const sourceConfirmed = block.source
-        ? (block.source.complete && deliveredSources.has(block.source)) ||
-          recoveredSources.has(block.source)
-        : block.delivered;
-      const text =
-        !confirmedOnly || sourceConfirmed
-          ? block.transcriptText
-          : block.delivered
-            ? block.payload.text
-            : undefined;
-      return text ? [text] : [];
-    })
-    .join("\n");
+  const fragments = blocks.flatMap((block) => {
+    const sourceConfirmed = block.source
+      ? (block.source.complete && deliveredSources.has(block.source)) ||
+        recoveredSources.has(block.source)
+      : block.delivered;
+    const text =
+      !confirmedOnly || sourceConfirmed
+        ? block.transcriptText
+        : block.delivered
+          ? block.payload.text
+          : undefined;
+    return text ? [{ text, range: block.sourceRange }] : [];
+  });
+  return joinAcpTranscriptFragments(fragments);
+}
+
+function joinAcpTranscriptFragments(fragments: { text: string; range?: AcpSourceRange }[]) {
+  let joined = "";
+  let previousEnd: number | undefined;
+  for (const [index, { text, range }] of fragments.entries()) {
+    const matched = range?.content === text.trim() ? range : undefined;
+    if (
+      matched?.separator !== undefined &&
+      previousEnd === matched.start - matched.separator.length
+    ) {
+      joined = joined.trimEnd() + matched.separator + matched.content;
+    } else {
+      joined += index ? `\n${text}` : text;
+    }
+    previousEnd = matched && matched.start + matched.content.length;
+  }
+  return joined;
 }
 
 export function joinAcpBlockText(blocks: AcpBlockText[]) {

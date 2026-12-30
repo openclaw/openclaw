@@ -7,11 +7,8 @@ import { closePreparedModelRuntimeSnapshots } from "../agents/prepared-model-run
 import { ownPreparedPluginGeneration } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { collectErrorGraphCandidates } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  acquirePluginRegistryForInspection,
-  clearPluginRegistryLoadCache,
-  loadOpenClawPlugins,
-} from "./loader.js";
+import { writeFixtureJson } from "./loader-fixture-builders.test-support.js";
+import { clearPluginRegistryLoadCache, loadOpenClawPlugins } from "./loader.js";
 import {
   makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
@@ -27,7 +24,10 @@ import {
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
-import { createInspectionFixture } from "./registry-inspection.test-helpers.js";
+import {
+  acquireFixtureInspection,
+  createInspectionFixture,
+} from "./registry-inspection.test-helpers.js";
 import { hasRetainedPluginRuntimeCloseError } from "./runtime-close-error.js";
 import {
   clearActivePluginRegistry,
@@ -38,14 +38,11 @@ import {
 function writeToolPlugin(params: Parameters<typeof writePlugin>[0] & { tool: string }) {
   const { tool, ...definition } = params;
   const plugin = writePlugin(definition);
-  writeFileSync(
-    path.join(plugin.dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: plugin.id,
-      configSchema: { type: "object", properties: {} },
-      contracts: { tools: [tool] },
-    }),
-  );
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: plugin.id,
+    configSchema: { type: "object", properties: {} },
+    contracts: { tools: [tool] },
+  });
   return plugin;
 }
 
@@ -59,15 +56,20 @@ function pluginConfig(...plugins: ReturnType<typeof writePlugin>[]) {
   };
 }
 
+async function inspectFixture() {
+  const fixture = createInspectionFixture();
+  const inspection = await acquireFixtureInspection([fixture]);
+  const instance = getPluginInstance(inspection.registry.plugins[0]!);
+  if (!instance) {
+    throw new Error("Missing inspection instance");
+  }
+  return { fixture, inspection, instance };
+}
+
 it.each(["settled", "rejected"] as const)(
   "reports %s inspection disposal without confusing failure with retained custody",
   async (outcome) => {
-    const fixture = createInspectionFixture();
-    const inspection = await acquirePluginRegistryForInspection({ config: fixture.config });
-    const instance = getPluginInstance(inspection.registry.plugins[0]!);
-    if (!instance) {
-      throw new Error("Missing inspection instance");
-    }
+    const { fixture, inspection, instance } = await inspectFixture();
     const failure = new Error("fixture instance disposal failed");
     const dispose = vi.fn(() => {
       if (outcome === "settled") {
@@ -108,12 +110,7 @@ it.each(["settled", "rejected"] as const)(
 it.each([false, true])(
   "closes after forced retirement settles (cleanup failure: %s)",
   async (failCleanup) => {
-    const fixture = createInspectionFixture();
-    const inspection = await acquirePluginRegistryForInspection({ config: fixture.config });
-    const instance = getPluginInstance(inspection.registry.plugins[0]!);
-    if (!instance) {
-      throw new Error("Missing inspection instance");
-    }
+    const { fixture, inspection, instance } = await inspectFixture();
     const entered = createDeferredCore();
     const finish = createDeferredCore();
     instance.lifecycle.onDispose(async () => {
@@ -126,9 +123,6 @@ it.each([false, true])(
     const generation = ownPreparedPluginGeneration({
       pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
       pluginRegistry: inspection.registry,
-      remoteCatalog: null,
-      inlineProviderModels: [],
-      configuredCatalogEntries: [],
     });
     await inspection.release();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -200,7 +194,6 @@ it.each([true, false])(
       expect(registry.plugins[0]?.status).toBe("loaded");
       const expected = (phase: string) => ({
         phase,
-        // Admitted registration and callbacks can share scratch state without global activation.
         set: true,
         value: { phase },
         event: activate
@@ -338,7 +331,6 @@ it("preserves an adopted published instance across cache retirement", async () =
 it("keeps a module-scope resource open for the republished instance after the old one retires", async () => {
   useNoBundledPlugins();
   const id = "module-resource-republish";
-  // Canonical external-plugin pattern: open a resource at import, close it in onDispose.
   const plugin = writeToolPlugin({
     id,
     tool: "resource_probe",
@@ -354,7 +346,6 @@ it("keeps a module-scope resource open for the republished instance after the ol
         });
       } };`,
   });
-  // A republish loads the unchanged plugin through a fresh inventory, then retires the old one.
   const load = (cache: PluginCache) =>
     withPluginCache(cache, () =>
       loadOpenClawPlugins({
@@ -414,6 +405,32 @@ it("preserves body and unexpected registry retirement failures with async dispos
   expect(cleanup).toHaveBeenCalledOnce();
 });
 
+function loadListenerFixture(
+  plugin: ReturnType<typeof writePlugin>,
+  event: string,
+  previousListeners: ReturnType<typeof process.listeners>,
+) {
+  const registry = loadOpenClawPlugins({
+    config: pluginConfig(plugin),
+    cache: false,
+    activate: false,
+  });
+  const fixtureListeners = process
+    .listeners(event)
+    .filter((listener) => !previousListeners.includes(listener));
+  const cleanup = async () => {
+    try {
+      await disposePluginRegistryInstances(registry);
+    } finally {
+      for (const listener of fixtureListeners) {
+        process.off(event, listener);
+      }
+      resetPluginLoaderTestStateForTest();
+    }
+  };
+  return { registry, cleanup };
+}
+
 it.each(["load", "register", "id-mismatch"] as const)(
   "records plugin %s failure and cleans only registered native resources",
   async (phase) => {
@@ -432,14 +449,7 @@ it.each(["load", "register", "id-mismatch"] as const)(
       "id-mismatch": `${acquire} module.exports = { id: "wrong-owner", register() {} };`,
     }[phase]!;
     const plugin = writePlugin({ id: `failed-${phase}`, body });
-    const registry = loadOpenClawPlugins({
-      config: pluginConfig(plugin),
-      cache: false,
-      activate: false,
-    });
-    const fixtureListeners = process
-      .listeners(event)
-      .filter((listener) => !previousListeners.includes(listener));
+    const { registry, cleanup } = loadListenerFixture(plugin, event, previousListeners);
     try {
       expect(registry.plugins).toEqual([
         expect.objectContaining({
@@ -458,14 +468,7 @@ it.each(["load", "register", "id-mismatch"] as const)(
         expect(process.listenerCount(event)).toBe(listenerCount + 1);
       }
     } finally {
-      try {
-        await disposePluginRegistryInstances(registry);
-      } finally {
-        for (const listener of fixtureListeners) {
-          process.off(event, listener);
-        }
-        resetPluginLoaderTestStateForTest();
-      }
+      await cleanup();
     }
   },
 );
@@ -482,14 +485,7 @@ it("records a disabled runtime-only memory plugin without promising native effec
         throw new Error("disabled plugin registered");
       } };`,
   });
-  const registry = loadOpenClawPlugins({
-    config: pluginConfig(plugin),
-    cache: false,
-    activate: false,
-  });
-  const fixtureListeners = process
-    .listeners(event)
-    .filter((listener) => !previousListeners.includes(listener));
+  const { registry, cleanup } = loadListenerFixture(plugin, event, previousListeners);
   try {
     expect(registry.plugins).toEqual([
       expect.objectContaining({
@@ -502,14 +498,7 @@ it("records a disabled runtime-only memory plugin without promising native effec
     await disposePluginRegistryInstances(registry);
     expect(process.listenerCount(event)).toBe(before + 1);
   } finally {
-    try {
-      await disposePluginRegistryInstances(registry);
-    } finally {
-      for (const listener of fixtureListeners) {
-        process.off(event, listener);
-      }
-      resetPluginLoaderTestStateForTest();
-    }
+    await cleanup();
   }
 });
 

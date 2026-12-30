@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
-import { ExpectedCliError } from "../cli/failure-output.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const loadConfigMock = vi.hoisted(() => vi.fn());
@@ -18,10 +18,10 @@ vi.mock("../config/config.js", async (importOriginal) => {
     ...(await importOriginal<typeof import("../config/config.js")>()),
     getRuntimeConfig: loadConfigMock,
     loadConfig: loadConfigMock,
-    captureRuntimeConfigAsyncReader:
-      (...args: Parameters<typeof loadConfigMock>) =>
-      async () =>
-        loadConfigMock(...args),
+    captureRuntimeConfigAsyncReader: (options?: { capture?: boolean }) => async () => {
+      const config = loadConfigMock(options);
+      return options?.capture ? { config, env: {} } : config;
+    },
   };
 });
 
@@ -122,6 +122,24 @@ describe("sessionsCommand default store agent selection", () => {
     await sessionsCommand({ allAgents: true }, runtime);
     expect(runtime.log.mock.calls[0]?.[0]).toContain("Session stores: 2 (main, voice)");
     expect(runtime.log.mock.calls[2]?.[0]).toContain("Agent");
+  });
+
+  it("keeps each agent's status for a shared bare key after sorting", async () => {
+    const now = Date.now();
+    listSessionEntriesMock
+      .mockReturnValueOnce([
+        { sessionKey: "global", entry: { sessionId: "older", updatedAt: now - 1, status: "done" } },
+      ])
+      .mockReturnValueOnce([
+        { sessionKey: "global", entry: { sessionId: "newer", updatedAt: now, status: "failed" } },
+      ]);
+
+    await sessionsCommand({ allAgents: true, json: true, statusOnly: true }, runtime);
+
+    expect(readJsonOutput().sessions).toEqual([
+      { agentId: "voice", key: "global", status: "failed" },
+      { agentId: "main", key: "global", status: "done" },
+    ]);
   });
 
   it("applies a global active limit while preserving store order for tied timestamps", async () => {

@@ -1,25 +1,16 @@
-/**
- * Real bounded transcript reload with initial model history kept alive.
- * Seed synthetic state with team-shape-stress.ts and transcript-broadcast-measure.ts
- * --seed-history first; never use operator state. Run timing and allocation separately:
- * node --import ./scripts/tsx.mjs scripts/perf/session-reload-measure.ts \
- *   --state-dir .local/synthetic --iterations 2000 --output .local/reload.json
- * Add --allocations for sampled main-isolate allocation (including collected objects).
- * --source-dir selects only SessionManager core/codec from a prepared revision;
- * workers and all other modules use this checkout. Alternate base/candidate runs.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { registerSessionMeasureSources } from "./session-measure-sources.ts";
 
 const { values } = parseArgs({
   options: {
@@ -53,28 +44,10 @@ const iterations = parseStrictIntegerOption({
 const sourceRoot = path.resolve(
   values["source-dir"] ?? fileURLToPath(new URL("../../", import.meta.url)),
 );
-const sources = ["session-manager-core.ts", "session-manager-codec.ts"].map((name) => {
-  const file = `src/agents/sessions/${name}`;
-  const replacementUrl = pathToFileURL(path.join(sourceRoot, file));
-  return {
-    file,
-    canonicalUrl: new URL(`../../${file}`, import.meta.url).href,
-    replacementUrl,
-    sha256: hash("sha256", readFileSync(replacementUrl), "hex"),
-    loads: 0,
-  };
-});
-registerHooks({
-  load(url, context, nextLoad) {
-    const source = sources.find((entry) => entry.canonicalUrl === url);
-    if (!source) {
-      return nextLoad(url, context);
-    }
-    source.loads++;
-    const loaded = nextLoad(source.replacementUrl.href, context);
-    return { format: loaded.format, source: loaded.source, shortCircuit: true };
-  },
-});
+const { sources, verifySources } = registerSessionMeasureSources(sourceRoot, [
+  "src/agents/sessions/session-manager-core.ts",
+  "src/agents/sessions/session-manager-codec.ts",
+]);
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
 const sessionManagerReadInitialContext: typeof import("../../src/agents/sessions/session-manager-current-turn.js").sessionManagerReadInitialContext =
   (await import("../../src/agents/sessions/session-manager-current-turn.js"))
@@ -148,25 +121,8 @@ try {
   }
   assert.equal(digest(context), expectedContext, "Reload changed active model history");
   assert.equal(digest(manager.getEntries()), expectedEntries, "Reload changed transcript entries");
-  for (const source of sources) {
-    assert(source.loads > 0, `Source hook did not load ${source.file}`);
-    assert.equal(
-      hash("sha256", readFileSync(source.replacementUrl), "hex"),
-      source.sha256,
-      `Source changed during measurement: ${source.file}`,
-    );
-  }
-  const byKind = [...new Set(statistics.map((sample) => sample.gcType))].map((kind) => {
-    const samples = statistics
-      .filter((sample) => sample.gcType === kind)
-      .map((sample) => sample.cost / 1000);
-    return {
-      kind,
-      count: samples.length,
-      totalMs: samples.reduce((sum, value) => sum + value, 0),
-      maxMs: Math.max(0, ...samples),
-    };
-  });
+  verifySources();
+  const byKind = summarizeGcByKind(statistics);
   const threadCpuMs = (threadCpu.user + threadCpu.system) / 1000;
   const processCpuMs = (processCpu.user + processCpu.system) / 1000;
   const result = {

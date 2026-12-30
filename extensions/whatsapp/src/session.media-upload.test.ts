@@ -21,7 +21,6 @@ import * as baileys from "./session.runtime.js";
 
 vi.mock("./session.runtime.js", () => createMockBaileys().mod);
 
-// Public test-only proxy identity, distinct from the trusted upload origin.
 const proxyCertificate = `-----BEGIN CERTIFICATE-----
 MIIBjzCCATagAwIBAgIUKxluVZ59XWOYKMJjWHTyIb5BuWUwCgYIKoZIzj0EAwIw
 FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MDkyNzE4NDgzOFoYDzIxMjYwOTAz
@@ -330,6 +329,21 @@ describe("WhatsApp session media upload", () => {
       ]);
     },
   );
+
+  it("keeps the upload failure message when the agent rejects without a stack", async () => {
+    const session = await createUploadSession();
+    const agent = new https.Agent();
+    agents.add(agent);
+    const failure = new Error("Upload route unavailable");
+    delete failure.stack;
+    agent.createConnection = () => {
+      throw failure;
+    };
+    session.options.fetchAgent = agent;
+
+    await expect(upload(session, "127.0.0.1")).rejects.toThrow(failure.message);
+    expect(received).toEqual([]);
+  });
 
   it.each([false, true])(
     "rejects invalid proxy routes except bypassed hosts (bypass: %s)",

@@ -1,12 +1,13 @@
-// Full-app behavior uses the shared production bundle, not a cold Vite graph
-// inside the layout suite's browser-readiness deadline.
 import type { Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createPlaybackMediaFixture,
   type PlaybackMediaFixtureFormat,
 } from "../../../test/fixtures/media-playback.js";
-import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
+import {
+  expectNoHorizontalOverflow,
+  waitForLayoutSettled,
+} from "../pages/chat/chat-layout.browser.test-support.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { closeBrowserPage } from "../test-helpers/browser-page.ts";
 import {
@@ -18,11 +19,8 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Chat responsive app behavior" });
 
-// The shared bundled server owns compilation before browser readiness.
 const APP_FIRST_RENDER_TIMEOUT_MS = 30_000;
 const FULL_APP_TEST_OPTIONS = {
-  // Shared-page interactions mutate viewport, pointer, and composer state. Keep
-  // each as a sequential barrier so they cannot overlap one another.
   concurrent: false,
   timeout: 60_000,
 } as const;
@@ -127,14 +125,11 @@ function getSharedAppPage(): Promise<Page> {
 }
 
 async function createSharedAppPage(): Promise<Page> {
-  // The five app assertions use disjoint fixture messages and reset mutable
-  // page state, so one lazy boot preserves coverage without five graph loads.
   const page = await suite.browser.newPage({ viewport: DESKTOP_VIEWPORT });
   try {
     page.on("pageerror", (error) => sharedAppPageErrors.push(error.message));
     await page.route("https://cdn.example/**", async (route) => {
       const request = route.request();
-      // Chromium normalizes the escaped dot before sending the image request.
       if (decodeURI(request.url()) === decodeURI(SHARED_APP_IMAGE_URL)) {
         await route.fulfill({
           contentType: "image/png",
@@ -165,7 +160,6 @@ async function createSharedAppPage(): Promise<Page> {
       assistantName: "Claw",
       historyMessages: [
         {
-          // Keep context geometry independent of the lazily loaded media fixtures.
           __openclaw: { runId: "context-fixture-run" },
           content: [{ text: SHARED_APP_CONTEXT_TEXT, type: "text" }],
           model: "openai/gpt-5.5",
@@ -219,7 +213,6 @@ async function createSharedAppPage(): Promise<Page> {
     sharedAppPage = page;
     return page;
   } catch (error) {
-    // Closing the page discards its diagnostic ring and browser state.
     await captureControlUiE2eFailureDiagnostics(page, {
       error: error instanceof Error ? error : new Error(String(error)),
       label: "chat-responsive.shared-app-startup",
@@ -228,16 +221,6 @@ async function createSharedAppPage(): Promise<Page> {
     await closeBrowserPage(page);
     throw error;
   }
-}
-
-async function expectNoHorizontalOverflow(page: Page) {
-  const metrics = await page.evaluate(() => ({
-    body: document.body.scrollWidth,
-    html: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
-  }));
-  expect(metrics.html).toBeLessThanOrEqual(metrics.viewport + 1);
-  expect(metrics.body).toBeLessThanOrEqual(metrics.viewport + 1);
 }
 
 suite.define(() => {
@@ -258,9 +241,7 @@ suite.define(() => {
         const textarea = page.locator(COMPOSER);
         await textarea.waitFor({ timeout: APP_FIRST_RENDER_TIMEOUT_MS });
         await textarea.fill(
-          "Resize this populated draft across a narrow pane so its wrapped lines change height without waiting for another input event. ".repeat(
-            2,
-          ),
+          "Resize this populated draft across a narrow pane so its wrapped lines change height without waiting for another input event. ",
         );
         await waitForLayoutSettled(page, COMPOSER);
         const wideHeight = (await textarea.boundingBox())?.height ?? 0;
@@ -310,8 +291,6 @@ suite.define(() => {
         expect(hoverLayout.groupHeight).toBeCloseTo(initialLayout.groupHeight, 2);
         expect(hoverLayout.contextBottom).toBeLessThanOrEqual(hoverLayout.summaryTop + 4);
 
-        // Real top-layer placement replaces the old per-row containment escape.
-        // Hit-test rendered content, not just the popup's open flag.
         await expect
           .poll(() => group.evaluate(messageContextState))
           .toMatchObject({ rowContainment: "content", topLayer: true, painted: true });
@@ -319,11 +298,9 @@ suite.define(() => {
         await page.mouse.move(0, 0);
         await context.waitFor({ state: "hidden", timeout: 10_000 });
 
-        // Keyboard discovery must reveal the timestamp itself, not just its tip.
         await page.keyboard.press("Tab");
         await summary.focus();
         await context.waitFor({ state: "visible", timeout: 10_000 });
-        // Settle the footer reveal independently of the headless compositor clock.
         await group.locator(".chat-group-footer").evaluate(finishElementAnimations);
         await expect
           .poll(() => group.evaluate(messageContextState))
@@ -339,8 +316,6 @@ suite.define(() => {
 
         await summary.press("Enter");
         await context.waitFor({ state: "visible", timeout: 10_000 });
-        // Remove focus without focusing an outside control: only the pin should
-        // retain this disclosure, even in browsers that do not focus on click.
         await summary.evaluate((node) => (node as HTMLElement).blur());
         await expect
           .poll(() => group.evaluate(messageContextState))
@@ -386,8 +361,6 @@ suite.define(() => {
       await card.waitFor({ state: "visible", timeout: 10_000 });
       await card.evaluate((element) => element.scrollIntoView({ block: "center" }));
       const requireMetadata = fileName !== "reply.m4a" && fileName !== "reply.mp4";
-      // Read the stable player: an error replaces its media child and card.
-      // Only AAC/H.264 fixtures may fall back; other codecs must actually load.
       await expect
         .poll(
           () =>
@@ -446,12 +419,16 @@ suite.define(() => {
       expect(
         await bubble
           .getByText(
-            "Not sent · Rejected by the local attachment allowlist. Send a supported file type.",
+            "Not sent · OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
           )
           .count(),
       ).toBe(5);
       expect(
-        await bubble.getByText("Not sent · Delivery failed. Try sending this file again.").count(),
+        await bubble
+          .getByText(
+            "Not sent · OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
+          )
+          .count(),
       ).toBe(1);
       expect(await bubble.getByText("Media failed").count()).toBe(0);
 
@@ -463,7 +440,6 @@ suite.define(() => {
           { width: 560, height: 852 },
         ]) {
           await page.setViewportSize(viewport);
-          // The viewport ACK does not settle the retained pane's responsive geometry.
           await failedCard.scrollIntoViewIfNeeded();
           await waitForLayoutSettled(
             page,

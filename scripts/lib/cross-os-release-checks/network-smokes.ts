@@ -234,7 +234,7 @@ export function dashboardHtmlMarkerStatus(html: string): {
   title: boolean;
 } {
   const title = html.includes("<title>OpenClaw Control</title>");
-  const app = html.includes("<openclaw-app></openclaw-app>");
+  const app = /<openclaw-app(?:\s|>)/u.test(html);
   return { app, ready: title && app, title };
 }
 
@@ -367,9 +367,7 @@ export async function deleteDiscordMessage(params: {
       }),
     );
     await response.body?.cancel?.().catch(() => undefined);
-  } catch {
-    // Cleanup is best-effort; the smoke result should not fail after readback succeeds.
-  }
+  } catch {}
 }
 
 async function waitForInstalledDiscordReadback(params: {

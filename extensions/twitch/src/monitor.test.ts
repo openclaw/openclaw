@@ -16,6 +16,12 @@ describe("Twitch monitor delivery", () => {
     ["Markdown", { text: "**Hello** Twitch" }, "Hello Twitch", true],
     ["legacy media caption", { text: "See:", mediaUrl: image }, `See: ${image}`, true],
     ["all attachments", { text: "Files:", mediaUrls: files }, `Files: ${files.join(" ")}`, true],
+    [
+      "local file and link",
+      { text: "Bird", mediaUrls: ["file:///work/bird.png", image] },
+      `Bird (file not sent because this chat only supports links) ${image}`,
+      true,
+    ],
     ["media only", { mediaUrl: image }, image, true],
     ["empty", { text: "" }, undefined, false, undefined, "No text to send in reply payload"],
     [
@@ -64,7 +70,6 @@ describe("Twitch monitor delivery", () => {
           expect(result).toEqual({ visibleReplySent: visible });
           expect(turn.delivery.onDelivered).toBeTypeOf("function");
           await turn.delivery.onDelivered?.(payload, { kind: "final" }, result);
-          // This fixture invokes adapter delivery only, not an agent dispatch.
           return { admission: { kind: "handled", reason: "delivery fixture" }, dispatched: false };
         });
         await dispatch({

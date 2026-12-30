@@ -11,25 +11,16 @@ import {
   resolveControlUiPluginTabPathname,
 } from "../../../../src/gateway/control-ui-plugin-frame-contract.js";
 import type { GatewayBrowserClient, GatewayControlUiPluginTab } from "../../api/gateway.ts";
+import { pluginTabKey } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { uiDevGatewayResourceUrl } from "../../dev-gateway.ts";
+import { resolveEmbedSandbox } from "../../lib/chat/canvas-embed-policy.ts";
+import { isLoaderUncarriedFrame } from "../../lib/chat/loader-frame.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { openPreferredApplicationSession } from "../../lib/sessions/route-navigation.ts";
 import { postWidgetTheme, registerWidgetThemeFrame } from "../../lib/widget-theme.ts";
-import { pluginTabKey } from "./route.tsx";
 
-/**
- * One-way navigation request from an advertised, authenticated same-origin plugin
- * tab iframe to its parent. Post only these fields with window.parent.postMessage;
- * the host checks the mounted frame and current connection before navigating.
- * sessionKey is a routable session key of at most 512 UTF-16 code units,
- * without surrounding whitespace or control characters; agentId, when present,
- * is a canonical agent-id input matching any owner in sessionKey. No URLs,
- * credentials, session contents, or response channel are accepted or returned.
- * Navigation uses normal session selection and Gateway authorization; it grants
- * no session access.
- */
 type ControlUiPluginSessionOpenMessage = {
   type: "openclaw-plugin-session-open";
   sessionKey: string;
@@ -67,8 +58,6 @@ export type PluginPageProps = {
   params?: Readonly<Record<string, string>>;
 };
 
-// Auth grants and retired frame epochs must change synchronously at the effect boundary.
-// Solid observes the owner; its deferred signal writes never own these facts.
 export class PluginPageOwner {
   private disposed = false;
   externalAuthReadyKey: string | null = null;
@@ -110,6 +99,7 @@ export class PluginPageOwner {
   private gatewaySource?: ApplicationContext["gateway"];
   private gatewayClient: GatewayBrowserClient | null = null;
   private gatewayConnected = false;
+  private gatewayAccessLost = false;
   private gatewayHello: ApplicationContext["gateway"]["snapshot"]["hello"] = null;
   private gatewayConnectionRevision = 0;
   private externalAuthTargetKey: string | null = null;
@@ -120,6 +110,8 @@ export class PluginPageOwner {
   private externalAuthRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthRefreshedAt = 0;
+  private externalAuthRenewed = false;
+  private reloadFrameAfterRenewal = false;
   private pluginThemeFrame: HTMLIFrameElement | null = null;
   private releasePluginTheme: (() => void) | null = null;
   private readonly handleVisibilityChange = () => {
@@ -127,13 +119,8 @@ export class PluginPageOwner {
       return;
     }
     if (Date.now() - this.externalAuthRefreshedAt >= CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS) {
-      // A suspended browser may miss renewal timers. Remove an expired frame
-      // until the parent refreshes its route-bound cookie on resume.
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
+      this.expireConnectedExternalTabAuth();
       this.requestExternalTabAuthRestart(this.externalAuthTargetKey);
-      this.notify();
       return;
     }
     this.refreshExternalTabAuth(this.externalAuthTargetKey);
@@ -152,7 +139,6 @@ export class PluginPageOwner {
   }
 
   hasBundledView(info = this.tabInfo()): boolean {
-    // Tab ids are only unique within their plugin.
     return info?.pluginId === "logbook" && info.id === "logbook";
   }
 
@@ -187,7 +173,6 @@ export class PluginPageOwner {
     postWidgetTheme(frame);
   };
 
-  /** The mounting owner certifies its connection epoch; this boundary validates the frame and message. */
   private readonly handlePluginSessionOpen = (event: MessageEvent<unknown>) => {
     const context = this.context;
     const descriptor = this.tabInfo();
@@ -205,7 +190,8 @@ export class PluginPageOwner {
     const frame = this.pluginThemeFrame;
     const authenticated =
       this.externalAuthReadyKey !== null &&
-      this.externalAuthReadyKey === this.externalAuthTargetKey;
+      this.externalAuthReadyKey === this.externalAuthTargetKey &&
+      this.externalAuthRenewed;
     const authenticatedAt = this.externalAuthRefreshedAt;
     if (
       !frame?.isConnected ||
@@ -227,7 +213,6 @@ export class PluginPageOwner {
     ) {
       return;
     }
-    // Only session metadata crosses this boundary. Destination Gateway reads still own access.
     const { sessionKey, agentId } = event.data;
     const sessionAgentId = parseAgentSessionKeyParts(sessionKey)?.agentId;
     if (
@@ -246,15 +231,21 @@ export class PluginPageOwner {
     openPreferredApplicationSession(context, sessionKey, agentId);
   };
 
+  loaderUncarriedFrame(info: GatewayControlUiPluginTab | undefined): boolean {
+    return isLoaderUncarriedFrame(
+      info?.path,
+      resolveEmbedSandbox(this.context.config.current.embedSandboxMode),
+    );
+  }
+
   externalTabAuthKey(
     info: GatewayControlUiPluginTab | undefined,
     hasBundledDescriptor: boolean,
   ): string | null {
-    // Secure cross-site cookies work on HTTPS and browser-trusted loopback.
-    // Insecure LAN HTTP must not fall back to an ambient bearer substitute.
     return info?.path &&
       info.requiresGatewayAuth === true &&
       !hasBundledDescriptor &&
+      !this.loaderUncarriedFrame(info) &&
       window.isSecureContext
       ? `${this.tabKey()}\n${info.path}`
       : null;
@@ -340,6 +331,7 @@ export class PluginPageOwner {
     this.externalAuthRefreshAbortController = abortController;
     this.externalAuthRefreshWatchdog = setTimeout(() => {
       if (this.externalAuthRefreshAbortController === abortController) {
+        this.retireUnconfirmedExternalTabAuth();
         this.requestExternalTabAuthRestart(targetKey);
       }
     }, EXTERNAL_AUTH_REFRESH_TIMEOUT_MS);
@@ -391,11 +383,13 @@ export class PluginPageOwner {
           this.externalAuthRefreshedAt = 0;
           this.notify();
         } else {
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       })
       .catch(() => {
         if (finish()) {
+          this.retireUnconfirmedExternalTabAuth();
           this.scheduleExternalTabAuthRefresh(targetKey, false);
         }
       });
@@ -422,11 +416,19 @@ export class PluginPageOwner {
         }
         this.externalAuthProbeAbortController = null;
         if (available) {
+          if (this.reloadFrameAfterRenewal && this.gatewayConnected) {
+            this.reloadFrameAfterRenewal = false;
+            this.pluginFrameGeneration = {};
+          }
           this.externalAuthReadyKey = targetKey;
+          this.externalAuthRenewed = true;
           this.externalAuthRefreshedAt = refreshedAt;
           this.scheduleExternalTabAuthExpiry(targetKey, refreshedAt);
           this.scheduleExternalTabAuthRefresh(targetKey, true);
           this.notify();
+          return;
+        }
+        if (!this.gatewayConnected) {
           return;
         }
         this.externalAuthReadyKey = null;
@@ -435,6 +437,31 @@ export class PluginPageOwner {
         this.clearExternalTabAuthTimers();
         this.notify();
       });
+  }
+
+  private retireUnconfirmedExternalTabAuth() {
+    if (
+      !this.gatewayConnected ||
+      (this.externalAuthRenewed &&
+        Date.now() - this.externalAuthRefreshedAt < CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS)
+    ) {
+      return;
+    }
+    this.externalAuthReadyKey = null;
+    this.externalAuthRefreshedAt = 0;
+    this.pluginFrameGeneration = {};
+    this.notify();
+  }
+
+  private expireConnectedExternalTabAuth() {
+    if (!this.gatewayConnected) {
+      return;
+    }
+    this.externalAuthReadyKey = null;
+    this.externalAuthRefreshedAt = 0;
+    this.pluginFrameGeneration = {};
+    this.clearExternalTabAuthTimers();
+    this.notify();
   }
 
   private cancelExternalTabAuthProbe() {
@@ -459,8 +486,6 @@ export class PluginPageOwner {
       return;
     }
     if (this.externalAuthRefreshAbortController) {
-      // Wait for abort settlement before starting the replacement request so a
-      // stale response cannot overwrite its newer route cookie.
       this.externalAuthRestartKey = targetKey;
       this.externalAuthRefreshAbortController?.abort();
       return;
@@ -479,14 +504,8 @@ export class PluginPageOwner {
       if (this.externalAuthTargetKey !== targetKey || this.externalAuthReadyKey !== targetKey) {
         return;
       }
-      // Cookie expiry is independent of renewal completion. Unmount the frame,
-      // abandon any hung refresh, and obtain a fresh grant before remounting.
-      this.externalAuthReadyKey = null;
-      this.externalAuthRefreshedAt = 0;
-      this.pluginFrameGeneration = {};
-      this.clearExternalTabAuthTimers();
+      this.expireConnectedExternalTabAuth();
       this.requestExternalTabAuthRestart(targetKey);
-      this.notify();
     }, delay);
   }
 
@@ -544,24 +563,41 @@ export class PluginPageOwner {
   private updateGatewaySource(gateway: ApplicationContext["gateway"]) {
     const { client, hello } = gateway.snapshot;
     const connected = gateway.snapshot.phase === "connected";
+    const accessLost = gateway.snapshot.accessLost === true;
     if (
       this.gatewaySource === gateway &&
       this.gatewayClient === client &&
       this.gatewayHello === hello &&
       this.gatewayConnectionRevision === gateway.connectionRevision &&
-      this.gatewayConnected === connected
+      this.gatewayConnected === connected &&
+      this.gatewayAccessLost === accessLost
     ) {
       return;
     }
     const externalAuthTargetKey = this.externalAuthTargetKey;
+    const sameClient =
+      this.gatewaySource === gateway && this.gatewayClient === client && !accessLost;
+    const reconnected = sameClient && connected && !this.gatewayConnected;
     this.retireActions();
-    // A new key retires the bundled view's owner and all of its pending work.
-    this.bundledViewHost = {};
     this.gatewaySource = gateway;
     this.gatewayClient = client;
     this.gatewayHello = hello;
     this.gatewayConnectionRevision = gateway.connectionRevision;
     this.gatewayConnected = connected;
+    this.gatewayAccessLost = accessLost;
+    this.externalAuthRenewed = false;
+    if (sameClient && this.externalAuthReadyKey) {
+      if (connected) {
+        this.reloadFrameAfterRenewal = true;
+        this.requestExternalTabAuthRestart(this.externalAuthReadyKey);
+      }
+      return;
+    }
+    this.bundledViewHost = {};
+    if (reconnected) {
+      this.pluginFrameGeneration = {};
+      this.notify();
+    }
     if (externalAuthTargetKey) {
       this.resetExternalTabAuthForGatewayChange(externalAuthTargetKey, connected);
     }

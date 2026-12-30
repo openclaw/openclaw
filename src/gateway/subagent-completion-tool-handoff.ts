@@ -44,6 +44,7 @@ function normalizeRegistration(
   return {
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    oneShotSourceRevision: params.oneShotSourceRevision,
     targetSessionKey,
     targetSessionId,
     idempotencyKey,
@@ -61,7 +62,6 @@ function pruneExpired(nowMs: number): void {
   }
 }
 
-/** Register one short-lived capability for the exact completion delivery request. */
 export function registerSubagentCompletionToolHandoff(
   params: SubagentCompletionToolHandoffRegistration & { nowMs?: number },
 ): string | undefined {
@@ -82,16 +82,11 @@ export function registerSubagentCompletionToolHandoff(
   return handoffId;
 }
 
-/** Remove an unconsumed capability after its in-process dispatch finishes or fails. */
 export function cancelSubagentCompletionToolHandoff(handoffId: string | undefined): boolean {
   const normalized = normalizeOptionalString(handoffId);
   return normalized ? handoffs.delete(normalized) : false;
 }
 
-/**
- * Consume the capability once and bind it to the model route admitted for this run.
- * Mismatches do not burn the capability; only the exact request may consume it.
- */
 export function consumeSubagentCompletionToolHandoff(params: {
   handoffId?: string;
   sourceTool: string | undefined;
@@ -134,6 +129,7 @@ export function consumeSubagentCompletionToolHandoff(params: {
     kind: "subagent-completion",
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.oneShotSourceRevision ? { oneShotSourceRevision: entry.oneShotSourceRevision } : {}),
     targetSessionKey,
     targetSessionId,
     provider,

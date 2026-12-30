@@ -11,6 +11,7 @@ import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -34,7 +35,6 @@ vi.mock("../../system-agent/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
     inferenceFallbackMocks.verifySystemAgentInferenceWithFallback,
 }));
-// Keep durable transcript writes real; stub only greeting discovery.
 vi.mock("../../system-agent/greeting.js", () => greetingMocks);
 
 const PRE_RESET_TURNS = [
@@ -93,14 +93,17 @@ async function resetSession(params: {
   approvalManager?: { expire: (id: string, reason: string) => void };
 }) {
   const respond = vi.fn();
+  const requestParams = { sessionId: "s1", reset: true };
   await expectDefined(
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
-    params: { sessionId: "s1", reset: true },
+    req: gatewayRequest("reset", "openclaw.chat", requestParams),
+    params: requestParams,
     client,
     respond,
     context: {
+      getRuntimeConfig: () => ({}),
       systemAgentSessions: params.sessions,
       ...(params.approvalManager ? { systemAgentApprovalManager: params.approvalManager } : {}),
     } as unknown as GatewayRequestContext,

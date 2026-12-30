@@ -1,0 +1,25 @@
+title: Retry a refused local backup restore safely
+
+scenario:
+  id: backup-restore-retry
+  surface: session-memory
+  category: session-memory.diagnostics-maintenance-and-recovery
+  coverage:
+    primary:
+      - session-memory.full-state-archive-backup-and-verification
+  objective: Prevent partial recovery or data loss when a local archive is truncated or the staging directory already contains files.
+  successCriteria:
+    - The CLI reports verification failure for a truncated archive without creating the target.
+    - Restoring a valid archive into an occupied target fails without modifying its contents.
+    - Moving the existing file aside allows the same restore command to succeed in the empty directory.
+  docsRefs:
+    - docs/cli/backup.md
+  codeRefs:
+    - src/commands/backup-verify.ts
+    - src/commands/backup-restore.ts
+    - test/e2e/qa-lab/cli/backup-recovery.e2e.test.ts
+  execution:
+    kind: vitest
+    path: test/e2e/qa-lab/cli/backup-recovery.e2e.test.ts
+    testNamePattern: refuses damaged archives and occupied targets before a clean restore retry
+    summary: Try a partial archive, an occupied target, then a clean retry with the original archive.

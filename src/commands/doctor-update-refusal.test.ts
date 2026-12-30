@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { renderGatewayServiceStartHints } from "../cli/daemon-cli/shared.js";
@@ -45,7 +46,6 @@ vi.mock("./doctor-service-repair-policy.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-service-repair-policy.js")>()),
   shouldManageGatewayService: async () => true,
 }));
-// These cases exercise service/schema refusal after update admission, not ledger admission.
 vi.mock("../infra/update-run-reader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/update-run-reader.js")>()),
   createUpdateRunAdmissionReader: () => () => [],
@@ -111,7 +111,6 @@ function createCheckout(root: string, history: History) {
   };
   const intermediate = makeCommit("intermediate", previous);
   const candidate = makeCommit(history === "same-tree" ? "previous" : "candidate", intermediate);
-  // Prepare candidate objects without adding a checkout to the driver's reflog sequence.
   git("read-tree", "--reset", "-u", previous);
   if (history === "main-rebase") {
     git("branch", "main", intermediate);
@@ -131,7 +130,6 @@ function createCheckout(root: string, history: History) {
     }
     git("checkout", "--detach", candidate);
     if (history === "expired") {
-      // Expiry can remove a destination record without rewriting the next checkout's source.
       git("reflog", "delete", "HEAD@{1}");
     }
   }
@@ -169,7 +167,6 @@ async function withFixture(
       },
     },
     async (state) => {
-      // The enclosing test-state scope owns environment restoration.
       deleteTestEnvValue("OPENCLAW_HOME");
       const root = state.path("checkout");
       const commits = createCheckout(root, history);
@@ -289,7 +286,6 @@ it.each([
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
     const before = fs.readFileSync(databasePath);
     const error = await (kind === "schema" ? schemaRefusal(schemas) : maintenanceRefusal(root));
-    // Both released-driver paths retain only the last ten lines.
     const output =
       kind === "schema"
         ? formatCliFailureLines({
@@ -307,7 +303,7 @@ it.each([
       expect(message.indexOf(reason)).toBeLessThan(
         message.indexOf("The previous source is intact in Git."),
       );
-      expect(fs.readFileSync(databasePath)).toEqual(before);
+      expectBytesEqual(fs.readFileSync(databasePath), before, "schema refusal database");
     } else {
       expect(
         message.startsWith(`Doctor could not enter maintenance. Error: ${activationReason}`),

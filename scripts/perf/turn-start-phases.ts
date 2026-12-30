@@ -1,24 +1,3 @@
-// Real dist Gateway turn-start phases: sessions.create with an initial message defers
-// default-branch worktree preparation into chat.send; warm turns call chat.send directly.
-// Build the revision first; run each arm into a new directory:
-// node --import ./scripts/tsx.mjs scripts/perf/turn-start-phases.ts --output .local/turn-start-base --port 41920
-// Uses canonical Team-shaped fixtures (10,800 sessions), 40 bundled plugins, 65 clients,
-// eight exact subscribers, sidebar/list/search churn, four simultaneous turns, an origin README change before each fresh burst, and a
-// 200 ms mock first-token delay. --unchanged-origin keeps the remote fixed; --cpu-profile
-// records a separate diagnostic CPU/Git-trace pass; --git-trace records Git Trace2 alone.
-// --state-dir reuses an existing
-// synthetic fixture after a setup failure; --output must always be new.
-// --now <epoch-ms> shares a fresh fixture clock between arms; otherwise use startup time.
-// Subscriber waterfalls include provider delay; server scope totals are overlapping stage aggregates.
-// Fresh bursts are separated by 31s to expire the base-refresh TTL. Tails at 40 samples are descriptive, not regression gates. All state is synthetic.
-// See docs/reference/session-start-measurement.md for receipts, outputs, and comparison rules.
-// --sandbox-image openclaw-sandbox:bookworm-slim exercises Docker workspace projection,
-// 40 synthetic skills with companion files, and real /workspace read/exec tool calls.
-// --rich-context measures warm turns over 100 seeded tool-call turns per session, two
-// loopback MCP servers with 40 tools each (in addition to core tools), and memory-core
-// among the 40 plugins. Memory search stays disabled; no embedding provider is called.
-// --history-turns overrides the seed length; seeded histories require --cold-rounds 0.
-// Warm-only fixtures omit the local origin clone; they exercise existing session workspaces.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -53,6 +32,10 @@ const { values } = parseArgs({
     "sandbox-image": { type: "string" },
     "cold-rounds": { type: "string" },
     "warm-rounds": { type: "string", default: "10" },
+    "worktree-files": { type: "string" },
+    "worktree-file-bytes": { type: "string" },
+    "workspace-mutations": { type: "boolean", default: false },
+    "sandbox-turn-timeout-ms": { type: "string" },
     "history-turns": { type: "string" },
     "rich-context": { type: "boolean", default: false },
   },
@@ -72,6 +55,24 @@ const historyTurns = Number(values["history-turns"] ?? (values["rich-context"] ?
 const coldRounds = Number(values["cold-rounds"] ?? (historyTurns ? "0" : "10"));
 const warmRounds = Number(values["warm-rounds"]);
 const now = Number(fixtureShape?.now ?? values.now ?? Date.now());
+const worktreeFiles = Number(values["worktree-files"] ?? fixtureShape?.worktreeFiles ?? 3000);
+const worktreeFileBytes = Number(
+  values["worktree-file-bytes"] ?? fixtureShape?.worktreeFileBytes ?? 256,
+);
+if (
+  ![worktreeFiles, worktreeFileBytes].every(Number.isSafeInteger) ||
+  worktreeFiles < 0 ||
+  worktreeFiles > 500_000 ||
+  worktreeFileBytes < 0 ||
+  worktreeFiles * worktreeFileBytes > 2 * 1024 ** 3 ||
+  (fixtureShape &&
+    (fixtureShape.worktreeFiles !== worktreeFiles ||
+      fixtureShape.worktreeFileBytes !== worktreeFileBytes))
+) {
+  throw new Error(
+    "Use a workspace of at most 500000 files and 2 GiB, matching any supplied fixture",
+  );
+}
 const worktreeLocalOrigin = coldRounds > 0;
 const advanceOrigin = worktreeLocalOrigin && !values["unchanged-origin"];
 if (
@@ -113,8 +114,10 @@ const identity = {
       : {}),
     freshRoundGapMs: 31000,
     warmRoundGapMs: 0,
-    files: 3000,
-    fileBytes: 256,
+    files: worktreeFiles,
+    fileBytes: worktreeFileBytes,
+    workspaceMutations: values["workspace-mutations"],
+    sandboxTurnTimeoutMs: Number(values["sandbox-turn-timeout-ms"] ?? 170_000),
     longTranscriptEntries: 2000,
     longTranscriptSessions: 4,
     providerDelayMs: 200,
@@ -172,8 +175,8 @@ if (!values["state-dir"]) {
     port,
     seed: 1823,
     now,
-    worktreeFiles: 3000,
-    worktreeFileBytes: 256,
+    worktreeFiles,
+    worktreeFileBytes,
     worktreeLocalOrigin,
     longTranscriptEntries: 2000,
   }));
@@ -262,6 +265,10 @@ const probeArgs = [
   ...(values["git-trace"] || values["cpu-profile"] ? ["--git-trace"] : []),
   ...(values["start-file"] ? ["--start-file", path.resolve(values["start-file"])] : []),
   ...(values["sandbox-image"] ? ["--sandbox-image", values["sandbox-image"]] : []),
+  ...(values["workspace-mutations"] ? ["--turn-start-workspace-mutations"] : []),
+  ...(values["sandbox-turn-timeout-ms"]
+    ? ["--sandbox-turn-timeout-ms", values["sandbox-turn-timeout-ms"]]
+    : []),
   ...(advanceOrigin ? ["--turn-start-advance-origin"] : []),
   "--scenario",
   "chat.send",
@@ -319,7 +326,6 @@ const previousProbeDirs = new Set(readdirSync(stateDir));
 try {
   runProbe();
 } finally {
-  // The child has drained its Gateway; exact immutable IDs and fixture mounts bind teardown.
   if (values["sandbox-image"]) {
     removeFixtureSandboxes();
   }

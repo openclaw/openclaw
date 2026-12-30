@@ -29,6 +29,7 @@ import {
 import { resolvePluginRuntimeArtifact } from "../../src/plugins/plugin-runtime-artifact-resolution.js";
 import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writeFixtureFiles as writeFiles } from "./z0632-fixtures.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(resetPluginCache);
@@ -56,14 +57,6 @@ function runModule(code: string, options: SpawnSyncOptions = {}) {
     ...options,
     encoding: "utf8",
   });
-}
-
-function writeFiles(root: string, files: Record<string, string | object>) {
-  for (const [name, value] of Object.entries(files)) {
-    const file = path.join(root, name);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
-  }
 }
 
 function linkDirectory(target: string, link: string) {
@@ -225,7 +218,6 @@ fs.writeFileSync(entry, identity);
       ["plugins:assets:build", "external-plugins:local-dist"].includes(step.label),
     );
     const build = async (identity: string) => {
-      // An input outside the backend graph models a changed host browser SDK.
       fs.writeFileSync(path.join(repoRoot, "browser-identity.txt"), identity);
       fs.rmSync(path.join(repoRoot, "dist"), { recursive: true, force: true });
       const result = await runBuildAllSteps("qaRuntime", {
@@ -277,7 +269,6 @@ fs.writeFileSync(entry, identity);
     expect(readText(ownedAsset)).toBe("early owner output");
     expect(readText(repoRoot, "browser-builds.txt")).toBe("first\nsecond\nsecond\n");
 
-    // A standalone miss has no completed asset phase, even with browser files on disk.
     fs.writeFileSync(path.join(repoRoot, "browser-identity.txt"), "standalone");
     await buildExternalPluginLocalDist({
       repoRoot,
@@ -500,8 +491,6 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
 
     const readiness = buildReadiness(repoRoot);
     expect(resolveBuildRequirement(readiness)).toEqual({ shouldBuild: false, reason: "clean" });
-    // Neither a bundled CJS entry nor an external-only entry may be certified
-    // by a stale .js file after its selected .cjs output disappears.
     for (const id of ["external-cjs", "external-only"]) {
       const output = path.join(readiness.distRoot, "extensions", id, "runtime-api.cjs");
       const contents = fs.readFileSync(output);
@@ -521,7 +510,6 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
   ] as const)(
     "retains %s source dependencies across metadata profiles and the shared host SDK (relocate=%s)",
     async ([runtimeFormat, relocate], context) => {
-      // Windows junctions remain absolute; checkout relocation uses POSIX symlinks.
       if (relocate && process.platform === "win32") {
         context.skip();
       }
@@ -568,7 +556,6 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
         sourceHostLinks.set(pluginId, fs.readlinkSync(path.join(modulesDir, "openclaw")));
       }
       await buildExternal(repoRoot);
-      // Start with the previous build's directory link, then exercise both profile transitions.
       for (const [pluginId] of plugins) {
         fs.symlinkSync(
           path.join(repoRoot, "extensions", pluginId, "node_modules"),
@@ -576,7 +563,6 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
           "junction",
         );
       }
-      // Old output links belong to the previous profile, even when the new plan is unified.
       for (const [profile, env, isolated] of [
         [
           "legacy Docker unified",
@@ -622,9 +608,6 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
         pathToFileURL(path.join(runtimeRoot, "dist", "extensions", pluginId, `index${extension}`))
           .href;
       const stagedDir = path.join(runtimeRoot, "staged", "first");
-      // Moving only a plugin needs POSIX links rebased to their source owners;
-      // moving the whole checkout above preserves them. Keep Windows junctions
-      // verbatim and use async cp: cpSync can recurse through the host back-link.
       await fs.promises.cp(path.join(runtimeRoot, "dist", "extensions", "first"), stagedDir, {
         recursive: true,
         verbatimSymlinks: process.platform === "win32",
@@ -726,14 +709,13 @@ fs.writeFileSync("assets/generated.txt", "generated asset");
       );
       writeChannelStateFixtures(pluginRoot);
     }
-    // Evaluate the real compiler config against synthetic plugins. These links
-    // expose existing read-only config inputs; no core graph is compiled.
     for (const input of [
       "packages",
       "src",
       "node_modules",
       "extensions/browser",
       "extensions/anthropic",
+      "extensions/code-mode-quickjs",
     ]) {
       fs.symlinkSync(path.resolve(input), path.join(repoRoot, input), "dir");
     }

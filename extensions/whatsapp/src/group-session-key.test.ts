@@ -1,4 +1,3 @@
-// Whatsapp tests cover group session key plugin behavior.
 import { describe, expect, it } from "vitest";
 import { resolveWhatsAppGroupSessionRoute } from "./group-session-key.js";
 

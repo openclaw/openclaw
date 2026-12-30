@@ -3,6 +3,7 @@ import type { ChatImageRenditionWidth } from "../../../src/shared/chat-image-ren
 import { normalizeBasePath } from "../app-route-paths.ts";
 import { fetchControlUiResource } from "../app/browser-http.ts";
 import { isSameOriginGateway } from "../app/gateway-control-ui-reload.ts";
+import { isHttpArtifactDownloadUrl } from "./artifact-download-url.ts";
 import type { GatewayBrowserClient } from "./gateway.ts";
 import type { ArtifactDownloadResult } from "./types.ts";
 
@@ -21,20 +22,6 @@ type ArtifactDownloadParams = {
   previewWidth?: ChatImageRenditionWidth;
 };
 
-export function isHttpArtifactDownloadUrl(url: string, resourceBasePath = ""): boolean {
-  try {
-    const parsed = new URL(url, globalThis.location.origin);
-    const prefix = `${normalizeBasePath(resourceBasePath)}${ARTIFACT_DOWNLOAD_PATH}`;
-    return (
-      parsed.origin === globalThis.location.origin &&
-      parsed.pathname.startsWith(prefix) &&
-      /^[^/]+\/[^/]+$/u.test(parsed.pathname.slice(prefix.length))
-    );
-  } catch {
-    return false;
-  }
-}
-
 export async function downloadArtifact(
   state: ArtifactDownloadHost,
   { variant, previewWidth, ...params }: ArtifactDownloadParams,
@@ -45,8 +32,6 @@ export async function downloadArtifact(
   if (!state.connected || !client) {
     return null;
   }
-  // Prefer same-origin HTTP without assuming a remote WebSocket exposes media
-  // routes. Preview intent also survives inline transport and HTTP fallback.
   const managedArtifact = /^artifact_managed_(?:image|media)_/u.test(params.artifactId);
   const useHttp =
     !managedArtifact &&
@@ -113,14 +98,16 @@ export async function downloadArtifact(
     const blobType = blob.type.split(";", 1)[0]?.trim().toLowerCase();
     if (
       blobType !== (mimeType || "application/octet-stream") &&
-      !(variant === "thumbnail" && result.artifact.type === "image" && blobType === "image/webp")
+      !(
+        variant === "thumbnail" &&
+        result.artifact.type === "image" &&
+        (blobType === "image/jpeg" || blobType === "image/webp")
+      )
     ) {
       throw new Error("Artifact download returned an unexpected content type");
     }
     return isCurrent() ? { ...download, blob } : null;
   } catch {
-    // Some proxies expose only WebSocket. Reauthorize on the same connection;
-    // previewWidth keeps this fallback bounded instead of requesting originals.
     return await request(false);
   }
 }

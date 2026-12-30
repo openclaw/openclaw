@@ -1,4 +1,3 @@
-/** Transient failures that prove the request did not reach the remote server. */
 const PRE_CONNECT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   "EAI_AGAIN",
   "ECONNREFUSED",
@@ -7,7 +6,6 @@ const PRE_CONNECT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
 
-/** Network failures that are transient for idempotent or deduplicated requests. */
 const TRANSIENT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   ...PRE_CONNECT_NETWORK_ERROR_CODES,
   "ECONNRESET",
@@ -18,7 +16,6 @@ const TRANSIENT_NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   "UND_ERR_SOCKET",
 ]);
 
-/** Classifies a normalized transport code without imposing a plugin-specific error shape. */
 export function classifyTransientNetworkErrorCode(code: string | undefined) {
   const normalized = code?.trim().toUpperCase();
   if (!normalized) {
@@ -48,4 +45,8 @@ export {
 } from "../infra/retry-policy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { createRateLimitRetryRunner } from "../infra/retry-policy.js";
-export { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
+export {
+  parseRetryAfterHeaderSeconds,
+  resolveHttpResponseRetryFloorSeconds,
+} from "../infra/retry-after.js";
+export { isStateDatabaseAdmissionClosedError } from "../infra/sqlite-error-diagnostics.js";

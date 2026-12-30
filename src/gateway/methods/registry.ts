@@ -1,6 +1,8 @@
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
 import type { OperatorScope } from "../operator-scopes.js";
+import { isGatewayMethodAvailable } from "./core-method-policy.js";
 import {
   DYNAMIC_GATEWAY_METHOD_SCOPE,
   type GatewayMethodDescriptor,
@@ -8,6 +10,7 @@ import {
   type GatewayMethodDescriptorInput,
   type GatewayMethodOwner,
   type GatewayMethodRegistryView,
+  type GatewayMethodServices,
   NODE_GATEWAY_METHOD_SCOPE,
 } from "./descriptor.js";
 export {
@@ -24,8 +27,6 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   if (!name) {
     throw new Error("gateway method descriptor name must not be empty");
   }
-  // Plugin-owned methods pass through the plugin namespace policy so plugins cannot weaken
-  // protected core-looking method names by declaring a permissive scope.
   const normalizedScope =
     input.scope === NODE_GATEWAY_METHOD_SCOPE || input.scope === DYNAMIC_GATEWAY_METHOD_SCOPE
       ? input.scope
@@ -73,21 +74,29 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
 export function createGatewayMethodRegistry(
   inputs: readonly GatewayMethodDescriptorInput[],
   pluginRegistry?: PluginRegistry,
+  services?: GatewayMethodServices,
 ): GatewayMethodRegistry {
-  const descriptors = inputs.map(normalizeDescriptor);
+  const methodServices = services && Object.freeze({ ...services });
+  const isAvailable = (name: string) =>
+    isGatewayMethodAvailable(name, gatewaySubsystems, methodServices);
+  const descriptors: GatewayMethodDescriptor[] = [];
   const byName = new Map<string, GatewayMethodDescriptor>();
-  for (const descriptor of descriptors) {
-    // Duplicate method names would make authorization and handler dispatch disagree about the
-    // owner/scope, so reject them before exposing any registry view.
+  for (const input of inputs) {
+    const descriptor = normalizeDescriptor(input);
     if (byName.has(descriptor.name)) {
       throw new Error(`gateway method already registered: ${descriptor.name}`);
     }
     byName.set(descriptor.name, descriptor);
+    if (isAvailable(descriptor.name)) {
+      descriptors.push(descriptor);
+    }
   }
+  const getDescriptor = (name: string) => (isAvailable(name) ? byName.get(name) : undefined);
   return {
     ...(pluginRegistry ? { pluginRegistry } : {}),
-    getDescriptor: (name) => byName.get(name),
-    getHandler: (name) => byName.get(name)?.handler,
+    ...(methodServices ? { methodServices } : {}),
+    getDescriptor,
+    getHandler: (name) => getDescriptor(name)?.handler,
     listMethods: () => descriptors.map((descriptor) => descriptor.name),
     listAdvertisedMethods: () =>
       descriptors

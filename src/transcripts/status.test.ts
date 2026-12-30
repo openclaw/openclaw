@@ -16,9 +16,11 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
   createPluginRegistryOwner,
+  getActivePluginRegistry,
   listImportedRuntimePluginIds,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
+  waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -35,7 +37,6 @@ import { createTranscriptCaptureAppends } from "./capture-appends.js";
 import { activeSessions } from "./capture-startup.js";
 import type {
   TranscriptOccupancyWatchRequest,
-  TranscriptSessionDescriptor,
   TranscriptSourceProvider,
   TranscriptStartRequest,
 } from "./provider-types.js";
@@ -45,6 +46,7 @@ import {
   useTranscriptStatusFixture,
 } from "./status.producer.test-harness.js";
 import { TranscriptsStore, transcriptSessionSelector } from "./store.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
@@ -59,7 +61,11 @@ function withStatusState(run: (state: OpenClawTestState) => Promise<void>) {
     try {
       await run(state);
     } finally {
+      const retiring = getActivePluginRegistry();
       restoreActivePluginRegistrySnapshot(previous);
+      if (retiring && retiring !== previous.activeRegistry) {
+        await waitForPluginRegistryRetirement(retiring);
+      }
     }
   });
 }
@@ -259,7 +265,6 @@ describe("transcript library capture health", () => {
         manifestRegistry: { plugins: [], diagnostics: [] },
       });
       const scoped = { ...metadata, pluginIds: ["limited-scope"] };
-      // An agent-scoped metadata generation cannot establish Gateway-wide absence.
       const result = await withPluginMetadataSnapshotScope(
         scoped,
         () => readTranscriptLibraryStatus(store, cfg),
@@ -330,7 +335,7 @@ describe("configured transcript cleanup custody", () => {
   ])(
     "retains and drains $fault cleanup after $phase (occupied=$whenOccupied)",
     async ({ phase, fault, whenOccupied }) => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
       const adoption = phase === "adoption";
       const check = adoption ? expect.soft : expect;
       const text = adoption ? "Admitted note" : "Before shutdown";
@@ -475,7 +480,6 @@ describe("configured transcript cleanup custody", () => {
           expect(start).toHaveBeenCalledOnce();
           expect(await f.store.listSessionEntries()).toHaveLength(1);
           expect(await f.store.readUtterancesForSession(session)).toMatchObject([{ text }]);
-          // The same raw ID on a later day belongs to a distinct lifecycle.
           vi.setSystemTime(new Date(Date.parse(session.startedAt) + 86_400_000));
           await f.start({ ...room, sessionId: session.sessionId });
           await service.stop();

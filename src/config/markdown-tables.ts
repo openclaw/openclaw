@@ -1,4 +1,3 @@
-// Normalizes markdown table configuration by channel and rendering mode.
 import { normalizeChannelId } from "../channels/plugins/index.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/registry.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -43,7 +42,7 @@ function resolveMarkdownModeFromSection(
 export function resolveMarkdownTableMode(
   params: ResolveMarkdownTableModeParams,
 ): MarkdownTableMode {
-  const channel = normalizeChannelId(params.channel);
+  const channel = normalizeChannelId(params.channel) ?? params.channel?.trim().toLowerCase();
   const defaultMode = channel
     ? (getLoadedChannelPlugin(channel)?.messaging?.defaultMarkdownTableMode ?? "code")
     : "code";

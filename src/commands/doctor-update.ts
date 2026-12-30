@@ -22,8 +22,6 @@ async function detectOpenClawGitCheckout(root: string): Promise<"git" | "not-git
     return "unknown";
   }
   if (res.code !== 0) {
-    // Avoid noisy "Update via package manager" notes when git is missing/broken,
-    // but do show it when this is clearly not a git checkout.
     if (normalizeLowercaseStringOrEmpty(res.stderr).includes("not a git repository")) {
       return "not-git";
     }

@@ -7,28 +7,18 @@ title: "Matrix rich messages and approvals"
 sidebarTitle: "Rich messages"
 ---
 
-Structured content OpenClaw attaches to Matrix events, and the approval prompts built on it.
-
 ## Reply controls and presentations
 
-Buttons and selection lists in agent replies include readable fallback text and
-structured content under `com.openclaw.presentation`. Stock Matrix clients show
-the text; OpenClaw-aware clients can render the structured controls. Replies that
-contain only controls still produce a room message.
-
-For replies with multiple attachments, the first event carries the controls.
-Streamed replies retain them in the finalized edit. When a table or chart cannot
-be rendered natively, an authored text fallback is preserved.
+Standard Matrix clients show buttons and selection lists as text. OpenClaw-aware
+clients can render them as controls. See [Matrix presentation metadata](/channels/matrix-presentation).
 
 ## Approval metadata
 
-Matrix native approval prompts are normal `m.room.message` events with OpenClaw-specific content under the `com.openclaw.approval` key. Stock clients still render the text body; OpenClaw-aware clients can read the structured approval id, kind, state, decisions, and exec/plugin details.
-
-When a prompt is too long for one Matrix event, OpenClaw chunks the visible text and attaches `com.openclaw.approval` to the first chunk only. Allow/deny reactions bind to that first event, so long prompts keep the same approval target as single-event prompts.
+Approval prompts are normal text messages. OpenClaw-aware clients can also read the approval ID, kind, state, decisions, and details under the `com.openclaw.approval` content key. A long prompt is split across messages; the metadata is on the first one, and only reactions to the first one count.
 
 ### Self-hosted push rules for quiet finalized previews
 
-`streaming.mode: "quiet"` only notifies recipients once a block or turn is finalized - a per-user push rule must match the finalized preview marker. See [Matrix push rules for quiet previews](/channels/matrix-push-rules) for the full recipe.
+See [Matrix push rules for quiet previews](/channels/matrix-push-rules).
 
 ## Exec approvals
 
@@ -44,14 +34,14 @@ Authorization differs slightly between approval kinds:
 - **Exec and system-agent approvals** use `execApprovals.approvers`, falling back to `dm.allowFrom`.
 - **Plugin approvals** authorize through `dm.allowFrom` only.
 
-All three kinds share Matrix reaction shortcuts and message updates, including reaction targets recovered from persisted state. Approvers see reaction shortcuts on the primary approval message:
+Approvers can react to the approval message:
 
 - ✅ allow once
 - ❌ deny
 - ♾️ allow always (when the effective exec policy allows it)
 
-Fallback slash commands: `/approve <id> allow-once`, `/approve <id> allow-always`, `/approve <id> deny`.
+Or reply with `/approve <id> allow-once`, `/approve <id> allow-always`, or `/approve <id> deny`.
 
-Only resolved approvers can approve or deny. Channel delivery for exec approvals includes the command text - only enable `channel` or `both` in trusted rooms.
+Only approvers can approve or deny. Channel delivery for exec approvals includes the command text - only enable `channel` or `both` in trusted rooms.
 
 Related: [Exec approvals](/tools/exec-approvals).

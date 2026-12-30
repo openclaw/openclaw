@@ -20,9 +20,8 @@ import {
   getDetachedNativeAttachment,
   resolveRegisteredEmbeddedRunRecoveryBlocker,
 } from "./run-state.js";
-import { canSteerEmbeddedRunDuringCompaction } from "./runs.probes.js";
+import { resolveEmbeddedRunCompactionSteeringRejection } from "./runs.probes.js";
 
-/** Sessionless input belongs to its exact native registration, never a session scheduler. */
 export function queueDetachedEmbeddedAgentMessage(
   sessionId: string,
   text: string,
@@ -57,7 +56,7 @@ export function queueDetachedEmbeddedAgentMessage(
         : handle.isStopped
           ? !handle.isStopped()
           : handle.isStreaming();
-    if (!available || !canSteerEmbeddedRunDuringCompaction(sessionId, handle)) {
+    if (!available || resolveEmbeddedRunCompactionSteeringRejection(sessionId, handle)) {
       return false;
     }
     const recoveryBlocker = resolveRegisteredEmbeddedRunRecoveryBlocker(
@@ -77,7 +76,6 @@ export function queueDetachedEmbeddedAgentMessage(
     const { toolAuthorityOverlay, ...preparedOptions } = options ?? { steeringMode: "all" };
     backendOptions = preparedOptions;
     if (toolAuthorityOverlay) {
-      // Caller evidence cannot replace projection by this native registration's authority.
       backendOptions.toolAuthorityFingerprint =
         registration.toolAuthority?.project(toolAuthorityOverlay);
       if (!backendOptions.toolAuthorityFingerprint) {

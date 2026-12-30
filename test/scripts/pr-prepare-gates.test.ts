@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  constants,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -10,6 +19,8 @@ import {
 } from "./pr-prepare.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const retryTemplates = useAutoCleanupTempDirTracker(afterAll);
+let retryTemplate: { repoDir: string; headSha: string } | undefined;
 const createPublisher = createPublisherRepoFactory({
   cases: tempDirs,
   templates: useAutoCleanupTempDirTracker(afterAll),
@@ -22,7 +33,7 @@ function fixtureGit(cwd: string, args: string[]) {
 }
 
 function initRepo() {
-  const repoDir = join(tempDirs.make("openclaw-pr-gates-"), "repo");
+  const repoDir = join(retryTemplates.make("openclaw-pr-gates-"), "repo");
   mkdirSync(repoDir);
   const git = (...args: string[]) => fixtureGit(repoDir, args);
   git("init", "-q", "-b", "main");
@@ -43,10 +54,27 @@ function commitFile(repoDir: string, path: string, text: string, message = "chan
 }
 
 function makeRetryRepo() {
-  const { repoDir, git } = initRepo();
-  git("commit", "-q", "--allow-empty", "-m", "retry head");
-  const headSha = git("rev-parse", "HEAD");
-  return { repoDir, headSha };
+  if (!retryTemplate) {
+    const { repoDir, git } = initRepo();
+    git(
+      "-c",
+      "maintenance.auto=false",
+      "-c",
+      "gc.auto=0",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "retry head",
+    );
+    retryTemplate = { repoDir, headSha: git("rev-parse", "HEAD") };
+  }
+  const repoDir = join(tempDirs.make("openclaw-pr-gates-"), "repo");
+  cpSync(retryTemplate.repoDir, repoDir, {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  return { repoDir, headSha: retryTemplate.headSha };
 }
 
 function changePlan(base: string, files = "''", docsOnly = false, changelogUpdate = false) {
@@ -67,7 +95,12 @@ function makeStaleGateRepo(docsOnly: boolean) {
     mkdirSync(join(repoDir, "docs"));
   }
   commitFile(repoDir, docsOnly ? "docs/proof.md" : "changed.ts", "change\n");
-  writeLocal(repoDir, "pr-meta.env", "PR_AUTHOR=steipete\n");
+  writeLocal(repoDir, "pr-meta.env", "PR_NUMBER=4242\nPR_AUTHOR=steipete\n");
+  writeLocal(
+    repoDir,
+    "prep-context.env",
+    `PR_NUMBER=4242\nPR_HEAD=topic\nPR_HEAD_SHA_BEFORE=${fixtureGit(repoDir, ["rev-parse", "HEAD"])}\n`,
+  );
   writeLocal(
     repoDir,
     "gates.env",
@@ -110,6 +143,41 @@ it("keeps pending evidence when the protected publisher fails in a conditional c
     "GATES_MODE=remote_crabbox_aws_pending\n",
   );
 });
+
+it("skips Node for ordinary changes and rechecks release paths on each plan", () => {
+  const result = runGatesBash(
+    `
+PR_MAIN_SHA=main
+pr_git() {
+  case "$1" in
+    merge-base) echo base ;;
+    diff) printf '%s' "$files" ;;
+    *) return 1 ;;
+  esac
+}
+plan() {
+  files="$1"
+  derive_prepare_gate_change_plan || return 1
+  echo "$PREPARE_GATE_CHANGELOG_UPDATE $PREPARE_GATE_CHANGELOG_ONLY"
+}
+plan CHANGELOG.md
+plan docs/CHANGELOG.md
+plan $'src/app.ts\\nCHANGELOG/records/2026.9.1.md'
+node() { return 17; }
+plan docs/guide.md
+if plan CHANGELOG/Unreleased.md; then exit 99; fi
+`,
+    { gatesOnly: true },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split("\n")).toEqual([
+    "true true",
+    "false false",
+    "true false",
+    "false false",
+  ]);
+});
+
 it("scans changed files without temporary input storage", () => {
   const { repoDir: workDir, headSha } = makeRetryRepo();
   writeFileSync(join(workDir, ".local", "pr-meta.env"), "PR_AUTHOR=steipete\n");
@@ -117,7 +185,13 @@ it("scans changed files without temporary input storage", () => {
     [
       "enter_worktree() { :; }",
       "checkout_prep_branch() { :; }",
-      changePlan(headSha, "$'CHANGELOG.md\\nchangelog/fragments/stale.md'", true, true),
+      "shopt -s failglob",
+      changePlan(
+        headSha,
+        "$'changelog/fragments/first note.md\\ndocs/changelog/fragments/skip.md\\nCHANGELOG.md\\nchangelog/fragments/*.md'",
+        true,
+        true,
+      ),
       "prepare_gates 4242",
     ].join("\n"),
     {
@@ -127,9 +201,27 @@ it("scans changed files without temporary input storage", () => {
   );
 
   expect(result.status).toBe(1);
-  expect(result.stdout, result.stderr).toContain("Unsupported changelog fragment files detected:");
-  expect(result.stdout).toContain("changelog/fragments/stale.md");
+  expect(result.stdout, result.stderr).toBe(
+    [
+      "Unsupported changelog fragment files detected:",
+      "changelog/fragments/first note.md",
+      "changelog/fragments/*.md",
+      "",
+      "Move release-note context into the PR body or commit message and remove changelog/fragments files.",
+      "",
+    ].join("\n"),
+  );
   expect(result.stderr).not.toContain("cannot create temp file");
+  expect(existsSync(join(workDir, ".local/gates.env"))).toBe(false);
+});
+
+it.each([
+  ["changelog/fragments/first.md", 1],
+  ["README.md\\nchangelog/fragments/last.md", 1],
+  ["README.md\\ndocs/changelog/fragments/guide.md", 0],
+] as const)("checks root changelog fragments at path boundaries in %s", (paths, status) => {
+  const result = runGatesBash(`validate_no_changelog_fragments $'${paths}'`);
+  expect(result.status, result.stderr).toBe(status);
 });
 
 function runBuildGate(
@@ -146,7 +238,7 @@ function runBuildGate(
     [
       `enter_worktree() { PR_MAIN_SHA=${headSha}; }`,
       "checkout_prep_branch() { :; }",
-      "prepare_local_gate_workspace() { :; }",
+      'bootstrap_deps_if_needed() { test "${OPENCLAW_BUNDLED_PLUGINS_DIR-}" = "$PWD/extensions"; }',
       changePlan(headSha),
       "run_quiet_logged() {",
       '  local label="$1"; shift 2',
@@ -161,6 +253,7 @@ function runBuildGate(
       cwd: repoDir,
       env: {
         OPENCLAW_PR_GATES_REMOTE: "local",
+        OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
         OPENCLAW_BUILD_PRIVATE_QA: options.qa,
         OPENCLAW_VITEST_MAX_WORKERS: options.workers,
       },
@@ -267,6 +360,102 @@ it("rebuilds a stale prep branch and reruns gates before push", () => {
   );
   expect(result.stdout).toContain("prepare-push complete");
 });
+it("rejects multiple tree entries for one path before publishing the first blob", () => {
+  const f = createPublisher();
+  const result = runGatesBash(
+    [
+      'pr_git() { if [ "$1" = ls-tree ]; then set -- ls-tree HEAD; fi; command git "$@"; }',
+      "revalidate_pr_publication() { return 0; }",
+      "pr_gh_plain() { touch .local/gh-called; return 99; }",
+      `graphql_push_to_fork example/repo topic ${f.source} 42 '{}' HEAD`,
+    ].join("\n"),
+    { cwd: f.repoDir, sourcePush: true },
+  );
+
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("could not resolve path in HEAD tree: fixup.txt");
+  expect(f.exists("gh-called")).toBe(false);
+});
+
+it.each([
+  ["addition", "base64"],
+  ["deletion", "jq"],
+  ["addition", "diff"],
+  ["deletion", "diff"],
+] as const)(
+  "stops before publication when %s %s reports failure after writing output",
+  (kind, stage) => {
+    const { repoDir, headSha } = makeRetryRepo();
+    commitFile(repoDir, "file.txt", "contents");
+    let base = headSha;
+    const deletion = kind === "deletion";
+    if (deletion) {
+      base = fixtureGit(repoDir, ["rev-parse", "HEAD"]);
+      fixtureGit(repoDir, ["rm", "file.txt"]);
+      fixtureGit(repoDir, ["commit", "-qm", "delete"]);
+    }
+    const scratch = join(repoDir, ".local");
+    const result = runGatesBash(
+      [
+        ...(stage === "diff"
+          ? [
+              "pr_git() {",
+              '  command git "$@" || return 1',
+              `  if [[ "$1" == diff && "$4" == --diff-filter=${deletion ? "D" : "AM"} ]]; then`,
+              "    echo fixture-failure >&2; return 1",
+              "  fi",
+              "}",
+            ]
+          : [`${stage}() { command ${stage} "$@"; echo fixture-failure >&2; return 1; }`]),
+        "revalidate_pr_publication() { return 0; }",
+        "pr_gh_plain() { touch .local/gh-called; return 99; }",
+        `graphql_push_to_fork example/repo topic ${base} 42 '{}' HEAD || exit $?`,
+      ].join("\n"),
+      { cwd: repoDir, sourcePush: true, env: { TMPDIR: scratch } },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fixture-failure");
+    expect(existsSync(join(scratch, "gh-called"))).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
+  },
+);
+
+it("batches ordered deletions with empty and large committed blobs before transport", () => {
+  const { repoDir } = makeRetryRepo();
+  writeFileSync(join(repoDir, "old file.txt"), "");
+  fixtureGit(repoDir, ["add", "old file.txt"]);
+  commitFile(repoDir, "first.txt", "");
+  const headSha = fixtureGit(repoDir, ["rev-parse", "HEAD"]);
+  fixtureGit(repoDir, ["rm", "first.txt", "old file.txt"]);
+  const contents = "x".repeat(5 * 1024 * 1024 + 1);
+  writeFileSync(join(repoDir, "empty file.txt"), "");
+  fixtureGit(repoDir, ["add", "empty file.txt"]);
+  commitFile(repoDir, "large.txt", contents);
+  writeFileSync(join(repoDir, "large.txt"), "uncommitted");
+  const result = runGatesBash(
+    [
+      'jq() { printf x >> .local/jq-calls; command jq "$@"; }',
+      "revalidate_pr_publication() { return 0; }",
+      'pr_gh_plain() { cp "$4" .local/payload.json; echo "transport refused" >&2; return 1; }',
+      `graphql_push_to_fork example/repo topic ${headSha} 42 '{}' HEAD`,
+    ].join("\n"),
+    { cwd: repoDir, sourcePush: true },
+  );
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("GraphQL push failed: transport refused");
+  const payload = JSON.parse(readFileSync(join(repoDir, ".local/payload.json"), "utf8"));
+  expect(payload.query).toContain("createCommitOnBranch(input: $input)");
+  const { input } = payload.variables;
+  expect(input.expectedHeadOid).toBe(headSha);
+  expect(input.fileChanges.deletions).toEqual([{ path: "first.txt" }, { path: "old file.txt" }]);
+  expect(readFileSync(join(repoDir, ".local/jq-calls")).length).toBeLessThanOrEqual(3);
+  expect(input.fileChanges.additions).toEqual([
+    { path: "empty file.txt", contents: "" },
+    { path: "large.txt", contents: Buffer.from(contents).toString("base64") },
+  ]);
+});
+
 it.each([
   ["merge", "cannot preserve merge ancestry"],
   ["rewritten", "refused rewritten history"],
@@ -381,31 +570,6 @@ it.each(["empty", "partial", "parse"])(
   },
 );
 
-it.each([true, false])("selects fork publication transport for signed=%s fixups", (signed) => {
-  const { repoDir } = makeRetryRepo();
-  const result = runGatesBash(
-    [
-      "PR_HEAD_OWNER=contributor",
-      "PR_HEAD_REPO_NAME=repo",
-      "PRHEAD_REMOTE_URL=https://github.com/contributor/repo.git",
-      `pr_git() { printf '%s\\n' "$*" >> .local/git-calls; case "$1" in rev-list) printf '%s\\n' prepared;; verify-commit) return ${signed ? 0 : 1};; esac; return 0; }`,
-      `graphql_push_to_fork() { touch .local/graphql-called; ${signed ? "return 99" : "printf '%s\\n' signed-head"}; }`,
-      ...(signed ? ["revalidate_pr_publication() { :; }"] : []),
-      "push_prep_head_once topic hosted prepared 42 '{}'",
-      ...(signed
-        ? [
-            "grep -F 'verify-commit prepared' .local/git-calls",
-            "grep -F 'push --force-with-lease=refs/heads/topic:hosted https://github.com/contributor/repo.git prepared:refs/heads/topic' .local/git-calls",
-            "test ! -e .local/graphql-called",
-          ]
-        : ["test -e .local/graphql-called"]),
-    ].join("\n"),
-    { cwd: repoDir, sourcePush: true },
-  );
-
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toContain(signed ? "prepared" : "signed-head");
-});
 const shardOwnershipPath = "test/tsconfig/tsconfig.core.test.agents-tools.json";
 it.each([
   ["overlapping source changes", "src/subject.ts", true, "Hosted CI reuse declined"],
@@ -475,15 +639,17 @@ fi
 it("does not stamp declined hosted proof in a conditional caller", () => {
   const dir = tempDirs.make("openclaw-pr-declined-proof-");
   mkdirSync(join(dir, ".local"));
-  writeFileSync(join(dir, ".local", "pr-meta.env"), "PR_AUTHOR=fixture\n");
+  const currentHead = "a".repeat(40);
+  writeFileSync(join(dir, ".local", "pr-meta.env"), "PR_NUMBER=42\nPR_AUTHOR=fixture\n");
   const result = runGatesBash(
     `
 enter_worktree() { PR_MAIN_SHA=fixture-main; }
-checkout_prep_branch() { :; }
+refresh_prep_branch_for_reviewed_head() { :; }
+checkout_prep_branch() { PR_NUMBER=42; PR_HEAD=topic; PR_HEAD_SHA_BEFORE=${currentHead}; }
 ${changePlan("fixture-main", "src/subject.ts")}
 pr_git() {
   case "$*" in
-    "rev-parse HEAD") printf '%s\\n' fixture-head ;;
+    "rev-parse HEAD") printf '%s\\n' ${currentHead} ;;
     *) echo "unexpected fixture Git query: $*" >&2; return 99 ;;
   esac
 }
@@ -494,7 +660,7 @@ else
   exit 1
 fi
 `,
-    { cwd: dir, env: { OPENCLAW_TESTBOX: "1" } },
+    { cwd: dir, env: { OPENCLAW_TESTBOX: "1" }, sourcePrepareCore: true },
   );
   expect(result.status, result.stdout + result.stderr).toBe(1);
   expect(result.stdout, result.stderr).toContain("fixture context declined");
@@ -518,6 +684,7 @@ it("does not derive recent-parent evidence for a runtime commit", () => {
   );
 
   expect(result.status).toBe(0);
+  expect(result.stdout).toContain(`ARG:--sha\nARG:${currentHead}\n`);
   expect(result.stdout).not.toContain("ARG:--recent-sha");
 });
 it.each(["docs", "hosted", "github"])(
@@ -529,7 +696,8 @@ it.each(["docs", "hosted", "github"])(
     const result = runGatesBash(
       [
         "enter_worktree() { PR_MAIN_SHA=$(git rev-parse --verify refs/remotes/origin/main); }",
-        "checkout_prep_branch() { :; }",
+        "refresh_prep_branch_for_reviewed_head() { :; }",
+        "checkout_prep_branch() { source .local/prep-context.env; }",
         `path_is_docsish() { return ${docsOnly ? 0 : 1}; }`,
         "changelog_required_for_changed_files() { return 1; }",
         ...(docsOnly
@@ -540,6 +708,7 @@ it.each(["docs", "hosted", "github"])(
       ].join("\n"),
       {
         cwd: repoDir,
+        sourcePrepareCore: true,
         env: docsOnly
           ? { OPENCLAW_PR_GATES_REMOTE: "local" }
           : mode === "hosted"
@@ -571,17 +740,74 @@ it.each(["docs", "hosted", "github"])(
   },
 );
 
-it("pins the worktree before dependency bootstrap", () => {
-  const result = runGatesBash(
-    [
-      "events=$(mktemp)",
-      'pin_worktree_bundled_plugins_dir() { echo pin >> "$events"; }',
-      'bootstrap_deps_if_needed() { echo bootstrap >> "$events"; }',
-      "prepare_local_gate_workspace",
-      'cat "$events"',
-    ].join("\n"),
+function publishedAlias() {
+  const f = createPublisher();
+  f.git("push", "-q", "origin", `${f.sameTree}:refs/heads/topic`);
+  const completed = runPublisher(
+    f,
+    `source .local/prep-context.env
+PR_AUTHOR=fixture
+PUSH_REPLACED_HOSTED_ANCESTRY=false
+complete_prepare_push ${f.sameTree} ${f.candidate} ${f.base} ${f.source} ${f.sameTree}`,
   );
+  expect(completed.status, completed.stdout + completed.stderr).toBe(0);
+  rmSync(join(f.local, "gates.env"));
+  return f;
+}
 
-  expect(result.status).toBe(0);
-  expect(result.stdout.trim().split("\n")).toEqual(["pin", "bootstrap"]);
-});
+it.each(["github", "hosted", "github fixup"])(
+  "requalifies the authenticated publication target with %s gates",
+  (mode) => {
+    const f = publishedAlias();
+    const prep = f.read("prep.env");
+    let localHead = f.candidate;
+    if (mode === "github fixup") {
+      f.git("reset", "--hard", f.sameTree);
+      f.git("commit", "-qm", "fixup after hosted publication", "--allow-empty");
+      localHead = f.git("rev-parse", "HEAD");
+    }
+    const expectedTarget = mode === "github fixup" ? localHead : f.sameTree;
+    if (mode === "hosted") {
+      f.env.OPENCLAW_TESTBOX = "1";
+    }
+    const result = runPublisher(f, "prepare_gates 4242", [
+      "run_quiet_logged() { cat >/dev/null; printf 'HOSTED_ARG:%s\\n' \"$@\"; printf '{}\\n' >.local/gates-hosted-checks.json; }",
+    ]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(f.git("rev-parse", "HEAD")).toBe(localHead);
+    expect(f.read("prep.env")).toBe(prep);
+    const gates = f.read("gates.env");
+    expect(gates).toContain(`HOSTED_GATES_TARGET_HEAD_SHA=${expectedTarget}\n`);
+    if (mode !== "hosted") {
+      expect(gates).not.toMatch(/VERIFIED|PASSED|FULL_GATES|REMOTE_GATES/u);
+    } else {
+      expect(result.stdout).toContain(`HOSTED_ARG:${f.sameTree}\n`);
+      expect(gates).toContain(`LAST_VERIFIED_HEAD_SHA=${f.sameTree}\n`);
+    }
+  },
+);
+
+it.each(["foreign PR", "foreign branch", "different tree", "unpublished fixup"])(
+  "refuses %s alias authority before writing fresh hosted gates",
+  (fault) => {
+    const f = publishedAlias();
+    const prep = f.read("prep.env");
+    if (fault === "foreign PR") {
+      f.write("prep.env", prep.replace("PR_NUMBER=4242", "PR_NUMBER=99"));
+    } else if (fault === "foreign branch") {
+      f.write("prep.env", prep.replace("PR_HEAD=topic", "PR_HEAD=other"));
+    } else if (fault === "different tree") {
+      f.write(
+        "prep.env",
+        prep.replace(`PREP_HEAD_SHA=${f.sameTree}\n`, `PREP_HEAD_SHA=${f.source}\n`),
+      );
+    } else {
+      f.git("commit", "-qm", "unpublished fixup", "--allow-empty");
+    }
+    const retained = f.read("prep.env");
+    const result = runPublisher(f, "prepare_gates 4242");
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(f.exists("gates.env")).toBe(false);
+    expect(f.read("prep.env")).toBe(retained);
+  },
+);

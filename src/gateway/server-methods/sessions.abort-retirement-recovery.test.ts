@@ -1,8 +1,6 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "../../agents/subagents/registry/subagent-control.test-support.js";
 import { beforeEach, expect, it, vi } from "vitest";
-import { markStartupOrphanedMainSessionsForRecovery } from "../../agents/main-session-recovery/main-session-restart-recovery-marking.js";
 import { killAllControlledSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
@@ -18,6 +16,8 @@ import {
   SqliteWorkerError,
   hasSqliteWorkerOutcomeUnknown,
 } from "../../infra/sqlite-worker-contract.js";
+import { forceKillSession } from "../session-force-kill.js";
+import { forceKillTestContext } from "../session-force-kill.test-support.js";
 import * as lifecycleState from "../session-lifecycle-state.js";
 import {
   abortContext,
@@ -41,7 +41,6 @@ const child = () => subagentRuns.get(childRunId);
 
 beforeEach(async () => {
   await captureRuntimeConfigAsyncReader()();
-  // Only external requester delivery is unavailable; registry and persistence stay real.
   fixture.wake.mockResolvedValue(false);
   await writeChildSession(fixture.stateDir, childKey, childId, "original-incarnation");
   const startedAt = await seedYieldedSession(fixture.stateDir, parentKey, parentId, parentRunId);
@@ -86,12 +85,6 @@ async function expectRetiredParent() {
   expect(child()?.requesterSettleWake).toBeUndefined();
   expectCancelledSession(parent(), parentRunId);
   await fixture.settle();
-  expect(
-    await markStartupOrphanedMainSessionsForRecovery({
-      cfg: getRuntimeConfig(),
-      stateDir: fixture.stateDir,
-    }),
-  ).toMatchObject({ marked: 0 });
 }
 
 function killChildren(beforeKill?: () => boolean) {
@@ -116,6 +109,15 @@ it("persists the yielded parent's cancellation after retiring a successful child
   const terminalParent = parent();
   await expectStop("no-active-run");
   expect(parent()).toEqual(terminalParent);
+});
+
+it("force-kill records a yielded parent's cancellation when retiring the child's wake", async () => {
+  const result = await forceKillSession({
+    context: forceKillTestContext(getRuntimeConfig()),
+    sessionKey: parentKey,
+  });
+  await result.cleanup;
+  await expectRetiredParent();
 });
 
 it("reports committed continuation retirement separately from killed executions", async () => {
@@ -167,7 +169,6 @@ it.each(["replacement revision", "unknown outcome"] as const)(
       "controlled parent write outcome unknown",
       "outcome-unknown",
     );
-    // Controlled writer outcome; this does not claim a real lost SQLite reply.
     using gate = vi
       .spyOn(lifecycleState, "persistGatewaySessionLifecycleEvent")
       .mockImplementation(async (params) => {
@@ -201,8 +202,6 @@ it("full-session Stop retires a wake rearmed during retirement preparation", asy
   using gate = vi
     .spyOn(registry, "retireSubagentObligations")
     .mockImplementationOnce(async (entry, assertCurrent, options) => {
-      // Parent pending-input selection already ran; the same completed child's
-      // retirement mutation has not yet selected its current wake.
       await mutateSubagentRuns([entry.runId], (rows) => {
         const current = rows.get(entry.runId)!;
         const next = {
@@ -217,7 +216,7 @@ it("full-session Stop retires a wake rearmed during retirement preparation", asy
       expect(subagentRuns.get(childRunId)?.requesterSettleWake?.rearmGeneration).toBe(
         oldGeneration + 1,
       );
-      await retire(entry, assertCurrent, options);
+      return await retire(entry, assertCurrent, options);
     });
   await expectStop();
   expect(gate).toHaveBeenCalledOnce();

@@ -1,6 +1,8 @@
-import { createSignal, getOwner } from "solid-js";
+import { createSignal, For, getOwner } from "solid-js";
 import { mountSolid, type MountSolidOptions } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
+import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import {
   ActivityGroup,
@@ -10,6 +12,7 @@ import {
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
 import type { ChatTranscript } from "./chat-transcript-controller.ts";
+import type { projectTranscriptChain } from "./chat-transcript-message-index.ts";
 
 export function createGroupedMessageHarness(container: HTMLElement) {
   type Props = Parameters<typeof GroupedMessage>[0];
@@ -113,6 +116,36 @@ export function createMessageGroupHarness(
   };
 }
 
+export function mountTranscriptItems(
+  container: HTMLElement,
+  items: ReturnType<typeof projectTranscriptChain>["transcriptItems"],
+  options: NativeMessageGroupOptions,
+) {
+  const frameOptions: Parameters<typeof AgentRunFrame>[0]["options"] = {
+    streamOptions: {},
+    renderGroupOptions: () => options,
+    partDependencies: (part) => [part],
+    isWorkExpanded: () => false,
+    onToggleWork: () => {},
+  };
+  const root = mountSolid(
+    () => (
+      <For each={items}>
+        {(item) =>
+          item.kind === "agent-run-frame" ? (
+            <AgentRunFrame frame={item} options={frameOptions} />
+          ) : item.kind === "group" ? (
+            <MessageGroup group={item} options={options} />
+          ) : undefined
+        }
+      </For>
+    ),
+    { container },
+  );
+  flush();
+  return root;
+}
+
 export function createChatThreadHarness(container: HTMLElement, transcript: ChatTranscript) {
   let root: ReturnType<typeof mountSolid> | undefined;
   let update: (props: ChatThreadProps) => void;
@@ -123,13 +156,15 @@ export function createChatThreadHarness(container: HTMLElement, transcript: Chat
       if (root) {
         update(next);
       } else {
-        root = mountSolid(
-          () => {
-            const [current, setCurrent] = createSignal(next);
-            update = setCurrent;
-            return <ChatThread props={current()} transcript={transcript} />;
-          },
-          { container },
+        root = settleChatMount(() =>
+          mountSolid(
+            () => {
+              const [current, setCurrent] = createSignal(next);
+              update = setCurrent;
+              return <ChatThread props={current()} transcript={transcript} />;
+            },
+            { container },
+          ),
         );
       }
       if (!getOwner()) {

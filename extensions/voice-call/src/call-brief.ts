@@ -1,4 +1,5 @@
 import { filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { CallBriefSchema, type CallBrief } from "./call-brief-schema.js";
 import type { CallRecord } from "./types.js";
 
@@ -9,7 +10,22 @@ function readBrief(call: CallRecord): CallBrief | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
-// Carrier speech cannot translate arbitrary language descriptions; realtime speech can.
+export function resolveCallTranscriptionLanguage(call: CallRecord): string | undefined {
+  const hint = readBrief(call)?.language;
+  if (!hint) {
+    return undefined;
+  }
+  try {
+    const language = new Intl.Locale(hint).language;
+    return /^[a-z]{2}$/.test(language) &&
+      new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(language)
+      ? language
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const voicemailDefaults = [
   {
     language: /^(es(?:[-_]|$)|spanish\b|español\b|castellano\b)/i,
@@ -82,10 +98,8 @@ export function buildCallVoicemailSpeechInstructions(call: CallRecord): string {
   ].join("\n");
 }
 
-/** Shared by realtime speech and its consult agent so call permissions cannot diverge. */
 export function buildCallBriefInstructions(call: CallRecord): string {
   const brief = readBrief(call);
-  // Callback defaults are instructions, not extra input bytes in the bounded brief.
   const task =
     brief?.task ??
     (typeof call.metadata?.callbackOfCallId === "string"
@@ -93,7 +107,7 @@ export function buildCallBriefInstructions(call: CallRecord): string {
       : undefined);
   const ownerInstructions = filterStringEntries(call.metadata?.ownerInstructions)
     .slice(-8)
-    .map((value) => value.slice(0, 500));
+    .map((value) => truncateUtf16Safe(value, 500));
   const voicemailManagedByHost = call.metadata?.voicemailManagedByHost === true;
   if (!brief && !task && ownerInstructions.length === 0 && !voicemailManagedByHost) {
     return "";
@@ -145,5 +159,5 @@ export function buildCallBriefInstructions(call: CallRecord): string {
   if (ownerInstructions.length) {
     lines.push("Current owner instructions (most recent last):", ...ownerInstructions);
   }
-  return lines.join("\n").slice(0, 14000);
+  return truncateUtf16Safe(lines.join("\n"), 14000);
 }

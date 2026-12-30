@@ -41,9 +41,10 @@ async function listFeishuDirectoryLive<TItem, TEntry extends DirectoryEntry>(
     const entries: TEntry[] = [];
     const requestedLimit = params.limit ?? 50;
     const limit = requestedLimit > 0 ? requestedLimit : Number.POSITIVE_INFINITY;
-    const q = normalizeLowercaseStringOrEmpty(params.query);
+    const q = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
     const peers = options.kind === "peer";
-    const pageSize = peers && q ? 50 : Math.min(limit, peers ? 50 : 100);
+    const maxPageSize = peers ? 50 : 100;
+    const pageSize = q ? maxPageSize : Math.min(limit, maxPageSize);
     let pageToken: string | undefined;
     const seenPageTokens = new Set<string>();
     for (let page = 1; page <= MAX_FEISHU_DIRECTORY_PAGES; page += 1) {
@@ -56,15 +57,13 @@ async function listFeishuDirectoryLive<TItem, TEntry extends DirectoryEntry>(
         if (
           entry &&
           (!q ||
-            normalizeLowercaseStringOrEmpty(entry.id).includes(q) ||
-            normalizeLowercaseStringOrEmpty(entry.name).includes(q)) &&
+            normalizeLowercaseStringOrEmpty(entry.id).normalize("NFC").includes(q) ||
+            normalizeLowercaseStringOrEmpty(entry.name).normalize("NFC").includes(q)) &&
           (peers || !params.filter || params.filter(entry))
         ) {
           entries.push(entry);
         }
         if (entries.length >= limit) {
-          // Peer lookup accepts the limit before examining continuation; groups
-          // retain their page-token validation even when the result limit is met.
           if (peers) {
             return entries;
           }
@@ -78,17 +77,11 @@ async function listFeishuDirectoryLive<TItem, TEntry extends DirectoryEntry>(
       if (nextPageToken && seenPageTokens.has(nextPageToken)) {
         throw new Error(`${label} directory returned a repeated page token`);
       }
-      if (!nextPageToken) {
+      if (!nextPageToken || (entries.length >= limit && (q || page < MAX_FEISHU_DIRECTORY_PAGES))) {
         return entries;
       }
       seenPageTokens.add(nextPageToken);
       pageToken = nextPageToken;
-      if (page === MAX_FEISHU_DIRECTORY_PAGES) {
-        throw new Error(`${label} directory pagination limit exceeded`);
-      }
-      if (!peers && !(entries.length < limit)) {
-        return entries;
-      }
     }
     throw new Error(`${label} directory pagination limit exceeded`);
   } catch (err) {

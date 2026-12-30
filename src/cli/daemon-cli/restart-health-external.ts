@@ -22,28 +22,36 @@ export async function waitForGatewayHealthyListener(params: {
   delayMs?: number;
   previousLockIdentity?: GatewayLockIdentity;
   waitIndefinitelyForPreviousOwner?: boolean;
+  signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   const attempts = params.attempts ?? DEFAULT_RESTART_HEALTH_ATTEMPTS;
   const delayMs = params.delayMs ?? DEFAULT_RESTART_HEALTH_DELAY_MS;
   const previousLockIdentity = params.previousLockIdentity;
 
-  const probeContext = await resolveGatewayRestartProbeContext(params.env).catch(() => ({
+  const probeContext = await resolveGatewayRestartProbeContext(
+    params.env,
+    undefined,
+    params.signal,
+  ).catch(() => ({
     auth: undefined,
     config: {},
   }));
+  params.signal?.throwIfAborted();
   const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
 
   let attempt = 0;
+  let port = params.port;
   let expectedListenerPid: number | undefined;
   if (previousLockIdentity) {
     const waitIndefinitelyForPreviousOwner = params.waitIndefinitelyForPreviousOwner === true;
     let attemptsUsed = 0;
     let previousOwnerReleased = false;
     for (;;) {
-      // A failed inspection is not evidence that the previous owner released its lock.
+      params.signal?.throwIfAborted();
       const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
         () => null,
       );
+      params.signal?.throwIfAborted();
       if (
         !previousOwnerReleased &&
         currentLockIdentity !== null &&
@@ -61,6 +69,7 @@ export async function waitForGatewayHealthyListener(params: {
         !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
       ) {
         attempt = attemptsUsed;
+        port = currentLockIdentity.port;
         expectedListenerPid = currentLockIdentity.pid;
         break;
       }
@@ -81,21 +90,37 @@ export async function waitForGatewayHealthyListener(params: {
         }
         attemptsUsed += 1;
       }
-      await sleep(delayMs);
+      await sleep(delayMs, params.signal);
     }
   }
 
   for (;;) {
+    params.signal?.throwIfAborted();
     const snapshot = await inspectGatewayPortHealth({
-      port: params.port,
+      port,
       auth: probeContext.auth,
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
+      requireVerifiedListener: port !== params.port,
+      signal: params.signal,
     });
+    params.signal?.throwIfAborted();
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
-      await sleep(delayMs);
+      await sleep(delayMs, params.signal);
+      if (previousLockIdentity) {
+        const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
+          () => null,
+        );
+        if (
+          currentLockIdentity &&
+          !isSameGatewayLockIdentity(previousLockIdentity, currentLockIdentity)
+        ) {
+          port = currentLockIdentity.port;
+          expectedListenerPid = currentLockIdentity.pid;
+        }
+      }
       continue;
     }
     return snapshot;

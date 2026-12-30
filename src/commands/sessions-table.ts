@@ -1,7 +1,3 @@
-/**
- *
- * Cleanup and listing share display labels; terminal-core owns column layout.
- */
 import { splitGraphemes } from "../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
@@ -9,6 +5,11 @@ import type { SessionEntry } from "../config/sessions.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+
+export function resolveSessionRowAgentId(sessionKey: string, storeAgentId: string): string {
+  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
+}
 
 export function toSessionDisplayRow(key: string, entry: SessionEntry) {
   const updatedAt = entry?.updatedAt ?? null;
@@ -70,8 +71,6 @@ export function formatSessionKeyCell(key: string, rich: boolean): string {
   let label = sanitizeTerminalText(key);
   const graphemes = splitGraphemes(label);
   if (graphemes.length > 26) {
-    // Keep both the stable prefix and suffix; the tail often contains direct
-    // recipient or runtime identifiers that distinguish otherwise similar keys.
     label = `${graphemes.slice(0, 16).join("")}...${graphemes.slice(-6).join("")}`;
   }
   return rich ? theme.accent(label) : label;
@@ -109,7 +108,6 @@ export function formatSessionFlagsCell(
   rich: boolean,
 ): string {
   const owner = row.owner?.actor ?? row.createdActor;
-  // Match the canonical session-row participant preview bound.
   const participants = (row.participants ?? [])
     .slice(0, 4)
     .map(({ identity, label }) => label?.trim() || `${identity.type}:${identity.id}`);

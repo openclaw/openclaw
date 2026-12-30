@@ -1,4 +1,3 @@
-// Codex tests cover context engine projection plugin behavior.
 import {
   buildSessionContext,
   IMAGE_BLOCK_TOKENS,
@@ -66,30 +65,36 @@ describe("projectContextEngineAssemblyForCodex", () => {
     );
   });
 
-  it("retains captionless prepared images in source order within the context budget", async () => {
-    const first = { type: "image" as const, mimeType: "image/png", data: "first-image-bytes" };
-    const second = { ...first, data: "second-image-bytes" };
-    const older = { role: "user" as const, content: [first], timestamp: 1 };
-    const newer = { role: "user" as const, content: [second], timestamp: 2 };
-    const budget = 2 * IMAGE_BLOCK_TOKENS * 4 + 100;
-    const result = await projectContextEngineAssemblyForCodex({
-      assembledMessages: [older, newer],
-      prompt: "Compare the saved images.",
-      maxRenderedContextChars: budget,
-      prepareFileContext: async (message) => ({ images: message === older ? [first] : [second] }),
-    });
-    const groups = result.imageGroups ?? [];
-    expect(groups.map((group) => group.images)).toEqual([[first], [second]]);
-    expect(groups.map((group) => result.promptText.slice(group.start, group.end))).toEqual([
-      "[user]\n",
-      "[user]\n",
-    ]);
-    expect(groups[0]!.end).toBeLessThan(groups[1]!.start);
-    expect(result.promptText).toContain("Compare the saved images.");
-    const range = result.promptContextRange;
-    const renderedChars = range ? range.end - range.start : 0;
-    expect(renderedChars + groups.length * IMAGE_BLOCK_TOKENS * 4).toBeLessThanOrEqual(budget);
-  });
+  it.each(["user", "assistant"] as const)(
+    "retains prepared %s images in source order within the context budget",
+    async (role) => {
+      const first = { type: "image" as const, mimeType: "image/png", data: "first-image-bytes" };
+      const second = { ...first, data: "second-image-bytes" };
+      const older = { role: "user" as const, content: [first], timestamp: 1 };
+      const newer =
+        role === "user"
+          ? { role, content: [second], timestamp: 2 }
+          : textMessage(role, "Saved image");
+      const budget = 2 * IMAGE_BLOCK_TOKENS * 4 + 100;
+      const result = await projectContextEngineAssemblyForCodex({
+        assembledMessages: [older, newer],
+        prompt: "Compare the saved images.",
+        maxRenderedContextChars: budget,
+        prepareFileContext: async (message) => ({ images: message === older ? [first] : [second] }),
+      });
+      const groups = result.imageGroups ?? [];
+      expect(groups.map((group) => group.images)).toEqual([[first], [second]]);
+      expect(groups.map((group) => result.promptText.slice(group.start, group.end))).toEqual([
+        "[user]\n",
+        role === "user" ? "[user]\n" : "[assistant]\nSaved image",
+      ]);
+      expect(groups[0]!.end).toBeLessThan(groups[1]!.start);
+      expect(result.promptText).toContain("Compare the saved images.");
+      const range = result.promptContextRange;
+      const renderedChars = range ? range.end - range.start : 0;
+      expect(renderedChars + groups.length * IMAGE_BLOCK_TOKENS * 4).toBeLessThanOrEqual(budget);
+    },
+  );
 
   it("drops a duplicate trailing current prompt from assembled history", async () => {
     const currentUserMessage = {
@@ -108,43 +113,36 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect(result.developerInstructionAddition).toBe("memory recall");
   });
 
-  it.each([true])(
-    "places stable current sender provenance beside the request (history: %s)",
-    async (withHistory) => {
-      const prompt = "i am Bea coded wdym";
-      const currentUserMessage = {
-        ...senderAttributedTextMessage(prompt, {
-          senderId: "bea-id",
-          senderName: "Bea",
-          senderUsername: "bea",
+  it("places stable current sender provenance beside the request with history", async () => {
+    const prompt = "i am Bea coded wdym";
+    const currentUserMessage = {
+      ...senderAttributedTextMessage(prompt, {
+        senderId: "bea-id",
+        senderName: "Bea",
+        senderUsername: "bea",
+      }),
+      idempotencyKey: "current:user",
+    };
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [
+        senderAttributedTextMessage("Alice asked about the roster.", {
+          senderId: "alice-id",
+          senderName: "Alice",
         }),
-        idempotencyKey: "current:user",
-      };
-      const result = await projectContextEngineAssemblyForCodex({
-        assembledMessages: withHistory
-          ? [
-              senderAttributedTextMessage("Alice asked about the roster.", {
-                senderId: "alice-id",
-                senderName: "Alice",
-              }),
-              textMessage("assistant", "Alice got the strategist role; Bea got the scout role."),
-              currentUserMessage,
-            ]
-          : [currentUserMessage],
-        prompt,
+        textMessage("assistant", "Alice got the strategist role; Bea got the scout role."),
         currentUserMessage,
-        currentUserTurnIdempotencyKey: "current:user",
-      });
+      ],
+      prompt,
+      currentUserMessage,
+      currentUserTurnIdempotencyKey: "current:user",
+    });
 
-      if (withHistory) {
-        expect(result.promptText).toContain('[user sender={"id":"alice-id","name":"Alice"}]');
-      }
-      expect(result.promptText).toMatch(
-        /\[user sender={"id":"bea-id","name":"Bea","username":"bea"}\]\ni am Bea coded wdym$/,
-      );
-      expect(result.promptText.match(/i am Bea coded wdym/g)).toHaveLength(1);
-    },
-  );
+    expect(result.promptText).toContain('[user sender={"id":"alice-id","name":"Alice"}]');
+    expect(result.promptText).toMatch(
+      /\[user sender={"id":"bea-id","name":"Bea","username":"bea"}\]\ni am Bea coded wdym$/,
+    );
+    expect(result.promptText.match(/i am Bea coded wdym/g)).toHaveLength(1);
+  });
 
   it("does not infer current sender identity from display names without a stable ID", async () => {
     const prompt = "Current direct request";
@@ -373,6 +371,31 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect(result.promptText).toContain('"attemptsRemaining": 3');
   });
 
+  it("does not project the display-only parent tool call link", async () => {
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "exec-11111111-2222-4333-8444-555555555555",
+              name: "exec",
+              arguments: { command: "printf hello" },
+              parentToolCallId: "call_script",
+            },
+          ],
+          timestamp: 1,
+        } as unknown as AgentMessage,
+      ],
+      prompt: "continue",
+      toolPayloadMode: "preserve",
+    });
+
+    expect(result.promptText).toContain("tool call: exec");
+    expect(result.promptText).not.toMatch(/parentToolCallId|call_script/u);
+  });
+
   it("preserves canonical tool result text while omitting media bytes", async () => {
     const toolText = `OPENAI_API_KEY=sk-1234567890abcdef\nstatus ok\n${"x".repeat(6_000)} tool tail`;
     const message: AgentMessage = {
@@ -405,23 +428,20 @@ describe("projectContextEngineAssemblyForCodex", () => {
     });
   });
 
-  it.each(["user"] as const)(
-    "retains complete %s text that fits the continuity window without a runtime budget",
-    async (type) => {
-      const text = `${"x".repeat(5_999)}😀${" café 雪".repeat(240)}\n80. Check every record.`;
-      const result = await projectContextEngineAssemblyForCodex({
-        assembledMessages: [{ role: type, content: text, timestamp: 1 }],
-        prompt: "next",
-        maxRenderedContextChars: resolveCodexContinuityProjectionMaxChars({}),
-      });
+  it("retains complete user text that fits the continuity window without a runtime budget", async () => {
+    const text = `${"x".repeat(5_999)}😀${" café 雪".repeat(240)}\n80. Check every record.`;
+    const result = await projectContextEngineAssemblyForCodex({
+      assembledMessages: [{ role: "user", content: text, timestamp: 1 }],
+      prompt: "next",
+      maxRenderedContextChars: resolveCodexContinuityProjectionMaxChars({}),
+    });
 
-      expect(result.promptText).toContain(`\n${text}\n</conversation_context>`);
-      expect(result.promptText).not.toContain("[truncated ");
-      expect(result.promptContextRange!.end - result.promptContextRange!.start).toBeLessThanOrEqual(
-        24_000,
-      );
-    },
-  );
+    expect(result.promptText).toContain(`\n${text}\n</conversation_context>`);
+    expect(result.promptText).not.toContain("[truncated ");
+    expect(result.promptContextRange!.end - result.promptContextRange!.start).toBeLessThanOrEqual(
+      24_000,
+    );
+  });
 
   it("reports omitted history within a marker-sized budget", async () => {
     const messages = [
@@ -442,7 +462,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     ).toBe("[truncated 369 chars from older context]");
   });
 
-  it.each(["unchanged", "hook", "preserved"] as const)(
+  it.each(["unchanged", "hook"] as const)(
     "keeps images with complete historical source spans after fitting %s context",
     (mode) => {
       const before = "history\n";
@@ -466,9 +486,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       const fitted = fitCodexProjectedContextForTurnStart({
         promptText,
         imageGroups,
-        ...(mode === "preserved"
-          ? { preservedRange: { start: before.length, end: promptText.length } }
-          : { contextRange: { start: before.length, end: before.length + context.length } }),
+        contextRange: { start: before.length, end: before.length + context.length },
         ...(mode === "hook"
           ? {
               requestRange: {
@@ -520,7 +538,8 @@ describe("projectContextEngineAssemblyForCodex", () => {
     });
 
     expect(fitted.promptText).not.toContain("historical screenshot");
-    expect(fitted.promptText.endsWith("x".repeat(100))).toBe(true);
+    expect(fitted.promptText).toContain("Current user request:");
+    expect(fitted.promptText.endsWith("x".repeat(50))).toBe(true);
     expect(fitted.imageGroups).toBeUndefined();
   });
 
@@ -575,6 +594,49 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect(fitted).toContain("tail");
   });
 
+  it.each(["preserved", "request", "after-context"] as const)(
+    "keeps the instruction and both content boundaries of an oversized current request (%s)",
+    (mode) => {
+      const instruction = "Reply with ONLY the final codeword.";
+      const request =
+        `${instruction}\n<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\n${"b".repeat(5_000)}` +
+        `\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\nCollect results in this turn.`;
+      const context = `older ${"c".repeat(300)}`;
+      const maxChars = 400;
+      const fit = () => {
+        if (mode === "preserved") {
+          return fitCodexProjectedContextForTurnStart({
+            promptText: request,
+            preservedRange: { start: 0, end: request.length },
+            maxChars,
+          });
+        }
+        const header = "\n</conversation_context>\n\nCurrent user request:\n";
+        return fitCodexProjectedContextForTurnStart({
+          promptText: `${context}${header}${request}${mode === "request" ? "\nhook" : ""}`,
+          contextRange: { start: 0, end: context.length },
+          ...(mode === "request"
+            ? {
+                requestRange: {
+                  start: context.length,
+                  end: context.length + header.length + request.length,
+                },
+              }
+            : {}),
+          maxChars,
+        });
+      };
+      const { promptText: fitted } = fit();
+
+      expect(fitted.length).toBeLessThanOrEqual(maxChars);
+      expect(fitted).toContain(instruction);
+      expect(fitted).toContain('<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>');
+      expect(fitted).toMatch(/\[truncated \d+ chars from the middle of the current request\]/);
+      expect(fitted).toContain("Collect results in this turn.");
+      expect(fitted).not.toContain("older");
+    },
+  );
+
   it("keeps the original input when a hook appends context without a projection", async () => {
     const prompt = "current prompt survives";
     const hookAppend = `\n\nhook context ${"h".repeat(800)}`;
@@ -605,8 +667,6 @@ describe("projectContextEngineAssemblyForCodex", () => {
 
   it("bounds output for a large request under the default Codex turn limit", async () => {
     const maxChars = CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
-    // A large assembled header prefix already over the cap forces the
-    // non-positive context budget on the real default limit (1 << 20).
     const before = `header\n${"older history ".repeat(90_000)}`;
     const context = "x".repeat(2_000);
     const prompt = `urgent request ${"u".repeat(2_000)}`;
@@ -617,30 +677,21 @@ describe("projectContextEngineAssemblyForCodex", () => {
     const { promptText: fitted } = fitCodexProjectedContextForTurnStart({
       promptText,
       contextRange: { start: before.length, end: before.length + context.length },
-      // maxChars omitted -> defaults to CODEX_TURN_START_TEXT_INPUT_MAX_CHARS.
     });
 
     expect(fitted.length).toBeLessThanOrEqual(maxChars);
-    // The user request is the priority tail and survives even though the older
-    // header text is truncated to satisfy the limit.
     expect(fitted).toContain("Current user request:");
     expect(fitted.endsWith("u".repeat(1_000))).toBe(true);
   });
 
   it("never splits a UTF-16 surrogate pair at the truncation boundary", async () => {
-    // Drive the non-positive-budget path with an emoji (surrogate pair) sitting
-    // across the kept-tail cut. A naive code-unit slice would orphan the low
-    // surrogate into U+FFFD; the boundary must stay on a whole code point.
     const before = `OpenClaw assembled context for this turn:\n${"H".repeat(300)}`;
     const context = "older context ".repeat(20);
-    // Emoji immediately before the user text so the cut can fall mid-pair.
     const prompt = `\u{1F600}${"U".repeat(60)}`;
     const after = `\n</conversation_context>\n\nCurrent user request:\n${prompt}`;
     const promptText = `${before}${context}${after}`;
     const contextRange = { start: before.length, end: before.length + context.length };
 
-    // Sweep cap sizes around the cut so the test is not brittle to marker length;
-    // at least one value lands the boundary inside the surrogate pair.
     for (let maxChars = 90; maxChars <= 140; maxChars += 1) {
       const { promptText: fitted } = fitCodexProjectedContextForTurnStart({
         promptText,
@@ -648,9 +699,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
         maxChars,
       });
       expect(fitted.length).toBeLessThanOrEqual(maxChars);
-      // U+FFFD only appears when a lone surrogate is rendered, i.e. a split pair.
       expect(fitted).not.toContain("�");
-      // Any surviving emoji must be the complete pair, not a lone low surrogate.
       for (let i = 0; i < fitted.length; i += 1) {
         const code = fitted.charCodeAt(i);
         const isLowSurrogate = code >= 0xdc00 && code <= 0xdfff;
@@ -693,8 +742,6 @@ describe("resolveCodexContinuityProjectionMaxChars", () => {
         resolveCodexContextEngineProjectionMaxChars({ contextTokenBudget }),
       );
     }
-    // Both resolvers share MAX_RENDERED_CONTEXT_CHARS, so on windows large enough to
-    // exceed it the two caps converge on the clamp rather than staying separated.
     expect(resolveCodexContinuityProjectionMaxChars({ contextTokenBudget: 1_000_000 })).toBe(
       resolveCodexContextEngineProjectionMaxChars({ contextTokenBudget: 1_000_000 }),
     );

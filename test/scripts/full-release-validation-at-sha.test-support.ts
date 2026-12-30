@@ -14,6 +14,10 @@ import { join, resolve } from "node:path";
 import { afterEach, expect } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
+  formatCandidateToolingLagWarning,
+  parseArgs,
+} from "../../scripts/full-release-validation-at-sha.mts";
+import {
   SCRIPT_PATH,
   testNodeExecPath,
   prepareDispatchRepository,
@@ -25,6 +29,30 @@ export {
   LEGACY_WORKFLOW_SOURCE,
   runGit,
 } from "./full-release-validation-at-sha.repository.test-support.js";
+
+export function rejectArgs(args: string[], error: string) {
+  expect(() => parseArgs(args)).toThrow(error);
+}
+
+export function expectCandidateToolingLagWarning() {
+  const candidateSha = "a".repeat(40);
+  const mainSha = "b".repeat(40);
+
+  expect(
+    formatCandidateToolingLagWarning(candidateSha, mainSha, 3508, 28162, [
+      "14.8% extensions/",
+      "1.3% scripts/",
+    ]),
+  ).toBe(
+    [
+      `WARNING: frozen qualification Q ${candidateSha} is 3508 non-merge commit(s) behind main ${mainSha}, with 28162 net changed path(s). Moving main cannot repair this harness; explicitly select and admit any replacement Q before dispatch.`,
+      "Largest changed areas (share of net changed paths):",
+      "14.8% extensions/",
+      "1.3% scripts/",
+      `Inspect every exact path: git diff --name-status ${candidateSha} ${mainSha}`,
+    ].join("\n"),
+  );
+}
 
 type DispatchWorkflow = { on?: { workflow_dispatch?: { inputs?: Record<string, unknown> } } };
 
@@ -53,6 +81,7 @@ export function createDispatchFixture(
     admissionRevokedActor?: boolean;
     admissionFailedUpload?: boolean;
     qualificationMovedRef?: boolean;
+    qualificationRefReadFailure?: boolean;
     advanceMainAfterAdmission?: boolean;
     stopAfterAccepted?: "admission" | "qualification";
     bareShaFetchFailure?: boolean;
@@ -69,6 +98,7 @@ export function createDispatchFixture(
     witnessMissingReads?: number;
     witnessDuplicate?: boolean;
     ghRoute?: "path";
+    aggregatePreview?: string;
     tokenPresent?: boolean;
     artifactMetadata?: Record<string, unknown>;
     exactArtifactMetadata?: Record<string, unknown>;
@@ -95,14 +125,30 @@ export function createDispatchFixture(
     runDiscoveryMisses?: number;
     targetAlreadyRemote?: boolean;
     includeTargetRef?: boolean;
+    releaseRef?: string;
     workflowSource?: string;
     targetSource?: Record<string, string>;
     omitPurpose?: boolean;
     toolingLagFetchFailure?: boolean;
+    toolingLagComparisonFailure?: boolean;
     unreachableContributionRecord?: boolean;
     activeConcurrencyRun?: boolean;
+    activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
+    publicationParents?: (targetSha: string) => Array<{
+      id: number;
+      run_attempt: number;
+      head_sha: string;
+      plan?: unknown;
+    }>;
     releaseNotes?: string;
+    npmLatest?: string | unknown[];
+    notesBaseline?: string;
+    candidateOpenPrHead?: boolean;
+    candidateWebFlowMerge?: boolean;
+    candidateSignature?: "valid" | "missing" | "invalid";
+    candidateAuthorityActor?: string;
+    candidateAuthorityRevoked?: boolean;
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "openclaw-release-dispatch-"));
@@ -131,20 +177,24 @@ export function createDispatchFixture(
   const payloadCapturePath = join(root, "payload-capture.json");
   const preloadPath = join(root, "immediate-poll.mjs");
   const waitCallsPath = join(root, "wait-calls.txt");
-  const releaseRef = "release/2026.8.1";
+  const releaseRef = options.releaseRef ?? "release/2026.8.1";
   mkdirSync(binDir);
   writeFileSync(npmCallsPath, "");
   writeFileSync(
     publishedVersionsPath,
-    JSON.stringify(["2026.6.34", "2026.7.8", "2026.7.9", "2026.9.6"]),
+    JSON.stringify(["2026.6.34", "2026.7.8", "2026.7.9", "2026.7.35", "2026.9.6"]),
   );
   const npmPath = join(binDir, "npm");
   writeFileSync(
     npmPath,
     `#!${testNodeExecPath}
-const fs = require("node:fs");
+import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(npmCallsPath)}, JSON.stringify(args) + "\\n");
+if (JSON.stringify(args) === JSON.stringify(["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"])) {
+  process.stdout.write(${JSON.stringify(JSON.stringify(options.npmLatest ?? "2026.8.1"))});
+  process.exit(0);
+}
 if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) {
   throw new Error("No network: unexpected npm command " + args.join(" "));
 }
@@ -171,6 +221,35 @@ import fs from "node:fs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
+// Record CLI Git calls here so ordinary native Git work needs no Node forwarding process.
+// The fake GitHub transport uses MOCK_REAL_PATH for its own unrecorded repository reads.
+for (const method of ["execFileSync", "spawnSync"]) {
+  const executeGit = childProcess[method];
+  childProcess[method] = (file, args, options) => {
+    if (file !== "git" || options?.env?.PATH === process.env.MOCK_REAL_PATH) {
+      return executeGit(file, args, options);
+    }
+    appendFileSync(process.env.MOCK_GIT_CALLS, JSON.stringify(args) + "\\n");
+    let failure = "";
+    if (args[0] === "fetch" && args.includes("refs/heads/main:refs/remotes/origin/main") && ${JSON.stringify(options.toolingLagFetchFailure ?? false)}) {
+      const mainFetches = fs.readFileSync(process.env.MOCK_GIT_CALLS, "utf8").trim().split("\\n")
+        .filter((line) => line.includes("refs/heads/main:refs/remotes/origin/main"));
+      if (mainFetches.length > 1) failure = "fixture origin/main fetch failed";
+    }
+    if (args[0] === "diff" && args.includes("--shortstat") && ${JSON.stringify(options.toolingLagComparisonFailure ?? false)}) {
+      failure = "fixture tooling comparison failed";
+    }
+    const bareFetch = args.includes("https://github.com/openclaw/openclaw.git");
+    if (bareFetch && ${JSON.stringify(options.bareShaFetchFailure ?? false)}) {
+      failure = "fatal: remote error: upload-pack: not our ref " + args.at(-1);
+    }
+    if (bareFetch || failure) {
+      return executeGit(process.execPath, ["-e", failure
+        ? "console.error(" + JSON.stringify(failure) + ");process.exit(1)" : ""], options);
+    }
+    return executeGit(file, args, options);
+  };
+}
 const payloadEvent = (stage, path, extra = {}) => appendFileSync(
   ${JSON.stringify(payloadEventsPath)}, JSON.stringify({ stage, path, ...extra }) + "\\n",
 );
@@ -181,7 +260,7 @@ fs.mkdtempSync = (prefix, ...args) => {
   const requests = join(process.cwd(), ".artifacts", "full-release-validation");
   const requestPath = process.env.MOCK_REQUEST_FILE || join(requests, fs.readdirSync(requests).find((name) => name.endsWith(".json")));
   const intent = JSON.parse(fs.readFileSync(requestPath, "utf8"));
-  if (intent.phase !== "prepared" || intent.refs.workflow !== "intended") {
+  if (intent.phase !== "prepared" || !["intended", "uncertain"].includes(intent.refs.workflow)) {
     throw new Error("payload preparation requires durable prepared intent before the workflow ref");
   }
   const directory = makeDirectory(prefix, ...args);
@@ -305,43 +384,11 @@ module.exports = async () => {
 };
 `,
   );
-  const gitPath = join(binDir, "git");
-  writeFileSync(
-    gitPath,
-    `#!${testNodeExecPath}
-const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
-const args = process.argv.slice(2);
-fs.appendFileSync(process.env.MOCK_GIT_CALLS, JSON.stringify(args) + "\\n");
-if (args[0] === "fetch" && args.includes("refs/heads/main:refs/remotes/origin/main") && ${JSON.stringify(options.toolingLagFetchFailure ?? false)}) {
-  const mainFetches = fs.readFileSync(process.env.MOCK_GIT_CALLS, "utf8").trim().split("\\n")
-    .filter((line) => line.includes("refs/heads/main:refs/remotes/origin/main"));
-  if (mainFetches.length > 1) {
-    console.error("fixture origin/main fetch failed");
-    process.exit(1);
-  }
-}
-if (args.includes("https://github.com/openclaw/openclaw.git")) {
-  if (${JSON.stringify(options.bareShaFetchFailure ?? false)}) {
-    console.error("fatal: remote error: upload-pack: not our ref " + args.at(-1));
-    process.exit(1);
-  }
-  process.exit(0);
-}
-const result = spawnSync("git", args, {
-  env: { ...process.env, PATH: process.env.MOCK_REAL_PATH },
-  stdio: "inherit",
-});
-process.exit(result.status ?? 1);
-`,
-  );
-  chmodSync(gitPath, 0o755);
-
   const ghPath = join(binDir, "gh");
   writeFileSync(
     ghPath,
     `#!${testNodeExecPath}
-const fs = require("node:fs");
+import fs from "node:fs";
 fs.appendFileSync(process.env.MOCK_PATH_GH_CALLS, JSON.stringify(process.argv.slice(2)) + "\\n");
 console.error("PATH gh must not be used");
 process.exit(89);
@@ -353,8 +400,10 @@ process.exit(89);
   writeFileSync(
     selectedGhPath,
     `#!${testNodeExecPath}
-const fs = require("node:fs");
-const { spawnSync } = require("node:child_process");
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.MOCK_GH_CALLS, JSON.stringify(args) + "\\n");
 const fail = (message, code = 1) => { console.error(message); process.exit(code); };
@@ -371,6 +420,7 @@ const parentRunStates = ${JSON.stringify(options.parentRunStates ?? [{ conclusio
 const parentRunIndexPath = ${JSON.stringify(parentRunIndexPath)};
 const runDiscoveryIndexPath = ${JSON.stringify(runDiscoveryIndexPath)};
 const acceptedRunPath = ${JSON.stringify(acceptedRunPath)};
+const publicationParents = ${JSON.stringify(options.publicationParents?.(targetSha) ?? [])};
 const endpoint = args.find((arg) => arg.startsWith("repos/openclaw/openclaw/")) || "";
 const methodIndex = args.indexOf("--method");
 const method = methodIndex >= 0 ? args[methodIndex + 1] : "GET";
@@ -400,15 +450,73 @@ const runMetadata = (id, state = parentRunStates[0]) => {
     ...${JSON.stringify(options.runIdentityOverrides ?? {})},
   };
 };
-if (args[0] === "api" && method === "GET" && !hasNoCache) {
+if (args[0] === "api" && method === "GET" && !hasNoCache &&
+    !(publicationParents.length && /actions[/](runs|jobs)[/][0-9]+/.test(endpoint))) {
   fail("authoritative reads require Cache-Control: max-age=0", 18);
 }
 const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release-prepare.yml") ||
   endpoint.endsWith("/actions/workflows/18/runs") || endpoint.includes("/actions/runs/321/") ||
   endpoint.includes("/actions/artifacts/9002") || endpoint.includes("/contents/") ||
-  endpoint.includes("/compare/") || endpoint.includes("/git/ref/") ||
-  endpoint === "repos/openclaw/openclaw/collaborators/release-operator/permission";
-if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && admissionEndpoint) {
+  endpoint.includes("/compare/") || endpoint.includes("/branches-where-head") ||
+  endpoint.includes("/git/ref/") ||
+  (endpoint.startsWith("repos/openclaw/openclaw/collaborators/") &&
+    endpoint.endsWith("/permission"));
+const publicationJobs = ["Prepare release npm artifacts", "Prepare release Docker artifacts", "Prepare exact plugin npm artifacts"];
+const publicationParentJobs = endpoint.match(/actions[/]runs[/]([0-9]+)[/]attempts[/]1[/]jobs[?]/);
+const publicationChild = endpoint.match(/actions[/](?:runs|jobs)[/]([0-9]+)(?:$|[/]logs$|[/]artifacts[?])/);
+const publicationRun = Number(publicationChild?.[1]);
+const publicationStage = publicationRun % 10;
+const publicationParent = publicationParents.find(({id}) => id === Math.floor((publicationRun - 1000) / 10));
+if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))) {
+  console.log(JSON.stringify({total_count: publicationJobs.length, jobs: publicationJobs.map((name, stage) => ({
+    name, id: 1000 + Number(publicationParentJobs[1]) * 10 + stage,
+  }))}));
+} else if (publicationParent && endpoint.endsWith("/logs")) {
+  const workflow = publicationStage === 2 ? "plugin-npm-release.yml" : "full-release-artifacts.yml";
+  console.log("Dispatched " + workflow + ": https://github.com/openclaw/openclaw/actions/runs/" + publicationRun + " (attempt 1)");
+} else if (publicationParent && endpoint.includes("/artifacts?")) {
+  const name = publicationStage === 2 ? "plugin-npm-prepared-" + ${JSON.stringify(targetSha)} + "-" + publicationRun + "-1"
+    : "full-release-artifact-receipt-" + publicationRun + "-1";
+  console.log(JSON.stringify({total_count: 1, artifacts: [{id: publicationRun, name,
+    digest: "sha256:" + String(publicationRun).padStart(64, "0"),
+    expired: publicationParent.id === 56, expires_at: "2099-01-01T00:00:00Z",
+  }]}));
+} else if (publicationParent) {
+  console.log(JSON.stringify({id: publicationRun, run_attempt: 1}));
+} else if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
+  console.log("[]");
+} else if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
+  const signature = ${JSON.stringify(options.candidateSignature ?? "valid")};
+  console.log(JSON.stringify({ data: { repository: { object: {
+    oid: fields.get("oid"),
+    signature: signature === "missing" ? null : {
+      isValid: signature === "valid",
+      state: signature === "valid" ? "VALID" : "INVALID",
+      signer: { login: ${JSON.stringify(options.candidateAuthorityActor ?? "release-operator")} },
+    },
+    associatedPullRequests: { nodes: ${JSON.stringify([
+      ...(options.candidateOpenPrHead
+        ? [
+            {
+              state: "OPEN",
+              headRefOid: targetSha,
+              headRepository: { nameWithOwner: "openclaw/openclaw" },
+            },
+          ]
+        : []),
+      ...(options.candidateWebFlowMerge
+        ? [
+            {
+              state: "MERGED",
+              baseRefName: "release/2026.8.1",
+              baseRepository: { nameWithOwner: "openclaw/openclaw" },
+              mergeCommit: { oid: targetSha },
+            },
+          ]
+        : []),
+    ])} },
+  } } } }));
+} else if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && admissionEndpoint) {
   import(${JSON.stringify(admissionFixturePath)}).then(({ respond }) => respond(args,
     ${JSON.stringify({ origin, checkout, publisherSha: workflowSha, targetSha, admissionCapturePath, admissionReceiptPath, options })})).catch((error) => {
       console.error(error.stack); process.exitCode = 1;
@@ -501,7 +609,16 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
 } else if (args[0] === "api" && endpoint.endsWith("/actions/workflows/full-release-validation.yml")) {
   console.log(JSON.stringify({ id: 17, path: ".github/workflows/full-release-validation.yml" }));
 } else if (args[0] === "api" && /\\/actions\\/workflows\\/(?:17|full-release-validation.yml)\\/runs$/.test(endpoint)) {
+  if (endpoint.endsWith("/full-release-validation.yml/runs") && fields.get("status") === "completed") {
+    console.log(JSON.stringify({ workflow_runs: publicationParents.map(({ plan, ...run }) => ({
+      ...run, status: "completed", conclusion: "failure",
+    })) }));
+    process.exit(0);
+  }
   const concurrencyInventory = fields.has("status");
+  if (!concurrencyInventory && fs.existsSync(${JSON.stringify(admissionCapturePath)} + ".ref-read-failed")) {
+    fs.writeFileSync(${JSON.stringify(admissionCapturePath)} + ".recovery-inventory", "authority revoked during recovery inventory");
+  }
   const requestDirectory = require("node:path").join(process.cwd(), ".artifacts", "full-release-validation");
   const requestFile = fs.existsSync(requestDirectory)
     ? fs.readdirSync(requestDirectory).find((name) => name.endsWith(".json"))
@@ -520,7 +637,7 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
     !fs.existsSync(acceptedRunPath) && concurrencyInventory && fields.get("status") === "in_progress"
     ? [{ ...runMetadata(777, { conclusion: null, status: "in_progress" }), head_branch: request?.request?.workflowRef?.replace(/[0-9]{13}$/, "0000000000001") }]
     : [];
-  const runs = activeConcurrencyRuns.length > 0
+  const runs = concurrencyInventory
     ? activeConcurrencyRuns
     : index < ${JSON.stringify(options.runDiscoveryMisses ?? 0)} || !fs.existsSync(acceptedRunPath)
       ? []
@@ -536,7 +653,20 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
     }
     process.stdout.write(headers + "\\r\\n");
   }
-  console.log(JSON.stringify({ total_count: runs.length, workflow_runs: runs.slice((page - 1) * 20, page * 20) }));
+  let totalCount = runs.length;
+  const activeInventory = ${JSON.stringify(options.activeInventory)};
+  if (activeInventory && concurrencyInventory && fields.get("status") === "queued") {
+    const marker = runDiscoveryIndexPath + ".short-active-read";
+    if (activeInventory === "short-invalid-row") {
+      totalCount = 2;
+      runs.push({ ...runMetadata(0), status: "queued" });
+    } else if (activeInventory === "malformed") totalCount = -1;
+    else if (activeInventory === "short-always" || !fs.existsSync(marker)) {
+      totalCount++;
+      fs.writeFileSync(marker, "short page");
+    }
+  }
+  console.log(JSON.stringify({ total_count: totalCount, workflow_runs: runs.slice((page - 1) * 20, page * 20) }));
 } else if (args[0] === "api" && endpoint.endsWith("/actions/runs/123")) {
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8"));
   const state = parentRunStates[Math.max(0, Math.min(index, parentRunStates.length - 1))];
@@ -587,6 +717,12 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
 } else if (args[0] === "api" && endpoint.endsWith("/jobs")) {
   console.log(JSON.stringify({ jobs: [{ name: "Diagnostic Drain", status: "in_progress" }] }));
 } else if (args[0] === "run" && args[1] === "download") {
+  if (args.includes("full-release-execution-plan-" + args[2])) {
+    const plan = publicationParents.find((run) => String(run.id) === args[2])?.plan;
+    if (!plan) fail("no valid artifacts found");
+    fs.writeFileSync(args[args.indexOf("--dir") + 1] + "/full-release-execution-plan.json", JSON.stringify(plan));
+    process.exit(0);
+  }
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8")) - 1;
   const state = parentRunStates[index];
   if (state.decisionState) {
@@ -614,6 +750,19 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
     writeFileSync(ghPath, readFileSync(selectedGhPath));
   }
 
+  if (options.aggregatePreview) {
+    writeFileSync(
+      join(binDir, "bash"),
+      `#!/bin/bash
+if [[ "$1" == */find-reusable-release-validation.sh && "$2" == --preview ]]; then
+  echo "$MOCK_AGGREGATE_PREVIEW"
+  exit 0
+fi
+exec /bin/bash "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
   const run = (extraArgs: string[] = [], recoveryOnly = false) => {
     const trustedRefIndex = extraArgs.indexOf("--trusted-workflow-ref");
     const trustedWorkflowRef =
@@ -635,19 +784,13 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
     const args: string[] = [];
     if (!recoveryOnly) {
       if (options.candidateOwned) {
-        args.push(
-          "--admission-workflow-sha",
-          workflowSha,
-          "-f",
-          "provider=openai",
-          "-f",
-          "release_profile=stable",
-        );
+        args.push("--admission-workflow-sha", workflowSha);
+        args.push("-f", "provider=openai", "-f", "release_profile=stable");
       } else if (!extraArgs.includes("--trusted-workflow-ref")) {
         args.push("--trusted-workflow-ref", "main", "--workflow-sha", workflowSha);
       }
       if (!options.omitPurpose && !extraArgs.some((arg) => arg.startsWith("validation_purpose="))) {
-        args.push("-f", "validation_purpose=diagnostic");
+        args.push("-f", "validation_purpose=main-qualification");
       }
       args.push("--sha", targetSha);
       if (options.includeTargetRef !== false) {
@@ -661,6 +804,7 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
         ...githubEnv,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", preloadPath].filter(Boolean).join(" "),
         MOCK_GH_CALLS: ghCallsPath,
+        MOCK_AGGREGATE_PREVIEW: options.aggregatePreview,
         MOCK_GIT_CALLS: gitCallsPath,
         MOCK_ORIGIN: origin,
         MOCK_PATH_GH_CALLS: pathGhCallsPath,
@@ -673,7 +817,11 @@ if (${JSON.stringify(options.candidateOwned ?? false)} && args[0] === "api" && a
         MOCK_REQUEST_FILE: extraArgs.includes("--request-file")
           ? extraArgs[extraArgs.indexOf("--request-file") + 1]
           : "",
-        MOCK_WORKFLOW_SHA: options.candidateOwned ? targetSha : workflowSha,
+        MOCK_WORKFLOW_SHA: extraArgs.includes("--workflow-sha")
+          ? extraArgs[extraArgs.indexOf("--workflow-sha") + 1]
+          : options.candidateOwned
+            ? targetSha
+            : workflowSha,
         MOCK_VERIFIER_SHA: workflowSha,
         MOCK_ADVANCED_P_PATH: admissionCapturePath + ".advanced",
         GIT_AUTHOR_NAME: "Release Fixture",

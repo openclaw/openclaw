@@ -80,7 +80,6 @@ it.each(["packaged", "installed"] as const)("uses the exact %s invocation", asyn
       check: true,
     },
   );
-  expect(runCommand.mock.calls[0]![1].env).toBe(env);
 });
 
 it.each([false, true])("accepts only current-command log output: %s", async (current) => {

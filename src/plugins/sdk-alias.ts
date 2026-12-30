@@ -1,4 +1,3 @@
-// Resolves plugin SDK aliases for public package imports.
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -143,9 +142,7 @@ function resolveJitiCacheModulePath(params: LoaderModuleResolveParams = {}): str
   if (params.modulePath?.startsWith("file://")) {
     try {
       return fileURLToPath(params.modulePath);
-    } catch {
-      // Fall through to the shared module resolver for malformed test inputs.
-    }
+    } catch {}
   }
   return resolveLoaderModulePath(params);
 }
@@ -348,7 +345,6 @@ function resolveLoaderPluginSdkPackageRoot(
     return devSourceRoot;
   }
   const cwd = params.cwd ?? path.dirname(params.modulePath);
-  // The running loader owns the SDK, even when plugin source lives in another checkout.
   return (
     (params.moduleUrl ? resolveOpenClawPackageRootSync({ moduleUrl: params.moduleUrl }) : null) ??
     resolveOpenClawPackageRootSync({ cwd }) ??
@@ -387,7 +383,6 @@ const PRIVATE_QA_ONLY_PLUGIN_SDK_SUBPATHS = new Set([
   "agent-runtime-test-contracts",
   "channel-contract-testing",
   "channel-ingress-test-runtime",
-  "channel-target-testing",
   "channel-test-helpers",
   "compiled-subprocess-testing",
   "plugin-test-api",
@@ -647,8 +642,6 @@ function resolveWorkspacePackageAliasMap(
   if (!packageRoot) {
     return {};
   }
-  // Raw modes with the same effective preference order resolve identical targets.
-  // Key the process-stable cache by that target-affecting order, not the caller spelling.
   const cacheKey = `${packageRoot}::${orderedKinds.join(",")}`;
   const cachedWorkspacePackageAliasMaps = sdkHost(packageRoot).workspaceAliasesByMode;
   const cached = cachedWorkspacePackageAliasMaps.get(cacheKey);
@@ -746,8 +739,6 @@ function shouldIncludePrivateLocalOnlyPluginSdkSubpath(
     owner.subpaths.includes(subpath),
   );
   if (owners.length === 0) {
-    // Demoted public helpers remain available to bundled plugins; sensitive
-    // helpers retain their explicitly captured owner grants.
     return context.bundledPlugin || context.includePrivateQa;
   }
   return owners.some(
@@ -798,8 +789,6 @@ function listPluginSdkExportedSubpaths(context: PluginLoaderAliasContext): strin
 
 function createPluginSdkScopedAliases(context: PluginLoaderAliasContext) {
   const { packageRoot, orderedKinds } = context;
-  // Only permitted inventory names enter the cache; missing targets are also
-  // generation-owned facts. A first import must not validate every SDK artifact.
   const targets = new Map<string, string | null | undefined>(
     listPluginSdkExportedSubpaths(context).map((subpath) => [subpath, undefined]),
   );
@@ -853,7 +842,6 @@ function createPluginSdkScopedAliases(context: PluginLoaderAliasContext) {
   };
 }
 
-/** Captures host and private authority now; only complete artifact preparation is deferred. */
 export function preparePluginLoaderAliases(
   params: LoaderModuleResolveParams & { modulePath: string },
 ) {
@@ -862,9 +850,7 @@ export function preparePluginLoaderAliases(
   if (params.moduleUrl) {
     try {
       hostModulePath = fileURLToPath(params.moduleUrl);
-    } catch {
-      // Invalid optional host hints follow the package-root resolver's fallback.
-    }
+    } catch {}
   }
   const captured = { ...params, modulePath, devSourceRoot: resolveDevSourceRootParam(params) };
   const packageRoot = resolveLoaderPluginSdkPackageRoot(captured);
@@ -920,8 +906,6 @@ export function preparePluginLoaderAliases(
     );
   const prepared = {
     packageRoot,
-    // These are all inputs to the three map builders; installed artifacts stay
-    // stable for the loader lifecycle. Key the captured authority, not raw hints.
     cacheKey,
     sdkRoots: packageRoot
       ? context.orderedKinds.map((kind) => {
@@ -951,8 +935,6 @@ export function preparePluginLoaderAliases(
   return cachePluginSdkAliases(cache.sdk, prepared);
 }
 
-// SDK and workspace namespaces are canonical above. Bundled package names are
-// manifest-owned, but their alias surface is restricted to these API basenames.
 function isPluginLoaderAliasSpecifier(specifier: string): boolean {
   const packageName = specifier.split("/", 2).join("/");
   const basename = specifier.slice(packageName.length + 1);
@@ -1070,11 +1052,7 @@ export function buildPluginLoaderJitiOptions(
   return {
     interopDefault: true,
     fsCache,
-    // Prefer Node's native sync ESM loader for built dist/*.js modules so
-    // bundled plugins and plugin-sdk subpaths stay on the canonical module graph.
     tryNative: true,
-    // When jiti must transform a plugin entry, keep OpenClaw's own package
-    // chunks on the native module graph instead of re-evaluating them in jiti.
     nativeModules: resolvePluginLoaderJitiNativeModules(),
     extensions: [...PLUGIN_SOURCE_MODULE_EXTENSIONS, ".js", ".mjs", ".cjs", ".json"],
     ...(hasAliases
@@ -1093,5 +1071,3 @@ export function createPluginLoaderModuleCacheKey(params: {
   const aliasMapKey = (facts.moduleKey ??= createJitiAliasContentCacheKey(params.aliasMap));
   return `${params.tryNative ? "native" : "transform"}\0${aliasMapKey}`;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

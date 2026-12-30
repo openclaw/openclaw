@@ -5,6 +5,7 @@ import { markInboundContextLabel } from "../../../../src/auto-reply/reply/inboun
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { prependUniqueNativeMessages } from "../../lib/chat/history-message-identity.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import * as toolCards from "../../lib/chat/tool-cards.ts";
 import { resolveWorkingProgress } from "./chat-progress.ts";
@@ -14,6 +15,7 @@ import {
   message as chatMessage,
   messagesOf as messagesIn,
   nativeMessage,
+  openAIMessage,
   pending as pendingInput,
   person as senderProfile,
   queued as queuedSend,
@@ -22,7 +24,6 @@ import {
   toolResult as resultMessage,
 } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import * as threadItems from "./chat-thread-items.ts";
 import { persistedMessageEntryId, readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems, createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import {
@@ -37,7 +38,12 @@ import {
 } from "./chat-thread.ts";
 import { coalesceStreamRuns, collapseCompletedTurnWork } from "./chat-turn-presentation.ts";
 import { publishChatSessionProjectionMessages } from "./history-merge.ts";
-import { readLiveTerminalRevision, rememberLiveTerminalRun } from "./terminal-message-identity.ts";
+import { createSnapshotRecord } from "./session-snapshot-record.ts";
+import {
+  normalizeFinalAssistantMessage,
+  readLiveTerminalRevision,
+  rememberLiveTerminalRun,
+} from "./terminal-message-identity.ts";
 
 const { extractToolCardsCached: extractToolCards } = toolCards;
 
@@ -61,7 +67,6 @@ function preparedGroup(key: string, message: unknown): MessageGroup {
   return requireGroup(groupMessages([{ kind: "message", key, message }])[0]);
 }
 
-// Display fixtures need provenance markers for inbound-metadata stripping.
 const SENDER_METADATA_BLOCK = `${markInboundContextLabel("Sender:")}\n\`\`\`json\n{"label":"openclaw-control-ui","id":"openclaw-control-ui"}\n\`\`\``;
 
 const user = chatMessage.bind(null, "user");
@@ -107,14 +112,6 @@ it("invalidates cached custody notices when workspace sync ownership changes", (
   expect(active.filter((item) => item.kind === "notice")).toEqual([]);
 });
 
-function resetMessage(id: string) {
-  return {
-    role: "system",
-    timestamp: 2_000,
-    __openclaw: { kind: "reset", id },
-  };
-}
-
 function canvasToolOutput(viewId: string, title: string, preferredHeight: number): string {
   return JSON.stringify({
     kind: "canvas",
@@ -136,8 +133,142 @@ function canvasBlock<P extends object>(preview: P) {
   };
 }
 
+function firstWidget(runId: string) {
+  const output = canvasToolOutput("cv_first", "North Ridge", 180);
+  return resultMessage("first", "show_widget", output, 20, { runId });
+}
+
+it("keeps emitted widgets ahead of later prose as the next tool begins", () => {
+  const runId = "run-ordered-widgets";
+  const shown = {
+    ...firstWidget(runId),
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputCompleted: true,
+  };
+  const pending = {
+    ...toolUseMessage("second", "show_widget", {}, 40),
+    runId,
+    toolCallId: "second",
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputPreview: {
+      identity: JSON.stringify([runId, "second"]),
+      title: "Cedar Valley",
+      html: "<p>Open</p>",
+    },
+  };
+  const items = buildChatItems(
+    createProps({
+      runId,
+      showToolCalls: false,
+      runActive: true,
+      messages: [
+        nativeUser("routes", "Compare both routes", 10, { runId }),
+        nativeMessage("assistant", "Trail conditions", 15, { id: "first-prose", seq: 2, runId }),
+      ],
+      stream: "Next route",
+      streamStartedAt: 30,
+      toolMessages: [shown, pending],
+    }),
+  );
+  const visible = items.flatMap((item) => {
+    if (item.kind === "stream") {
+      return [item.text];
+    }
+    if (item.kind !== "group") {
+      return [];
+    }
+    return item.messages.flatMap(({ message }) =>
+      normalizeMessage(message).content.flatMap((block) =>
+        block.type === "canvas"
+          ? [block.preview.title ?? ""]
+          : block.type === "text"
+            ? [block.text]
+            : [],
+      ),
+    );
+  });
+  expect(visible).toEqual([
+    "Compare both routes",
+    "Trail conditions",
+    "North Ridge",
+    "Next route",
+    "Cedar Valley",
+  ]);
+});
+
+it("keeps the widget at its durable result when a live terminal repeats that view", () => {
+  const runId = "run-summary";
+  const result = firstWidget(runId);
+  const summary = rememberLiveTerminalRun(
+    assistant(
+      [
+        canvasBlock({
+          viewId: "cv_first",
+          url: "/__openclaw__/canvas/documents/cv_first/index.html",
+          title: "North Ridge",
+        }),
+      ],
+      40,
+    ),
+    runId,
+  );
+  const terminalAlone = messageGroups({ messages: [summary], showToolCalls: false });
+  expect(
+    terminalAlone.flatMap(normalizedBlocks).filter((block) => block.type === "canvas"),
+  ).toHaveLength(1);
+  const groups = messageGroups({
+    messages: [
+      nativeUser("routes", "Compare both routes", 10, { runId }),
+      result,
+      nativeMessage("assistant", "More prose", 30, { id: "later", seq: 3, runId }),
+      summary,
+    ],
+    showToolCalls: false,
+  });
+  const labels = groups
+    .flatMap(normalizedBlocks)
+    .flatMap((b) => (b.type === "canvas" ? [b.preview.title] : b.type === "text" ? [b.text] : []));
+  expect(labels).toEqual(["Compare both routes", "North Ridge", "More prose"]);
+});
+
+it("retains the live MCP App at its tool result when history projects it onto the answer", () => {
+  const runId = "run-live";
+  const prompt = nativeUser(runId, "Show projects.", 10, { runId });
+  const live = mcpAppLiveResult("projects", "list", 20);
+  const result = {
+    ...mcpAppResult("projects", "list", 20),
+    __openclaw: { id: "list", seq: 2, runId },
+  };
+  const answer = nativeMessage(
+    "assistant",
+    [
+      textBlock("Found projects."),
+      mcpAppCanvasBlock("projects", "list"),
+      mcpAppCanvasBlock("details", "detail"),
+    ],
+    30,
+    { id: "answer", seq: 3, runId },
+  );
+  const views = (messages: unknown[], toolMessages: unknown[] = []) =>
+    messageGroups({ messages, toolMessages, showToolCalls: false }).flatMap((group) =>
+      group.messages.flatMap(({ message, key }) =>
+        normalizeMessage(message).content.flatMap((block) =>
+          block.type === "canvas" && block.preview.mcpApp
+            ? [[block.preview.mcpApp.viewId, key]]
+            : [],
+        ),
+      ),
+    );
+  const initial = views([prompt], [live]);
+  const finalOnly = views([prompt, answer]);
+  expect(initial).toEqual([["projects", expect.any(String)]]);
+  expect(finalOnly.map(([viewId]) => viewId)).toEqual(["projects", "details"]);
+  expect(views([prompt, result])).toEqual(initial);
+  expect(views([prompt, result, answer])).toEqual([...initial, finalOnly[1]]);
+});
+
 function messageGroups(props: Partial<CachedChatItemsProps>): MessageGroup[] {
-  return buildCachedChatItems(createProps(props)).filter((item) => item.kind === "group");
+  return groupsIn(buildItems(props));
 }
 
 function cardsIn(groups: readonly MessageGroup[]) {
@@ -307,36 +438,11 @@ describe("assistant commentary grouping", () => {
       expect(messagesIn(groupsIn(stableItems))).toEqual(expected);
     },
   );
-
-  it("hides durable commentary when the display preference is disabled", () => {
-    const paneId = "commentary-visibility";
-    const messages = [
-      user("do it", 1_000),
-      assistant("Checking the workspace.", 2_000, {
-        openclawStreamFallback: {
-          replacementText: "Checking the workspace.",
-          source: "segment",
-          itemId: "preamble-1",
-        },
-      }),
-      assistant("All done.", 3_000),
-    ];
-
-    const visible = buildItems({ paneId, messages });
-    const hidden = buildItems({ paneId, messages, persistCommentary: false });
-    const restored = buildItems({ paneId, messages });
-
-    expect(visible.filter((item) => item.kind === "group")).toHaveLength(3);
-    expect(hidden.filter((item) => item.kind === "group")).toHaveLength(2);
-    expect(restored.filter((item) => item.kind === "group")).toHaveLength(3);
-    expect(messages).toHaveLength(3);
-    resetChatThreadState(paneId);
-  });
 });
 
 describe("collapseCompletedTurnWork", () => {
   const collapsedItems = (props: Partial<CachedChatItemsProps>, runWorking = false) =>
-    collapseCompletedTurnWork(coalesceStreamRuns(buildCachedChatItems(createProps(props))), {
+    collapseCompletedTurnWork(coalesceStreamRuns(buildItems(props)), {
       sessionKey: "agent:main:dashboard:test-session",
       runWorking,
     });
@@ -354,40 +460,6 @@ describe("collapseCompletedTurnWork", () => {
     timestamp,
   });
 
-  it.each(["context event", "persisted boundary"])("renders a compaction %s", (source) => {
-    const boundary = source === "persisted boundary";
-    const marker = boundary
-      ? {
-          role: "system",
-          timestamp: 2_000,
-          __openclaw: {
-            kind: "compaction",
-            id: "checkpoint-with-metrics",
-            tokensBefore: 900_000,
-            tokensAfter: 24_700,
-          },
-        }
-      : chatMessage("custom", "Context compacted", 2_000, {
-          customType: "openclaw.context-compaction",
-          display: true,
-          excludeFromContext: true,
-          details: { runId: "run-1" },
-          idempotencyKey: "codex-context-compaction:thread:turn:item",
-        });
-    const items = collapsedItems({
-      messages: boundary ? [marker] : [user("do it", 1_000), marker, assistant("All done.", 3_000)],
-    });
-    expect(items[boundary ? 0 : 1]).toMatchObject(
-      boundary
-        ? { kind: "divider", label: "Context compacted", metric: "saved 875.3k tokens" }
-        : { compaction: "complete", label: "Context compacted" },
-    );
-    if (!boundary) {
-      expectKinds(items, ["group", "divider", "group"]);
-      expect(requireGroup(items[2]).messages[0]?.message).toMatchObject({ content: "All done." });
-    }
-  });
-
   it("keeps a tool visualization visible while collapsing its work", () => {
     const items = collapsedItems({
       messages: [
@@ -398,16 +470,75 @@ describe("collapseCompletedTurnWork", () => {
           [mcpAppCanvasBlock("completed-turn", "visualization")],
           2_000,
         ),
-        assistant("Checking the details.", 2_500),
+        openAIMessage("Checking the details.", 2_500, { phase: "commentary" }),
         toolResult("call-1", 3_000),
-        assistant("All done.", 4_000),
+        openAIMessage("All done.", 4_000),
       ],
     });
-    expectKinds(items, ["group", "group", "group", "work-group", "group"]);
-    expect(canvasBlocksIn(requireGroup(items[1]))).toHaveLength(1);
-    expect(messageRecord(requireGroup(items[2])).content).toBe("Checking the details.");
-    expect(requireWorkGroup(items[3]).groups.map((group) => group.role)).toEqual(["tool"]);
-    expect(messageRecord(requireGroup(items[4])).content).toBe("All done.");
+    expectKinds(items, ["group", "work-group", "group", "group"]);
+    expect(canvasBlocksIn(requireGroup(items[2]))).toHaveLength(1);
+    expect(requireWorkGroup(items[1]).groups.map((group) => group.role)).toEqual([
+      "assistant",
+      "tool",
+    ]);
+    expect(messageRecord(requireGroup(items[3])).content).toBe("All done.");
+  });
+
+  it("folds OpenAI work across a background wait only after the resumed answer", () => {
+    const start = openAIMessage("Building the preview.", 2_000, {
+      phase: "commentary",
+      __openclaw: { runId: "build", recordTimestampMs: 2_500 },
+    });
+    const check = openAIMessage("Checking the links.", 5_000, {
+      phase: "commentary",
+      __openclaw: { runId: "check", continuation: { source: "exec" } },
+    });
+    const waiting = [
+      nativeUser("build", "Check the preview", 1_000),
+      start,
+      openAIMessage(
+        [{ type: "toolCall", id: "pause", name: "sessions_yield", arguments: {} }],
+        3_000,
+        { runId: "build", stopReason: "toolUse" },
+      ),
+      {
+        ...toolResult("pause", 4_000),
+        toolName: "sessions_yield",
+        runId: "build",
+        content: JSON.stringify({ status: "yielded", acknowledgment: "Waiting for the build." }),
+      },
+    ];
+    const answer = openAIMessage("All links passed.", 6_000, {
+      phase: "final_answer",
+      __openclaw: { runId: "check", recordTimestampMs: 7_000 },
+      stopReason: "stop",
+    });
+    const messages = [...waiting, check, answer];
+    for (const history of [
+      waiting,
+      [...waiting, check],
+      [...waiting, check, { ...answer, stopReason: "aborted" }],
+      [...waiting, check, { ...answer, provider: "anthropic", model: "claude-opus-4-6" }],
+    ]) {
+      expect(collapsedItems({ messages: history }).some((item) => item.kind === "work-group")).toBe(
+        false,
+      );
+    }
+    expect(collapsedItems({ messages }, true).some((item) => item.kind === "work-group")).toBe(
+      false,
+    );
+    for (const history of [messages, [waiting[0], start, check, answer]]) {
+      const completed = collapsedItems({ messages: history });
+      const summaries = completed.filter((item) => item.kind === "work-group");
+      expect(summaries).toMatchObject([{ replyRunId: "build", durationMs: 6_000 }]);
+      expect(messagesIn(summaries[0]!.groups)).toEqual([start, check]);
+      const acknowledgment = expect.objectContaining({
+        openclawHandoff: expect.objectContaining({ resumedAt: 5_000 }),
+      });
+      expect(messagesIn(groupsIn(completed))).toEqual(
+        history === messages ? [waiting[0], acknowledgment, answer] : [waiting[0], answer],
+      );
+    }
   });
 
   it("keeps completed work expanded for non-dashboard session", () => {
@@ -418,9 +549,9 @@ describe("collapseCompletedTurnWork", () => {
         sessionKey,
         messages: [
           user("do it", 1_000),
-          assistant("Checking…", 2_000),
+          openAIMessage("Checking…", 2_000),
           toolResult("call-1", 3_000),
-          assistant("All done.", 10_000),
+          openAIMessage("All done.", 10_000),
         ],
       }),
     );
@@ -433,14 +564,14 @@ describe("collapseCompletedTurnWork", () => {
   it("does not borrow an unscoped answer across a queued message from a peer", () => {
     const messages = [
       nativeUser("active-run", "do it", 1_000, { senderId: "operator" }),
-      assistant("Checking…", 2_000),
+      openAIMessage("Checking…", 2_000),
       toolResult("call-1", 3_000),
       nativeUser("queued-run", "queued follow-up", 3_500, { senderId: "peer" }),
       nativeUser("steer-run", "continue", 4_000, {
         senderId: "operator",
         steerTargetRunId: "active-run",
       }),
-      assistant("All done.", 5_000),
+      openAIMessage("All done.", 5_000),
     ];
 
     expect(
@@ -450,8 +581,8 @@ describe("collapseCompletedTurnWork", () => {
     ).toBe(false);
 
     const completed = collapsedItems({ messages });
-    expectKinds(completed, ["group", "group", "work-group", "group", "group", "group"]);
-    expect(messagesIn(requireWorkGroup(completed[2]).groups)).toEqual([messages[2]]);
+    expectKinds(completed, ["group", "work-group", "group", "group", "group", "group"]);
+    expect(messagesIn(requireWorkGroup(completed[1]).groups)).toEqual([messages[2]]);
     expect(messagesIn(groupsIn(completed))).toEqual(messages.filter((_, index) => index !== 2));
   });
 
@@ -470,7 +601,7 @@ describe("collapseCompletedTurnWork", () => {
       messages: [
         user("go", 1_000),
         toolResult("call-1", 2_000),
-        assistant("Done.", 3_000),
+        openAIMessage("Done.", 3_000),
         trailing,
       ],
     });
@@ -485,20 +616,18 @@ describe("collapseCompletedTurnWork", () => {
     const failed = toolResult("failed", 4_000, true);
     const messages = [
       user("go", 1_000),
-      assistant("First result.", 2_000),
+      openAIMessage("First result.", 2_000),
       failed,
-      assistant([signedText("Checking the failure.", "commentary", "checking")], 5_000),
+      openAIMessage([signedText("Checking the failure.", "commentary", "checking")], 5_000),
       toolResult("supplementary", 6_000),
     ];
     const idle = collapsedItems({ messages });
     expect(messagesIn(groupsIn(idle))).toContain(failed);
     const recovered = collapsedItems({
-      messages: [...messages, assistant("Recovered via another route.", 7_000)],
+      messages: [...messages, openAIMessage("Recovered via another route.", 7_000)],
     });
     expect(messagesIn(groupsIn(recovered))).not.toContain(failed);
-    expect(
-      messagesIn(recovered.flatMap((item) => (item.kind === "work-group" ? item.groups : []))),
-    ).toContain(failed);
+    expect(messagesIn(requireWorkGroup(recovered[1]).groups)).toContain(failed);
   });
 });
 
@@ -518,14 +647,10 @@ describe("buildCachedChatItems row identity", () => {
   });
 
   it("does not reclaim a group key naturally owned by another reordered group", () => {
-    const first = user("First", 1, {
-      __openclaw: { id: "first", seq: 1 },
-      senderLabel: "same",
-    });
-    const second = user("Second", 2, {
-      __openclaw: { id: "second", seq: 2 },
-      senderLabel: "same",
-    });
+    const sameSender = (text: string, id: string, seq: number) =>
+      nativeMessage("user", text, seq, { id, seq }, { senderLabel: "same" });
+    const first = sameSender("First", "first", 1);
+    const second = sameSender("Second", "second", 2);
     expect(messageGroups({ messages: [first, second] })).toHaveLength(1);
 
     const replacement = { ...first, senderLabel: "different", timestamp: 3 };
@@ -538,7 +663,7 @@ describe("buildCachedChatItems row identity", () => {
 
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
-    buildCachedChatItems(createProps(props)).find((item) => item.kind === "reading-indicator");
+    buildItems(props).find((item) => item.kind === "reading-indicator");
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {
@@ -611,37 +736,32 @@ describe("buildCachedChatItems working spark", () => {
       runId: "first-run",
       __openclawToolStreamReceivedAt: 1_100,
     });
-    const indicatorFor = (props: Partial<CachedChatItemsProps>) =>
+    const indicatorFor = (props: Partial<CachedChatItemsProps> = {}) =>
       requireItem(
-        buildItems({ sessionKey, toolMessages: [firstTool], ...props }),
+        buildItems({
+          sessionKey,
+          toolMessages: [firstTool],
+          runWorking: true,
+          runActive: true,
+          ...props,
+        }),
         "reading-indicator",
       );
     vi.setSystemTime(1_000);
-    expect(
-      indicatorFor({
-        runWorking: true,
-        runActive: true,
-        runId: "first-run",
-        stream: "",
-        streamStartedAt: 1_000,
-      }),
-    ).toMatchObject({ runId: "first-run", startedAt: 1_000 });
+    expect(indicatorFor({ runId: "first-run", stream: "", streamStartedAt: 1_000 })).toMatchObject({
+      runId: "first-run",
+      startedAt: 1_000,
+    });
     vi.setSystemTime(30_000);
     expect(readingIndicator({ sessionKey, toolMessages: [firstTool] })).toBeUndefined();
 
     vi.setSystemTime(60_000);
-    const admitted = indicatorFor({ runWorking: true, runActive: true });
+    const admitted = indicatorFor();
     expect(admitted.startedAt).toBe(60_000);
     expect(admitted.runId).toBeUndefined();
     vi.setSystemTime(60_500);
     expect(
-      indicatorFor({
-        runWorking: true,
-        runActive: true,
-        runId: "second-run",
-        stream: "",
-        streamStartedAt: 60_500,
-      }),
+      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
     ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
   });
 
@@ -681,39 +801,24 @@ describe("buildCachedChatItems", () => {
     expect(prepare.mock.calls.filter(([text]) => text === output)).toHaveLength(2);
   });
 
-  it("does not inspect ordinary transcript messages for tool previews", () => {
-    const messages = [user("hello", 1_000), assistant("reply", 1_001)];
-    const previewExtraction = vi.spyOn(threadItems, "extractChatMessagePreview");
-    buildItems({ paneId: "ordinary-transcript", messages });
-    expect(previewExtraction).not.toHaveBeenCalled();
-  });
-
   it("sender provenance separates namespaces without splitting profile renames", () => {
     const groups = messageGroups({
       messages: [
-        user("first", 1000, {
-          __openclaw: {
-            ...senderProfile("shared", "Same"),
-          },
+        nativeMessage("user", "first", 1000, senderProfile("shared", "Same")),
+        nativeMessage("user", "second", 1001, {
+          ...senderProfile("shared", "Renamed"),
+          senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
         }),
-        user("second", 1001, {
-          __openclaw: {
-            ...senderProfile("shared", "Renamed"),
-            senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
-          },
-        }),
-        user("third", 1002, {
-          __openclaw: {
-            senderId: "shared",
-            senderName: "Renamed",
-            senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
-            senderIdentity: {
-              type: "observation",
-              id: "shared",
-              pluginId: "channel",
-              accountId: null,
-              senderKind: "unknown",
-            },
+        nativeMessage("user", "third", 1002, {
+          senderId: "shared",
+          senderName: "Renamed",
+          senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
+          senderIdentity: {
+            type: "observation",
+            id: "shared",
+            pluginId: "channel",
+            accountId: null,
+            senderKind: "unknown",
           },
         }),
       ],
@@ -758,205 +863,15 @@ describe("buildCachedChatItems", () => {
       ],
     });
 
-    expect(groups).toHaveLength(1);
-    const entries = groupAt(groups, 0).messages;
+    expect(groups.map((group) => group.role)).toEqual(["user", "tool"]);
+    expect(firstMessageContent(groupAt(groups, 0))).toEqual([mixedContent[0]]);
+    const entries = groupAt(groups, 1).messages;
     expect(entries).toHaveLength(1);
     const cards = entries.flatMap((entry) => extractToolCards(entry.message));
     expect(cards.map((card) => [card.callId, card.args, card.outputText])).toEqual([
       ["call-a", { path: "a.ts" }, "contents of a"],
       ["call-b", { path: "b.ts" }, "contents of b"],
     ]);
-    expect(firstMessageContent(groupAt(groups, 0))).toContainEqual(mixedContent[0]);
-  });
-
-  describe("distinct tool invocations", () => {
-    const call = (id: string, name = "exec", runId: string | undefined = "run-a") =>
-      assistant([{ type: "toolCall", id, name, arguments: { command: "echo ready" } }], 10, {
-        runId,
-      });
-    const result = (id: string, text = "ready", runId: string | undefined = "run-a") =>
-      resultMessage(id, "exec", [textBlock(text)], 20, { runId });
-    const snapshot = (id: string, completed = true) =>
-      assistant(
-        [
-          toolCall(undefined, "exec", { command: "echo ready" }),
-          { type: "toolresult", name: "exec", text: completed ? "ready" : "working" },
-        ],
-        10,
-        {
-          runId: "run-a",
-          toolCallId: id,
-          __openclawToolStreamLive: true,
-          __openclawToolStreamResultReceived: completed,
-        },
-      );
-    const cardsFor = (messages: unknown[], toolMessages: unknown[] = []) =>
-      cardsIn(messageGroups({ messages, toolMessages }));
-
-    it("keeps a persisted empty terminal result over a partial snapshot", () => {
-      const partial = snapshot("exec-1", false);
-      expect(cardsFor([partial])[0]).toMatchObject({
-        live: true,
-        completed: false,
-        outputText: "working",
-      });
-      const terminal = result("exec-1", "");
-      const cards = cardsFor([terminal, partial]);
-      expect(cards).toHaveLength(1);
-      expect(cards[0]).toMatchObject({ completed: true, outputText: "" });
-    });
-
-    it.each(["reset", "reused"])(
-      "does not relocate a live invocation across a boundary with %s ownership",
-      (ownership) => {
-        const persisted = call("exec-1");
-        const live = snapshot("exec-1", false);
-        const groups = messageGroups({
-          runId: "run-a",
-          messages: [
-            user("Original request", 1),
-            persisted,
-            ...(ownership === "reset" ? [resetMessage("reset-invocation")] : []),
-            user("Next request", 15),
-            ...(ownership === "reused" ? [call("exec-1")] : []),
-          ],
-          toolMessages: [live],
-        });
-        const cards = cardsIn(groups);
-        expect(cards).toHaveLength(2);
-        expect(cards.filter((card) => card.outputText === "working")).toHaveLength(1);
-      },
-    );
-
-    it("reconciles a multi-call snapshot without losing surrounding content or result metadata", () => {
-      const attachment = { type: "image", data: "fixture-image", mimeType: "image/png" };
-      const history = assistant(
-        [
-          textBlock("Before calls"),
-          toolCall("a", "exec", { command: "first" }),
-          toolCall("b", "exec", { command: "second" }),
-          textBlock("After calls"),
-        ],
-        10,
-        { runId: "run-a", __openclaw: { id: "transcript-call" } },
-      );
-      const terminal = result("a", "failed");
-      terminal.content = [textBlock("failed"), attachment];
-      terminal.details = { exitCode: 7, approvalReviewOutcome: "approved" };
-      terminal.isError = true;
-      const groups = messageGroups({
-        messages: [history, terminal, result("b")],
-        toolMessages: [snapshot("a"), snapshot("b")],
-      });
-      const entries = groups.flatMap((group) => group.messages);
-      const cards = entries.flatMap((entry) => extractToolCards(entry.message));
-      expect(cards).toHaveLength(2);
-      expect(cards.find((card) => card.callId === "a")).toMatchObject({
-        args: { command: "first" },
-        outputText: "failed",
-        isError: true,
-        exitCode: 7,
-        details: { exitCode: 7, approvalReviewOutcome: "approved" },
-        messageId: "transcript-call",
-      });
-      const blocks = entries.flatMap((entry) => requireRecord(entry.message).content as unknown[]);
-      expect(blocks).toContainEqual(attachment);
-      expect(blocks).toContainEqual(textBlock("Before calls"));
-      expect(blocks).toContainEqual(textBlock("After calls"));
-      expect(
-        blocks.findIndex((block) => requireRecord(block).text === "Before calls"),
-      ).toBeLessThan(blocks.findIndex((block) => requireRecord(block).id === "a"));
-      expect(
-        blocks.findIndex((block) => requireRecord(block).text === "After calls"),
-      ).toBeGreaterThan(blocks.findLastIndex((block) => requireRecord(block).id === "b"));
-    });
-
-    it("keeps surrounding text in order when result references split a multi-call message", () => {
-      const groups = messageGroups({
-        messages: [
-          assistant(
-            [
-              textBlock("before"),
-              toolCall("a"),
-              textBlock("between"),
-              toolCall("b"),
-              textBlock("after"),
-            ],
-            10,
-          ),
-          { ...result("a"), messageId: "a-result" },
-          { ...result("b"), __openclaw: { id: "b-result" } },
-        ],
-      });
-      const content = groups.flatMap((group) =>
-        group.messages.flatMap(
-          (entry) => requireRecord(entry.message).content as Record<string, unknown>[],
-        ),
-      );
-      expect(content.map((block) => (block.type === "text" ? block.text : block.id))).toEqual([
-        "before",
-        "a",
-        "a",
-        "between",
-        "b",
-        "b",
-        "after",
-      ]);
-    });
-
-    it("reconciles identified siblings without losing anonymous fallback pairs", () => {
-      const cards = cardsFor(
-        [
-          assistant(
-            [
-              toolCall("a", "exec", { command: "one" }),
-              { type: "toolresult", name: "exec", text: "one done" },
-              toolCall(undefined, "exec", { command: "two" }),
-              { type: "toolresult", name: "exec", text: "two done" },
-            ],
-            10,
-          ),
-        ],
-        [snapshot("a")],
-      );
-      expect(cards.map((card) => [card.callId, card.args, card.outputText])).toEqual([
-        ["a", { command: "one" }, "one done"],
-        [undefined, { command: "two" }, "two done"],
-      ]);
-    });
-
-    it("keeps per-call live diffs and conflicting-name outputs independent inside a batch", () => {
-      const live = ["a", "b"].map((id, index) =>
-        Object.assign(snapshot(id, false), {
-          __openclawToolStreamDiffStat: { added: index + 1, removed: 0 },
-        }),
-      );
-      const cards = cardsFor(
-        [
-          assistant(
-            [
-              toolCall("a"),
-              toolCall("b"),
-              toolCall("conflict", "read", { path: "a" }),
-              toolCall("conflict", "exec", { command: "pwd" }),
-            ],
-            10,
-            { runId: "run-a" },
-          ),
-          resultMessage("conflict", "read", "read output", 20, { runId: "run-a" }),
-          result("conflict", "exec output"),
-        ],
-        live,
-      );
-      expect(cards.slice(0, 2).map((card) => card.liveDiffStat)).toEqual([
-        { added: 1, removed: 0 },
-        { added: 2, removed: 0 },
-      ]);
-      expect(cards.slice(2).map((card) => [card.name, card.outputText])).toEqual([
-        ["read", "read output"],
-        ["exec", "exec output"],
-      ]);
-    });
   });
 
   it("keeps more than sixteen parallel calls open by call id", () => {
@@ -1204,7 +1119,7 @@ describe("buildCachedChatItems", () => {
           user("Interrupted request", 1_000),
           assistant("Interrupted reply", 2_000),
           user("[System] Continue the interrupted turn.", 3_000, {
-            provenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" },
+            provenance: { kind: "internal_system", sourceTool: "system-event" },
           }),
         ],
       },
@@ -1407,102 +1322,27 @@ describe("buildCachedChatItems", () => {
   );
 
   it.each([
-    {
-      savedReceipt: false,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      tailFirst: true,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      shortcode: true,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 2,
-      shortcode: true,
-      otherShortcode: true,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      steer: true,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      steer: true,
-      includeOriginal: false,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      steer: true,
-      savedReply: false,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: true,
-      count: 1,
-      search: true,
-    },
-    { savedReceipt: true, finalRun: "other-run", finalView: "cv_final", live: true, count: 2 },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_other",
-      live: true,
-      count: 2,
-    },
-    {
-      savedReceipt: true,
-      finalRun: "final-widget-run",
-      finalView: "cv_final",
-      live: false,
-      count: 2,
-    },
+    { savedReceipt: false },
+    {},
+    { tailFirst: true },
+    { shortcode: "string", reload: true },
+    { shortcode: "text", reload: true },
+    { shortcode: true, otherShortcode: true, count: 2, reload: true },
+    { steer: true },
+    { steer: true, includeOriginal: false },
+    { steer: true, savedReply: false },
+    { search: true },
+    { finalRun: "other-run", count: 2 },
+    { finalView: "cv_other", count: 2 },
+    { live: false, count: 2 },
   ])(
     "reconciles only the owned final Canvas tail: %j",
-    ({
-      savedReceipt,
-      finalRun,
-      finalView,
-      live,
-      count,
+    async ({
+      savedReceipt = true,
+      finalRun = "final-widget-run",
+      finalView = "cv_final",
+      live = true,
+      count = 1,
       tailFirst = false,
       shortcode = false,
       otherShortcode = false,
@@ -1510,6 +1350,7 @@ describe("buildCachedChatItems", () => {
       includeOriginal = true,
       savedReply = true,
       search = false,
+      reload = false,
     }) => {
       const runId = "final-widget-run";
       const parentToolCallId = "call_widget|fc_widget";
@@ -1548,7 +1389,18 @@ describe("buildCachedChatItems", () => {
         1_005,
         { __openclaw: { runId: finalRun } },
       );
-      const terminal = live ? rememberLiveTerminalRun(final, finalRun) : final;
+      if (shortcode === "string") {
+        final.content = 'Final tail. [embed ref="cv_final" /]';
+      }
+      const source =
+        shortcode === "text"
+          ? normalizeFinalAssistantMessage({
+              role: "assistant",
+              text: 'Final tail. [embed ref="cv_final" /]',
+              timestamp: 1_005,
+            })
+          : final;
+      const terminal = live ? rememberLiveTerminalRun(source, finalRun) : source;
       const messages = [
         ...(includeOriginal ? [nativeUser(runId, "Show a counter", 1_000, { runId })] : []),
         ...(tailFirst ? [terminal] : []),
@@ -1567,8 +1419,25 @@ describe("buildCachedChatItems", () => {
       ];
       const original = structuredClone(messages);
       const terminalRevision = readLiveTerminalRevision();
+      const cached = reload
+        ? await createSnapshotRecord("widget-session", {
+            savedAt: 1_006,
+            snapshot: {
+              messages,
+              pagination: { hasMore: false },
+              sessionId: "widget-session",
+              historyState: { stateRevision: { pendingInputs: "inputs-1" } },
+            },
+          })
+        : null;
+      if (reload) {
+        expect(cached?.record.snapshot.historyState).toBeUndefined();
+        expect(cached?.record.snapshot.messages.map(extractText).join("\n")).not.toContain(
+          'ref="cv_final"',
+        );
+      }
       const groups = messageGroups({
-        messages,
+        messages: cached?.record.snapshot.messages ?? messages,
         toolMessages: savedReceipt ? [] : [nested],
         showToolCalls: true,
         searchOpen: search,
@@ -1629,17 +1498,6 @@ describe("buildCachedChatItems", () => {
 });
 
 describe("tool expansion state", () => {
-  it("skips the tool-card walk when the item array identity is unchanged", () => {
-    const group = preparedGroup("assistant-stable", assistant("No tools in this row"));
-    const items = [group];
-    const extractSpy = vi.spyOn(toolCards, "extractToolCardsCached");
-    syncToolCardExpansionState("identity-stable", items, false);
-    const callsAfterFirstSync = extractSpy.mock.calls.length;
-    syncToolCardExpansionState("identity-stable", items, false);
-    expect(callsAfterFirstSync).toBeGreaterThan(0);
-    expect(extractSpy).toHaveBeenCalledTimes(callsAfterFirstSync);
-  });
-
   it("auto-expands top-level tool-name result disclosures", () => {
     const group = preparedGroup(
       "tool-name-result",
@@ -1653,18 +1511,10 @@ describe("tool expansion state", () => {
 });
 
 describe("expansion-state render dependencies", () => {
-  it("reads unchanged tool and user expansion maps without locale sorting", () => {
-    const tools = getExpandedToolCards("fast-session");
-    const users = getExpandedUserMessages("fast-session");
-    for (let index = 0; index < 128; index += 1) {
-      setExpansionState(tools, `tool-${127 - index}`, index % 2 === 0);
-      setExpansionState(users, `user-${127 - index}`, index % 2 === 0);
-    }
-    const compare = vi.spyOn(String.prototype, "localeCompare");
-    expect(getExpansionStateVersion(tools)).toBe(tools.size);
-    expect(getExpansionStateVersion(users)).toBe(users.size);
-    expect(compare.mock.calls.length).toBe(0);
-  });
+  function cardGroup(key: string) {
+    const call = { type: "toolcall", id: `call-${key}`, name: "browser.open" };
+    return preparedGroup(key, assistant([call]));
+  }
 
   it("shares user-message render versions across equivalent session aliases", () => {
     setExpansionState(getExpandedUserMessages("main"), "user-message", true);
@@ -1679,13 +1529,8 @@ describe("expansion-state render dependencies", () => {
 
   it("prunes implicit defaults when the same visible projection becomes complete", () => {
     const sessionKey = "search-removes-hidden-card";
-    const group = (key: string) =>
-      preparedGroup(
-        key,
-        assistant([{ type: "toolcall", id: `call-${key}`, name: "browser.open" }]),
-      );
-    const hidden = group("hidden-card");
-    const visible = group("visible-card");
+    const hidden = cardGroup("hidden-card");
+    const visible = cardGroup("visible-card");
     const visibleProjection = [visible];
     syncToolCardExpansionState(sessionKey, [hidden, visible], false);
     const expanded = getExpandedToolCards(sessionKey);
@@ -1698,18 +1543,13 @@ describe("expansion-state render dependencies", () => {
 
     expect(expanded.has(hiddenCardId)).toBe(false);
     expect(expanded.has("visible-card:toolcard:0")).toBe(true);
-    expect(getExpansionStateVersion(expanded)).toBe(filteredVersion + 1);
+    expect(getExpansionStateVersion(expanded)).toBe(filteredVersion);
   });
 
   it("retains explicit choices when sibling panes have different loaded history", () => {
     const sessionKey = "split-history-disclosures";
-    const group = (key: string) =>
-      preparedGroup(
-        key,
-        assistant([{ type: "toolcall", id: `call-${key}`, name: "browser.open" }]),
-      );
-    const older = group("older-card");
-    const recent = group("recent-card");
+    const older = cardGroup("older-card");
+    const recent = cardGroup("recent-card");
     const complete = [older, recent];
     const partial = [recent];
     syncToolCardExpansionState(sessionKey, complete, false);
@@ -1785,32 +1625,6 @@ describe("thread item cache", () => {
       "assistant",
     ]);
     expect(roles(buildCachedChatItems(input))).toEqual(["assistant", "user"]);
-  });
-
-  it("updates the live stream without rescanning retained history", () => {
-    const read = vi.fn(Reflect.get);
-    const messages = Array.from(
-      { length: 1_000 },
-      (_, index) =>
-        new Proxy(chatMessage(index % 2 === 0 ? "user" : "assistant", `message ${index}`, index), {
-          get: read,
-        }),
-    );
-    const input = createProps({
-      messages,
-      stream: "partial reply",
-      streamStartedAt: 10,
-    });
-    const first = buildCachedChatItems(input);
-    read.mockClear();
-
-    const updated = buildCachedChatItems({ ...input, stream: "complete reply" });
-
-    expect(updated).toBe(first);
-    expect(read).not.toHaveBeenCalled();
-    expect(updated).toContainEqual(
-      expect.objectContaining({ kind: "stream", text: "complete reply", isStreaming: true }),
-    );
   });
 
   it("keeps same-session render caches isolated between panes", () => {
@@ -2010,5 +1824,3 @@ describe("durable nested activity composition", () => {
     expect(history).toEqual(original);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

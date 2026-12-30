@@ -1,4 +1,3 @@
-// Manual facade. Keep loader boundary explicit.
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 
 type FacadeModule = {
@@ -13,11 +12,9 @@ function loadFacadeModule(): FacadeModule {
   });
 }
 
-/** Register QA Lab CLI commands when the bundled QA Lab facade is present. */
 export const registerQaLabCli: FacadeModule["registerQaLabCli"] = (...args) =>
   loadFacadeModule().registerQaLabCli(...args);
 
-/** Returns whether the QA Lab CLI facade can be loaded in this package build. */
 export const isQaLabCliAvailable: FacadeModule["isQaLabCliAvailable"] = () => {
   try {
     return loadFacadeModule().isQaLabCliAvailable();

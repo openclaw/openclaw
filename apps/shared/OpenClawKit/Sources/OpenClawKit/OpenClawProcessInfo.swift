@@ -1,7 +1,6 @@
 import Foundation
 
 public enum OpenClawProcessInfo {
-    /// Test identity is process-stable. Recognize runners before inspecting transient bundles.
     public static let isRunningTests: Bool = {
         let process = ProcessInfo.processInfo
         let environment = process.environment

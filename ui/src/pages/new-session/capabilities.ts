@@ -1,21 +1,21 @@
 import type { ApplicationContext } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
-import { summarizeMcpServers } from "../../lib/config/mcp-servers.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { countSessionToolOverrides } from "../../lib/sessions/tool-overrides.ts";
 import type { ChatComposerCapabilityMenuSource } from "../chat/components/chat-composer-plus-menu.types.ts";
 import {
   ComposerSkillCatalog,
+  composerMcpServers,
   composerWebSearchBaseEnabled,
 } from "../chat/composer-capability-catalog.ts";
 import type { DraftGatewayState } from "./draft-gateway-state.ts";
 
 registerChatComposerEnglish();
 
-/** Synchronous tool intent survives renderer changes and is read directly at submission. */
 export class NewSessionCapabilities {
   private readonly skillCatalog: ComposerSkillCatalog;
   private toolOverridesValue: SessionToolOverrides | null = null;
@@ -81,9 +81,13 @@ export class NewSessionCapabilities {
                 : null;
           return {
             basePath: context.basePath,
+            skillsRestricted: !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null),
             skills: this.skillCatalog.rows(agentId, this.toolOverridesValue),
             skillsRead: this.skillCatalog.read(agentId),
-            mcpServers: summarizeMcpServers(runtimeConfig) ?? [],
+            ...composerMcpServers(runtimeConfig, {
+              auth: context.gateway.snapshot.hello?.auth ?? null,
+              loading: config.configLoading,
+            }),
             toolsEffectiveResult: null,
             toolsEffectiveLoading: false,
             toolsEffectiveError: false,
@@ -97,6 +101,13 @@ export class NewSessionCapabilities {
                 : t("chat.composer.menu.offlineBlocked")
               : t("chat.composer.menu.adminBlocked"),
             onLoadSkills: () => {
+              if (
+                !canCallGatewayMethod(context.gateway.snapshot, "skills.status", "operator.read", {
+                  requireAdvertisement: false,
+                })
+              ) {
+                return;
+              }
               const client = gateway.client;
               const connectionEpoch = gateway.connectionEpoch;
               this.skillCatalog.load(

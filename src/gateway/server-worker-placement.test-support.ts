@@ -18,6 +18,7 @@ export const placementAsyncDefaults = (read: () => readonly Placement[] = () => 
         .map((row) => [row.sessionId, row]),
     ),
   listAsync: async () => read(),
+  listSessionIdentitiesAsync: async () => read(),
   retireSessionPlacementAsync: vi.fn(async () => {}),
   pruneOrphanedWorkspaceReconciliations: async () => [],
   listWorkspaceReconciliationOwners: async () => [],
@@ -68,7 +69,6 @@ export function setDispatchMock(
   });
 }
 
-// The caller supplies the runtime after its module mocks have been installed.
 export function createRuntimeFactory(
   factory: RuntimeFactory,
   getCommittedRuntimeConfig: RuntimeOptions["getCommittedRuntimeConfig"],

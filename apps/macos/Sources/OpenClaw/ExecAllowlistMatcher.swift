@@ -141,14 +141,15 @@ enum ExecAllowlistMatcher {
     }
 
     private static func normalizeMatchTarget(_ value: String) -> String {
-        let normalized = value.replacingOccurrences(of: "\\\\", with: "/")
-        if normalized == "/private/var" {
+        // POSIX filenames can contain literal backslashes. Folding "\\" into "/"
+        // would approve that file as a different allowlisted path.
+        if value == "/private/var" {
             return "/var"
         }
-        if normalized.hasPrefix("/private/var/") {
-            return String(normalized.dropFirst("/private".count))
+        if value.hasPrefix("/private/var/") {
+            return String(value.dropFirst("/private".count))
         }
-        return normalized
+        return value
     }
 
     private static func regex(for pattern: String) -> NSRegularExpression? {

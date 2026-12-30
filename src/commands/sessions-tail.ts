@@ -12,11 +12,17 @@ import { listSessionEntriesReadOnly } from "../config/sessions/session-accessor.
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveStoredSessionKeyForAgentStore } from "../gateway/session-store-key.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.types.js";
-import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
+import {
+  firstGatewayErrorLine,
+  isGatewayRpcUnavailableError,
+  isGatewayTransportError,
+} from "../gateway/transport-error.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
+import { TRAJECTORY_SNAPSHOT_FRAGMENT } from "../trajectory/runtime-snapshot.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "../trajectory/runtime-store.sqlite.js";
 import type { TrajectoryEvent } from "../trajectory/types.js";
 import { resolveCommandSessionStoreTargets } from "./session-store-targets.js";
@@ -44,7 +50,7 @@ type SqliteFollowState = {
   selection: TailSelection;
 };
 
-type FollowOutcome = "ERROR" | "SIGINT" | "SIGTERM";
+type FollowOutcome = "ERROR" | "SIGINT" | "SIGTERM" | "ABORTED";
 
 const DEFAULT_TAIL_COUNT = 80;
 const SESSION_KEY_PAD = 30;
@@ -78,7 +84,6 @@ function modelCompletionStatus(data: Record<string, unknown> | undefined): strin
     phase: "end",
     data: {
       ...data,
-      // Attempt timeouts can also record an abort; retain the owner's timeout attribution.
       stopReason: data?.timedOut === true ? "timeout" : data?.stopReason,
     },
   });
@@ -137,6 +142,9 @@ function formatProgressLine(event: TrajectoryEvent): string {
 
 function renderEvents(events: TrajectoryEvent[], runtime: RuntimeEnv): void {
   for (const event of events) {
+    if (event.type === TRAJECTORY_SNAPSHOT_FRAGMENT) {
+      continue;
+    }
     runtime.log(formatProgressLine(event));
   }
 }
@@ -145,7 +153,7 @@ async function selectSessionsToTail(
   selections: TailSelection[],
   opts: SessionsTailOptions,
   runtime: RuntimeEnv,
-): Promise<TailSelection[]> {
+): Promise<TailSelection[] | undefined> {
   if (opts.sessionKey || selections.length === 0) {
     return selections.filter((selection) => selection.key === opts.sessionKey);
   }
@@ -155,6 +163,7 @@ async function selectSessionsToTail(
   if (opts.store !== undefined) {
     runtime.log("explicit store: ordered by activity");
   } else {
+    const signal = getAsyncWorkSignal();
     try {
       const cfg = await captureRuntimeConfigAsyncReader()();
       const { sessions } = await callGatewayFromCliWithTransport<{
@@ -169,8 +178,11 @@ async function selectSessionsToTail(
           includeGlobal: true,
           includeUnknown: true,
         },
-        { progress: false },
+        { progress: false, signal },
       );
+      if (signal?.aborted) {
+        return undefined;
+      }
       const running = new Map(
         sessions
           .filter((row) => row.hasActiveRun && row.status !== "queued")
@@ -190,10 +202,21 @@ async function selectSessionsToTail(
         return active;
       }
     } catch (error) {
+      if (signal?.aborted) {
+        return undefined;
+      }
       if (!isGatewayRpcUnavailableError(error)) {
         throw error;
       }
-      runtime.log("Gateway unreachable: showing the most recently active session");
+      let warning = firstGatewayErrorLine(formatErrorMessage(error));
+      if (isGatewayTransportError(error)) {
+        if (error.kind === "timeout" && error.requestDispatched && error.timeoutMs !== undefined) {
+          warning = `Gateway request was sent but no response arrived within ${error.timeoutMs}ms`;
+        } else if (error.requestDispatched === false && error.socketCode) {
+          warning = "Gateway unreachable";
+        }
+      }
+      runtime.log(`${sanitizeTerminalText(warning)}: showing the most recently active session`);
     }
   }
   return sorted.slice(0, 1);
@@ -216,6 +239,7 @@ function readNewSqliteFollowEvents(state: SqliteFollowState): TrajectoryEvent[] 
 function followSelections(
   states: SqliteFollowState[],
   runtime: RuntimeEnv,
+  signal?: AbortSignal,
 ): Promise<FollowOutcome> {
   return new Promise((resolve) => {
     let finished = false;
@@ -240,13 +264,19 @@ function followSelections(
         clearInterval(interval);
         process.off("SIGINT", stopSigint);
         process.off("SIGTERM", stopSigterm);
+        signal?.removeEventListener("abort", stopAbort);
         resolve(outcome);
       }
     };
     const stopSigint = () => finish("SIGINT");
     const stopSigterm = () => finish("SIGTERM");
+    const stopAbort = () => finish("ABORTED");
     process.once("SIGINT", stopSigint);
     process.once("SIGTERM", stopSigterm);
+    signal?.addEventListener("abort", stopAbort, { once: true });
+    if (signal?.aborted) {
+      stopAbort();
+    }
   });
 }
 
@@ -254,14 +284,12 @@ function resolveTailTargetAgent(
   opts: SessionsTailOptions,
   sessionKey: string | undefined,
 ): string | undefined {
-  // Keep explicit blanks for the selector to reject instead of inferring a different owner.
   if (opts.agent !== undefined || opts.store !== undefined || opts.allAgents === true) {
     return opts.agent;
   }
   return sessionKey ? resolveAgentIdFromSessionKey(sessionKey) : undefined;
 }
 
-/** Tails recent trajectory events for the selected session(s). */
 export async function sessionsTailCommand(
   opts: SessionsTailOptions,
   runtime: RuntimeEnv,
@@ -308,6 +336,9 @@ export async function sessionsTailCommand(
     { ...opts, sessionKey: requestedKey },
     runtime,
   );
+  if (!selected) {
+    return;
+  }
   if (selected.length === 0) {
     if (requestedKey) {
       runtime.error(
@@ -322,18 +353,33 @@ export async function sessionsTailCommand(
 
   const followStates: SqliteFollowState[] = [];
   for (const selection of selected) {
-    const rows = loadSqliteTrajectoryRuntimeEventRowsSync({
-      agentId: selection.agentId,
-      sessionId: selection.sessionId,
-      storePath: selection.storePath,
-      tailEvents: Math.max(tailCount, opts.follow ? 1 : 0),
-    });
+    let window = Math.max(tailCount, opts.follow ? 1 : 0);
+    const readWindow = () =>
+      loadSqliteTrajectoryRuntimeEventRowsSync({
+        agentId: selection.agentId,
+        sessionId: selection.sessionId,
+        storePath: selection.storePath,
+        tailEvents: window,
+      });
+    let rows = readWindow();
+    while (
+      rows.length === window &&
+      window > 0 &&
+      window < Number.MAX_SAFE_INTEGER &&
+      rows.filter((row) => row.event.type !== TRAJECTORY_SNAPSHOT_FRAGMENT).length < tailCount
+    ) {
+      window = Math.min(Number.MAX_SAFE_INTEGER, window * 2);
+      rows = readWindow();
+    }
     followStates.push({ selection, lastStorageSeq: rows.at(-1)?.seq ?? -1 });
-    renderEvents(tailCount > 0 ? rows.slice(-tailCount).map((row) => row.event) : [], runtime);
+    const visible = rows.filter((row) => row.event.type !== TRAJECTORY_SNAPSHOT_FRAGMENT);
+    renderEvents(tailCount > 0 ? visible.slice(-tailCount).map((row) => row.event) : [], runtime);
   }
 
   if (opts.follow) {
-    const outcome = await followSelections(followStates, runtime);
-    runtime.exit(outcome === "ERROR" ? 1 : outcome === "SIGINT" ? 130 : 143);
+    const outcome = await followSelections(followStates, runtime, getAsyncWorkSignal());
+    if (outcome !== "ABORTED") {
+      runtime.exit(outcome === "ERROR" ? 1 : outcome === "SIGINT" ? 130 : 143);
+    }
   }
 }

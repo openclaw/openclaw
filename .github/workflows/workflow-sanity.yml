@@ -38,7 +38,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       # Conflict markers can occur anywhere, including docs-only changes.
@@ -54,7 +54,7 @@ jobs:
             const { matchesGlob } = require('node:path');
             const paths = ['.github/workflows/**', '.github/actions/**',
               '.github/actionlint*', '.github/zizmor.yml', '.pre-commit-config.yaml',
-              'scripts/check-composite-action-input-interpolation.py'];
+              'scripts/check-composite-action-input-interpolation.mjs'];
             let files;
             try {
               if (context.eventName === 'pull_request') {
@@ -80,38 +80,59 @@ jobs:
       - name: Fail on tabs in workflow files
         if: steps.scope.outputs.changed == 'true'
         run: |
-          python - <<'PY'
-          from __future__ import annotations
+          node --input-type=module <<'NODE'
+          import { readdirSync, readFileSync, statSync } from 'node:fs';
 
-          import pathlib
-          import sys
+          // pathlib compares Unicode code points, mapping each undecodable POSIX byte to U+DC00 + byte.
+          function pathKey(name) {
+            const key = Buffer.allocUnsafe(name.length * 4);
+            let length = 0;
+            for (let i = 0; i < name.length;) {
+              const point = name.subarray(i, i + 4).toString('utf8').codePointAt(0);
+              const encoded = Buffer.from(String.fromCodePoint(point));
+              const valid = name.subarray(i, i + encoded.length).equals(encoded);
+              // A component separator precedes every filename byte, just like sorting path tuples.
+              key.writeUInt32BE(point === 0x2f ? 0 : valid ? point : 0xdc00 + name[i], length);
+              length += 4;
+              i += valid ? encoded.length : 1;
+            }
+            return key.subarray(0, length);
+          }
 
-          root = pathlib.Path(".github/workflows")
-          bad: list[str] = []
-          for path in sorted(root.rglob("*.yml")):
-            if b"\t" in path.read_bytes():
-              bad.append(str(path))
-
-          for path in sorted(root.rglob("*.yaml")):
-            if b"\t" in path.read_bytes():
-              bad.append(str(path))
-
-          if bad:
-            print("Tabs found in workflow file(s):")
-            for path in bad:
-              print(f"- {path}")
-            sys.exit(1)
-          PY
+          const slash = Buffer.from('/');
+          const bad = { yml: [], yaml: [] };
+          function scan(dir) {
+            for (const entry of readdirSync(dir, { encoding: 'buffer', withFileTypes: true })) {
+              const file = Buffer.concat([dir, slash, entry.name]);
+              const suffix = entry.name.subarray(-5).toString('latin1');
+              if ((suffix.endsWith('.yml') || suffix === '.yaml') && readFileSync(file).includes(0x09)) {
+                bad[suffix === '.yaml' ? 'yaml' : 'yml'].push({ file, key: pathKey(file) });
+              }
+              if (entry.isDirectory()) scan(file);
+            }
+          }
+          const root = Buffer.from('.github/workflows');
+          if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) scan(root);
+          if (bad.yml.length || bad.yaml.length) {
+            process.stdout.write('Tabs found in workflow file(s):\n');
+            for (const group of [bad.yml, bad.yaml]) {
+              for (const { file } of group.sort((a, b) => a.key.compare(b.key))) {
+                process.stdout.write(Buffer.concat([Buffer.from('- '), file, Buffer.from('\n')]));
+              }
+            }
+            process.exitCode = 1;
+          }
+          NODE
 
       - name: Setup Python
         if: steps.scope.outputs.changed == 'true'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14.8"
 
       - name: Prepare Git owner
         if: steps.scope.outputs.changed == 'true'
-        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
+        uses: openclaw/openclaw/.github/actions/git-owner@c30efcb58a050bc5c449381e732125662e87faae
 
       - name: Prepare trusted workflow audit configs
         if: github.event_name == 'pull_request' && steps.scope.outputs.changed == 'true'
@@ -245,7 +266,7 @@ jobs:
 
       - name: Disallow direct inputs interpolation in composite run blocks
         if: steps.scope.outputs.changed == 'true'
-        run: python3 scripts/check-composite-action-input-interpolation.py
+        run: node scripts/check-composite-action-input-interpolation.mjs
 
   generated-doc-baselines:
     if: github.event_name == 'workflow_dispatch'

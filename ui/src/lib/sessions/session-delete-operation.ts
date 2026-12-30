@@ -53,7 +53,6 @@ function performSessionDelete(
         host.confirm(deletion, target.key);
         return true;
       } catch {
-        // A failed read is not proof that the target is gone.
         return false;
       }
     };
@@ -107,8 +106,6 @@ function performSessionDelete(
       if (!host.owns(deletion)) {
         return { deleted: false };
       }
-      // A missing expected incarnation (or missing archived row) can reject
-      // before deletion. Permission and other failures must still roll back.
       if (
         error instanceof GatewayRequestError &&
         error.gatewayCode === "INVALID_REQUEST" &&
@@ -148,7 +145,10 @@ export async function runDeferredSessionDelete(
     if (outcome.worktreePreserved) {
       const { formatPreservedWorktreesNotice } = await import("./worktree-preservation.ts");
       if (host.connection.isCurrent(scope)) {
-        showToast({ message: formatPreservedWorktreesNotice([outcome.worktreePreserved]) });
+        showToast({
+          severity: undefined,
+          message: formatPreservedWorktreesNotice([outcome.worktreePreserved]),
+        });
       }
     }
     if (outcome.deleted && host.connection.isCurrent(scope)) {

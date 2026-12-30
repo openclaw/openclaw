@@ -124,7 +124,6 @@ it("skips all workspace requests on unchanged populated warm turns until the att
   const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
   await fs.writeFile(path.join(state.workspaceDir, "seed.txt"), "Synthetic workspace content.\n");
   await ensureAgentWorkspace({ dir: state.workspaceDir, ensureBootstrapFiles: false });
-  // Populate the read cache after first creation promotes the database identity.
   await readWorkspaceStateSnapshot(state.workspaceDir);
   const commands: string[] = [];
   probe.command(stateWorker, (command, options, scope) => {

@@ -15,7 +15,6 @@ import {
   windowsPathSchema,
 } from "./extension-windows-contract.js";
 
-// Only OS identity discovery; no registry/file mutation, PATH lookup or policy override.
 const IDENTITY_SCRIPT = String.raw`$ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::Out.Write((ConvertTo-Json -Compress -InputObject ([ordered]@{
@@ -34,9 +33,6 @@ const inspect = async (script: string): Promise<string> => {
   if (process.platform !== "win32" || !isWindowsNativePath(executable)) {
     throw new Error("Windows OS inspection unavailable");
   }
-  // This fixed OS query tool is the same bootstrap trust boundary used by
-  // Windows ACL inspection itself. Protected Windows binaries may be owned by
-  // TrustedInstaller, not by the private user-artifact owner set below.
   await assertNoSymlinkParents({
     rootDir: path.win32.parse(executable).root,
     targetPath: executable,
@@ -58,10 +54,6 @@ const inspect = async (script: string): Promise<string> => {
   return stdout;
 };
 const assertParents = async (target: string) => {
-  // Creating unrelated siblings at a volume root is not authority to replace an
-  // existing child. Inspect replacement rights, not a blanket writable bit.
-  // TrustedInstaller owns protected OS ancestors; this does not admit it as
-  // owner of a private generation or caller-selected Node/CLI/config file.
   const encoded = Buffer.from(path.win32.dirname(target)).toString("base64");
   await inspect(
     String.raw`$ErrorActionPreference='Stop'
@@ -134,7 +126,6 @@ const assertPath = async (
   ) {
     throw new Error("Windows path ownership unavailable");
   }
-  // A protected file can still be replaced through a writable parent.
   const parent = path.win32.dirname(target);
   if (parent !== target) {
     await assertParents(target);

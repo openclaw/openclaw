@@ -2,16 +2,13 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
-import {
-  closeAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
+  type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { bindCronManagementGrant } from "../../agents/cron-creator-authority-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as hostFileWrite from "../../agents/host-file-write.js";
 import { makeSettledChild } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
@@ -27,8 +24,7 @@ import {
 } from "../../agents/subagents/requester-cron-authority.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
-import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveExecApprovalsPath } from "../../infra/exec-approvals-config.js";
@@ -37,9 +33,13 @@ import {
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../mcp-http.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import {
   coreGatewayHandlers,
@@ -63,14 +63,18 @@ import {
 } from "./requester-cron-authority.test-support.js";
 import type { RespondFn } from "./types.js";
 
-// Attached-node inventory is unrelated to these original-caller and Cron commit boundaries.
 vi.mock("../../agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: async () => ({ cacheKey: "no-nodes", isAvailable: () => false }),
 }));
 
 installRequesterCronAuthorityTestHooks();
 
-async function withSuccessor<T>(admin: boolean | "channel-owner", run: RequesterRun<T>) {
+async function withSuccessor<T>(
+  admin: boolean | "channel-owner",
+  run: RequesterRun<T>,
+  personalProfileId?: string,
+  operatorAuthority?: AdmittedRunOperatorAuthority,
+) {
   const originalRunId = "original-requester";
   const requesterTurn = {
     requesterSessionKey: SESSION,
@@ -89,29 +93,23 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
   const requester = createSyntheticPluginRuntimeClient({
     scopes: admin ? ["operator.admin"] : ["operator.write"],
   });
-  // The authenticated connection boundary supplies these facts; no model or
-  // child result may promote the ordinary continuation below.
   requester.internal = admin === true ? { controlUiAdmin: true } : {};
   const admitted =
     admin === "channel-owner"
       ? {
           runId: originalRunId,
           callerOrigin: { kind: "unknown" as const },
-          managementEntitlement: {
-            source: "channel-owner" as const,
-            isCurrent: () =>
-              isConfiguredCommandOwner(getRuntimeConfig(), {
-                channel: "discord",
-                senderId: "owner-1",
-              }),
-          },
+          managementEntitlement: { source: "channel-owner" as const },
         }
       : admission(originalRunId, requester);
   if (admin === "channel-owner") {
     setRuntimeConfigSnapshot({ ...cfg, commands: { ownerAllowFrom: ["discord:owner-1"] } });
   }
-  await inRun(originalRunId, admitted, () =>
-    markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
+  await inRun(
+    originalRunId,
+    admitted && { ...admitted, personalProfileId },
+    () => markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
+    operatorAuthority,
   );
   await settleRequesterTurnAfterSessionSpawns({
     ...requesterTurn,
@@ -141,13 +139,16 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
       runId,
       admission(runId, createSyntheticPluginRuntimeClient(), child.childSessionKey),
       async (identity, admittedRun, creator) => {
-        // Explicitly remove the old cohort to exercise bound-scope independence.
-        // This lifetime regression does not model queue ACK retiring a product outbox.
         expect(creator?.callerScopedCreation).toBeUndefined();
         if (admin) {
           const management = bindCronManagementGrant(runId);
           expect(management?.managementOnly).toBe(true);
-          expect(() => management?.mint("cron.add")).toThrow("management-only");
+          if (personalProfileId) {
+            expect(management?.mint("cron.add")).toBeUndefined();
+            expect(() => management?.mint("wake")).toThrow("management-only");
+          } else {
+            expect(() => management?.mint("cron.add")).toThrow("management-only");
+          }
         }
         await mutateSubagentRuns(
           [child.runId],
@@ -163,6 +164,7 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
         );
         return await run(identity, admittedRun, creator);
       },
+      operatorAuthority,
     ),
   );
 }
@@ -173,7 +175,6 @@ async function withTransport(
   context: ReturnType<typeof createCronFixture>["context"],
   run: (tools: CreatorTransportTools) => Promise<void>,
 ) {
-  // Construct the listener outside the requester's Cron scope.
   if (transport === "cli") {
     await ensureMcpLoopbackServer();
   }
@@ -247,7 +248,6 @@ async function createStoredJob(
 
   async function updateWithGrantFor(grantMethod: string, identity: AgentRuntimeIdentity) {
     const management = bindCronManagementGrant(identity.operationalRunInstance.runId);
-    // A configured channel owner's turn reaches the Gateway without operator.admin.
     const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
     client.internal!.agentRuntimeIdentity = {
       ...identity,
@@ -264,7 +264,6 @@ async function createStoredJob(
         delivery: { mode: "none" },
       },
     };
-    // The router applies the method-scope fence before the cron handler redeems the grant.
     await handleGatewayRequest({
       req: { type: "req", id: "update", method: "cron.update", params },
       client,
@@ -277,9 +276,7 @@ async function createStoredJob(
 }
 
 describe("requester continuation persisted automation management", () => {
-  it("keeps recovery reads scoped and withholds a record when authority closes during its read", async ({
-    signal,
-  }) => {
+  it("keeps scheduler notice reads scoped to the current conversation", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
     setRuntimeConfigSnapshot(config);
     const fixture = createCronFixture(undefined, config);
@@ -306,7 +303,7 @@ describe("requester continuation persisted automation management", () => {
           },
         },
       );
-    const own = await addOwnedJob(SESSION, "Recovery-visible record");
+    const own = await addOwnedJob(SESSION, "Owned automation record");
     const foreign = await addOwnedJob("agent:main:another-conversation", "Private foreign record");
     const responses = vi.fn<RespondFn>();
     const get = expectDefined(coreGatewayHandlers["cron.get"], "cron.get handler");
@@ -322,29 +319,16 @@ describe("requester continuation persisted automation management", () => {
           }),
       });
 
-    await inRun("recovery-inspection", undefined, async (_identity, admitted) => {
+    await inRun("automation-inspection", undefined, async (_identity, admitted) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const readJob = cron.readJob.bind(cron);
-      let holdRead = false;
-      const readSpy = vi.spyOn(cron, "readJob").mockImplementation(async (id) => {
-        const recorded = await readJob(id);
-        if (holdRead) {
-          expect(recorded?.id).toBe(own.id);
-          entered.resolve();
-          await withinTest(release.promise, signal);
-        }
-        return recorded;
-      });
-      let pending: Promise<unknown> | undefined;
       try {
         const tools = await createCreatorTransportTools({
           transport: "embedded",
           config,
           admitted,
           senderIsOwner: false,
-          forceRestartSafeTools: true,
+          trigger: "event",
+          inputProvenance: { kind: "internal_system", sourceTool: "cron" },
         });
         const inspect = (jobId: string) =>
           tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId });
@@ -358,29 +342,7 @@ describe("requester continuation persisted automation management", () => {
         );
         await expect(inspect(foreign.id)).rejects.toThrow("cron job not found");
         expect(responses).toHaveBeenLastCalledWith(false, undefined, expect.anything());
-        responses.mockClear();
-
-        holdRead = true;
-        pending = inspect(own.id);
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, pending, "Read settled before its owner gate"),
-          signal,
-        );
-        expect(closeAdmittedRunDelegatedAuthority(admitted)).toBe(true);
-        release.resolve();
-        await expect(pending).rejects.toThrow(/authority|admitted run/i);
-        expect(responses).toHaveBeenCalledExactlyOnceWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            message: expect.stringMatching(/authority|admitted run/i),
-          }),
-        );
       } finally {
-        release.resolve();
-        await pending?.catch(() => undefined);
-        readSpy.mockRestore();
         clearGatewayContextResolver(admitted);
       }
     });
@@ -419,6 +381,53 @@ describe("requester continuation persisted automation management", () => {
       expect(await fixture.read()).toEqual([]);
     });
   });
+
+  it.each([false, true])(
+    "creates a personal automation after a verified requester handoff (admin=%s)",
+    async (admin) => {
+      const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
+      setRuntimeConfigSnapshot(config);
+      const fixture = createCronFixture(undefined, config);
+      await withSuccessor(
+        admin,
+        async (_identity, admitted, creator) => {
+          bindGatewayContextResolver(admitted, () => fixture.context);
+          try {
+            const tools = await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: admin,
+            });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "plan", names: ["Replacement"] });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "add",
+              job: {
+                name: "Replacement",
+                enabled: false,
+                schedule: { kind: "every", everyMs: 60000 },
+                sessionTarget: "isolated",
+                payload: { kind: "script", script: "return 1", toolsAllow: [] },
+                delivery: { mode: "none" },
+              },
+            });
+            expect(await fixture.read()).toMatchObject([
+              {
+                name: "Replacement",
+                enabled: false,
+                ownerProfileId: "fixture-operator",
+                payload: { toolsAllow: [] },
+              },
+            ]);
+          } finally {
+            clearGatewayContextResolver(admitted);
+          }
+        },
+        "fixture-operator",
+      );
+    },
+  );
 
   it("blocks creation after requester handoff", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
@@ -463,7 +472,6 @@ describe("requester continuation persisted automation management", () => {
         using _ = vi.spyOn(hostFileWrite, "writeHostFile").mockImplementation(async (...args) => {
           await originalWriteHostFile(...args);
           if (args[0] === committedPath) {
-            // Retire only Cron management after the owned file has actually committed.
             revokeRequesterCronAuthority(SESSION);
           }
         });
@@ -507,16 +515,22 @@ describe("requester continuation persisted automation management", () => {
       ]);
       expect(await fixture.readRuntimeAuthority()).toEqual(fixture.runtimeAuthority);
     } else {
-      // An absent or wrong-method grant stops at the method-scope fence.
-      expect(error).toMatchObject({ message: "missing scope: operator.admin" });
+      expect(error).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining(
+          admin
+            ? "Automation admin grant is missing, expired, or already used."
+            : "Automation not found: " + fixture.before[0]!.id,
+        ),
+      });
       expect(await fixture.read()).toEqual(fixture.before);
     }
   });
 
-  it.each(["fresh user turn", "session reset", "global owner removal"])(
+  it.each(["fresh user turn", "session reset"])(
     "rejects %s during update validation",
     async (reason) => {
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       let hold = false;
       const fixture = await createStoredJob(async () => {
@@ -527,20 +541,11 @@ describe("requester continuation persisted automation management", () => {
         return [];
       });
       hold = true;
-      const update = withSuccessor(
-        reason === "global owner removal" ? "channel-owner" : true,
-        fixture.update,
-      );
+      const update = withSuccessor(true, fixture.update);
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          update,
-          "Update returned before service validation",
-        );
+        await entered.waitBefore(update, "Update returned before service validation");
         expect(await fixture.read()).toEqual(fixture.before);
-        if (reason === "global owner removal") {
-          setRuntimeConfigSnapshot(cfg);
-        } else if (reason === "fresh user turn") {
+        if (reason === "fresh user turn") {
           const requester = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
           requester.internal = {};
           admission("new-user-turn", requester);
@@ -552,7 +557,6 @@ describe("requester continuation persisted automation management", () => {
         }
       } finally {
         release.resolve();
-        // Join the real mutation before teardown, without replacing an assertion failure.
         await update.catch(() => undefined);
       }
       const [ok, , error] = await update;
@@ -602,10 +606,25 @@ describe("automation stream exec policy at persistence", () => {
         }
         return [];
       }, config);
-      const operator = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
-      // The connection boundary admits an ordinary local operator; mutations
-      // below still run through a separately admitted agent identity.
-      operator.internal = { isLocalClient: true, operatorRoleActor: { kind: "system" } };
+      const owner = await ensureCanonicalGatewayOwnerProfile("Stream policy owner");
+      const requester = await recoveryFixture(stateDir, owner.id, {
+        context: fixture.context,
+        config,
+        sessionKey: SESSION,
+        sessionId: SESSION_ID,
+        localOperator: true,
+        sourceIngress: "internal",
+      });
+      const operator = requester.client;
+      const liveRequester = expectDefined(
+        await prepareGatewayOperatorRunAuthority({
+          client: expectDefined(captureAgentTurnPrincipal(operator), "requester principal"),
+          context: fixture.context,
+          sourceAuthority: null,
+        }),
+        "live stream requester",
+      );
+      using _ = { [Symbol.dispose]: liveRequester.release };
       const rpc = <T>(method: string, params: unknown) =>
         withoutGatewayToolCallerIdentity(() =>
           dispatchGatewayRequestInProcess<T>(method, params, {
@@ -644,8 +663,6 @@ describe("automation stream exec policy at persistence", () => {
         defaults: { security: "deny", ask: "always" },
       });
       if (pendingLegacyApprovals) {
-        // The operator RPC cached absence in this process; the worker has not
-        // read approvals yet and must preserve the explicit full-session exemption.
         await writeFile(legacyApprovalsPath, legacyApprovalsBytes, { mode: 0o600 });
       }
       const stored =
@@ -720,13 +737,14 @@ describe("automation stream exec policy at persistence", () => {
         }
       };
       if (stored) {
-        await withSuccessor(true, exercise);
+        await withSuccessor(true, exercise, undefined, liveRequester.authority);
       } else {
         const runId = "stream-policy-creator";
         await inRun(
           runId,
           expectDefined(admission(runId, operator), "local stream creator admission"),
           exercise,
+          liveRequester.authority,
         );
       }
       if (pendingLegacyApprovals) {

@@ -11,10 +11,10 @@ import {
 } from "./types.tools.js";
 
 export type GroupToolPolicySender = {
-  /** Skip sender-specific overlays for trusted non-ingress executions. */
   senderPolicyMode?: "always" | "never";
   messageProvider?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -114,7 +114,6 @@ function resolveCompiledToolsBySenderPolicy(
   }
 
   const compiled = { buckets, wildcard };
-  // Config is loaded once and treated as immutable; cache compiled sender policy by object identity.
   compiledToolsBySenderCache.set(toolsBySender, compiled);
   return compiled;
 }
@@ -136,7 +135,9 @@ function matchToolsBySenderPolicy(
   compiled: CompiledSenderPolicy,
   params: GroupToolPolicySender,
 ): GroupToolPolicyConfig | undefined {
-  const senderIdCandidates = normalizeSenderIdCandidates(params.senderId);
+  const senderIdCandidates = [params.senderId, ...(params.senderAliases ?? [])].flatMap(
+    normalizeSenderIdCandidates,
+  );
   const channel = normalizeSenderPolicyChannel(params.messageProvider);
   for (const type of ["channel", "id"] as const) {
     if (type === "channel" && !channel) {

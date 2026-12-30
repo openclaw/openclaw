@@ -47,6 +47,13 @@ const cleanup = {
   durationMs: 12,
   exitCode: 0,
   diagnostics: [
+    "Update backup cleanup removed 1 item (400 logical bytes, 0 MiB).",
+    "Removed /fixture/state/state/openclaw.sqlite.pre-startup-migration-1.bak (400 logical bytes, 0 MiB).",
+  ],
+};
+const legacyCleanup = {
+  ...cleanup,
+  diagnostics: [
     "Recovery cleanup removed 2 files (400 logical bytes); protected recovery artifacts were retained.",
   ],
 };
@@ -55,6 +62,16 @@ const noop = {
   reason: "already-current",
   root: "/fixture/openclaw",
   steps: [],
+};
+const requested = { step: "requested", status: "completed", startedAtMs: 1, endedAtMs: 2 };
+const staging = { step: "staging", status: "skipped", startedAtMs: 2, endedAtMs: 4 };
+const plugins = { step: "plugins", status: "completed", startedAtMs: 3, endedAtMs: 4 };
+const ledgerNoop = {
+  ...noop,
+  phase: "finished",
+  origin: {},
+  repair: [],
+  steps: [requested, staging, plugins],
 };
 const legacyAuthWarning = {
   checkId: "core/doctor/browser",
@@ -75,8 +92,6 @@ const legacyAuthDoctorReport = {
   findings: [legacyAuthWarning],
 };
 
-// Run the same Node payload used by the shell entry point, not a duplicate assertion.
-// This qualifies the harness; the published-driver cell separately runs the real updater.
 function check(report: Record<string, unknown>) {
   const file = path.join(tempDirs.make("survivor-update-noop-"), "update.json");
   writeFileSync(file, "Plugin fixture notice\n" + JSON.stringify(report));
@@ -87,7 +102,6 @@ function check(report: Record<string, unknown>) {
   });
 }
 
-// Execute the shell function itself so command settlement and set -e behavior stay under test.
 function checkDoctor(
   report: Record<string, unknown>,
   doctorStatus: number,
@@ -104,6 +118,7 @@ function checkDoctor(
 ARTIFACT_ROOT="$1"
 STATUS_JSON="$2"
 candidate_version="$3"
+baseline_version="$4"
 COMMAND_TIMEOUT=1
 openclaw_e2e_maybe_timeout() {
   printf '%s\\n' "$DOCTOR_REPORT" >"$ARTIFACT_ROOT/doctor-lint.json"
@@ -117,6 +132,7 @@ assert_legacy_operator_doctor_clean
       root,
       statusPath,
       "2026.10.6",
+      "2026.10.5",
     ],
     {
       encoding: "utf8",
@@ -131,85 +147,81 @@ assert_legacy_operator_doctor_clean
 }
 
 describe("legacy-operator already-current update", () => {
-  it.each([
+  const rejectLedger = (name: string, ...steps: Array<Record<string, unknown>>) => ({
+    name,
+    report: { ...ledgerNoop, steps },
+  });
+  const acceptSteps = (name: string, ...steps: Array<Record<string, unknown>>) => ({
+    name,
+    report: { ...noop, steps },
+    accepted: true,
+  });
+  const rejectSteps = (name: string, ...steps: Array<Record<string, unknown>>) => ({
+    name,
+    report: { ...noop, steps },
+  });
+  const guidance = (changes: Partial<typeof advisory.advisory>) => ({
+    ...advisory,
+    advisory: { ...advisory.advisory, ...changes },
+  });
+
+  it.each<{ name: string; report: Record<string, unknown>; accepted?: boolean }>([
+    { name: "accepts the release updater lifecycle record", report: ledgerNoop, accepted: true },
+    rejectLedger(
+      "rejects completed package staging",
+      requested,
+      { ...staging, status: "completed" },
+      plugins,
+    ),
+    rejectLedger("rejects failed plugin maintenance", requested, staging, {
+      ...plugins,
+      status: "failed",
+    }),
+    rejectLedger("rejects missing plugin maintenance", requested, staging),
+    rejectLedger("rejects an unexpected release step", requested, staging, plugins, {
+      step: "publishing",
+      status: "completed",
+    }),
+    { name: "rejects an unfinished release", report: { ...ledgerNoop, phase: "staging" } },
+    {
+      name: "rejects a release that ran a repair",
+      report: { ...ledgerNoop, repair: [{ attempt: 1, status: "succeeded", startedAtMs: 1 }] },
+    },
+    {
+      name: "rejects a release repair request",
+      report: { ...ledgerNoop, origin: { nextAction: "openclaw update repair" } },
+    },
     { name: "accepts no steps", report: noop, accepted: true },
-    {
-      name: "accepts verified recovery cleanup",
-      report: { ...noop, steps: [cleanup] },
-      accepted: true,
-    },
-    {
-      name: "accepts cleanup after service guidance",
-      report: { ...noop, steps: [advisory, cleanup] },
-      accepted: true,
-    },
-    { name: "rejects duplicate cleanup", report: { ...noop, steps: [cleanup, cleanup] } },
-    { name: "rejects failed cleanup", report: { ...noop, steps: [{ ...cleanup, exitCode: 1 }] } },
-    {
-      name: "rejects unexplained cleanup",
-      report: { ...noop, steps: [{ ...cleanup, diagnostics: [] }] },
-    },
-    {
-      name: "rejects unrelated cleanup commands",
-      report: { ...noop, steps: [{ ...cleanup, command: "openclaw gateway restart" }] },
-    },
-    {
-      name: "accepts the non-default service advisory",
-      report: { ...noop, steps: [advisory] },
-      accepted: true,
-    },
-    {
-      name: "accepts reworded service guidance",
-      report: {
-        ...noop,
-        steps: [{ ...advisory, advisory: { ...advisory.advisory, message: "Rerun elsewhere." } }],
-      },
-      accepted: true,
-    },
-    {
-      name: "rejects a package mutation",
-      report: { ...noop, steps: [{ name: "global install swap", exitCode: 0, durationMs: 0 }] },
-    },
-    {
-      name: "rejects unrelated maintenance",
-      report: {
-        ...noop,
-        steps: [
-          { ...advisory, name: "managed-service", command: "openclaw gateway status --deep" },
-        ],
-      },
-    },
-    {
-      name: "rejects a different advisory kind",
-      report: {
-        ...noop,
-        steps: [
-          {
-            ...advisory,
-            advisory: { ...advisory.advisory, kind: "candidate-runtime-unavailable" },
-          },
-        ],
-      },
-    },
-    {
-      name: "rejects an unexplained advisory",
-      report: {
-        ...noop,
-        steps: [{ ...advisory, advisory: { ...advisory.advisory, message: " " } }],
-      },
-    },
-    {
-      name: "rejects an executed service operation",
-      report: { ...noop, steps: [{ ...advisory, advisory: undefined }] },
-    },
-    {
-      name: "rejects elapsed service work",
-      report: { ...noop, steps: [{ ...advisory, durationMs: 1 }] },
-    },
-    {
-      name: "rejects a failed service receipt",
-      report: { ...noop, steps: [{ ...advisory, exitCode: 1 }] },
-    },
+    acceptSteps("accepts verified recovery cleanup", cleanup),
+    acceptSteps("accepts the earlier one-sentence cleanup summary", legacyCleanup),
+    acceptSteps("accepts cleanup after service guidance", advisory, cleanup),
+    rejectSteps("rejects duplicate cleanup", cleanup, cleanup),
+    rejectSteps("rejects failed cleanup", { ...cleanup, exitCode: 1 }),
+    rejectSteps("rejects unexplained cleanup", { ...cleanup, diagnostics: [] }),
+    rejectSteps("rejects unrelated cleanup commands", {
+      ...cleanup,
+      command: "openclaw gateway restart",
+    }),
+    acceptSteps("accepts the non-default service advisory", advisory),
+    acceptSteps("accepts reworded service guidance", guidance({ message: "Rerun elsewhere." })),
+    rejectSteps("rejects a package mutation", {
+      name: "global install swap",
+      exitCode: 0,
+      durationMs: 0,
+    }),
+    rejectSteps("rejects unrelated maintenance", {
+      ...advisory,
+      name: "managed-service",
+      command: "openclaw gateway status --deep",
+    }),
+    rejectSteps(
+      "rejects a different advisory kind",
+      guidance({ kind: "candidate-runtime-unavailable" }),
+    ),
+    rejectSteps("rejects an unexplained advisory", guidance({ message: " " })),
+    rejectSteps("rejects an executed service operation", { ...advisory, advisory: undefined }),
+    rejectSteps("rejects elapsed service work", { ...advisory, durationMs: 1 }),
+    rejectSteps("rejects a failed service receipt", { ...advisory, exitCode: 1 }),
     {
       name: "rejects a repair request",
       report: { ...noop, steps: [advisory], nextAction: "openclaw update repair" },
@@ -217,7 +229,7 @@ describe("legacy-operator already-current update", () => {
     { name: "rejects an executed update", report: { ...noop, status: "ok" } },
     { name: "rejects a different skip reason", report: { ...noop, reason: "no-update-root" } },
     { name: "rejects missing steps", report: { ...noop, steps: undefined } },
-    { name: "rejects repeated maintenance", report: { ...noop, steps: [advisory, advisory] } },
+    rejectSteps("rejects repeated maintenance", advisory, advisory),
   ])("$name", ({ report, accepted }) => {
     const result = check(report);
     expect(result.error).toBeUndefined();
@@ -227,7 +239,15 @@ describe("legacy-operator already-current update", () => {
 });
 
 describe("legacy-operator final Doctor report", () => {
-  it.each([
+  const rejectReport = (name: string, status: number, report: Record<string, unknown>) => ({
+    name,
+    status,
+    report,
+  });
+  const rejectFindings = (name: string, ...findings: Array<typeof legacyAuthWarning>) =>
+    rejectReport(name, 1, { ...legacyAuthDoctorReport, findings });
+
+  it.each<{ name: string; report: Record<string, unknown>; accepted?: boolean; status: number }>([
     { name: "accepts a clean report", status: 0, report: cleanDoctorReport, accepted: true },
     {
       name: "accepts the sole legacy-auth advisory",
@@ -235,58 +255,21 @@ describe("legacy-operator final Doctor report", () => {
       report: legacyAuthDoctorReport,
       accepted: true,
     },
-    {
-      name: "rejects an additional warning",
-      status: 1,
-      report: {
-        ...legacyAuthDoctorReport,
-        findings: [
-          legacyAuthWarning,
-          { checkId: "core/doctor/other", severity: "warning", message: "Other warning." },
-        ],
-      },
-    },
-    {
-      name: "rejects a different warning",
-      status: 1,
-      report: {
-        ...legacyAuthDoctorReport,
-        findings: [{ ...legacyAuthWarning, message: "Different warning." }],
-      },
-    },
-    {
-      name: "rejects an error",
-      status: 1,
-      report: {
-        ...legacyAuthDoctorReport,
-        findings: [{ ...legacyAuthWarning, severity: "error" }],
-      },
-    },
-    {
-      name: "rejects a command error",
-      status: 2,
-      report: legacyAuthDoctorReport,
-    },
-    {
-      name: "rejects an advisory with a clean exit",
-      status: 0,
-      report: legacyAuthDoctorReport,
-    },
-    {
-      name: "rejects a clean payload with a failing exit",
-      status: 1,
-      report: cleanDoctorReport,
-    },
-    {
-      name: "rejects an unhealthy empty report",
-      status: 0,
-      report: { ...cleanDoctorReport, ok: false },
-    },
-    {
-      name: "rejects a report that ran no checks",
-      status: 0,
-      report: { ...cleanDoctorReport, checksRun: 0 },
-    },
+    rejectFindings("rejects an additional warning", legacyAuthWarning, {
+      checkId: "core/doctor/other",
+      severity: "warning",
+      message: "Other warning.",
+    }),
+    rejectFindings("rejects a different warning", {
+      ...legacyAuthWarning,
+      message: "Different warning.",
+    }),
+    rejectFindings("rejects an error", { ...legacyAuthWarning, severity: "error" }),
+    rejectReport("rejects a command error", 2, legacyAuthDoctorReport),
+    rejectReport("rejects an advisory with a clean exit", 0, legacyAuthDoctorReport),
+    rejectReport("rejects a clean payload with a failing exit", 1, cleanDoctorReport),
+    rejectReport("rejects an unhealthy empty report", 0, { ...cleanDoctorReport, ok: false }),
+    rejectReport("rejects a report that ran no checks", 0, { ...cleanDoctorReport, checksRun: 0 }),
   ])("$name", ({ report, status, accepted }) => {
     const result = checkDoctor(report, status);
     expect(result.error).toBeUndefined();

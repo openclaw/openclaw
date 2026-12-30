@@ -34,28 +34,30 @@ async function loadSessionsRoute(
     expect(request).not.toHaveBeenCalled();
   }
   expect(data).toEqual({
-    expandedSessionKey: expectedQuery.search ?? null,
+    linkedSessionKey: expectedQuery.search ?? null,
     statusFilter: expectedQuery.archivedFilter,
+    ...(expectedQuery.environmentId ? { deviceFilter: expectedQuery.environmentId } : {}),
   });
   expect(
     buildSessionsListQuery(
       context.agentSelection.state.scopeId,
       {
         statusFilter: data.statusFilter,
+        deviceFilter: data.deviceFilter,
         includeGlobal: true,
         includeUnknown: false,
         limit: "50",
       },
-      data.expandedSessionKey,
+      data.linkedSessionKey,
     ),
   ).toEqual({
     source: "sessions-page",
     rowMode: "compact",
-    excludeDock: !data.expandedSessionKey,
+    excludeDock: !data.linkedSessionKey,
     limit: 50,
     includeGlobal: true,
     includeUnknown: false,
-    includeDerivedTitles: false,
+    includeDerivedTitles: true,
     includeLastMessage: false,
     ...expectedQuery,
   });
@@ -63,10 +65,15 @@ async function loadSessionsRoute(
 
 it.each([
   ["", "writer", { archivedFilter: "active", agentId: "writer" }],
+  [
+    "?status=archived&device=node%3Astudio",
+    null,
+    { archivedFilter: "archived", environmentId: "node:studio" },
+  ],
   ["?status=archived", null, { archivedFilter: "archived" }],
   ["?status=all", "main", { archivedFilter: "all", agentId: "main" }],
   [
-    "?session=agent%3Aresearch%3Alinked",
+    "?session=agent%3Aresearch%3Alinked&device=gateway",
     "main",
     {
       search: "agent:research:linked",
@@ -112,7 +119,7 @@ it("starts the entering Sessions query while its route module is still loading",
       limit: 50,
       includeGlobal: true,
       includeUnknown: false,
-      includeDerivedTitles: false,
+      includeDerivedTitles: true,
       includeLastMessage: false,
       archivedFilter: "active",
       agentId: "writer",

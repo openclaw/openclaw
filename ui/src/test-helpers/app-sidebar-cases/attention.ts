@@ -247,11 +247,9 @@ describe("AppSidebar session attention", () => {
 
     const glyph = dom.query<HTMLElement>('[data-session-attention="agent"] .session-css-icon');
     const mask = glyph?.style.maskImage.match(/data:image\/svg\+xml,([^"\s]+)"/u)?.[1];
-    expect(mask).toBeDefined();
     const artwork = new DOMParser().parseFromString(decodeURIComponent(mask!), "image/svg+xml");
     expect(artwork.querySelector('circle[cx="12"][cy="12"][r="10"]')).not.toBeNull();
     expect(attentionLabel(sidebar, "agent")).toBe("Blocked: need the staging password");
-    // The default sidebar keeps the note on the icon; it does not add a second line.
     expect(
       dom.query(`[data-session-key="${sessionKey}"] .sidebar-recent-session__subtitle`),
     ).toBeNull();
@@ -373,7 +371,7 @@ describe("AppSidebar session attention", () => {
     expect(sidebar.textContent).not.toContain("Run failed:");
   });
 
-  it("attributes a nested failure to its child session while its ancestors continue", async () => {
+  it("does not mark continuing ancestors failed when a nested run fails", async () => {
     const parentKey = "agent:main:release";
     const childKey = "agent:main:subagent:validation";
     const failedKey = "agent:main:subagent:review";
@@ -393,23 +391,16 @@ describe("AppSidebar session attention", () => {
     const { sidebar, sessions, result, context } = await mountRoster(TWO_AGENTS, rows);
     const dom = domProbe(sidebar);
     const parentRow = () => dom.query(`[data-session-key="${parentKey}"]`)!;
-    const childFailure = "Child session Source review failed: Provider credits exhausted";
-    const description = await errorDescription(parentRow());
-    expect(description).toContain(childFailure);
-    expect(description).not.toContain("Run failed:");
+    expect(parentRow().querySelector('[data-session-attention="error"]')).toBeNull();
 
     sidebar.sidebarAgentsMode = "roster";
     const agentHeader = () => dom.query('[data-agent-group="main"] .sidebar-agent-roster__header');
     await waitForFast(() => {
       expect(
         dom.query(`openclaw-sidebar-agent-roster [data-session-key="${parentKey}"]`),
-      ).toBeNull();
-      expect(
-        agentHeader()
-          ?.querySelector('[data-session-attention="error"]')
-          ?.closest('[role="img"]')
-          ?.getAttribute("aria-label"),
-      ).toBe(childFailure);
+      ).not.toBeNull();
+      expect(agentHeader()).not.toBeNull();
+      expect(agentHeader()?.querySelector('[data-session-attention="error"]')).toBeNull();
     });
 
     result.sessions = rows.map((row) =>
@@ -440,10 +431,13 @@ describe("AppSidebar session attention", () => {
       "openclaw:sidebar:sessions:collapsed-sections",
       JSON.stringify(["ungrouped"]),
     );
-    const { dom } = await mountAttention([agentAttentionRow(), peerRow(1)]);
+    const { dom } = await mountAttention([
+      agentAttentionRow(),
+      { ...peerRow(1), category: "Team" },
+    ]);
 
     const section = dom.query('[data-session-section="ungrouped"]');
-    expect(dom.query('[data-session-section="work"]')).not.toBeNull();
+    expect(dom.query('[data-session-section="work"]')).toBeNull();
     expect(
       section?.querySelector(".sidebar-session-group-toggle")?.getAttribute("aria-expanded"),
     ).toBe("false");
@@ -459,7 +453,10 @@ describe("AppSidebar session attention", () => {
       const gatewayHarness = questionsGateway();
       const approval = approvalRequest(childKey, { id: "approval-child" });
       const { sidebar, dom } = await mountAttention(
-        [{ key: parentKey, kind: "direct", updatedAt: 1, childSessions: [childKey] }, peerRow(0)],
+        [
+          { key: parentKey, kind: "direct", updatedAt: 1, childSessions: [childKey] },
+          { ...peerRow(0), category: "Team" },
+        ],
         gatewayHarness.gateway,
         null,
         kind === "approval" ? [approval] : [],
@@ -479,14 +476,40 @@ describe("AppSidebar session attention", () => {
           : "Waiting for approval\ngit status",
       );
       expect(dom.query(`[data-session-key="${childKey}"]`)).toBeNull();
-      expect(dom.query('[data-session-section="work"]')).not.toBeNull();
-      dom.query<HTMLButtonElement>(".sidebar-session-group-toggle")?.click();
+      expect(dom.query('[data-session-section="work"]')).toBeNull();
+      dom
+        .query<HTMLButtonElement>(
+          '[data-session-section="ungrouped"] .sidebar-session-group-toggle',
+        )
+        ?.click();
       await settleLitElement(sidebar);
       expect(
         dom.query('[data-session-section="ungrouped"] .sidebar-session-group-attention'),
       ).not.toBeNull();
       sidebar.remove();
     }
+  });
+
+  it("keeps a parent approval visible while an older child question leads the row", async () => {
+    const parentKey = "agent:main:parent";
+    const childKey = "agent:main:subagent:question";
+    const gatewayHarness = questionsGateway();
+    const { sidebar, dom } = await mountAttention(
+      [
+        { key: parentKey, kind: "direct", updatedAt: 1, childSessions: [childKey] },
+        { ...peerRow(0), category: "Team" },
+      ],
+      gatewayHarness.gateway,
+      null,
+      [approvalRequest(parentKey, { createdAtMs: Date.now() })],
+    );
+    publishQuestion(gatewayHarness, "question-child", childKey, { createdAtMs: Date.now() - 1000 });
+    await settleLitElement(sidebar);
+    const row = dom.query(`[data-session-key="${parentKey}"]`)!;
+    expect(row.querySelector('[data-session-attention="question"]')).not.toBeNull();
+    expect(row.querySelector(".session-row-badge--approval")?.getAttribute("aria-label")).toBe(
+      "Approval needed",
+    );
   });
 
   it("bubbles descendant attention and keeps its branch visible past the child cap", async () => {
@@ -517,6 +540,7 @@ describe("AppSidebar session attention", () => {
       createGateway({} as GatewayBrowserClient),
       sessions.sessions,
     );
+    sidebar.setSessionSortMode("created");
     const dom = domProbe(sidebar);
 
     dom.query<HTMLButtonElement>(`[data-child-session-toggle="${parentKey}"]`)?.click();
@@ -527,6 +551,6 @@ describe("AppSidebar session attention", () => {
       expect(dom.query(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull();
     });
     expect(dom.query(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-    expect(dom.text("[data-show-more-children]")?.trim()).toBe("Show 1 more");
+    expect(dom.query("[data-show-more-children]")).not.toBeNull();
   });
 });

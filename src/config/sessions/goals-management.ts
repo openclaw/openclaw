@@ -78,7 +78,6 @@ export async function mutateSessionGoalInWorker(
           },
         }),
       ),
-    // Goal management cannot change session identity. The entry publication still settles in FIFO.
     onCommitted: (candidate) => {
       if (candidate.refusedSource) {
         throw new Error("Refused Goal source reached publication");

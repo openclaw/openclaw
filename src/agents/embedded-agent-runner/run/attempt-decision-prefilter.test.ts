@@ -6,11 +6,9 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { AgentDefaultsBaseSchema } from "../../../config/zod-schema.agent-defaults-base.js";
-import type {
-  DecisionEvaluation,
-  evaluateDecisionV2InRegistry,
-} from "../../../decisions/runtime.js";
-import type { DecisionAnswerV2, DecisionOutcomeV2 } from "../../../decisions/types-v2.js";
+import type { DecisionOutcomeV2 } from "../../../decisions/host-outcomes.js";
+import type { evaluateDecisionV2InRegistry } from "../../../decisions/runtime.js";
+import type { DecisionAnswerV2 } from "../../../decisions/types-v2.js";
 import type { AssistantMessage, UserMessage, ToolResultMessage } from "../../../llm/types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentUserMessage } from "../../test-helpers/agent-message-fixtures.js";
@@ -26,7 +24,6 @@ vi.mock("../../../decisions/runtime.js", () => ({
   ) => ({
     outcome: await mocks.evaluate(...args),
   }),
-  completeDecisionEvaluation: (evaluation: DecisionEvaluation) => evaluation.outcome,
 }));
 vi.mock("../../../plugins/runtime/gateway-request-scope.js", () => ({
   getPluginRegistryForContext: () => null,
@@ -111,10 +108,7 @@ async function expectProjection(
   promptBuildFields?: ReturnType<typeof hookFields>,
 ) {
   const input = { messages, userMessage, currentInputExcluded, promptBuildFields };
-  expect(await evaluate(input)).toEqual({
-    status: expected ? "proposed" : "skipped",
-    shouldPruneTools: Boolean(expected),
-  });
+  expect(await evaluate(input)).toBe(expected ? "text-only" : "skipped");
   expect(mocks.evaluate).toHaveBeenCalledTimes(expected ? 1 : 0);
   const state = mocks.evaluate.mock.calls[0]?.[0].state;
   if (expected) {
@@ -137,9 +131,7 @@ it("forwards one atomic Boolean batch, labeled hook fields, owner and 500ms budg
     assistant(String(index)),
   ]).flat();
   const signal = new AbortController().signal;
-  expect(await evaluate({ promptBuildFields, messages, signal })).toMatchObject({
-    shouldPruneTools: true,
-  });
+  expect(await evaluate({ promptBuildFields, messages, signal })).toBe("text-only");
   expect(mocks.evaluate).toHaveBeenCalledOnce();
   const [batch, options, registry, selectedConfig] = mocks.evaluate.mock.calls[0]!;
   expect(batch.state).toEqual({
@@ -177,7 +169,7 @@ it.each(["missing_request_context", "next_response_needs_tools"])(
       [{ type: "boolean", probabilityTrue: 0.1, answer: null }, false],
       [{ type: "boolean", answer: false }, false],
     ];
-    for (const [value, shouldPruneTools] of cases) {
+    for (const [value, textOnly] of cases) {
       const outcome = answer();
       const answers = { ...outcome.result.answers };
       if (value) {
@@ -186,13 +178,21 @@ it.each(["missing_request_context", "next_response_needs_tools"])(
         delete answers[id];
       }
       mocks.evaluate.mockResolvedValue({ ...outcome, result: { ...outcome.result, answers } });
-      expect((await evaluate()).shouldPruneTools).toBe(shouldPruneTools);
+      expect(await evaluate()).toBe(textOnly ? "text-only" : "retained");
     }
   },
 );
 it("retains tools without retry on transport failure", async () => {
   mocks.evaluate.mockResolvedValue({ status: "unavailable", reason: "transport" });
-  expect((await evaluate()).shouldPruneTools).toBe(false);
+  expect(await evaluate()).toBe("unavailable");
+  expect(mocks.evaluate).toHaveBeenCalledOnce();
+});
+it("keeps tools when the configured chat profile cannot assess the request", async () => {
+  mocks.evaluate.mockImplementationOnce(async (...args) => {
+    expect(args[7]).toEqual({ onProfileRejection: "unavailable" });
+    return { status: "unavailable", reason: "unsupported-input" };
+  });
+  expect(await evaluate()).toBe("unavailable");
   expect(mocks.evaluate).toHaveBeenCalledOnce();
 });
 it("propagates unexpected contract errors", async () => {
@@ -214,6 +214,24 @@ it("omits a large older exchange without disabling a complete recent one", async
     },
   );
 });
+
+it("keeps tools when the scan stops inside an earlier tool exchange", async () => {
+  const attempt = [
+    assistant("", { content: [toolCall("check", "exec")], stopReason: "toolUse" }),
+    toolResult("check", "exec"),
+  ];
+  await expectProjection(
+    [
+      user("Run the checks"),
+      ...Array.from({ length: 31 }, () => attempt).flat(),
+      assistant("Waiting for the device."),
+      ...exchange(user("Where did we pause?"), "The last check is still pending."),
+    ],
+    false,
+    "It's connected now.",
+  );
+});
+
 type ProjectionCase = {
   name: string;
   messages: AgentMessage[];

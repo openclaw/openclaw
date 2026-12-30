@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { DEFAULT_HUB_PERCENTILE } from "./page-budget.js";
-import { AGENT_ID, STORE_KEY } from "./stores-contract.js";
+import { parseRecallGate, RecallGateConfig, type RecallGatePolicy } from "./recall-gate.js";
+import { storesRevision, type ConversationGrants } from "./store-revisions.js";
+import { AGENT_ID, STORE_KEY, type GrantAccess } from "./stores-contract.js";
 export const agentIdPattern = new RegExp(AGENT_ID);
-const storeKeyPattern = new RegExp(STORE_KEY);
 
 const NamedStore = Type.Object(
   {
@@ -19,12 +19,11 @@ export const StoresSection = Type.Record(Type.String({ pattern: STORE_KEY }), Na
 });
 export type StoresSection = Static<typeof StoresSection>;
 
-/** Authored plugin configuration. Membership is the only per-agent setting;
- * everything else is a plugin-wide gate. */
 export const PluginConfig = Type.Object(
   {
-    operatorRead: Type.Optional(Type.Boolean()),
-    writesEnabled: Type.Optional(Type.Boolean()),
+    operatorRead: Type.Optional(Type.Boolean({ default: true })),
+    writesEnabled: Type.Optional(Type.Boolean({ default: true })),
+    memoryImportId: Type.Optional(Type.String({ pattern: "^[a-f0-9-]{36}$" })),
     stores: Type.Optional(StoresSection),
     pageBudgets: Type.Optional(
       Type.Object(
@@ -69,12 +68,11 @@ export const PluginConfig = Type.Object(
         { additionalProperties: false },
       ),
     ),
+    recallGate: Type.Optional(RecallGateConfig),
   },
   { additionalProperties: false },
 );
 export type PluginConfig = Static<typeof PluginConfig>;
-/** Scheduled maintenance settings; validated when scheduling, so a bad
- * expression is reported in the UI instead of disabling the plugin. */
 type MaintenanceSettings = {
   enabled: boolean;
   schedule: string;
@@ -85,19 +83,19 @@ export type Policy = {
   writesEnabled: boolean;
   hubPercentile: number;
   maintenance: MaintenanceSettings;
+  recallGate?: RecallGatePolicy;
 };
 const DEFAULT_MAINTENANCE_SCHEDULE = "30 3 * * *";
 
-/** Config path owned by the no-reload rule and every membership write. */
 export const STORES_CONFIG_PATH = ["plugins", "entries", "knowledge", "config", "stores"] as const;
 
-/** Plugin-wide gates. All default on so a fresh install works without authoring config. */
 export function parsePolicy(config: Record<string, unknown> | undefined): Policy {
   const value = config ?? {};
   if (!Check(PluginConfig, value)) {
     throw new Error("Knowledge configuration is invalid; review plugins.entries.knowledge.config.");
   }
   const maintenance = value.maintenance ?? {};
+  const recallGate = parseRecallGate(value.recallGate);
   return {
     operatorRead: value.operatorRead ?? true,
     writesEnabled: value.writesEnabled ?? true,
@@ -107,10 +105,10 @@ export function parsePolicy(config: Record<string, unknown> | undefined): Policy
       schedule: maintenance.schedule ?? DEFAULT_MAINTENANCE_SCHEDULE,
       timezone: maintenance.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
+    ...(recallGate ? { recallGate } : {}),
   };
 }
 
-/** Read the authored `stores` section out of a full host config snapshot. */
 export function readStoresSection(hostConfig: unknown): unknown {
   let node: unknown = hostConfig;
   for (const key of STORES_CONFIG_PATH) {
@@ -123,42 +121,20 @@ export function readStoresSection(hostConfig: unknown): unknown {
   return node ?? {};
 }
 
-// Key-sorted JSON so equal sections always hash equally.
-export const canonicalJson = (value: unknown): string =>
-  JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
-      : v,
-  );
-
-/** Settings revision: a hash of the stores section only (spec §4.1). */
-export function storesRevision(section: unknown): string {
-  return createHash("sha256")
-    .update(canonicalJson(section ?? {}))
-    .digest("hex");
-}
-
-/** Result of validating membership. Invalid agents never fall back to a first
- * match; they are unavailable until the configuration is repaired. */
 export type Membership = {
   section: StoresSection;
   revision: string;
-  /** Agent -> named store key, for validly assigned agents only. */
   assigned: ReadonlyMap<string, string>;
-  /** Agents with ambiguous or otherwise invalid membership. */
   invalid: ReadonlySet<string>;
   issues: string[];
 };
 
-/** Validate an authored stores section. A structurally invalid section makes
- * every listed agent invalid rather than silently ignoring the section. */
 export function parseMembership(raw: unknown): Membership {
   const revision = storesRevision(raw),
     issues: string[] = [];
   const assigned = new Map<string, string>(),
     invalid = new Set<string>();
-  if (!Check(StoresSection, raw) || Object.keys(raw).some((key) => !storeKeyPattern.test(key))) {
-    // Salvage agent names so the affected agents are reported, never defaulted.
+  if (!Check(StoresSection, raw)) {
     const entries: unknown[] = Object.values(raw && typeof raw === "object" ? raw : {});
     for (const entry of entries) {
       const agents = entry && typeof entry === "object" && "agents" in entry ? entry.agents : [];
@@ -201,7 +177,6 @@ export function parseMembership(raw: unknown): Membership {
   return { section: raw, revision, assigned, invalid, issues };
 }
 
-/** Logical binding for an agent: its named store, or its isolated default. */
 export type Binding = `agent:${string}` | `named:${string}`;
 export function effectiveBinding(membership: Membership, agentId: string): Binding | undefined {
   if (membership.invalid.has(agentId)) {
@@ -209,4 +184,20 @@ export function effectiveBinding(membership: Membership, agentId: string): Bindi
   }
   const key = membership.assigned.get(agentId);
   return key === undefined ? `agent:${agentId}` : `named:${key}`;
+}
+
+export function coveringGrant(
+  grants: ConversationGrants,
+  sessionKey: string,
+): GrantAccess | undefined {
+  for (let key = sessionKey; ;) {
+    if (Object.hasOwn(grants, key)) {
+      return grants[key];
+    }
+    const at = key.lastIndexOf(":");
+    if (at <= 0) {
+      return undefined;
+    }
+    key = key.slice(0, at);
+  }
 }

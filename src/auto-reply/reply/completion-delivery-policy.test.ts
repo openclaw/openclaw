@@ -1,4 +1,3 @@
-/** Tests completion delivery policy for source replies and private finals. */
 import { describe, expect, it } from "vitest";
 import { completionRequiresMessageToolDelivery } from "./completion-delivery-policy.js";
 

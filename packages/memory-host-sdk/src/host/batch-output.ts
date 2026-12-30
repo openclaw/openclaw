@@ -1,5 +1,3 @@
-import { getBatchResponseError } from "./batch-response-error.js";
-
 const DEFAULT_BATCH_OUTPUT_RECORD_MAX_BYTES = 4 * 1024 * 1024;
 const INITIAL_BATCH_OUTPUT_RECORD_BYTES = 64 * 1024;
 
@@ -10,7 +8,6 @@ type ReadEmbeddingBatchJsonlOptions<T> = {
   onRecord: (record: T) => boolean;
 };
 
-/** Stream bounded JSONL records without buffering the provider output file. */
 export async function readEmbeddingBatchJsonl<T>(
   response: Response,
   options: ReadEmbeddingBatchJsonlOptions<T>,
@@ -55,8 +52,6 @@ export async function readEmbeddingBatchJsonl<T>(
   };
 
   const emitRecord = (): boolean => {
-    // Count physical rows before trimming so blank rows cannot bypass the
-    // provider's one-output-row-per-input budget.
     recordCount += 1;
     if (recordCount > options.maxRecords) {
       throw new Error(`${options.label}: JSONL output exceeds ${options.maxRecords} records`);
@@ -84,7 +79,6 @@ export async function readEmbeddingBatchJsonl<T>(
       if (done) {
         break;
       }
-      // Frame raw bytes so split UTF-8 sequences cannot evade the byte cap.
       let offset = 0;
       for (let index = 0; index < value.byteLength; index += 1) {
         if (value[index] !== 0x0a) {
@@ -92,7 +86,6 @@ export async function readEmbeddingBatchJsonl<T>(
         }
         appendRecordPart(value.subarray(offset, index));
         if (!emitRecord()) {
-          // Release the reader without waiting for a retained capture tee.
           void reader.cancel().catch(() => {});
           return;
         }
@@ -111,7 +104,6 @@ export async function readEmbeddingBatchJsonl<T>(
   }
 }
 
-/** Minimal OpenAI-compatible embedding batch output line. */
 export type EmbeddingBatchOutputLine = {
   custom_id?: string;
   error?: { message?: string } | null;
@@ -128,39 +120,3 @@ export type EmbeddingBatchOutputLine = {
       | string;
   };
 };
-
-/** Apply one output line, collecting errors and successful embeddings by custom id. */
-export function applyEmbeddingBatchOutputLine(params: {
-  line: EmbeddingBatchOutputLine;
-  remaining: Set<string>;
-  errors: string[];
-  byCustomId: Map<string, number[]>;
-}) {
-  const customId = params.line.custom_id;
-  if (!customId) {
-    return;
-  }
-  params.remaining.delete(customId);
-
-  const errorMessage = params.line.error?.message;
-  if (errorMessage) {
-    params.errors.push(`${customId}: ${errorMessage}`);
-    return;
-  }
-
-  const response = params.line.response;
-  const statusCode = response?.status_code ?? 0;
-  if (statusCode >= 400) {
-    params.errors.push(`${customId}: ${getBatchResponseError(response) || "unknown error"}`);
-    return;
-  }
-
-  const data =
-    response?.body && typeof response.body === "object" ? (response.body.data ?? []) : [];
-  const embedding = data[0]?.embedding ?? [];
-  if (!Array.isArray(embedding) || embedding.length === 0 || !embedding.every(Number.isFinite)) {
-    params.errors.push(`${customId}: ${embedding?.length ? "invalid" : "empty"} embedding`);
-    return;
-  }
-  params.byCustomId.set(customId, embedding);
-}

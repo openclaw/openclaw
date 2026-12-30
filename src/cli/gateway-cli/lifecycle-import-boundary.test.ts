@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
-  createActiveWorkSnapshot,
   createCloseMock,
   createRuntimeWithExitSignal,
   createSignaledStart,
@@ -30,13 +29,11 @@ vi.mock("../../logging/subsystem.js", () => ({
 }));
 vi.mock("../../logging/logger.js", () => ({ flushLogger: async () => {} }));
 
-// Prepare transforms and compiled subprocesses before case deadlines; cases reset evaluation.
 await import("../../infra/runtime-process-entrypoints.js");
 await import("./run-loop.js");
 
 let activeCase: Promise<void> | undefined;
 afterEach(async () => {
-  // A timed-out body retains its mocks until its owned loop and cleanup settle.
   await activeCase?.catch(() => {});
   activeCase = undefined;
   vi.doUnmock("./lifecycle.runtime.js");
@@ -75,7 +72,6 @@ describe("gateway lifecycle hub import boundaries", () => {
         }
         try {
           let primed = false;
-          const idle = createActiveWorkSnapshot();
           const hub = {
             detectGatewayRespawnSupervisorIdentity: () => ({
               kind: "systemd" as const,
@@ -89,7 +85,6 @@ describe("gateway lifecycle hub import boundaries", () => {
             waitForSystemServiceUpdateHandoffs: () => undefined,
             isGatewayRestartExternallyAllowed: () => false,
             scheduleGatewayRestart: vi.fn<LifecycleRuntime["scheduleGatewayRestart"]>(),
-            abortEmbeddedAgentRun: () => false,
             prepareGatewayRestartIntentConsumption: vi.fn(() => async () => null),
             consumeGatewayRestartAuthorization: () => true,
             consumeGatewayRestartIntent: () => null,
@@ -97,9 +92,7 @@ describe("gateway lifecycle hub import boundaries", () => {
             markGatewayRestartHandled: vi.fn(),
             abortPendingChannelReloads: vi.fn(),
             markGatewayDraining: vi.fn(),
-            resolveGatewayRestartDrainTimeoutMs: () => 300_000,
-            createGatewayActiveWorkSnapshot: () => idle,
-            waitForGatewayActiveWork: vi.fn(async () => ({ drained: true, snapshot: idle })),
+            abortActiveCronTaskRuns: vi.fn(() => 0),
             stopActiveManagedProviderLocalServices: vi.fn(async () => {}),
             restartGatewayProcessWithFreshPid: vi.fn(() => ({ mode: "supervised" as const })),
             writeGatewayRestartHandoff: vi.fn(async () => null),
@@ -146,7 +139,6 @@ describe("gateway lifecycle hub import boundaries", () => {
                 });
               });
               vi.doMock("./lifecycle.runtime.js", missingChunk);
-              // Prove new imports fail while the already-running owner retains its hub.
               await expect(import("./lifecycle.runtime.js")).rejects.toThrow();
               expect(missingChunk).toHaveBeenCalledOnce();
               missingChunk.mockClear();
@@ -155,7 +147,6 @@ describe("gateway lifecycle hub import boundaries", () => {
               await expect(exited).resolves.toBe(0);
               expect(missingChunk).not.toHaveBeenCalled();
               expect(hub.prepareGatewayRestartIntentConsumption).toHaveBeenCalledOnce();
-              expect(hub.waitForGatewayActiveWork).toHaveBeenCalledOnce();
               expect(close).toHaveBeenCalledOnce();
               expect(hub.stopActiveManagedProviderLocalServices).toHaveBeenCalledOnce();
               expect(fixture.releaseLock).toHaveBeenCalledOnce();

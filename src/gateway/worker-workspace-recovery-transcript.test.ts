@@ -249,8 +249,8 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   expect(firstEvents).toMatchObject([
     {
       display: true,
-      content: expect.stringMatching(
-        /^Cloud workspace recovery attempt failed: snapshot rejected token=.*OpenClaw preserved the result and will retry\.$/u,
+      content: expect.stringContaining(
+        "Cloud workspace recovery attempt failed: snapshot rejected token=",
       ),
     },
   ]);
@@ -258,10 +258,24 @@ it("persists bounded recovery failures and deduplicates identical consecutive at
   expect(String(firstEvents[0]?.content).length).toBeLessThanOrEqual(1_024);
 
   await reportFailure("snapshot verification failed");
+  const running = { directory: "/device/workspace", chat: "running" } as const;
+  const unreadable = (file: string) =>
+    `workspace-transfer-failed: operation=upload stage=capture: EACCES: permission denied, open '${file}' | EACCES`;
+  await reportFailure(unreadable("/device/workspace/notes/it's private.txt"), running);
+  await reportFailure(unreadable("notes/it's private.txt"), running);
+  await reportFailure("The device was offline.", { ...running, chat: "stopped" });
 
   expect(await readRecoveryEvents()).toMatchObject([
     {},
-    { content: expect.stringContaining("snapshot verification failed") },
+    { content: "Cloud workspace recovery attempt failed: snapshot verification failed" },
+    {
+      content:
+        "OpenClaw couldn’t save this chat’s latest files. Reason: OpenClaw can’t read notes/it's private.txt on the device. Fix the cause, then send a message to save them. Until then, they stay on the device.",
+    },
+    {
+      content:
+        "OpenClaw couldn’t save this chat’s latest files, so they were discarded when the chat stopped. Reason: The device was offline.",
+    },
   ]);
 });
 

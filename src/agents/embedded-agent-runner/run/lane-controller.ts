@@ -14,14 +14,18 @@ import {
   getAgentRunContext,
   retainQueuedAgentRunContext,
 } from "../../../infra/agent-run-registry.js";
+import {
+  transitionAdmissionPhase,
+  type AdmissionDiagnostics,
+} from "../../../infra/diagnostics-timeline.js";
 import { isBackgroundWorkLane } from "../../../process/background-work.js";
 import {
   CommandLaneTaskTimeoutError,
   enqueueCommandInLane,
-  getCommandLaneSnapshot,
   isCommandLaneTaskTimeoutError,
 } from "../../../process/command-queue.js";
 import type {
+  CommandQueueAdmissionOptions,
   CommandQueueEnqueueOptions,
   CommandQueueTaskDeadline,
 } from "../../../process/command-queue.types.js";
@@ -37,10 +41,8 @@ import {
   type SessionControllerWatchdogAttempt,
   type SessionWatchdogWait,
 } from "../../../sessions/session-controller.watchdog.js";
-import {
-  getAdmittedRunDelegatedAuthority,
-  isPreparedRunRestartRecovery,
-} from "../../admitted-run-context.js";
+import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
+import { getAdmittedRunDelegatedAuthority } from "../../admitted-run-context.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { beginForegroundSessionMaintenance } from "../../session-maintenance/coordinator.js";
 import { withSessionPlacementTurnAdmission } from "../../session-placement-admission.js";
@@ -50,18 +52,32 @@ import {
 } from "../../session-placement-forced-terminal-settlement.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { withReleasableExecutionCapacity } from "./execution-capacity.js";
+import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
   EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
   resolveEmbeddedRunLaneTimeoutMs,
   resolveEmbeddedRunSessionLanePolicy,
-  shouldNoteLaneWait,
 } from "./lane-runtime.js";
-import type { RunEmbeddedAgentParams } from "./params.js";
-import { claimAgentSessionWriter } from "./session-bootstrap.js";
+import { claimAgentSessionWriter, claimRunProviderState } from "./session-bootstrap.js";
 
-type LaneParams = RunEmbeddedAgentParams & { sessionFile: string };
+type AttemptLiveness = {
+  activeOwner: { current: object | undefined };
+  owner: object;
+  signal: AbortSignal | undefined;
+  lifecycleGeneration: string;
+};
 
-export function createEmbeddedRunLaneController<TParams extends LaneParams>(options: {
+function isEmbeddedAttemptCurrent(this: AttemptLiveness): boolean {
+  return (
+    this.signal?.aborted === false &&
+    this.activeOwner.current === this.owner &&
+    isAgentEventLifecycleGenerationCurrent(this.lifecycleGeneration)
+  );
+}
+
+export function createEmbeddedRunLaneController<
+  TParams extends RunEmbeddedAgentParamsWithSessionFile,
+>(options: {
   getLifecycleGeneration: () => string;
   getParams: () => TParams;
   globalLane: string;
@@ -85,8 +101,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
   );
   const laneTaskTimeoutMs = resolveEmbeddedRunLaneTimeoutMs(initialParams.timeoutMs);
   const laneTaskAbortController = new AbortController();
-  // Queue cancellation remains authoritative before execution and during a
-  // later isolated finalizer, after the original attempt's listeners close.
   const abortSignal = AbortSignal.any([
     ...(initialParams.abortSignal ? [initialParams.abortSignal] : []),
     laneTaskAbortController.signal,
@@ -121,12 +135,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
   let ownedGlobalCapacityWaits = 0;
   let activeGlobalCapacityTickets = 0;
   const pendingGlobalExecutions = new Set<Promise<unknown>>();
-  const trackGlobalExecution = <T>(run: Promise<T>): Promise<T> => {
-    const release = () => pendingGlobalExecutions.delete(run);
-    pendingGlobalExecutions.add(run);
-    void run.then(release, release);
-    return run;
-  };
+  const trackGlobalExecution = createPendingPromiseTracker(pendingGlobalExecutions);
   let releaseQueuedRunContext: ReturnType<typeof retainQueuedAgentRunContext>;
   let queuedRunAbortSignal: AbortSignal | undefined;
   let releaseCapacityWait: (() => void) | undefined;
@@ -156,8 +165,9 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
   const noteLaneTaskProgress = () => {
     laneTaskProgressAtMs = Date.now();
   };
+  let placementAdmitted = false;
   let assertPlacementCurrent: (() => void) | undefined;
-  let activeAttemptOwner: object | undefined;
+  const activeAttemptOwner: AttemptLiveness["activeOwner"] = { current: undefined };
   let recoverAttemptDeadline: (() => Promise<boolean>) | undefined;
   const recoverExecutionDeadline = async () => {
     if (await recoverAttemptDeadline?.()) {
@@ -169,41 +179,38 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     return false;
   };
   const createAttemptControls = (input: {
-    admittedRunContext: NonNullable<RunEmbeddedAgentParams["admittedRunContext"]>;
+    admittedRunContext: NonNullable<TParams["admittedRunContext"]>;
     abortSignal?: AbortSignal;
     initialTimeoutMs?: number;
     onAbort?: () => void;
   }) => {
-    // Awaited preflight may finish after recovery has released this lane's claim.
     assertPlacementCurrent?.();
     const owner = {};
-    activeAttemptOwner = owner;
+    activeAttemptOwner.current = owner;
     const lifecycleGeneration = options.getLifecycleGeneration();
     const authority = getAdmittedRunDelegatedAuthority(input.admittedRunContext);
     const signal = input.abortSignal
       ? AbortSignal.any([abortSignal, input.abortSignal])
       : abortSignal;
-    let state: "active" | "aborted" | "closed" = "active";
+    const liveness: AttemptLiveness = {
+      activeOwner: activeAttemptOwner,
+      owner,
+      signal,
+      lifecycleGeneration,
+    };
     let deadlineOwned = false;
     let timeoutCleanupRequested = false;
     const operation = options.getParams().replyOperation;
-    const isAttemptCurrent = () =>
-      state === "active" &&
-      activeAttemptOwner === owner &&
-      !signal.aborted &&
-      isAgentEventLifecycleGenerationCurrent(lifecycleGeneration);
+    const isAttemptCurrent = isEmbeddedAttemptCurrent.bind(liveness);
     const isCurrent = () =>
       isAttemptCurrent() &&
       authority !== undefined &&
       getAdmittedRunDelegatedAuthority(input.admittedRunContext) === authority &&
-      // A source callback can synchronously retire this attempt without closing its run.
       isAttemptCurrent();
     recoverAttemptDeadline = async () => {
       if (!operation || !timeoutCleanupRequested || !isCurrent()) {
         return false;
       }
-      // Native timeout already requested teardown. Retire admission only after
-      // exact writer fencing; its raw producer keeps execution/global custody.
       const retired =
         await readSessionControllerOperationState(operation)?.retireAdmissionAfterFencing(
           isCurrent,
@@ -247,7 +254,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
           return;
         }
         timeoutCleanupRequested = true;
-        // Native timeout unwind uses the operation's timer; replacements close this deadline.
         deadlineOwned = true;
         setLaneTaskDeadline({ kind: "bounded", deadlineAtMs: Date.now() });
       },
@@ -255,19 +261,14 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
         if (!isCurrent()) {
           return;
         }
-        state = "aborted";
-        laneTaskAbortController.abort(createAgentRunDirectAbortError());
+        liveness.signal = undefined;
+        laneTaskAbortController.abort(createAgentRunDirectAbortError("interrupt"));
         input.onAbort?.();
       },
       close: () => {
-        if (state === "closed") {
-          return;
-        }
-        // Every retry/finalizer gets a fresh closure; retained callbacks must
-        // never change the next attempt's deadline or cancellation state.
-        state = "closed";
-        if (activeAttemptOwner === owner) {
-          activeAttemptOwner = undefined;
+        liveness.signal = undefined;
+        if (activeAttemptOwner.current === owner) {
+          activeAttemptOwner.current = undefined;
           recoverAttemptDeadline = undefined;
           if (deadlineOwned) {
             setLaneTaskDeadline(undefined);
@@ -279,7 +280,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     };
   };
   const resolveLaneTimeoutError = () => {
-    // Preserve the published timeout classification without releasing raw custody early.
     if (
       laneTaskAbortedAtMs !== undefined &&
       Date.now() - laneTaskAbortedAtMs >= EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS
@@ -289,9 +289,8 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     return laneTaskTimeoutError;
   };
   const throwIfAborted = () => {
-    // Bind only this lane's admitted claim; queued children can inherit a closed parent.
-    assertPlacementCurrent?.();
     if (!abortSignal.aborted) {
+      assertPlacementCurrent?.();
       return;
     }
     const reason = resolveLaneTimeoutError() ?? abortSignal.reason;
@@ -309,27 +308,11 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     options.getParams().preparedRunAdmission?.assertSourceCurrent();
   };
 
-  const noteLaneWaitIfBusy = (lane: string) => {
-    const params = options.getParams();
-    if (!params.onLaneWait) {
-      return;
-    }
-    const snapshot = getCommandLaneSnapshot(lane);
-    if (shouldNoteLaneWait(snapshot)) {
-      params.onLaneWait({
-        waitMs: 0,
-        queuedAhead: snapshot.queuedCount + snapshot.activeCount,
-        waiting: true,
-      });
-    }
-  };
   const enqueueGlobal = async (
     task: () => Promise<EmbeddedAgentRunResult>,
     opts?: CommandQueueEnqueueOptions,
   ) => {
     let capacityHeld = false;
-    // Global-lane admission is healthy waiting, not run execution. Keep reply
-    // staleness and stuck recovery fenced until this queue grants capacity.
     let waitingForGlobalLaneAdmission = true;
     const waitingWatchdog = options.getParams().replyOperation?.watchdog ?? executionWatchdog;
     let capacityWait: SessionWatchdogWait | undefined;
@@ -343,6 +326,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
       options.getParams().replyOperation?.markWaitingForGlobalLane();
       capacityWait = waitingWatchdog?.beginWait({
         kind: "global_capacity",
+        admission: queueOptions,
         isCurrent: () => waitingForGlobalLaneAdmission && !abortSignal.aborted,
       });
     };
@@ -351,6 +335,7 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
         return;
       }
       waitingForGlobalLaneAdmission = false;
+      transitionAdmissionPhase(queueOptions);
       capacityWait?.close();
       if (ownsCapacityWait) {
         ownsCapacityWait = false;
@@ -383,56 +368,28 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
         params = { ...params, lifecycleGeneration };
         options.setParams(params);
       }
-      // Queue waits can outlive durable harness and placement bindings.
-      // Recheck and claim only after lifecycle admission, before context or hooks execute.
-      const preparedAdmission = params.preparedRunAdmission;
-      const restartRecovery = preparedAdmission
-        ? isPreparedRunRestartRecovery(preparedAdmission, params.runId)
-        : undefined;
-      const claimWriter = () => claimAgentSessionWriter(params);
-      const writerClaim = restartRecovery
-        ? await (async () => {
-            const target = params.sessionTarget;
-            if (!target?.agentId || !target.sessionKey || !target.storePath) {
-              throw new Error("Restart recovery presentation has no owned transcript target");
+      waitingWatchdog?.progress("transport", "session_writer:admission");
+      transitionAdmissionPhase(queueOptions, "writerMs");
+      const writerClaim = await claimAgentSessionWriter(params);
+      params = {
+        ...params,
+        ...(writerClaim
+          ? {
+              sessionTarget: {
+                ...params.sessionTarget,
+                expectedLifecycleRevision: writerClaim.expectedLifecycleRevision,
+                expectedWriterRunId: writerClaim.expectedWriterRunId,
+              },
             }
-            const { withRestartRecoveryPresentation } =
-              await import("../../main-session-recovery/main-session-recovery-presentation.js");
-            return withRestartRecoveryPresentation({
-              target: {
-                ...target,
-                agentId: target.agentId,
-                sessionKey: target.sessionKey,
-                sessionId: params.sessionId,
-                storePath: target.storePath,
-              },
-              runId: params.runId,
-              claimWriter,
-              assertCurrent: () => {
-                throwIfAborted();
-                assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-                if (
-                  !preparedAdmission ||
-                  !isPreparedRunRestartRecovery(preparedAdmission, params.runId)
-                ) {
-                  throw new Error("Restart recovery presentation lost its prepared source");
-                }
-              },
-            });
-          })()
-        : await claimWriter();
+          : {}),
+        providerStateScope: claimRunProviderState(params),
+      };
+      options.setParams(params);
       if (writerClaim) {
-        params = {
-          ...params,
-          sessionTarget: {
-            ...params.sessionTarget,
-            expectedLifecycleRevision: writerClaim.expectedLifecycleRevision,
-            expectedWriterRunId: writerClaim.expectedWriterRunId,
-          },
-        };
-        options.setParams(params);
         options.onSessionWriterClaimed?.(writerClaim.entry);
       }
+      waitingWatchdog?.progress("transport", "session_placement:admission");
+      transitionAdmissionPhase(queueOptions, "placementMs");
       const laneExecution = withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
         withSessionPlacementTurnAdmission(
           {
@@ -476,7 +433,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
             throwIfAborted();
             assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
             releaseQueuedContext("admitted");
-            // Queue-stage rotation may rebind, but placement admitted into a retired runtime must fail.
             claimAgentRunContext(params.runId, {
               ...existingContext,
               agentId: params.agentId ?? existingContext?.agentId,
@@ -485,11 +441,11 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
               lifecycleGeneration,
               lastActiveAt: Date.now(),
             });
-            // Queue dequeue can still block on writer or placement admission.
             finishGlobalLaneAdmission();
             waitingWatchdog?.progress("semantic", "global_capacity:admitted");
             params.replyOperation?.markGlobalLaneWaitEnded();
             params.onLaneWait?.({ waitMs: 0, queuedAhead: 0, waiting: false });
+            placementAdmitted = true;
           },
         ),
       );
@@ -500,30 +456,32 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
         );
       return await laneExecution.finally(() => releaseTerminalProducerFence?.());
     };
+    const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
+      taskIdentity,
+      abortSignal,
+      maxConcurrent: options.getParams().swarmExecutionLane?.maxConcurrent,
+      priority: isBackgroundWorkLane(options.globalLane)
+        ? "background"
+        : sessionLanePolicy.priority,
+      onQueued: (wait) => {
+        beginCapacityWait();
+        noteCapacityWait();
+        options
+          .getParams()
+          .onLaneWait?.({ waitMs: 0, queuedAhead: wait?.queuedAheadAtEnqueue ?? 0, waiting: true });
+        queueOptions.queueWait = wait;
+        transitionAdmissionPhase(queueOptions, "laneMs");
+        waitingWatchdog?.progress("transport", "global_lane:waiting");
+        opts?.onQueued?.(wait);
+      },
+      onWait: (waitMs, queuedAhead) => {
+        opts?.onWait?.(waitMs, queuedAhead);
+        options.getParams().onLaneWait?.({ waitMs, queuedAhead, waiting: true });
+      },
+      warnAfterMs: opts?.warnAfterMs,
+    };
     try {
       const { enqueue } = options.getParams();
-      if (!enqueue) {
-        noteLaneWaitIfBusy(options.globalLane);
-      }
-      // Only explicit preparation waits release capacity; timeouts retain raw-task custody.
-      const queueOptions: CommandQueueEnqueueOptions = {
-        taskIdentity,
-        abortSignal,
-        maxConcurrent: options.getParams().swarmExecutionLane?.maxConcurrent,
-        priority: isBackgroundWorkLane(options.globalLane)
-          ? "background"
-          : sessionLanePolicy.priority,
-        onQueued: () => {
-          beginCapacityWait();
-          noteCapacityWait();
-          opts?.onQueued?.();
-        },
-        onWait: (waitMs, queuedAhead) => {
-          opts?.onWait?.(waitMs, queuedAhead);
-          options.getParams().onLaneWait?.({ waitMs, queuedAhead, waiting: true });
-        },
-        warnAfterMs: opts?.warnAfterMs,
-      };
       let started = false;
       const queuedRun = withReleasableExecutionCapacity(
         (ticket) => {
@@ -551,7 +509,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
             ? enqueue(runTicket, queueOptions)
             : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
           return queued.catch((error: unknown) => {
-            // Cancel raw work before the capacity owner joins its cleanup.
             if (isCommandLaneTaskTimeoutError(error)) {
               laneTaskAbortController.abort(error);
             }
@@ -584,7 +541,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     } finally {
       operation?.markDeferredMaintenanceWaitEnded();
     }
-    // Mailbox and maintenance waits do not consume the admitted execution budget.
     noteLaneTaskProgress();
     try {
       let executing = true;
@@ -604,7 +560,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
       if (!operation) {
         watchdog.start();
       }
-      // Sessionless execution publishes no semantic progress; its deadline owns expiry.
       const detachedExecutionWait = operation
         ? undefined
         : watchdog.beginWait({
@@ -628,8 +583,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
       }, recoverExecutionDeadline);
       const abortExecution = () => {
         laneTaskAbortedAtMs ??= Date.now();
-        // A borrowed caller may cancel its nested producer without ending the
-        // outer turn. Only the controller's own cancellation starts cleanup.
         if (!operation || operation.abortSignal.aborted) {
           watchdog.beginTerminal(Date.now() + EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS);
         }
@@ -661,7 +614,6 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
 
   const enqueueSession = async <T>(task: () => Promise<T>, opts?: CommandQueueEnqueueOptions) => {
     const params = options.getParams();
-    // Retain queued context before mailbox admission, not only after a lane starts.
     releaseQueuedRunContext = retainQueuedAgentRunContext(
       params.runId,
       options.getLifecycleGeneration(),
@@ -700,11 +652,9 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
             if (operation) {
               assertSessionControllerOperation(operation);
             }
-            // Raw producer settlement owns release; no per-session command queue.
             try {
               return await enqueueAdmittedSession(task, opts);
             } finally {
-              // Never complete the operation while an admitted task or its cleanup can write.
               while (pendingGlobalExecutions.size) {
                 await Promise.allSettled(pendingGlobalExecutions);
               }
@@ -714,6 +664,11 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
           }
         },
       );
+    } catch (error) {
+      if (!placementAdmitted) {
+        params.releaseUnstartedProbe?.();
+      }
+      throw error;
     } finally {
       releaseQueuedContext("abandoned");
     }
@@ -726,6 +681,15 @@ export function createEmbeddedRunLaneController<TParams extends LaneParams>(opti
     laneTaskAbortController,
     noteLaneTaskProgress,
     setLaneTaskDeadline,
+    getExecutionDeadline: (): CommandQueueTaskDeadline | undefined =>
+      !activeAttemptOwner.current
+        ? undefined
+        : laneTaskDeadline?.kind === "bounded"
+          ? {
+              kind: "bounded",
+              deadlineAtMs: laneTaskDeadline.deadlineAtMs - EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
+            }
+          : laneTaskDeadline,
     createAttemptControls,
     throwIfAborted,
     assertCurrent,

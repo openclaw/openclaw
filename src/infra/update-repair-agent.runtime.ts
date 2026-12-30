@@ -13,11 +13,13 @@ import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../agents/tool-policy.js";
 import { buildExecRunConfig } from "../commands/agent-exec-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
 import {
   getBoundLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../plugins/legacy-sdk-resource-host.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { SystemAgentConfiguredRoute } from "../system-agent/inference-route.js";
 import { settleWithCleanup } from "./error-graph-internal.js";
@@ -39,7 +41,6 @@ const repairRuntime = {
   },
 };
 
-/** The orchestrator serializes this phase; restore every config-load env effect. */
 export async function withUpdateRepairEnvironment<T>(
   target: UpdateRepairTarget,
   run: () => Promise<T>,
@@ -48,8 +49,6 @@ export async function withUpdateRepairEnvironment<T>(
   const previousConfig = io.getRuntimeConfigSnapshot();
   const previousEnv = io.snapshotEnv(process.env);
   if (target.environment) {
-    // Rehearsal may clear live selectors, but only its isolation paths can
-    // override the host environment. Keep executable lookup and credentials host-owned.
     const environment: NodeJS.ProcessEnv = {};
     for (const key of Object.keys(process.env)) {
       if (target.environment[key] !== undefined) {
@@ -93,6 +92,7 @@ export async function withUpdateRepairEnvironment<T>(
       serviceRepairPolicy: "external",
       deferConfiguredPluginInstallRepair: Boolean(target.environment),
     }),
+    { OPENCLAW_SUPERVISOR_MODE: "external" },
   );
   io.clearRuntimeConfigSnapshot();
   paths.pinRuntimePaths();
@@ -116,7 +116,8 @@ export async function withUpdateRepairEnvironment<T>(
 async function withRepairResources<T>(run: () => Promise<T>): Promise<T> {
   const existingHost = getBoundLegacyPluginSdkResourceHost();
   const scheduler = existingHost ? existingHost.scheduler : new GatewayScheduler();
-  const host = existingHost ?? new LegacyPluginSdkResourceHost();
+  const host =
+    existingHost ?? new LegacyPluginSdkResourceHost(createLegacyPluginSdkReplyDispatch());
   if (!existingHost) {
     host.bindScheduler(scheduler);
   }
@@ -180,9 +181,6 @@ export async function prepareUpdateRepairInference(signal: AbortSignal, timeoutM
   });
 }
 
-// Operator-owned updates permit prompt-free exec, never past an explicit deny.
-// The repair workspace and filesystem tools stay within the install/candidate root;
-// host commands must follow that same scope contract.
 function repairRunConfig(
   route: SystemAgentConfiguredRoute,
   fallbacks: string[],
@@ -224,8 +222,6 @@ function repairRunConfig(
   if (exec.security === "deny" || !permitsRepair(allowedTools)) {
     return err("exec-denied-by-policy");
   }
-  // Inference selection supplies canonical provider/model refs. A fallback must
-  // pass the same repair gate before it can inherit prompt-free host execution.
   const modelFallbacks = fallbacks.filter((ref) => {
     const slash = ref.indexOf("/");
     return permitsRepair(allowedToolsForModel(ref.slice(0, slash), ref.slice(slash + 1)));
@@ -292,9 +288,7 @@ type UpdateRepairTurnParams = {
   timeoutMs: number;
   maxToolCalls: number;
   signal: AbortSignal;
-  /** Full authority for model candidates, tool admission, and tool effect guards. */
   isCurrent?: () => boolean;
-  /** Repeated run-preparation source checks; defaults to `isCurrent`. */
   isLive?: () => boolean;
 };
 
@@ -336,7 +330,7 @@ async function runScopedUpdateRepairTurn(params: UpdateRepairTurnParams) {
     abort: (reason) => controller.abort(reason),
     isCurrent: params.isCurrent,
   });
-  const deadline = Date.now() + params.timeoutMs;
+  const deadline = monotonicDeadlineAfter(params.timeoutMs);
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -411,8 +405,6 @@ async function runScopedUpdateRepairTurn(params: UpdateRepairTurnParams) {
                     sessionManager,
                     sessionPersistence: "detached",
                     agentId: route.agentId,
-                    // Keep the credential owner durable; temporary agent-exec state
-                    // intentionally excludes shared OAuth to avoid duplicate refresh owners.
                     agentDir: route.agentDir,
                     workspaceDir: target.installRoot,
                     cwd: target.installRoot,
@@ -428,7 +420,7 @@ async function runScopedUpdateRepairTurn(params: UpdateRepairTurnParams) {
                     cleanupBundleMcpOnRunEnd: true,
                     disableTrajectory: true,
                     trigger: "manual",
-                    timeoutMs: Math.max(1, deadline - Date.now()),
+                    timeoutMs: Math.max(1, remainingMonotonicMs(deadline)),
                     abortSignal: signal,
                     lane: sessionKey,
                   });

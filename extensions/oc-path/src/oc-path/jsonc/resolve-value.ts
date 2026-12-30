@@ -9,7 +9,6 @@ import type { JsoncEntry, JsoncValue } from "./ast.js";
 export function resolveJsoncValueOcPath(root: JsoncValue, segments: readonly string[]) {
   let current: JsoncValue = root;
   let lastEntry: JsoncEntry | null = null;
-  // jsonc-parser edits distinguish object keys from array indices.
   const walked: (string | number)[] = [];
 
   for (const rawSeg of segments) {
@@ -24,7 +23,7 @@ export function resolveJsoncValueOcPath(root: JsoncValue, segments: readonly str
       }
     }
     if (current.kind === "object") {
-      const entry = current.entries.find((e) => e.key === seg);
+      const entry = current.entries.findLast((e) => e.key === seg);
       if (entry === undefined) {
         return null;
       }

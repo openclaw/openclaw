@@ -4,18 +4,10 @@ import { resolveLinks } from "./markdown-links.js";
 import { linkTargets } from "./merge.js";
 import { id, text, type LoadedRecord } from "./model.js";
 
-/**
- * Page bodies are budgeted by read cost. A hub page is read whenever an agent
- * works on anything connected to it, so its body must fit one default
- * knowledge_record read; other pages get two reads. Claims are never budgeted.
- */
 export const HUB_PAGE_BUDGET_CHARS = TEXT_PAGE_DEFAULT_CHARS;
 export const PAGE_BUDGET_CHARS = 2 * TEXT_PAGE_DEFAULT_CHARS;
-/** Top decile by authored-link degree within the current partition. */
 export const DEFAULT_HUB_PERCENTILE = 90;
-/** Below this many current pages one page spans several percentile points; no hubs. */
 const HUB_MIN_PAGES = 20;
-/** A hub links with at least this many distinct pages, whatever its percentile. */
 const HUB_MIN_DEGREE = 10;
 const SECTIONS_REPORTED = 6;
 const CANDIDATES_REPORTED = 3;
@@ -80,7 +72,6 @@ const PageReport = Type.Object(
   },
   { additionalProperties: false },
 );
-/** Why a rejected receipt saved nothing: the pages whose bodies would grow past their budget. */
 export const PageBudget = Type.Object(
   { pages: Type.Array(PageReport, { maxItems: 25 }) },
   { additionalProperties: false },
@@ -88,7 +79,6 @@ export const PageBudget = Type.Object(
 export type PageBudget = Static<typeof PageBudget>;
 
 export type Section = { heading: string; level: number; start: number; end: number };
-/** ATX headings outside fenced code; each section runs to the next heading of its level or higher. */
 export function pageSections(body: string): Section[] {
   const headings: Omit<Section, "end">[] = [];
   let fence: string | undefined;
@@ -130,7 +120,6 @@ export type LinkGraph = {
   targets: ReturnType<typeof linkTargets>;
   relationships: LoadedRecord[];
 };
-/** Undirected page graph of authored body links; typed relationships and claims do not count. */
 export function linkGraph(records: readonly LoadedRecord[], current: LoadedRecord[]): LinkGraph {
   const pages = new Map(
     current.filter((r) => r.kind === "page" && r.lifecycle === "active").map((r) => [r.id, r]),
@@ -154,7 +143,6 @@ export function linkGraph(records: readonly LoadedRecord[], current: LoadedRecor
 }
 
 type HubStatus = Static<typeof PageReport>["hub"];
-/** Percentile rank by degree among current pages, with a vault-size and degree floor. */
 function hubStatus(graph: LinkGraph, pageId: string, hubPercentile: number): HubStatus {
   const degree = graph.neighbours.get(pageId)?.size ?? 0,
     pages = graph.pages.size;
@@ -177,7 +165,6 @@ function hubStatus(graph: LinkGraph, pageId: string, hubPercentile: number): Hub
 const pageBudget = (hub: Pick<HubStatus, "hub">) =>
   hub.hub ? HUB_PAGE_BUDGET_CHARS : PAGE_BUDGET_CHARS;
 
-/** Current pages connected to a page by a body link or a typed relationship. */
 export function connectedPages(graph: LinkGraph, pageId: string): LoadedRecord[] {
   const connected = new Set(graph.neighbours.get(pageId));
   for (const r of graph.relationships) {
@@ -193,7 +180,6 @@ export function connectedPages(graph: LinkGraph, pageId: string): LoadedRecord[]
 }
 
 const clip = (value: string, max: number) => Array.from(value).slice(0, max).join("");
-/** Whole-word, case-insensitive mentions of a page's title or aliases of three characters or more. */
 function pageMentions(body: string, page: LoadedRecord) {
   let count = 0;
   const names = [page.title, ...(page.metadata.aliases ?? [])].map((n) => n.trim());
@@ -263,11 +249,6 @@ function sectionReports(
 }
 
 export type PageChange = { before?: LoadedRecord; after: LoadedRecord };
-/**
- * One rule for every page-body write: growth past the page's budget is rejected;
- * an edit that keeps the body the same size or smaller always passes, so a page
- * already over budget can only shrink (the ratchet). Returns undefined to allow.
- */
 export function pageBudgetRejection(input: {
   changes: PageChange[];
   records: readonly LoadedRecord[];
@@ -307,9 +288,12 @@ export function pageBudgetRejection(input: {
     return undefined;
   }
   const [first] = pages;
+  const timeline = pages.some((page) =>
+    page.sections.some((section) => section.heading.trim().toLowerCase() === "timeline"),
+  );
   return {
     message: clip(
-      `Nothing was saved: ${first!.title} would grow to ${first!.attemptedChars} characters, past its ${first!.budgetChars}-character ${first!.hub.hub ? "hub " : ""}page budget${pages.length > 1 ? ` (and ${pages.length - 1} more page${pages.length > 2 ? "s" : ""})` : ""}. Edits that keep a body the same size or smaller always succeed. Move a whole section to its own page, new or one of the listed connected candidates, with knowledge_extract_section, then retry. Save discrete facts as claims with knowledge_remember. Do not truncate or drop content to fit.`,
+      `Nothing was saved: ${first!.title} would grow to ${first!.attemptedChars} characters, past its ${first!.budgetChars}-character ${first!.hub.hub ? "hub " : ""}page budget${pages.length > 1 ? ` (and ${pages.length - 1} more page${pages.length > 2 ? "s" : ""})` : ""}. Edits that keep a body the same size or smaller always succeed.${timeline ? " Never extract a written Timeline section: Timelines are derived from records, so retire it as the knowledge-entities profiles reference describes: a discusses note for each dated source without one, a dated event claim for every other entry, verify every entry, then delete the section." : ""} Otherwise move a whole section to its own page, new or one of the listed connected candidates, with knowledge_extract_section, then retry. Save discrete facts as claims with knowledge_remember. Do not truncate or drop content to fit.`,
       1000,
     ),
     budget: { pages },

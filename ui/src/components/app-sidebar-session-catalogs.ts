@@ -2,64 +2,38 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type {
   SessionCatalog,
   SessionCatalogHost,
+  SessionCatalogProfileRelation,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
-import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../lib/format.ts";
 import { pathDisplayName } from "../lib/path-display.ts";
 import type {
   CatalogSessionContinuedDetail,
   CatalogSessionKey,
 } from "../lib/sessions/catalog-key.ts";
-import { buildCatalogSessionKey, parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
-import type { SidebarSessionHovercardRow } from "./app-sidebar-session-types.ts";
-
-export function catalogSessionRowsByKey(rows: readonly GatewaySessionRow[]) {
-  const byKey = new Map<string, GatewaySessionRow>();
-  for (const row of rows) {
-    if (!byKey.has(row.key)) {
-      byKey.set(row.key, row);
-    }
-  }
-  return byKey;
-}
+import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import type {
+  SidebarRecentSession,
+  SidebarSessionHovercardRow,
+} from "./app-sidebar-session-types.ts";
 
 export function catalogSessionActivity(
   sessions: readonly SessionCatalogSession[],
-  liveRowsByKey: ReadonlyMap<string, GatewaySessionRow>,
-  isRunVisuallyActive: (row: GatewaySessionRow) => boolean,
+  liveRowsByKey: ReadonlyMap<string, Pick<SidebarRecentSession, "unread" | "isRunVisuallyActive">>,
 ) {
-  const rows = sessions.flatMap((session) => {
+  let running = false;
+  let unread = false;
+  for (const session of sessions) {
     const row = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
-    return row ? [row] : [];
-  });
-  return {
-    running: rows.some(isRunVisuallyActive),
-    unread: rows.some((row) => row.unread === true),
-  };
-}
-
-export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
-  const now = Date.now();
-  if (
-    timestampMs != null &&
-    Number.isFinite(timestampMs) &&
-    timestampMs <= now &&
-    now - timestampMs < 60_000
-  ) {
-    return t("common.now");
+    running ||= row
+      ? row.isRunVisuallyActive === true
+      : session.status === "active" || session.status === "running";
+    unread ||= row?.unread === true;
   }
-  return formatRelativeTimestamp(timestampMs, {
-    fallback: "",
-    suffix: timestampMs != null && timestampMs > now,
-  });
-}
-
-export function normalizeCatalogTimestamp(timestamp: number | undefined): number | undefined {
-  return timestamp !== undefined && timestamp < 1_000_000_000_000 ? timestamp * 1000 : timestamp;
+  return { running, unread };
 }
 
 export function findCatalogSessionHovercardRow(params: {
@@ -71,31 +45,20 @@ export function findCatalogSessionHovercardRow(params: {
   for (const catalog of params.catalogs) {
     for (const host of catalog.hosts) {
       for (const session of host.sessions) {
-        const key =
-          session.sessionKey ??
-          buildCatalogSessionKey({
-            catalogId: catalog.id,
-            hostId: host.hostId,
-            threadId: session.threadId,
-          });
         const matchesCatalogKey =
-          // Routed catalog keys keep agent ownership; source lookup ignores only that prefix.
           catalogKey?.catalogId === catalog.id &&
           catalogKey.hostId === host.hostId &&
           catalogKey.threadId === session.threadId;
-        if (key !== params.sessionKey && !matchesCatalogKey) {
+        if (session.sessionKey !== params.sessionKey && !matchesCatalogKey) {
           continue;
         }
         const cwd = normalizeOptionalString(session.cwd);
         const branch = normalizeOptionalString(session.gitBranch);
-        // A catalog cwd is authoritative workspace context, but it does not by
-        // itself prove repository identity; only projected Git facts do that.
         return {
           ...params.liveRow,
           hasActiveRun: params.liveRow?.hasActiveRun === true,
           hasAutomation: params.liveRow?.hasAutomation === true,
           label: params.liveRow?.label ?? (session.name || session.threadId),
-          // Once adopted, even an unset live color overrides stale catalog metadata.
           color: params.liveRow ? params.liveRow.color : session.color,
           createdActor: params.liveRow?.createdActor ?? session.createdActor,
           createdAt: params.liveRow?.createdAt ?? normalizeCatalogTimestamp(session.createdAt),
@@ -117,8 +80,6 @@ export function findCatalogSessionHovercardRow(params: {
   return params.liveRow;
 }
 
-/** Session keys already adopted into OpenClaw sessions; the regular list hides
-    these so each adopted session stays a single selectable catalog row. */
 export function adoptedCatalogSessionKeys(catalogs: readonly SessionCatalog[]): Set<string> {
   const keys = new Set<string>();
   for (const catalog of catalogs) {
@@ -142,8 +103,6 @@ export function catalogErrorMessages(catalog: SessionCatalog): string[] {
   };
   add(catalog.error);
   for (const host of catalog.hosts) {
-    // A disconnected empty host is normal fleet state, not a provider failure.
-    // Cached rows still expose the host-level offline badge when the host is visible.
     if (host.error?.code !== "NODE_OFFLINE") {
       add(host.error);
     }
@@ -155,7 +114,6 @@ export type SidebarSessionCatalog = SessionCatalog & { visibleHosts: SessionCata
 
 type SessionVisibilityRow = Pick<GatewaySessionRow, "key" | "archived" | "snoozedUntil">;
 
-/** Section peers and rendering share the same owner-filtered catalogs and discovery failures. */
 export function projectSidebarSessionCatalogs(
   catalogs: readonly SessionCatalog[],
   ownerId: string | null,
@@ -163,27 +121,35 @@ export function projectSidebarSessionCatalogs(
   isSessionHidden?: (row: SessionVisibilityRow) => boolean,
   involvingSessionKeys?: ReadonlySet<string>,
 ): SidebarSessionCatalog[] {
-  // The current list wins over cached agent lists, including an unset live owner.
-  const liveRowsByKey = new Map(liveRows.toReversed().map((row) => [row.key, row]));
+  let liveRowsByKey: Map<string, GatewaySessionRow> | undefined;
+  function findLiveRow(key: string) {
+    if (!liveRowsByKey) {
+      liveRowsByKey = new Map();
+      // Primary rows precede cached agent rows and must win on duplicate keys.
+      for (let i = liveRows.length - 1; i >= 0; i--) {
+        const row = liveRows[i]!;
+        liveRowsByKey.set(row.key, row);
+      }
+    }
+    return liveRowsByKey.get(key);
+  }
+
   return catalogs.flatMap((catalog) => {
     const visibleHosts: SessionCatalogHost[] = [];
     for (const host of catalog.hosts) {
       const sessions = host.sessions.filter((session) => {
-        // Catalog access and creator attribution do not establish involvement.
-        // Only the Gateway-filtered backing roster can admit a catalog row.
         if (
+          !host.profileRelation &&
           involvingSessionKeys &&
           (!session.sessionKey || !involvingSessionKeys.has(session.sessionKey))
         ) {
           return false;
         }
-        const adoptedRow = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
-        // A committed archive can leave the loaded roster before the catalog refreshes.
-        // Its adopted key still belongs to the canonical session lifecycle owner.
+        const adoptedRow = session.sessionKey ? findLiveRow(session.sessionKey) : undefined;
         if (session.sessionKey && isSessionHidden?.(adoptedRow ?? { key: session.sessionKey })) {
           return false;
         }
-        if (!ownerId) {
+        if (!ownerId || host.profileRelation) {
           return true;
         }
         const effectiveOwnerId = adoptedRow ? adoptedRow.owner?.actor.id : session.createdActor?.id;
@@ -193,9 +159,9 @@ export function projectSidebarSessionCatalogs(
         visibleHosts.push(sessions.length === host.sessions.length ? host : { ...host, sessions });
       }
     }
-    // Discovery failures may expose an empty catalog, not sessions excluded by the user's filter.
+    const partial = catalog.hosts.some((host) => host.error?.code === "FILTER_PARTIAL");
     return visibleHosts.length > 0 ||
-      (catalog.hosts.every((host) => host.sessions.length === 0) &&
+      ((partial || catalog.hosts.every((host) => host.sessions.length === 0)) &&
         catalogErrorMessages(catalog).length > 0)
       ? [{ ...catalog, visibleHosts }]
       : [];
@@ -208,7 +174,6 @@ export type CatalogRowControls = Partial<
 
 export type CatalogBackingSessionDisplay = {
   catalogIdentityKey: string;
-  catalogMenu: CatalogSessionMenuRequest;
   rowRef?: (
     element: HTMLElement,
     controls: CatalogRowControls,
@@ -218,10 +183,12 @@ export type CatalogBackingSessionDisplay = {
 };
 
 export type CatalogSessionMenuRequest = {
+  originalUrl?: string;
   key: CatalogSessionKey;
   agentId: string;
   routeId: "chat" | "new-session";
   navigation: ApplicationNavigationOptions;
+  profileRelation?: SessionCatalogProfileRelation;
   canOpenTerminal: boolean;
   canDelete: boolean;
   name: string;
@@ -229,8 +196,6 @@ export type CatalogSessionMenuRequest = {
   meta: string;
 };
 
-/** Stamps a freshly adopted session key onto its catalog row so the sidebar
-    binds it before the next catalog poll confirms the adoption. */
 export function bindAdoptedCatalogSession(
   catalogs: readonly SessionCatalog[],
   detail: CatalogSessionContinuedDetail,

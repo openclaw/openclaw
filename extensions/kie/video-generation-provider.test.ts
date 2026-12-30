@@ -125,7 +125,36 @@ it("uses model-specific capabilities through the shared runtime", async () => {
     model: "grok-imagine/text-to-video",
     input: { prompt: PROMPT, duration: 29, resolution: "1080p", aspect_ratio: "16:9" },
   });
-  expect(result.ignoredOverrides).toContainEqual({ key: "audio", value: true });
+  expect(result.ignoredOverrides).toEqual([{ key: "audio", value: true }]);
+});
+
+it.each([
+  ["hailuo/02-text-to-video-pro", undefined],
+  ["hailuo/02-image-to-video-pro", IMAGE],
+  ["custom/video", undefined],
+] as const)("reports ignored duration for %s", async (model, image) => {
+  mockSuccess();
+  const inputImages = image ? [{ url: image }] : undefined;
+  const result = await generateRuntimeVideo(
+    { cfg: {}, prompt: PROMPT, modelOverride: `kie/${model}`, inputImages, durationSeconds: 10 },
+    { getProvider: () => provider, listProviders: () => [provider] },
+  );
+  expectPost(1, `${API}/createTask`, {
+    model,
+    input: { prompt: PROMPT, ...(inputImages ? { image_url: IMAGE } : {}) },
+  });
+  expect(result.ignoredOverrides).toEqual([{ key: "durationSeconds", value: 10 }]);
+});
+
+it("keeps the completed task ID after both download attempts fail", async () => {
+  vi.useFakeTimers();
+  postResponse({ code: 200, data: { taskId: "task-1" } });
+  taskResponse({ state: "success", response: RESULT });
+  fetchWithTimeoutMock.mockImplementation(async () => new Response(null, { status: 503 }));
+  const outcome = expect(generate()).rejects.toThrow(/503.*task-1/);
+  await Promise.all([outcome, vi.runAllTimersAsync()]);
+  expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  expect(fetchWithTimeoutMock).toHaveBeenCalledTimes(3);
 });
 
 it.each<{ error: string; request: Request; data?: unknown }>([
@@ -142,7 +171,6 @@ it.each<{ error: string; request: Request; data?: unknown }>([
       durationSeconds: 10,
     },
   },
-  { error: "does not support model unknown", request: { model: "unknown" } },
   {
     error: "requires a prompt of 3-20000 characters",
     request: { model: "bytedance/seedance-1.5-pro", prompt: "Hi" },

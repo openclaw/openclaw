@@ -1,4 +1,3 @@
-// Preserve fixture setup before the runtime modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it } from "vitest";
@@ -75,7 +74,7 @@ it("waits for the cancelled preparation's actual return before Stop completes", 
     upstream.abort();
     finishPreparation.resolve();
     const result = await preparation.catch(() => undefined);
-    (result?.kind === "admitted" ? result.turn.operation : result?.operation)?.complete();
+    (result?.kind === "skipped" ? result.operation : result?.turn.operation)?.complete();
     const claim = queued.controllerInput?.claim;
     if (claim) {
       mailbox.releaseSessionControllerClaim(claim);

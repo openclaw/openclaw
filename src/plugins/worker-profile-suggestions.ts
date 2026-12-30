@@ -17,7 +17,6 @@ import type {
 
 const log = createSubsystemLogger("plugins");
 
-/** Reads only declared setup surfaces; configured profiles remain the sole placement authority. */
 export async function resolveSuggestedWorkerProfile(params: {
   config: OpenClawConfig;
   refresh?: boolean;

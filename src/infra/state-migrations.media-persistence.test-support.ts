@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
-import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
 import {
   encodeSessionArchiveContent,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
@@ -32,10 +31,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import { seedOpenClawAgentSchemaV21 } from "../state/openclaw-agent-schema-v21.test-support.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
@@ -61,7 +57,6 @@ export function createLegacyDatabaseFixture(params: {
   path?: string;
   schemaVersion?: number;
 }): string {
-  // Establish known deletion history before writing this active legacy store.
   openOpenClawStateDatabase({ env: params.env });
   const agentId = params.agentId ?? "main";
   const schemaVersion = params.schemaVersion ?? PREVIOUS_VERSION;
@@ -170,7 +165,6 @@ function seedHistoricalTranscriptProjection(
       : tree.hasLeafControl
         ? []
         : events.map((event, index) => ({ index, event }));
-  // Keep fixture writes on the historical schema; current projection readers need newer columns.
   const active = database.prepare(`INSERT INTO session_transcript_active_events
     (session_id,active_position,event_seq,message_position,context_eligible) VALUES(?,?,?,?,?)`);
   const fts = database.prepare(`INSERT INTO session_transcript_fts
@@ -262,10 +256,4 @@ export function writeArchive(filePath: string, events: FixtureEvent[], compresse
     throw new Error("test runtime does not support zstd");
   }
   fs.writeFileSync(filePath, encoded?.bytes ?? content);
-}
-
-export function cleanupMediaPersistenceFixtures(tempDirs: string[]): void {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
 }

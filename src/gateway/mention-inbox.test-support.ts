@@ -136,8 +136,6 @@ async function createFixture(cfg: OpenClawConfig, options: InboxFixtureOptions) 
     onResponse?: GatewayRequestHandlerOptions["respond"],
   ) {
     let response: { ok: boolean; payload?: unknown; error?: ErrorShape } | undefined;
-    // Mention publication tests depend on dispatch staying in the current stack.
-    // Only involvement tests need the broader session mutation runtime.
     const handler =
       method === "sessions.setInvolvement"
         ? (await import("./server-methods/sessions-mutations.js")).sessionMutationHandlers[method]

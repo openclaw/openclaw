@@ -202,21 +202,21 @@ describe("resolveCliRuntimeExecutionProvider", () => {
     );
   });
 
-  it("keeps standalone CLI backend provider refs visible", () => {
-    cliBackendsTesting.setDepsForTest({
-      resolveRuntimeCliBackends: () => [
-        claudeBinding,
-        { id: "acme-cli", pluginId: "acme", config: { command: "acme" } },
-      ],
-    });
-
-    const isVisibleProvider = createModelPickerVisibleProviderPredicate();
-
-    expect(isCliRuntimeProvider("claude-cli")).toBe(true);
-    expect(isVisibleProvider("claude-cli")).toBe(false);
-    expect(isCliRuntimeProvider("acme-cli")).toBe(false);
-    expect(isVisibleProvider("acme-cli")).toBe(true);
-  });
+  it.each([undefined, "acme-cli"])(
+    "keeps standalone CLI refs visible (binding %s)",
+    (modelProvider) => {
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: () => [
+          claudeBinding,
+          { id: "acme-cli", pluginId: "acme", modelProvider, config: { command: "acme" } },
+        ],
+      });
+      const isVisibleProvider = createModelPickerVisibleProviderPredicate();
+      expect(isCliRuntimeProvider("claude-cli")).toBe(true);
+      expect(isVisibleProvider("claude-cli")).toBe(false);
+      expect(isVisibleProvider("acme-cli")).toBe(true);
+    },
+  );
 
   it("recognizes runtime providers without loading unrelated setup backends", () => {
     cliBackendsTesting.setDepsForTest({
@@ -252,7 +252,6 @@ describe("resolveCliRuntimeExecutionProvider", () => {
       { provider: "claude-cli", id: "claude-opus-5" },
       { provider: "anthropic", id: "claude-haiku-5", agentRuntime: { id: "claude-cli" } },
       { provider: "claude-cli", id: "claude-haiku-5" },
-      // A session runtime override, not config, routes this row through Claude CLI.
       { provider: "anthropic", id: "claude-sonnet-5", agentRuntime: { id: "claude-cli" } },
       { provider: "claude-cli", id: "claude-sonnet-5" },
       { provider: "anthropic", id: "claude-fable-5", agentRuntime: { id: "openclaw" } },
@@ -276,7 +275,6 @@ describe("resolveCliRuntimeExecutionProvider", () => {
       "anthropic/claude-fable-5",
       "claude-cli/claude-fable-5",
     ]);
-    // A role that may see only the Claude CLI rows keeps them.
     const cliOnly = prepareOperatorModelPolicy({
       cfg: config,
       policy: { allow: ["claude-cli/*"] },
@@ -302,6 +300,7 @@ describe("areRuntimeModelRefsEquivalent", () => {
   it("does not load setup runtime aliases for already-identical refs", () => {
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupRegistry: unexpectedMetadata,
+      resolvePluginSetupCliBackend: unexpectedMetadata,
       resolveRuntimeCliBackends: () => [],
     });
 

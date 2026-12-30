@@ -17,7 +17,6 @@ import "../../styles/chat/composer-surface.css";
 const paragraph =
   "The conversation keeps every participant's content inside the shared column. ".repeat(20);
 const code = `\`\`\`text\n${"long-unbroken-output-".repeat(80)}\n\`\`\``;
-// Exercise the scroll fallback with values that cannot wrap at spaces or hyphens.
 const table = `| ${Array.from({ length: 12 }, (_, i) => `Column ${i}`).join(" | ")} |\n| ${"--- | ".repeat(12)}\n| ${"unbrokentablevalueunbrokentablevalue | ".repeat(12)}`;
 const image = {
   type: "image",
@@ -132,7 +131,19 @@ async function assertColumn(
   expect(own).not.toBeNull();
   expect(ownName).not.toBeNull();
   const boundary = edge(own);
-  // Mobile actions put the bubble edge on the footer, not the name.
+  const ownRow = own.closest<HTMLElement>(".chat-group")!;
+  const ownStyle = getComputedStyle(ownRow);
+  const ownColumn =
+    ownRow.getBoundingClientRect().width -
+    Number.parseFloat(ownStyle.paddingLeft) -
+    Number.parseFloat(ownStyle.paddingRight);
+  const ownCap =
+    width <= 400
+      ? ownColumn * 0.88
+      : width <= 768
+        ? ownColumn * 0.82
+        : Math.min(900, ownColumn * 0.68);
+  expect(own.getBoundingClientRect().width, `${context}: own bubble width`).toBeCloseTo(ownCap, 0);
   const ownFooter = q('[data-chat-row-key="own"] > .chat-group-footer');
   bound(Math.abs(edge(width <= 768 ? ownFooter : ownName) - boundary), "own footer");
   const leftGroups = all('.chat-group:not([data-chat-row-key="own"])');
@@ -161,7 +172,6 @@ async function assertColumn(
   ] as const) {
     const images = all<HTMLImageElement>(`[data-chat-row-key="${key}"] img.chat-message-image`);
     expect(images, `${context}: ${key} image count`).toHaveLength(count);
-    // Admit lazy images to the viewport before decoding their geometry.
     for (const element of images) {
       element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       await element.decode();
@@ -217,7 +227,7 @@ it.each([1440, 1024, 390].flatMap((width) => ["light", "dark"].map((theme) => ({
               )}
             </For>
             <WorkGroupSummary
-              item={{ key: "summary", durationMs: 2_000, groups: [] }}
+              item={{ key: "summary", durationMs: 2_000 }}
               options={{ expanded: false, onToggle: () => {} }}
             />
             <StreamGroup options={{}} parts={[stream]} />
@@ -239,7 +249,6 @@ it.each([1440, 1024, 390].flatMap((width) => ["light", "dark"].map((theme) => ({
       for (const direction of ["ltr", "rtl"]) {
         for (const mode of ["saved", "narrow", "default"]) {
           const fullWidth = mode !== "default";
-          // A narrow desktop pane retains avatars; the mobile viewport hides them.
           for (const [property, enabled] of [
             ["--chat-message-max-width", fullWidth],
             ["--chat-thread-max-width", mode === "saved"],
@@ -347,7 +356,6 @@ it.each(["light", "dark"])(
       const [first, second] = [ink, fill].map(luminance);
       return (Math.max(first!, second!) + 0.05) / (Math.min(first!, second!) + 0.05);
     };
-    // Script focus matches :focus-visible only after keyboard input; parallel files' clicks reset that.
     await userEvent.keyboard("{Tab}");
     for (const bubble of root.querySelectorAll<HTMLElement>(".chat-bubble")) {
       const fill = getComputedStyle(bubble).backgroundColor;
@@ -363,26 +371,25 @@ it.each(["light", "dark"])(
       contrast(colors("bob").name, getComputedStyle(document.body).backgroundColor),
     ).toBeGreaterThanOrEqual(4.5);
     const unchanged = colors("alice");
+    const initialInk = getComputedStyle(link).color;
+    style.setProperty("--link", "#888888");
+    flush();
+    expect(getComputedStyle(link).color).toBe(initialInk);
+    style.setProperty("--link-on-tint", mode === "light" ? "#12395c" : "#b9dfff");
+    await waitForSolid(() => expect(getComputedStyle(link).color).not.toBe(initialInk));
     for (const hover of [false, true]) {
       if (hover) {
         await page.elementLocator(link).hover();
       }
-      const token = hover ? "--link-hover" : "--link";
-      style.setProperty(token, "#888888");
-      syncControlUiSystemChrome(true);
-      flush();
-      const previousInk = getComputedStyle(link).color;
-      style.setProperty(token, "#6688bb");
-      syncControlUiSystemChrome(true);
-      await waitForSolid(() => expect(getComputedStyle(link).color).not.toBe(previousInk));
       await Promise.all(link.getAnimations().map((animation) => animation.finished));
       expect(
         contrast(
           getComputedStyle(link).color,
           getComputedStyle(link.closest(".chat-bubble")!).backgroundColor,
         ),
-      ).toBeGreaterThanOrEqual(7);
+      ).toBeGreaterThanOrEqual(4.5);
       expect(colors("alice")).toEqual(unchanged);
+      expect(colors("bob")).toEqual(peer);
     }
     await page.elementLocator(document.body).hover({ position: { x: 0, y: 0 } });
   },

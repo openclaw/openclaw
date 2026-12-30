@@ -2,8 +2,14 @@ import os from "node:os";
 import path from "node:path";
 import { shortenPathWithHome } from "../../infra/home-display.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import type { SkillUsagePath } from "../../skills/types.js";
 import { normalizeSandboxInputPath, resolveSandboxInputPath } from "../sandbox-paths.js";
 import type { SandboxFsBridgeContext } from "./backend-handle.types.js";
+import type {
+  ReadOnlyWorkspaceSkillMount,
+  SandboxFsMount,
+  SandboxFsPreparation,
+} from "./fs-bridge.types.js";
 import {
   isSandboxHostPathAbsolute,
   resolveSandboxHostPathViaExistingAncestor,
@@ -17,14 +23,8 @@ import {
   resolveSandboxMountSelection,
   resolveSandboxBindMounts,
   resolveSandboxTmpfsMounts,
+  resolveReadOnlyWorkspaceSkillMounts,
 } from "./workspace-mounts.js";
-
-export type SandboxFsMount = {
-  hostRoot: string;
-  containerRoot: string;
-  writable: boolean;
-  source: "workspace" | "agent" | "bind" | "protectedSkill";
-};
 
 export type SandboxResolvedFsPath = {
   hostPath: string;
@@ -33,7 +33,10 @@ export type SandboxResolvedFsPath = {
   writable: boolean;
 };
 
-export function buildSandboxFsMounts(sandbox: SandboxFsBridgeContext): SandboxFsMount[] {
+export function buildSandboxFsMounts(
+  sandbox: SandboxFsBridgeContext,
+  readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
+): SandboxFsMount[] {
   return resolveSandboxMountSelection({
     workspaceDir: sandbox.workspaceDir,
     agentWorkspaceDir: sandbox.agentWorkspaceDir,
@@ -42,6 +45,7 @@ export function buildSandboxFsMounts(sandbox: SandboxFsBridgeContext): SandboxFs
     workspaceAccess: sandbox.workspaceAccess,
     binds: sandbox.docker.binds,
     readOnlyResourceMounts: sandbox.readOnlyResourceMounts,
+    readOnlyWorkspaceSkillMounts,
   }).mounts.map((mount) => ({
     hostRoot: path.resolve(mount.hostPath),
     containerRoot: mount.containerPath,
@@ -50,16 +54,55 @@ export function buildSandboxFsMounts(sandbox: SandboxFsBridgeContext): SandboxFs
   }));
 }
 
-/** Select a read-only copy whose original source is also protected from guest writes. */
-export function resolveProtectedSandboxDirectory(
-  sandbox: SandboxFsBridgeContext,
-  hostDirectory: string,
-  originalSourceDirectory: string,
-): string | null {
-  const mounts = buildSandboxFsMounts(sandbox);
+export function resolveSandboxFsPreparation(input: {
+  sandbox: Omit<SandboxFsBridgeContext, "backend" | "fsPreparation">;
+  skillUsagePaths: SkillUsagePath[];
+}): SandboxFsPreparation {
+  const { sandbox } = input;
+  const readOnlyWorkspaceSkillMounts = resolveReadOnlyWorkspaceSkillMounts({
+    ...sandbox,
+    workdir: sandbox.containerWorkdir,
+  });
+  const mounts = buildSandboxFsMounts(sandbox, readOnlyWorkspaceSkillMounts).map((mount) =>
+    Object.assign(mount, {
+      canonicalHostRoot: resolveSandboxHostPathViaExistingAncestor(mount.hostRoot),
+    }),
+  );
   const containerOnlyMounts = resolveSandboxTmpfsMounts(sandbox.docker.tmpfs).map(
     (mount) => mount.containerPath,
   );
+  const writableMounts = mounts
+    .filter((mount) => mount.writable)
+    .map((mount) => ({
+      mount,
+      hostRoot: mount.canonicalHostRoot,
+    }));
+  const protectedSkills: SandboxFsPreparation["protectedSkills"] = [];
+  for (const usage of input.skillUsagePaths) {
+    const sourceFile = usage.sourceFilePath ?? usage.skillFile;
+    const containerRoot = resolveProtectedSandboxDirectory(
+      sandbox,
+      mounts,
+      containerOnlyMounts,
+      writableMounts,
+      path.dirname(usage.readPath),
+      path.dirname(sourceFile),
+    );
+    if (containerRoot) {
+      protectedSkills.push({ name: usage.skillName, sourceFile, containerRoot });
+    }
+  }
+  return { mounts, readOnlyWorkspaceSkillMounts, protectedSkills };
+}
+
+function resolveProtectedSandboxDirectory(
+  sandbox: SandboxFsBridgeContext,
+  mounts: SandboxFsMount[],
+  containerOnlyMounts: string[],
+  writableMounts: Array<{ mount: SandboxFsMount; hostRoot: string }>,
+  hostDirectory: string,
+  originalSourceDirectory: string,
+): string | null {
   let resolved: SandboxResolvedFsPath;
   try {
     resolved = resolveSandboxFsPathWithMounts({
@@ -71,17 +114,14 @@ export function resolveProtectedSandboxDirectory(
       containerOnlyMounts,
     });
   } catch {
-    // Unmapped or container-only sources cannot establish installation provenance.
     return null;
   }
   const source = resolveSandboxHostPathViaExistingAncestor(hostDirectory);
-  const writableAlias = [source, originalSourceDirectory].some((directory) => {
-    const canonicalDirectory = resolveSandboxHostPathViaExistingAncestor(directory);
-    return mounts.some((mount) => {
-      if (!mount.writable) {
-        return false;
-      }
-      const hostRoot = resolveSandboxHostPathViaExistingAncestor(mount.hostRoot);
+  const writableAlias = [
+    source,
+    resolveSandboxHostPathViaExistingAncestor(originalSourceDirectory),
+  ].some((canonicalDirectory) => {
+    return writableMounts.some(({ mount, hostRoot }) => {
       const relative = isPathInside(hostRoot, canonicalDirectory)
         ? path.relative(hostRoot, canonicalDirectory)
         : isPathInside(canonicalDirectory, hostRoot)
@@ -91,8 +131,6 @@ export function resolveProtectedSandboxDirectory(
         return false;
       }
       const alias = path.posix.join(mount.containerRoot, ...relative.split(path.sep));
-      // The normal writable workspace is safe when its protected child wins here;
-      // a second visible writable mapping still permits replacement of the source.
       return (
         resolveSandboxFsMount(mounts, alias, containerOnlyMounts, {
           containerOnlyAsUnmapped: true,
@@ -161,8 +199,6 @@ export function resolveSandboxFsPathWithMounts(params: {
   containerOnlyMounts?: readonly string[];
 }): SandboxResolvedFsPath {
   const mountsByContainer = params.mounts.toSorted(compareMountsByContainerPath);
-  // The default workspace is an input alias, not a readable host mount. It wins
-  // exact host-root ties so a second bind cannot redirect cwd-relative inputs.
   const workspaceAlias: SandboxFsMount = {
     hostRoot: path.resolve(params.defaultWorkspaceRoot),
     containerRoot: params.defaultContainerRoot,
@@ -182,8 +218,6 @@ export function resolveSandboxFsPathWithMounts(params: {
   const inputPosix = normalizePosixInput(normalizeSandboxInputPath(input));
 
   if (path.posix.isAbsolute(inputPosix)) {
-    // Host-absolute inputs can live beneath a container-only /tmp. Only claim
-    // a container input here when a host-backed mount provides its namespace.
     const containerMount = mountsByContainer.find((mount) =>
       isPathInsideContainerRoot(mount.containerRoot, inputPosix),
     );
@@ -266,9 +300,6 @@ function resolveMountedContainerPath(
 }
 
 function compareMountsByContainerPath(a: SandboxFsMount, b: SandboxFsMount): number {
-  // Keep resolver ordering aligned with docker mount precedence for default
-  // workspace mounts, but never let bridge policy classify protected skills
-  // as writable.
   return (
     b.containerRoot.length - a.containerRoot.length ||
     MOUNT_SOURCE_PRIORITY[b.source] - MOUNT_SOURCE_PRIORITY[a.source]
@@ -323,8 +354,6 @@ function findMountByHostPath(
   mount: SandboxFsMount;
   relativeHostPath: string;
 } | null {
-  // Preserve explicit input spelling before resolving source aliases. A longer
-  // canonical source must not steal cwd from a symlinked workspace input root.
   const lexical = mounts.find((mount) => isPathInside(mount.hostRoot, path.resolve(target)));
   if (lexical) {
     return { mount: lexical, relativeHostPath: path.relative(lexical.hostRoot, target) };
@@ -341,8 +370,6 @@ function findMountByHostPath(
 function relativePathInsideHost(root: string, target: string): string | null {
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(path.resolve(root));
   const resolvedTarget = path.resolve(target);
-  // Preserve the final path segment so pre-existing symlink leaves are validated
-  // by the dedicated symlink guard later in the bridge flow.
   const canonicalTargetParent = resolveSandboxHostPathViaExistingAncestor(
     path.dirname(resolvedTarget),
   );
@@ -362,6 +389,5 @@ function mountedHostPathToContainer(params: {
 }
 
 function normalizePosixInput(value: string): string {
-  // Convert native separators, not literal backslashes in POSIX filenames.
   return value.split(path.sep).join(path.posix.sep);
 }

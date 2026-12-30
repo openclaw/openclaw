@@ -9,16 +9,18 @@ import {
   writeSubagentSessionEntry,
 } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { enqueueSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
-import { observeSwarmSchedulerWork } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import {
+  enqueueSwarmRun,
+  observeSwarmSchedulerWork,
+} from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { LegacyContextEngine } from "../../context-engine/legacy.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
-import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 
 type RegisteredRun = Parameters<typeof registerSubagentRun>[0];
 type RunDefaults = "requesterAgentId" | "requesterDisplayKey" | "task" | "cleanup" | "collect";
@@ -30,8 +32,8 @@ type SeedRun = Omit<FixtureRun, "sessionEntry" | "childAgentId" | "requesterSess
     lifecycleRevision?: string;
   };
 
-vi.mock("../server-recovery-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server-recovery-runtime-context.js")>()),
+vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest:
     () =>
     async ({ method }: { method: string }) => {
@@ -62,7 +64,6 @@ export function useChatAbortRegistryFixture() {
   const settle = (keepObserving = true) =>
     settleSubagentRegistryPersistenceWork(() => settleRootWork(keepObserving));
   beforeEach(async () => {
-    // A failed drain retains its stores; the next case must not replace their owner.
     if (stateDir) {
       throw new Error("Previous chat abort registry fixture cleanup is incomplete");
     }
@@ -72,10 +73,9 @@ export function useChatAbortRegistryFixture() {
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     setTestEnvValue("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     await writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
-    clearConfigCache();
     clearRuntimeConfigSnapshot();
-    await captureRuntimeConfigAsyncReader()();
-    releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
+    await captureRuntimeConfigAsyncReader({ observe: false })();
+    releaseProfileCatalog = (await prepareUserProfileCatalogForTest()).release;
     settleRootWork = observeRootWork();
   });
   afterEach(async () => {
@@ -88,17 +88,14 @@ export function useChatAbortRegistryFixture() {
       schedulerClosed = true;
     }, recordFailure);
     await settle(false).catch(recordFailure);
-    // Delivery results can settle before their detached root's cleanup tail.
     if (schedulerClosed && getActiveGatewayRootWorkCount() === 0) {
       try {
         await resetSubagentRegistryForTests({ persist: false });
         releaseProfileCatalog?.();
         releaseProfileCatalog = undefined;
         await cleanupSessionStateForTest({ stateDir: stateDir || undefined });
-        clearConfigCache();
         clearRuntimeConfigSnapshot();
         if (stateDir) {
-          // Resource cleanup finished; removal failure must not retain a retired owner.
           await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);
         }
         env.restore();
@@ -125,10 +122,10 @@ export function useChatAbortRegistryFixture() {
     });
   return {
     settle,
-    writeSession: (sessionKey: string, sessionId: string) =>
+    writeSession: (sessionKey: string, sessionId: string, agentId = "main") =>
       writeSubagentSessionEntry({
         stateDir,
-        agentId: "main",
+        agentId,
         sessionKey,
         defaultSessionId: sessionId,
       }),

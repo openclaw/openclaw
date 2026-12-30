@@ -1,22 +1,32 @@
 /* @vitest-environment jsdom */
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAgentCapability } from "../lib/agents/index.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../lib/sessions/session-capability.test-support.ts";
+import * as errors from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   clearBootRecords,
   persistBootRecord,
   readBootRecord,
   resolveBootRecordAuth,
+  selectBootRecordSignIn,
   subscribeBootRecordChanges,
   type BootRecord,
 } from "./boot-record.ts";
-import { subscribeWarmBootConnection } from "./bootstrap-warm-boot.ts";
-import { makeBootRecord } from "./bootstrap.test-support.ts";
+import {
+  subscribeBootRecordPersistence,
+  subscribeWarmBootConnection,
+} from "./bootstrap-warm-boot.ts";
+import { makeBootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 
 const credential = () => "test-token";
 const recordScope = "https://gateway.example";
-const recordKey = `openclaw.control.bootRecord.v1:${recordScope}`;
+const recordKey = `openclaw.control.bootRecord.v1:${recordScope}#token`;
 const record = (overrides: Partial<BootRecord> = {}) =>
   makeBootRecord(recordScope, {
     groups: [{ name: "Work", position: 0 }],
@@ -76,6 +86,7 @@ describe("Control UI boot record", () => {
     connection?.gateway.stop();
     connection = undefined;
     clearBootRecords();
+    selectBootRecordSignIn(undefined);
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -112,6 +123,75 @@ describe("Control UI boot record", () => {
       expect(readBootRecord("https://another.example", credential)).toBeNull();
     },
   );
+
+  it("preserves boot write deadlines across row and Gateway updates and catalog changes", async () => {
+    const { gateway, current, scope } = createConnection();
+    gateway.connect();
+    const client = current();
+    let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
+    let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
+    client.request.mockImplementation(async (method) => {
+      switch (method) {
+        case "agents.list":
+          return makeBootRoster();
+        case "sessions.groups.list":
+          return { groups, sectionOrder };
+        case "sessions.groups.update":
+          return { defaults: [{ name: "Work", cwd: "/work", worktree: true }] };
+        case "sessions.list":
+          return sessionsResult([{ key: "agent:main:main", kind: "direct", updatedAt: 1 }]);
+        default:
+          throw new Error(`Unexpected request: ${method}`);
+      }
+    });
+    client.testOptions.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: {
+        role: "operator",
+        scopes: ["operator.read", "operator.write"],
+        method: "trusted-proxy",
+        recoveryScope: "account-a",
+      },
+      features: {
+        methods: ["agents.list", "sessions.list", "sessions.groups.list", "sessions.groups.update"],
+      },
+      snapshot: { presence: [{ ts: 0, instanceId: client.instanceId, user: { id: "profile-a" } }] },
+    });
+    const agents = createAgentCapability(gateway);
+    const sessions = createTestSessionCapability(gateway);
+    await agents.ensureList();
+    await sessions.groupsLoad();
+    const persistence = subscribeBootRecordPersistence({ gateway, agents, sessions }, null);
+    disposers.push(persistence.dispose, sessions.dispose, () => agents.dispose());
+
+    await sessions.refresh({ agentId: "main", force: true });
+    await vi.advanceTimersByTimeAsync(400);
+    gateway.setSessionKey("agent:main:other");
+    await sessions.refresh({ agentId: "main", force: true });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(readBootRecord(scope, () => "")?.groups).toEqual(groups);
+
+    await sessions.groupsUpdate("Work", { cwd: "/work", worktree: true });
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.groups).toEqual([
+      { name: "Work", position: 0, cwd: "/work", worktree: true },
+    ]);
+
+    groups = sessions.state.groupSettings;
+    sectionOrder = sessions.state.sectionOrder;
+    const savedAt = readBootRecord(scope, () => "")?.savedAt;
+    sessions.groupsInvalidate();
+    await sessions.groupsLoad();
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.savedAt).toBeGreaterThan(savedAt!);
+
+    sectionOrder = ["ungrouped", "category:Work"];
+    sessions.groupsInvalidate();
+    await sessions.groupsLoad();
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.sectionOrder).toEqual(sectionOrder);
+  });
 
   it.each([
     ["invalid JSON", "{"],
@@ -209,6 +289,8 @@ describe("Control UI boot record", () => {
     { name: "different account", previous: "account-a", next: "account-b", retires: true },
     { name: "removal", previous: "account-a", retires: true },
     { name: "other owner removal", previous: "account-b", pending: true },
+    { name: "other owner refresh", previous: "account-b", next: "account-b", pending: true },
+    { name: "other owner replacement", previous: "account-b", next: "account-c", pending: true },
     { name: "site clear", clearAll: true, pending: true, retires: true },
     {
       name: "pending new profile",
@@ -264,6 +346,90 @@ describe("Control UI boot record", () => {
     },
   );
 
+  it.each(["token", "tailscale"] as const)(
+    "keeps a %s tab connected beside the other sign-in until the browser is forgotten",
+    async (method) => {
+      const { gateway, current, scope, key: ordinaryKey, rejected } = createConnection();
+      const tokenKey = `${ordinaryKey}#token`;
+      const [ownKey, peerKey] =
+        method === "token" ? [tokenKey, ordinaryKey] : [ordinaryKey, tokenKey];
+      const own = accountRecord(scope);
+      const peer = accountRecord(scope, "account-b");
+      gateway.connect();
+      current().testOptions.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: [], method, recoveryScope: "account-a" },
+      });
+      disposers.push(subscribeWarmBootConnection(gateway, null, rejected));
+      await write({ ...own, authMethod: method });
+      localStorage.setItem(peerKey, JSON.stringify(peer));
+
+      storageChange(peerKey, null, peer);
+      storageChange(peerKey, peer, null);
+      expect(gateway.snapshot.phase).toBe("connected");
+      expect(rejected).not.toHaveBeenCalled();
+
+      clearBootRecords(scope);
+      expect(localStorage.getItem(peerKey)).toBeNull();
+      expect(localStorage.getItem(ownKey)).toBeNull();
+      storageChange(ownKey, own, null);
+      expect(gateway.snapshot.phase).toBe("stopped");
+    },
+  );
+
+  it.each([
+    { name: "forgotten", stops: true },
+    { name: "forgotten after this tab saved its own", saved: true, stops: true },
+    { name: "replaced by another account", next: "account-b", stops: true },
+    { name: "replaced after this tab saved its own", next: "account-b", saved: true, stops: false },
+    { name: "forgotten by a saved-token tab", peer: "device-token", stops: true },
+    { name: "forgotten by a shared-token tab", savedToken: true, stops: true },
+    { name: "replaced by a shared-token tab", savedToken: true, next: "account-b", stops: true },
+    { name: "an expired copy cleared after this tab saved its own", saved: true, expired: true },
+  ])(
+    "follows its account's record under the other sign-in when it is $name",
+    async ({ savedToken, peer = "token", next, saved, expired, stops = false }) => {
+      const { gateway, current, scope, key, rejected } = createConnection();
+      const method = savedToken ? "device-token" : "token";
+      const tokenKey = `${key}#token`;
+      const [ownKey, peerKey] = savedToken ? [key, tokenKey] : [tokenKey, key];
+      const own = { ...accountRecord(scope), authMethod: method };
+      gateway.connect();
+      current().testOptions.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: [], method, recoveryScope: "account-a" },
+      });
+      disposers.push(subscribeWarmBootConnection(gateway, null, rejected));
+      if (saved) {
+        await write(own);
+      } else {
+        persistBootRecord(own);
+      }
+
+      const earlier = { ...own, authMethod: peer, ...(expired && { savedAt: 0 }) };
+      storageChange(peerKey, earlier, next ? accountRecord(scope, next) : null);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(gateway.snapshot.phase).toBe(stops ? "stopped" : "connected");
+      expect(rejected).toHaveBeenCalledTimes(stops ? 1 : 0);
+      expect(localStorage.getItem(ownKey) !== null).toBe(saved === true);
+    },
+  );
+
+  it.each([
+    { name: "another shared-token account", method: "token", account: "account-b", kept: false },
+    { name: "the same shared-token account", method: "token", account: "account-a", kept: true },
+    { name: "a personal account", method: "tailscale", account: "account-b", kept: true },
+  ])("saves a shared-token record beside $name", async ({ method, account, kept }) => {
+    const key = `openclaw.control.bootRecord.v1:${recordScope}`;
+    const earlier = { ...accountRecord(recordScope, account), authMethod: method };
+    localStorage.setItem(key, JSON.stringify(earlier));
+
+    await write({ ...accountRecord(recordScope), authMethod: "token" });
+    expect(localStorage.getItem(key) !== null).toBe(kept);
+  });
+
   it.each(["local", "external"])(
     "isolates a throwing %s retirement observer without keeping boot access",
     (source) => {
@@ -291,6 +457,41 @@ describe("Control UI boot record", () => {
       expect(error).toHaveBeenCalledOnce();
     },
   );
+  it.each(["timeout", "removal", "first save"])("settles pending identity: %s", async (end) => {
+    const { gateway, current, scope, key, rejected } = createConnection();
+    const saved = makeBootRecord(scope, { authMethod: "device-token" });
+    localStorage.setItem(key, JSON.stringify(saved));
+    disposers.push(subscribeWarmBootConnection(gateway, saved, rejected));
+    gateway.connect();
+    const client = current();
+    client.request
+      .mockRejectedValueOnce(errors.retryableGatewayError())
+      .mockRejectedValueOnce(errors.gatewayRequestError("CLIENT_TIMEOUT", "Profile timeout"));
+    const auth = { role: "operator", scopes: ["operator.read"], recoveryScope: "account-b" };
+    client.testOptions.onHello?.({ type: "hello-ok", protocol: 1, auth });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).not.toBeNull();
+    const peer = makeBootRecord(scope, { recoveryScope: "account-b" });
+    localStorage.setItem(key + "#token", JSON.stringify(peer));
+    const previous = end === "first save" ? null : { ...peer, savedAt: peer.savedAt - 1 };
+    storageChange(key + "#token", previous, peer);
+    if (end !== "timeout") {
+      localStorage.removeItem(key);
+      storageChange(key, saved, null);
+      expect(gateway.snapshot.phase).toBe("stopped");
+      return;
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).toEqual(["users.self", "users.self"]);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(key + "#token")).toBe(JSON.stringify(peer));
+    expect(gateway.snapshot.phase).toBe("connected");
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    expect(client.offlineRecoveryRetired).toBe(false);
+  });
   it.each(["unreplaced", "local replacement", "peer replacement"])(
     "tracks captured legacy admission after hello until %s",
     (publication) => {
@@ -315,6 +516,7 @@ describe("Control UI boot record", () => {
           window.dispatchEvent(new Event("pagehide"));
         }
       }
+      storageChange(key, accountRecord(scope, "account-b"), accountRecord(scope, "account-b"));
       storageChange(key, { ...legacy, credential: "foreign-fingerprint" }, null);
       expect(gateway.snapshot.phase).toBe("connected");
       expect(rejected).not.toHaveBeenCalled();

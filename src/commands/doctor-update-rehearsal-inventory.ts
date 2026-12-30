@@ -95,10 +95,6 @@ function assertConfigLayout(config: unknown, stateDir: string): void {
   }
 }
 
-/** Inspect an already prepared physical disposable copy, never live recovery coverage.
- * The caller owns the original updater/parent and rechecks this admission directly
- * before launching Doctor. Inventory does not run plugin detection or migration.
- */
 export async function inspectPreparedDoctorRehearsal(params: {
   stateDir: string;
   env: NodeJS.ProcessEnv;
@@ -184,7 +180,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
   ) {
     refuse("the rehearsal root is not a private directory at its resolved path");
   }
-  // Revalidate producer bindings before plugin inventory can import copied code.
   for (const fact of params.pluginCodeLinks ?? []) {
     if (!inspectPath(fact.path, false, true)) {
       refuse(`copied plugin code link disappeared: ${fact.path}`);
@@ -198,9 +193,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
   inspectPath(configPath, true);
   const parsed: unknown = JSON.parse(raw);
   assertConfigLayout(parsed, stateDir);
-  // Missing recovery declarations are advisory, not proof of copy locality.
-  // These shipped legacy selectors can redirect migrations outside stateDir.
-  // Mirror their precedence before any copied database or maintenance admission.
   const legacyCanvasHost = valueAt(parsed, "canvasHost");
   const pluginCanvasHost = valueAt(parsed, "plugins.entries.canvas.config.host");
   const canvasRoot = {
@@ -214,12 +206,9 @@ export async function inspectPreparedDoctorRehearsal(params: {
   const wikiPath = valueAt(parsed, "plugins.entries.memory-wiki.config.vault.path");
   const reefPath = valueAt(parsed, "channels.reef.stateDir");
   for (const locator of [canvasRoot, voiceStore, lanceDbPath, wikiPath, reefPath]) {
-    // A raw in-copy spelling is not evidence about its later environment-
-    // substituted target. This legacy copy has no receipt binding that expansion.
     if (typeof locator === "string" && locator.includes("${")) {
       refuse("migration locator retains an unresolved environment template");
     }
-    // Check before home expansion/path.resolve can erase a link/.. traversal.
     if (typeof locator === "string" && locator.trim().split(/[\\/]/u).includes("..")) {
       refuse("migration locator retains parent traversal");
     }
@@ -230,8 +219,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
     (lanceDbPath.includes("://") ||
       (!path.isAbsolute(lanceDbPath.trim()) && !/^~(?:$|[\\/])/u.test(lanceDbPath.trim())))
   ) {
-    // Relative LanceDB paths are plugin-install-relative, not copy-relative;
-    // remote stores are never part of a disposable filesystem rehearsal.
     refuse("LanceDB migration requires an absolute copied path");
   }
   const configuredMigrationRoots: Array<{ pluginId: string; path: string }> = (
@@ -246,8 +233,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
       ? [{ pluginId, path: path.resolve(resolveUserPath(value, env)) }]
       : [],
   );
-  // Match Wiki's own expandHomePath exactly: no whitespace trimming or ~\
-  // expansion. Even an explicit empty path is a cwd locator, not its default.
   if (typeof wikiPath === "string") {
     const expandedWikiPath =
       wikiPath === "~"
@@ -282,7 +267,7 @@ export async function inspectPreparedDoctorRehearsal(params: {
     import("../config/paths.js"),
   ]);
   const { preparePluginDoctorMigrationBackupResources } =
-    await import("../plugins/doctor-contract-registry.js");
+    await import("../plugins/doctor-contract-preparation.js");
   const { isSqliteSnapshotFile } = await import("../infra/sqlite-file-header.js");
   const shared = paths.resolveOpenClawStateSqlitePath(env);
   if (!inspectPath(shared)?.isFile()) {
@@ -331,8 +316,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
       registeredDatabases: registered,
     }),
   ];
-  // Plugin collectors read their configured roots. Admit copied roots first so
-  // no collector reads through an unsafe link; deferred external roots stay unread.
   for (const root of configuredMigrationRoots) {
     if (within(stateDir, root.path)) {
       inspectPath(root.path);
@@ -375,8 +358,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
         : [resource.path],
     ),
   ];
-  // Explicit data roots stay strict even when also reached by the whole-copy
-  // code walk. Unowned default data aliases still fail in that broader walk.
   const pending = [
     { filename: stateDir, code: true },
     ...pendingPaths.map((companion) => ({ filename: companion, code: false })),
@@ -400,7 +381,6 @@ export async function inspectPreparedDoctorRehearsal(params: {
         })),
       );
     } else if (stat?.isFile() && (await isSqliteSnapshotFile(filename))) {
-      // Absent companions must still be rechecked after maintenance opens the copy.
       pending.push(
         ...sqliteFiles
           .resolveSqliteDatabaseFilePaths(filename)

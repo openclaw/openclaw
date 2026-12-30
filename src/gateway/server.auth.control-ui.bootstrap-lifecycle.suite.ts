@@ -154,11 +154,11 @@ export function registerControlUiBootstrapLifecycleSuite(): void {
       "openclaw-bootstrap-node-reject-",
     );
     const client = {
-      id: "openclaw-ios",
+      id: "openclaw-android",
       version: "2026.3.30",
-      platform: "iOS 26.3.1",
+      platform: "Android 16",
       mode: "node",
-      deviceFamily: "iPhone",
+      deviceFamily: "Android",
     };
 
     try {

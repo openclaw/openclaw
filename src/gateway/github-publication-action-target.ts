@@ -1,12 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionGitHubPublicationPublished } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
-import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
+import type {
+  SessionGitHubPublicationPublished,
+  SessionGitHubPullRequestInspectResult,
+} from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 
 type SessionRead = Awaited<ReturnType<typeof prepareGitHubPublicationSession>>;
 
-/** Keep every selected parent alive; a reparented child cannot redirect a retained action. */
 export async function preparePublishingSession(
   params: { sessionKey: string; agentId?: string; publishingSessionKey?: string },
   assertCurrent: () => void,
@@ -24,9 +25,8 @@ export async function preparePublishingSession(
           await prepareGitHubPublicationSession(params.publishingSessionKey, { assertCurrent }),
         )
       : source;
-  const readers: SessionRead[] = [source, selected];
+  const readers: SessionRead[] = source === selected ? [source] : [source, selected];
   const assertSessions = () => {
-    assertCurrent();
     for (const reader of readers) {
       if (!reader.readCurrent().entry?.sessionId) {
         throw new Error("The GitHub publication session is unavailable.");
@@ -72,7 +72,7 @@ export async function preparePublishingSession(
 export function pullRequestState(
   value: unknown,
   publication: Pick<SessionGitHubPublicationPublished, "url" | "repository" | "branch">,
-  binding?: SessionGitHubPullRequestBinding,
+  binding?: Pick<SessionGitHubPullRequestInspectResult, "number" | "base" | "head">,
   authorAccountId?: number,
 ) {
   if (
@@ -106,9 +106,11 @@ export function pullRequestState(
     (value.number !== binding.number ||
       value.base.repo.id !== binding.base.repositoryId ||
       value.base.ref !== binding.base.branch ||
-      !isRecord(value.head.repo) ||
-      value.head.repo.id !== binding.head.repositoryId ||
-      value.head.repo.full_name !== binding.head.repository ||
+      (binding.head
+        ? !isRecord(value.head.repo) ||
+          value.head.repo.id !== binding.head.repositoryId ||
+          value.head.repo.full_name !== binding.head.repository
+        : value.head.repo !== null) ||
       (authorAccountId !== undefined &&
         (!isRecord(value.user) || value.user.id !== authorAccountId)))
   ) {
@@ -126,10 +128,14 @@ export function pullRequestState(
           ? ("draft" as const)
           : ("open" as const),
     headCommit: value.head.sha,
-    // Open PRs can expose a synthetic test-merge SHA, not a landed commit.
     mergeCommit: value.merged ? value.merge_commit_sha : null,
     mergeable: value.mergeable,
     mergeState: value.mergeable_state,
+    assignees: Array.isArray(value.assignees)
+      ? value.assignees.flatMap((assignee: unknown) =>
+          isRecord(assignee) && typeof assignee.login === "string" ? [assignee.login] : [],
+        )
+      : undefined,
     title: value.title,
     body: value.body ?? "",
   };

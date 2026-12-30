@@ -14,8 +14,6 @@ const runtime = vi.hoisted(() => ({
   prepareUpdateRepairInference: vi.fn(),
   runUpdateRepairTurn: vi.fn(),
 }));
-// Native process binding has its own real-child proof. This suite exercises the
-// worker's requester checks with inert inference, never tools or child processes.
 vi.mock("../cli/update-cli/update-command-executor.js", () => ({
   withDelegatedUpdateCommandExecutor: vi.fn(async (_grant, _runId, _root, operation) =>
     operation({ assertCurrent() {} }),
@@ -37,6 +35,11 @@ const connected = Object.getOwnPropertyDescriptor(process, "connected");
 beforeEach(() => {
   Object.defineProperty(process, "connected", { configurable: true, value: true });
   vi.clearAllMocks();
+  runtime.withUpdateRepairEnvironment
+    .mockReset()
+    .mockImplementation((_target, operation) => operation());
+  runtime.prepareUpdateRepairInference.mockReset();
+  runtime.runUpdateRepairTurn.mockReset();
   runtime.prepareUpdateRepairInference.mockResolvedValue(selected);
   runtime.runUpdateRepairTurn.mockImplementation(async ({ isCurrent }) => {
     isCurrent();
@@ -44,6 +47,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   if (connected) {
     Object.defineProperty(process, "connected", connected);
@@ -127,7 +131,6 @@ it.each<AuthorityCase>([
 it("keeps in-turn liveness cheap and refuses revoked authority before tool effects", async () => {
   await withRun("chat", requester, async (state, runId) => {
     await state.writeConfig({ commands: { ownerAllowFrom: ["owner"] } });
-    // Like the delegated worker, read the updater's ledger without holding its writer.
     await closeOpenClawStateDatabaseAsync();
     const snapshots = vi.spyOn(sqliteSnapshotSource, "prepareSqliteReadOnlyLocationSync");
     runtime.runUpdateRepairTurn.mockImplementationOnce(async ({ isCurrent, isLive }) => {
@@ -138,7 +141,6 @@ it("keeps in-turn liveness cheap and refuses revoked authority before tool effec
       expect(snapshots).not.toHaveBeenCalled();
       expect(isCurrent()).toBe(true);
       await state.writeConfig({ commands: { ownerAllowFrom: ["other-owner"] } });
-      // Tool admission uses the full predicate, so a revoked owner stops the next effect.
       expect(isCurrent).toThrow(revoked);
       return completed;
     });
@@ -147,6 +149,37 @@ it("keeps in-turn liveness cheap and refuses revoked authority before tool effec
     expect(snapshots).toHaveBeenCalled();
   });
 });
+it.each([-5_000, 5_000])(
+  "preserves the delegated budget and deadline after a %ims wall-clock step",
+  async (jump) => {
+    await withRun("chat", requester, async (state, runId) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      runtime.withUpdateRepairEnvironment.mockImplementationOnce(async (_target, operation) => {
+        vi.advanceTimersByTime(1_000);
+        vi.setSystemTime(Date.now() + jump);
+        return operation();
+      });
+      runtime.prepareUpdateRepairInference.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(1_000);
+        return selected;
+      });
+      runtime.runUpdateRepairTurn.mockImplementationOnce(async ({ timeoutMs, signal }) => {
+        expect(timeoutMs).toBe(28_000);
+        await vi.advanceTimersByTimeAsync(27_999);
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        return completed;
+      });
+      expect(await runTurn(runId, state, requester)).toMatchObject({
+        status: "completed",
+        timedOut: true,
+      });
+      expect(runtime.prepareUpdateRepairInference).toHaveBeenCalledWith(expect.anything(), 29_000);
+    });
+  },
+);
+
 function runTurn(
   runId: string,
   state: OpenClawTestState,

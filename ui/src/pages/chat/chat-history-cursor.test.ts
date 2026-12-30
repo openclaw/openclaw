@@ -25,20 +25,23 @@ import {
 } from "./session-message-cache.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
-const createState = (handler: (params?: unknown) => unknown) =>
-  makeChatHost({
+function createState(handler: (params?: unknown) => unknown) {
+  return makeChatHost({
     requestHandlers: { "chat.history": handler },
     sessionKey: "main",
     connectionEpoch: 1,
   });
+}
 
-const message = (
+function message(
   role: "assistant" | "user",
   content: unknown,
   id: string,
   seq: number,
   metadata = {},
-) => ({ role, content, __openclaw: { id, seq, ...metadata } });
+) {
+  return { role, content, __openclaw: { id, seq, ...metadata } };
+}
 const sessionInfo = (overrides: Partial<GatewaySessionRow> = {}): GatewaySessionRow => ({
   key: "main",
   kind: "direct",
@@ -102,7 +105,8 @@ describe("chat history cursor revalidation", () => {
     );
     const first = createState(handler);
     const second = createState(handler);
-    Object.assign(second, { client: first.client, sessions: first.sessions });
+    second.client = first.client;
+    second.sessions = first.sessions;
     const cache = seedCachedHistory(first, [cached], "cursor-1");
     seedCachedHistory(second, [cached], "cursor-1");
     second.chatMessagesBySession = cache;
@@ -114,7 +118,24 @@ describe("chat history cursor revalidation", () => {
     expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "cursor-1" }));
   });
 
-  it.each(["session", "agent", "transcript", "reset", "anonymous"] as const)(
+  it("replaces a cached anonymous reply with its persisted history row", async () => {
+    const user = message("user", "First turn", "user-1", 1);
+    const reply = message("assistant", "Same reply", "answer-2", 2);
+    const handler = vi.fn(async (params?: unknown) =>
+      asOptionalRecord(params)?.cursor
+        ? delta("cursor-2", [persisted(reply)])
+        : { messages: [user, reply], sessionId: "session-cursor", deltaCursor: "cursor-2" },
+    );
+    const state = createState(handler);
+    seedCachedHistory(state, [user, { role: "assistant", content: "Same reply" }], "cursor-1");
+    await loadChatHistory(state);
+    expect(state.chatMessages).toEqual([user, reply]);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(
+      expect.not.objectContaining({ cursor: expect.anything() }),
+    );
+  });
+
+  it.each(["session", "agent", "transcript", "reset"] as const)(
     "does not reuse a pane cursor after its %s changes",
     async (transition) => {
       const handler = vi.fn(async () => ({
@@ -125,9 +146,7 @@ describe("chat history cursor revalidation", () => {
       state.sessionKey = "global";
       state.assistantAgentId = "main";
       seedCachedHistory(state, [message("user", "Previous history", "previous", 1)], "old-cursor");
-      if (transition === "anonymous") {
-        seedCachedHistory(state, [{ role: "assistant", content: "cached" }], "old-cursor");
-      } else if (transition === "session") {
+      if (transition === "session") {
         state.sessionKey = "agent:main:other";
       } else if (transition === "agent") {
         state.assistantAgentId = "other";
@@ -221,7 +240,6 @@ describe("chat history cursor revalidation", () => {
       );
     expect(renderedBobMessages()).toHaveLength(1);
 
-    // Delivery retirement materializes the acknowledged turn before its durable row arrives.
     expect(await retireDeliveredQueuedUserTurn(state, sendRunId, { sessionKey })).toBe("retired");
     expect(state.chatQueue).toEqual([]);
     expect(renderedBobMessages()).toHaveLength(1);
@@ -496,7 +514,6 @@ describe("chat history cursor revalidation", () => {
         timestamp: 2,
         openclawStreamFallback: fallback(text, "item-1"),
       };
-      // Intermediate Codex rows carry producer ownership in metadata, without a terminal run envelope.
       const payload = persisted(commentary, { sessionKey: "main" });
       const handler = vi.fn(async () =>
         delta("cursor-2", [payload], {
@@ -541,7 +558,6 @@ describe("chat history cursor revalidation", () => {
       ]);
       expect(state.chatMessages[1]).toEqual(commentary);
       expect(state.chatStreamSegments).toEqual([]);
-      // Reconnect replay retains the same row and cannot revive its live segment.
       await loadChatHistory(state);
       handleAgentEvent(state, livePreamble(2));
       expect(state.chatMessages.filter((candidate) => extractText(candidate) === text)).toEqual([
@@ -551,14 +567,14 @@ describe("chat history cursor revalidation", () => {
     },
   );
 
-  it("clears a rejected cursor before falling back to a full tail fetch", async () => {
+  it("replaces a rejected cursor after accepting the full tail fetch", async () => {
     const cached = message("user", "cached", "cached-user", 1);
     const fresh = message("assistant", "fresh", "fresh-assistant", 2);
     const handler = vi
       .fn()
       .mockImplementationOnce(async () => ({ kind: "reset" }))
       .mockImplementationOnce(async () => {
-        expect(cachedSnapshot(state)?.deltaCursor).toBeUndefined();
+        expect(cachedSnapshot(state)?.deltaCursor).toBe("cursor-stale");
         return {
           messages: [cached, fresh],
           deltaCursor: "cursor-fresh",

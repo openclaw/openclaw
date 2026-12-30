@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate as nextImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +12,8 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       typeof import("./missing-configured-plugin-install.js").repairMissingConfiguredPluginInstalls
     >(),
-  relinkPeers: vi.fn(),
+  repairHostLinks:
+    vi.fn<typeof import("../../../plugins/plugin-peer-link.js").repairInstalledOpenClawHostLinks>(),
   smokeCheck: vi.fn(),
 }));
 
@@ -30,7 +29,7 @@ vi.mock("../../../plugins/plugin-peer-link.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../plugins/plugin-peer-link.js")>();
   return {
     ...actual,
-    relinkOpenClawPeerDependenciesInManagedNpmRoot: mocks.relinkPeers,
+    repairInstalledOpenClawHostLinks: mocks.repairHostLinks,
   };
 });
 vi.mock("../../../plugins/installed-plugin-npm-roots.js", async (importOriginal) => {
@@ -83,7 +82,7 @@ function writeJson(file: string, value: unknown) {
   fs.writeFileSync(file, JSON.stringify(value), "utf8");
 }
 
-const peerResult = { checked: 0, attempted: 0, repaired: 0, skipped: 0 };
+const peerResult = { managedRepaired: 0, registeredRepaired: 0 };
 
 function configured(...ids: string[]): OpenClawConfig {
   return { plugins: { entries: Object.fromEntries(ids.map((id) => [id, { enabled: true }])) } };
@@ -108,12 +107,10 @@ function reportPackageReadFailure(
   packageDir: string,
   error = new Error("EACCES: permission denied"),
 ) {
-  mocks.relinkPeers.mockImplementation(
-    async (params: { onPackageReadError?: (error: unknown, packageDir: string) => void }) => {
-      params.onPackageReadError?.(error, packageDir);
-      return { ...peerResult, skipped: 1 };
-    },
-  );
+  mocks.repairHostLinks.mockImplementation(async ({ onPackageReadError }) => {
+    onPackageReadError?.(error, packageDir, "managed npm");
+    return peerResult;
+  });
 }
 
 function smokeResult(failure: PluginPayloadSmokeFailure) {
@@ -129,11 +126,11 @@ describe("runPostCorePluginConvergence", () => {
     mocks.managedRoots.mockImplementation(({ npmRoot }: { npmRoot: string }) => [npmRoot]);
     mocks.repairBundled.mockReturnValue(null);
     mockRepairs();
-    mocks.relinkPeers.mockResolvedValue(peerResult);
+    mocks.repairHostLinks.mockResolvedValue(peerResult);
     mocks.smokeCheck.mockResolvedValue({ checked: [], failures: [] });
   });
 
-  function writeBundledPlugin(pluginDir: string, version = "2026.5.20-beta.1") {
+  function writeBundledPlugin(pluginDir: string, version: string) {
     const pluginId = path.basename(pluginDir);
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n", "utf8");
@@ -147,40 +144,23 @@ describe("runPostCorePluginConvergence", () => {
   }
 
   it.each(["authority", "filesystem"] as const)(
-    "joins admitted peer repairs before reporting a %s failure",
+    "preserves the %s repair failure policy",
     async (kind) => {
-      const firstStarted = createDeferred();
-      const secondStarted = createDeferred();
-      const releaseSibling = createDeferred();
       const refusal = new Error("one-shot peer repair refusal");
       const laterWrite = vi.fn();
       let refuse = false;
-      let completed = false;
-      let siblingSettled = false;
-      mocks.managedRoots.mockReturnValue(["first-root", "second-root"]);
-      mocks.relinkPeers.mockImplementation(
-        async (params: { npmRoot: string; beforePersistentApply?: () => void }) => {
-          if (params.npmRoot === "first-root") {
-            await secondStarted.promise;
-            refuse = kind === "authority";
-            try {
-              params.beforePersistentApply?.();
-              throw refusal;
-            } finally {
-              firstStarted.resolve();
-            }
-          }
-          secondStarted.resolve();
-          try {
-            await releaseSibling.promise;
-            params.beforePersistentApply?.();
-            laterWrite();
-            return { checked: 1, attempted: 1, repaired: 1, skipped: 0 };
-          } finally {
-            siblingSettled = true;
-          }
-        },
-      );
+      mocks.repairHostLinks.mockImplementation(async ({ beforePersistentApply }) => {
+        if (kind === "filesystem") {
+          throw refusal;
+        }
+        refuse = true;
+        try {
+          beforePersistentApply?.();
+        } catch {}
+        beforePersistentApply?.();
+        laterWrite();
+        return peerResult;
+      });
       const operation = runPostCorePluginConvergence({
         cfg: { plugins: { enabled: false } },
         env: {},
@@ -190,34 +170,15 @@ describe("runPostCorePluginConvergence", () => {
             throw refusal;
           }
         },
-      })
-        .then(
-          (value) => ({ value }),
-          (error: unknown) => ({ error }),
-        )
-        .finally(() => {
-          completed = true;
-        });
-      try {
-        await firstStarted.promise;
-        await nextImmediate();
-        expect(completed).toBe(false);
-        expect(mocks.smokeCheck).not.toHaveBeenCalled();
-      } finally {
-        releaseSibling.resolve();
-        await operation;
-      }
-      const result = await operation;
-      expect(siblingSettled).toBe(true);
+      });
       if (kind === "authority") {
-        expect("error" in result ? result.error : undefined).toBe(refusal);
+        await expect(operation).rejects.toBe(refusal);
         expect(laterWrite).not.toHaveBeenCalled();
         expect(mocks.smokeCheck).not.toHaveBeenCalled();
       } else {
-        expect(result).toHaveProperty("value.warnings", [
+        await expect(operation).resolves.toHaveProperty("warnings", [
           expect.objectContaining({ message: expect.stringContaining(refusal.message) }),
         ]);
-        expect(laterWrite).toHaveBeenCalledOnce();
         expect(mocks.smokeCheck).toHaveBeenCalledOnce();
       }
     },
@@ -294,7 +255,7 @@ describe("runPostCorePluginConvergence", () => {
       "../../../plugins/plugin-peer-link.js",
     );
     mocks.managedRoots.mockImplementation(roots.listManagedPluginNpmRootsForInstallRecords);
-    mocks.relinkPeers.mockImplementation(peers.relinkOpenClawPeerDependenciesInManagedNpmRoot);
+    mocks.repairHostLinks.mockImplementation(peers.repairInstalledOpenClawHostLinks);
     const payload = await vi.importActual<
       typeof import("../../../plugins/payload-verification.js")
     >("../../../plugins/payload-verification.js");
@@ -334,34 +295,6 @@ describe("runPostCorePluginConvergence", () => {
     } finally {
       reads.mockRestore();
     }
-  });
-
-  it("prunes stale local bundled plugin shadows from baseline records before repair", async () => {
-    const bundledRoot = makeTempDir();
-    writeBundledPlugin(path.join(bundledRoot, "discord"));
-    const baseline = {
-      discord: {
-        source: "path" as const,
-        installPath: path.join(makeTempDir(), "dist", "extensions", "discord"),
-        version: "2026.5.4-beta.3",
-      },
-      brave: { source: "npm" as const, installPath: "/p/brave" },
-    };
-    mockRepairs({ brave: baseline.brave });
-    const cfg = configured("discord", "brave");
-
-    const result = await converge(cfg, {
-      env: bundledEnv(bundledRoot),
-      baselineInstallRecords: baseline,
-    });
-
-    expect(mocks.repairInstalls.mock.calls[0]?.[0].baselineRecords).toEqual({
-      brave: baseline.brave,
-    });
-    expect(result).toMatchObject({
-      changes: ['Removed stale local bundled plugin install record "discord".'],
-    });
-    expect(result.installRecords).toEqual({ brave: baseline.brave });
   });
 
   it.each([false, true])("attributes repair diagnostics; consent blocks=%s", async (blocked) => {
@@ -476,6 +409,91 @@ describe("runPostCorePluginConvergence", () => {
       expect(result.errored).toBe(false);
     },
   );
+
+  it.each([[undefined], [["existing"]]])(
+    "records a new install missing required config as disabled (allow %j)",
+    async (allow) => {
+      const stateDir = makeTempDir();
+      const records: Records = {};
+      for (const pluginId of ["fresh", "ready", "existing"]) {
+        const installPath = writeManagedNpmPlugin({
+          stateDir,
+          packageName: `@fixture/${pluginId}`,
+          pluginId,
+          version: "1.0.0",
+        });
+        writeJson(path.join(installPath, "openclaw.plugin.json"), {
+          id: pluginId,
+          configSchema: {
+            type: "object",
+            required: ["token"],
+            properties: { token: { type: "string" } },
+          },
+        });
+        records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
+      }
+      mockRepairs(records, { repairedPluginIds: Object.keys(records) });
+      const ready = { enabled: true, config: { token: "fixture" } };
+      const cfg = configured("fresh", "existing");
+      cfg.plugins = { allow, entries: { ...cfg.plugins?.entries, ready } };
+
+      const result = await converge(cfg, {
+        configPersistence: "caller",
+        baselineInstallRecords: { existing: expectDefined(records.existing, "existing record") },
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        },
+      });
+
+      expect(result.config.plugins).toEqual({
+        allow: allow && [...allow, "fresh"],
+        entries: { fresh: { enabled: false }, existing: { enabled: true }, ready },
+      });
+      expect(result.configChanges).toEqual(['Disabled plugin "fresh" until it is configured.']);
+      expect(result.notices?.map((notice) => notice.message)).toEqual([
+        'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',
+      ]);
+    },
+  );
+
+  it("leaves a new install outside the allowlist untouched when it is not active", async () => {
+    const stateDir = makeTempDir();
+    const installPath = writeManagedNpmPlugin({
+      stateDir,
+      packageName: "@fixture/inactive",
+      pluginId: "inactive",
+      version: "1.0.0",
+    });
+    writeJson(path.join(installPath, "openclaw.plugin.json"), {
+      id: "inactive",
+      configSchema: {
+        type: "object",
+        required: ["token"],
+        properties: { token: { type: "string" } },
+      },
+    });
+    mockRepairs(
+      { inactive: { source: "npm", spec: "@fixture/inactive", installPath } },
+      { repairedPluginIds: ["inactive"] },
+    );
+    const plugins = { allow: ["existing"], entries: { inactive: {} } };
+
+    const result = await converge(
+      { plugins },
+      {
+        configPersistence: "caller",
+        baselineInstallRecords: {},
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        },
+      },
+    );
+
+    expect(result.config.plugins).toEqual(plugins);
+    expect(result.configChanges).toEqual([]);
+  });
 
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();

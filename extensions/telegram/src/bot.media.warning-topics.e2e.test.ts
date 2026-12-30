@@ -430,11 +430,8 @@ describe("telegram media groups", () => {
       const runtimeError = vi.fn((error: unknown) => deliveredTurn.reject(error));
       const { handler } = await createBotHandlerWithOptions({ runtimeError });
       const fetchSpy = mockTelegramPngDownload();
-      // The burst deadline reads performance; freeze it so the held window keeps its delay.
       vi.useFakeTimers({ toFake: ["performance"] });
       const timers = holdMediaGroup(forwardWindowMs);
-      // The debouncer discards its flush promise; the delivered turn signals completion.
-      // Telegram attachment downloads routinely outlast the forward quiet window.
       readRemoteMediaBufferSpy.mockImplementation(async () => {
         timers.elapse();
         return {
@@ -502,7 +499,7 @@ describe("Telegram media failure notices", () => {
   });
   const oversize = {
     failure: new Error("Telegram media exceeds 20 MB limit"),
-    expectedWarning: "File too large",
+    expectedWarning: "File is larger than the 8MB limit",
     expectedNotice: "[media unavailable: file exceeds 8MB limit]",
   };
   it.each([
@@ -649,6 +646,55 @@ describe("Telegram media failure notices", () => {
         4242,
         expect.stringContaining("0 of 2 images"),
         expect.objectContaining({ reply_parameters: expect.objectContaining({ message_id: 910 }) }),
+      ]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      enqueueSpy.mockRestore();
+    }
+  });
+
+  it("names the media kind in the album fetch warning", async () => {
+    const { handler } = await createBotHandlerWithOptions({});
+    const setTimeoutSpy = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
+    const enqueueSpy = vi.spyOn(keyedAsyncQueue, "enqueueKeyedTask");
+    try {
+      mockTelegramPngDownload();
+      readRemoteMediaBufferSpy.mockRejectedValueOnce(
+        new Error("Telegram media exceeds 8 MB limit"),
+      );
+      for (let index = 0; index < 2; index++) {
+        await handler(
+          mediaContext(920 + index, `video-${index}`, `videos/video-${index}.mp4`, {
+            chat: { id: 4242, type: "private" },
+            media_group_id: "video-failure-notice-album",
+            photo: undefined,
+            video: {
+              file_id: `video-file-${index}`,
+              file_unique_id: `video-unique-${index}`,
+              width: 640,
+              height: 360,
+              duration: 5,
+            },
+            ...(index === 0 ? { caption: "Video album" } : {}),
+          }),
+        );
+      }
+      await flushChannelPostMediaGroup(
+        setTimeoutSpy,
+        enqueueSpy,
+        0,
+        TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs,
+      );
+      const warnings = telegramMediaHarnessSendMessageSpy.mock.calls.filter(
+        ([, text]) => typeof text === "string" && text.includes(" of 2 videos"),
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toEqual([
+        4242,
+        expect.stringContaining("Received 1 of 2 videos — 1 could not be fetched and was skipped."),
+        expect.objectContaining({
+          reply_parameters: expect.objectContaining({ message_id: 920 }),
+        }),
       ]);
     } finally {
       setTimeoutSpy.mockRestore();

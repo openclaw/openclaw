@@ -1,6 +1,3 @@
-/**
- * OpenAI-compatible HTTP gateway startup helper for tests.
- */
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { TestPortClaim } from "../test-utils/port-claims.js";
 import { gatewayFixtureLifetime } from "./gateway-fixture-lifetime.test-support.js";
@@ -9,7 +6,6 @@ import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.
 type StartGatewayServer = typeof import("./server.js").startGatewayServer;
 type GatewayServerOptions = NonNullable<Parameters<StartGatewayServer>[1]>;
 
-/** Starts a local gateway with only the OpenAI-compatible HTTP surface configured. */
 export async function startOpenAiCompatGatewayServer(options: {
   startGatewayServer: StartGatewayServer;
   port: TestPortClaim;

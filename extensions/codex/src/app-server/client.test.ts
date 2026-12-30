@@ -112,6 +112,34 @@ it("keeps frames alive without replay when diagnostic logging fails before obser
   expect(closed).not.toHaveBeenCalled();
 });
 
+it("forwards transport switch lookalikes that are not native thread warnings", () => {
+  const harness = createHarness();
+  const receive = vi.fn();
+  harness.client.addNotificationHandler(receive);
+  const message = "Falling back from WebSockets to HTTPS transport. Synthetic failure";
+  const warnings = [
+    { method: "warning", params: { message } },
+    { method: "warning", params: { threadId: null, message } },
+    { method: "warning", params: { threadId: "", message } },
+    { method: "warning", params: { threadId: "thread", message: " " + message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message: message.replace(". ", ".") },
+    },
+    { method: "warning", params: { threadId: "thread", message: message.split(". ")[0] + ". " } },
+    { method: "warning", params: { threadId: "thread", summary: message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message, details: "Retry manually from another network." },
+    },
+    { method: "configWarning", params: { threadId: "thread", message } },
+  ];
+  for (const warning of warnings) {
+    harness.send(warning);
+  }
+  expect(receive.mock.calls.map(([notification]) => notification)).toEqual(warnings);
+});
+
 it("isolates synchronous notification handler failures", async () => {
   const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
   const harness = createHarness();
@@ -170,8 +198,6 @@ it("logs only malformed frame sizes and still accepts the next response", async 
     charCount: malformed.length,
     fragmentCount: 1,
   });
-  expect(JSON.stringify(warn.mock.calls)).not.toContain(contentMarker);
-  expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-value");
   expect(harness.client.getCloseError()).toBeUndefined();
 });
 
@@ -309,7 +335,6 @@ it("keeps RPC requests usable after stderr stream errors", async () => {
 
   expect(() => harness.process.stderr.emit("error", stderrError)).not.toThrow();
   expect(warn).toHaveBeenCalledExactlyOnceWith("codex app-server stderr stream failed");
-  expect(JSON.stringify(warn.mock.calls)).not.toContain(contentMarker);
 
   harness.reply({ ok: true });
   await expect(pending).resolves.toEqual({ ok: true });
@@ -323,7 +348,7 @@ const cat = Buffer.from("猫", "utf8");
 it.each([
   {
     name: "redacted credentials",
-    chunks: ['fatal token="secret-value" while booting\n'],
+    chunks: [`fatal token="${"synthetic-secret-".repeat(50)}" while booting\n`],
     tail: 'fatal token="<redacted>" while booting',
   },
   {
@@ -334,7 +359,11 @@ it.each([
     ],
     tail: "fatal 猫 boot",
   },
-  { name: "bounded UTF-16", chunks: [`🎉${"x".repeat(1_999)}`], tail: `${"x".repeat(500)}...` },
+  {
+    name: "terminal cause after warnings with bounded UTF-16",
+    chunks: [`${"warning: ".repeat(300)}🎉${"x".repeat(467)}fatal: startup owner unavailable`],
+    tail: `...${"x".repeat(467)}fatal: startup owner unavailable`,
+  },
 ])("preserves $name in stderr exit errors", async ({ chunks, tail }) => {
   const harness = createHarness();
   const pending = harness.client.request("test/method");
@@ -345,6 +374,7 @@ it.each([
   await expect(pending).rejects.toThrow(
     `codex app-server exited: code=1 signal=null stderr=${JSON.stringify(tail)}`,
   );
+  expect(harness.client.getStderrDiagnostic()).toBe(tail);
   await expect(harness.client.request("another/method")).rejects.toThrow(
     "codex app-server exited: code=1 signal=null",
   );

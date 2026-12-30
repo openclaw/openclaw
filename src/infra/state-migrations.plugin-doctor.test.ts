@@ -1,12 +1,22 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
+import { hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { listPluginDoctorStateMigrationEntries } from "../plugins/doctor-contract-registry.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import type { PluginDoctorStateMigrationEntry as Entry } from "../plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { defineRetiredPluginStateMigration } from "../plugins/doctor-retired-state.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createOpenClawStateLeaseLostError } from "../state/openclaw-state-lease-error.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import {
   autoMigrateLegacyPluginDoctorState,
@@ -15,14 +25,22 @@ import {
 } from "./state-migrations.plugin-doctor.js";
 
 const controls = vi.hoisted(() => ({
-  entries: [] as ReturnType<typeof listPluginDoctorStateMigrationEntries>,
+  entries: [] as Entry[],
   failSettlement: false,
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorStateMigrationEntries: () => controls.entries,
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? controls.entries
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/plugin-lifecycle-lease.js")>();
@@ -31,8 +49,6 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
     withPluginLifecycleLease: ((options, run) =>
       actual.withPluginLifecycleLease(options, async (lease) => {
         const result = await run(lease);
-        // The lease owner validates again after the callback returns. Model a lost
-        // lease at that boundary, after migrations have already committed.
         if (controls.failSettlement) {
           throw createOpenClawStateLeaseLostError(
             {
@@ -52,7 +68,6 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
 
 const tempDirs = createTrackedTempDirs();
 
-type Entry = ReturnType<typeof listPluginDoctorStateMigrationEntries>[number];
 type Migration = Pick<Entry["migration"], "detectLegacyState"> &
   Partial<Omit<Entry["migration"], "id" | "detectLegacyState">>;
 const unchanged = () => ({ changes: [], warnings: [] });
@@ -88,10 +103,12 @@ const skippedNotices = [
 ];
 
 afterEach(async () => {
+  vi.useRealTimers();
   controls.entries = [];
   controls.failSettlement = false;
+  await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   await tempDirs.cleanup();
 });
 
@@ -148,6 +165,51 @@ it.each([
     expect(replay.completedPluginIds).toEqual(["legacy-owner", "unrestricted-owner"]);
   },
 );
+
+it.each([
+  { failure: "none", stops: false },
+  { failure: "migration", stops: true },
+  { failure: "unreadable", stops: true },
+])("stops Gateway start beside retired files only for a real failure: $failure", async (row) => {
+  const stateDir = await tempDirs.make("openclaw-plugin-doctor-retired-");
+  const source = path.join(stateDir, "old.json");
+  fs.writeFileSync(source, "{}");
+  controls.entries = [
+    entry(
+      "retired-owner",
+      "retired",
+      defineRetiredPluginStateMigration({
+        id: "retired",
+        label: "Old settings",
+        intermediateVersion: "2026.9.5",
+        findSources: () => [source],
+      }),
+    ),
+    entry("other-owner", "import", {
+      detectLegacyState: () => {
+        if (row.failure === "unreadable") {
+          throw Object.assign(new Error("denied"), { code: "EACCES" });
+        }
+        return row.failure === "migration" ? { preview: ["pending"] } : null;
+      },
+      migrateLegacyState: () => {
+        throw new Error("import failed");
+      },
+    }),
+  ];
+
+  const result = await runPluginDoctorStateMigrationPlans({
+    detected: { stateDir, oauthDir: stateDir, invocationPurpose: "startup" },
+    config: {},
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+
+  expect(result.warnings).toContain(
+    `Old settings: these files are from before July 2026 and are no longer used: ${source}. Nothing was changed. To stop this message, move them out of the state folder.`,
+  );
+  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
+  expect(fs.readFileSync(source, "utf8")).toBe("{}");
+});
 
 it("refuses pre-July shared schema before plugin migrations", async () => {
   const root = await tempDirs.make("openclaw-plugin-doctor-shared-schema-");
@@ -285,7 +347,6 @@ it.each([
     const params = {
       ...repairParams(env),
       plannedActions: plannedActions(),
-      // Replay certification needs a consumer; model the session owner's settlement hook.
       beforeCompletion: async () => {},
     };
 
@@ -317,39 +378,74 @@ it.each([
   },
 );
 
-it("runs default-phase detectors only when completion certification has a consumer", async () => {
-  const env = await repairEnv();
-  const detected: string[] = [];
-  controls.entries = (["default", "after-session-repair"] as const).map((phase) =>
-    Object.assign(
-      entry("owner", `${phase}-action`, {
-        ...(phase === "after-session-repair" ? { phase } : {}),
+it.each([false, true])(
+  "runs default-phase detectors only for a completion consumer (%s)",
+  async (consumer) => {
+    const env = await repairEnv();
+    const detected: string[] = [];
+    controls.entries = (["default", "after-session-repair"] as const).map((phase) =>
+      postEntry("owner", `${phase}-action`, {
+        phase: phase === "default" ? undefined : phase,
         detectLegacyState: () => {
           detected.push(phase);
           return null;
         },
       }),
-      { trustedForDurableStores: false },
-    ),
-  );
-  const params = repairParams(env);
+    );
+    const result = await repairPluginState({
+      ...repairParams(env),
+      ...(consumer ? { beforeCompletion: async () => {} } : {}),
+    });
+    expect(detected).toEqual(
+      consumer ? ["after-session-repair", "default"] : ["after-session-repair"],
+    );
+    expect(result).toEqual({
+      changes: [],
+      completedPluginIds: consumer ? ["owner"] : undefined,
+      requiredPluginIds: ["owner"],
+      warnings: [],
+    });
+  },
+);
 
-  // Nothing deferred and no retained sources: the fresh-install shape.
-  const uncertified = await repairPluginState(params);
-
-  expect(detected).toEqual(["after-session-repair"]);
-  expect(uncertified).toEqual({
-    changes: [],
-    completedPluginIds: undefined,
-    requiredPluginIds: ["owner"],
-    warnings: [],
+it("waits out a lifecycle lease that a stopped pre-2026.11.5 Gateway left behind", async () => {
+  const env = await repairEnv();
+  controls.entries = [postEntry("owner", "action", { detectLegacyState: () => null })];
+  const params = { ...repairParams(env), beforeCompletion: async () => {} };
+  await expect(repairPluginState(params)).resolves.toMatchObject({ warnings: [] });
+  const databasePath = resolveOpenClawStateSqlitePath(env);
+  {
+    using db = new DatabaseSync(databasePath);
+    const owner = {
+      pid: spawnSync(process.execPath, ["-e", ""]).pid,
+      host: hostname(),
+      startedAt: 1,
+    };
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO state_leases (scope, lease_key, owner, expires_at, heartbeat_at, payload_json, created_at, updated_at)
+       VALUES ('core:plugin-lifecycle', 'global', 'stopped-gateway', ?, ?, ?, ?, ?)`,
+    ).run(now + 300_000, now, JSON.stringify({ owner }), now, now);
+  }
+  vi.useFakeTimers({ toFake: ["performance"] });
+  let settled = false;
+  const repair = repairPluginState(params).finally(() => {
+    settled = true;
   });
-
-  const certified = await repairPluginState({
-    ...params,
-    beforeCompletion: async () => {},
-  });
-
-  expect(detected).toEqual(["after-session-repair", "after-session-repair", "default"]);
-  expect(certified.completedPluginIds).toEqual(["owner"]);
+  for (let step = 0; step < 20; step += 1) {
+    if (settled) {
+      break;
+    }
+    vi.advanceTimersByTime(1_000);
+    await delay(50);
+  }
+  expect(settled).toBe(false);
+  const expire = spawn(process.execPath, [
+    "-e",
+    `new (require("node:sqlite").DatabaseSync)(process.argv[1], { timeout: 30000 })
+       .prepare("DELETE FROM state_leases WHERE owner = 'stopped-gateway'").run();`,
+    databasePath,
+  ]);
+  expect(await once(expire, "exit")).toEqual([0, null]);
+  await expect(repair).resolves.toMatchObject({ completedPluginIds: ["owner"], warnings: [] });
 });

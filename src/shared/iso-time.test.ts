@@ -13,7 +13,6 @@ describe("hasValidIsoCalendarComponents", () => {
     "+275760-09-13T01:00:00+01:00",
     "-271821-04-19T23:00:00-01:00",
     "-271821-04-19T24:00:00Z",
-    // Calendar validity does not imply that the final instant fits Date.
     "+275760-09-13T00:00:00.001Z",
   ])("accepts valid calendar components in %s", (value) => {
     expect(hasValidIsoCalendarComponents(value)).toBe(true);

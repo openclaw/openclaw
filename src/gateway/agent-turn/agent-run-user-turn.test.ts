@@ -1,8 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import * as execHandoff from "../../agents/bash-tools.exec-approval-followup-state.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../../agents/run-termination.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { withSessionSendDelivery } from "../session-send-delivery.js";
 import { prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnContext } from "./types.js";
 
@@ -44,7 +49,7 @@ vi.mock(
 
 type TurnParams = Parameters<typeof prepareAgentRunUserTurn>[0];
 const sessionEntry: SessionEntry = { sessionId: "admitted-session", updatedAt: 1 };
-function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
+function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams>) {
   const message = "user input";
   const runId = `${entry.sessionId}-run`;
   return prepareAgentRunUserTurn({
@@ -58,6 +63,7 @@ function prepareTurn(entry: SessionEntry, overrides: Partial<TurnParams> = {}) {
     activeSessionAgentId: "main",
     cfg: {},
     client: null,
+    senderIsOwner: false,
     images: [],
     offloadedRefs: [],
     suppressVisibleSessionEffects: false,
@@ -160,22 +166,27 @@ it.each([
 );
 
 it.each([
-  ["committed", undefined],
-  ["unknown", undefined],
-  ["unretained", undefined],
-  ["settlement-failed", undefined],
-  ["committed", "restart"],
-  ["committed", "rpc"],
+  ["committed", undefined, "failed"],
+  ["unknown", undefined, "failed"],
+  ["unretained", undefined, "failed"],
+  ["settlement-failed", undefined, "failed"],
+  ["committed", "restart", "failed"],
+  ["committed", "rpc", "failed"],
+  ["committed", "timeout", "failed"],
+  ["committed", undefined, "restart-unrecoverable"],
+  ["committed", "user-stop", "user-stop"],
 ] as const)(
-  "transfers failed preparation cleanup exactly once for %s input custody (stop=%s)",
-  async (custody, stopReason) => {
+  "transfers failed preparation cleanup exactly once for %s input custody (stop=%s, cause=%s)",
+  async (custody, stopReason, endCause) => {
     mocks.persistInboundImagesForTranscript.mockResolvedValue({
       entries: [{ id: "retained-media", imageKind: "inline", fact: {} }],
     });
     const failure =
       custody === "unknown"
         ? new SqliteWorkerError("input settlement unavailable", "outcome-unknown")
-        : new Error("input preparation failed");
+        : endCause === "restart-unrecoverable"
+          ? createAgentRunRestartAbortError()
+          : new Error("input preparation failed");
     const settlementFailure = new Error("input settlement failed");
     const finish = vi.fn();
     const abort = new AbortController();
@@ -191,6 +202,8 @@ it.each([
             message: options.message,
             run: (operation) => operation(),
             finish,
+            release: vi.fn(),
+            relinquish: vi.fn(),
             settled: async () => {
               if (custody === "settlement-failed") {
                 throw settlementFailure;
@@ -199,7 +212,9 @@ it.each([
           });
         }
         if (stopReason) {
-          abort.abort();
+          abort.abort(
+            stopReason === "user-stop" ? createAgentRunDirectAbortError("user-stop") : undefined,
+          );
         }
         throw failure;
       },
@@ -224,9 +239,7 @@ it.each([
         await expect(preparation).rejects.toBe(failure);
       }
       if (custody === "committed" || custody === "settlement-failed") {
-        expect(finish).toHaveBeenCalledExactlyOnceWith(
-          stopReason === "rpc" ? "cancelled" : "interrupted",
-        );
+        expect(finish).toHaveBeenCalledExactlyOnceWith("cancelled", endCause);
       }
       expect(cleanup).toHaveBeenCalledTimes(1);
       expect(onUserTurnMediaPersisted).toHaveBeenCalledTimes(custody === "unretained" ? 0 : 1);
@@ -239,3 +252,37 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["a peer request", "agent:main:requester", true],
+  ["a self-send", "agent:main:worker-child", false],
+])("records whether %s returns its reply to the source session", async (_case, source, records) => {
+  const recipient = { agentId: "main", sessionKey: source };
+  await withSessionSendDelivery(
+    {
+      delivery: {
+        version: 1,
+        runId: "admitted-session-run",
+        source: { ...recipient, sessionId: "source-session" },
+        target: {
+          agentId: "main",
+          sessionKey: "agent:main:worker-child",
+          sessionId: "admitted-session",
+        },
+        sandboxed: false,
+        message: "Check the release notes draft.",
+      },
+    },
+    () => prepareTurn(sessionEntry, {}),
+  );
+  expect(mocks.persistedMessages).toHaveLength(1);
+  expect(mocks.persistedMessages[0]).toEqual(
+    records
+      ? expect.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: recipient }),
+        })
+      : expect.not.objectContaining({
+          __openclaw: expect.objectContaining({ replyRecipient: expect.anything() }),
+        }),
+  );
+});

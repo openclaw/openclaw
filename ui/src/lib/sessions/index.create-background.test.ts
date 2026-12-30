@@ -3,16 +3,10 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import {
-  createGatewayRequestMock,
-  createTestGatewayClient,
-} from "../../test-helpers/gateway-client.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { createTestSessionCapability, sessionsResult } from "./session-capability.test-support.ts";
+import { sessionChanged, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 const listed = (key: string, fields: Partial<GatewaySessionRow>, ts: number) =>
   sessionsResult([{ key, kind: "direct", ...fields }], ts);
@@ -42,24 +36,11 @@ async function createPrepared(
 }
 
 function changed(key: string, fields: Partial<GatewaySessionRow>): GatewayEventFrame {
-  return {
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: key, key, kind: "direct", ...fields },
-  };
+  return sessionChanged({ sessionKey: key, key, kind: "direct", ...fields });
 }
 
-function harness(routes: Record<string, (params?: unknown) => unknown>) {
-  const request = createGatewayRequestMock(async (method, params) => {
-    const handler = routes[method];
-    if (!handler) {
-      throw new Error(`Unexpected request: ${method}`);
-    }
-    return await handler(params);
-  });
-  const gateway = createGatewayHarness(createTestGatewayClient(request));
-  return { ...gateway, request, sessions: createTestSessionCapability(gateway.gateway) };
-}
+const harness = (routes: Parameters<typeof sessionRpcHarness>[0]) =>
+  sessionRpcHarness(routes, createTestGatewayClient);
 
 it.each(["current", "key-only", "cancelled", "replaced"])(
   "keeps creation failure attached to its request (%s)",
@@ -235,61 +216,6 @@ it("isolates delayed raw-global thinking claims by agent", async () => {
   expect(sessions.think("global", "beta")).toBe("medium");
   expect(sessions.think("global", "main")).toBeUndefined();
 });
-
-it.each(["success", "in-place", "failure", "replaced"])(
-  "keeps recovery notifications, errors and refresh scoped to the connection (%s)",
-  async (outcome) => {
-    const succeeded = outcome === "success" || outcome === "in-place";
-    const recovery = createDeferred<unknown>();
-    const list = createDeferred<unknown>();
-    const { sessions, publish, request } = harness({
-      "sessions.recover": () => recovery.promise,
-      "sessions.list": () => list.promise,
-    });
-    const created = vi.fn();
-    sessions.subscribeCreated(created);
-    const operation = sessions.recover({
-      key: "agent:main:expired",
-      agentId: "main",
-      ...(outcome === "in-place" ? { mode: "in-place" } : {}),
-    });
-    const successor = {
-      ok: true,
-      key: outcome === "in-place" ? "agent:main:expired" : "agent:main:recovered",
-      sessionId: "successor",
-    };
-
-    if (outcome === "replaced") {
-      publish(false);
-    }
-    if (outcome === "failure") {
-      recovery.reject(new Error("recovery rejected"));
-    } else {
-      recovery.resolve(successor);
-    }
-    if (succeeded) {
-      await waitForFast(() =>
-        expect(request).toHaveBeenCalledWith(
-          "sessions.list",
-          expect.objectContaining({ agentId: "main" }),
-        ),
-      );
-      if (outcome === "success") {
-        expect(created).toHaveBeenCalledWith(successor.key);
-      } else {
-        expect(created).not.toHaveBeenCalled();
-      }
-      list.resolve(listed(successor.key, { updatedAt: 1 }, 1));
-    }
-
-    await expect(operation).resolves.toEqual(succeeded ? successor : null);
-    expect(sessions.state.error).toBe(outcome === "failure" ? "recovery rejected" : null);
-    if (!succeeded) {
-      expect(created).not.toHaveBeenCalled();
-      expect(request).not.toHaveBeenCalledWith("sessions.list", expect.anything());
-    }
-  },
-);
 
 it("retires prepared work placement when the session is deleted", async () => {
   const key = "agent:main:deleted-worktree";

@@ -8,15 +8,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import {
   ACTIVE_PLACEMENT,
-  admittedRecovery,
-  createCoordinatorTestService,
+  coordinate,
+  createOperationGate,
   LOCAL_PLACEMENT,
   MOVE_REQUEST,
-  preparedReclaim,
-  PROVISIONING_PLACEMENT,
   REQUEST,
 } from "./placement-dispatch-coordinator.test-support.js";
-import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementDispatchService } from "./placement-dispatch.js";
 import type { WorkerPlacementDispatchRequest } from "./service-contract.js";
 
@@ -31,8 +28,8 @@ describe("worker placement dispatch coordinator", () => {
       const controller = new AbortController();
       const dispatch = vi.fn(async () => ACTIVE_PLACEMENT);
       const move = vi.fn(async () => LOCAL_PLACEMENT);
-      const coordinated = coordinateWorkerPlacementDispatch(
-        createCoordinatorTestService({
+      const coordinated = coordinate(
+        {
           dispatch,
           move,
           reconcileActive: async (_environmentId, admit) => {
@@ -41,7 +38,7 @@ describe("worker placement dispatch coordinator", () => {
               await release.promise;
             });
           },
-        }),
+        },
         (_request, run) => run(controller.signal),
       );
       const blocking = coordinated.reconcileActive("worker-active");
@@ -63,15 +60,15 @@ describe("worker placement dispatch coordinator", () => {
     const release = createDeferredCore();
     const controller = new AbortController();
     const dispatch = vi.fn(async () => ACTIVE_PLACEMENT);
-    const coordinated = coordinateWorkerPlacementDispatch(
-      createCoordinatorTestService({
+    const coordinated = coordinate(
+      {
         dispatch,
         move: async () => {
           entered.resolve();
           await release.promise;
           return LOCAL_PLACEMENT;
         },
-      }),
+      },
       (_request, run, _authorize, signal) => run(signal),
     );
     const moving = coordinated.move(MOVE_REQUEST);
@@ -306,13 +303,7 @@ describe("worker placement dispatch coordinator", () => {
       report?.(placement);
       return placement;
     });
-    const service = {
-      dispatch,
-      forceDestroyEnvironment: vi.fn(),
-      reclaim: vi.fn(),
-      reconcile: vi.fn(async () => {}),
-      reconcileActive: vi.fn(async () => {}),
-    } as unknown as DispatchService;
+    const service = { dispatch } as unknown as DispatchService;
 
     await coordinateWorkerPlacementDispatch(service, (_request, run) =>
       run(undefined, sessionCurrent),
@@ -331,25 +322,12 @@ describe("worker placement dispatch coordinator", () => {
   });
 
   it("coalesces an identical dispatch and rejects a conflicting in-flight request", async () => {
-    const dispatchStarted = createDeferredCore();
-    const releaseDispatch = createDeferredCore();
-    const active = { state: "active" };
-    const dispatch = vi.fn(async () => {
-      dispatchStarted.resolve();
-      await releaseDispatch.promise;
-      return active;
-    });
-    const service = {
-      dispatch,
-      forceDestroyEnvironment: vi.fn(),
-      reclaim: vi.fn(),
-      reconcile: vi.fn(async () => {}),
-      reconcileActive: vi.fn(async () => {}),
-    } as unknown as DispatchService;
+    const dispatch = createOperationGate({ state: "active" });
+    const service = { dispatch: dispatch.run } as unknown as DispatchService;
     const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
 
     const first = coordinated.dispatch(REQUEST);
-    await dispatchStarted.promise;
+    await dispatch.entered;
     await expect(
       coordinated.dispatch({ ...REQUEST, profileId: "another-profile" }),
     ).rejects.toThrow(`Session ${REQUEST.sessionKey} is already dispatching another request`);
@@ -378,15 +356,15 @@ describe("worker placement dispatch coordinator", () => {
       }),
     ).rejects.toThrow(`Session ${REQUEST.sessionKey} is already dispatching another request`);
     const retry = coordinated.dispatch(REQUEST);
-    releaseDispatch.resolve();
+    dispatch.release();
 
     await Promise.all([modeConflict, devicePlacementConflict]);
     const [firstResult, retryResult] = await Promise.all([first, retry]);
     expect(retryResult).toBe(firstResult);
-    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch.run).toHaveBeenCalledOnce();
 
     await coordinated.dispatch({ ...REQUEST, profileId: "another-profile" });
-    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.run).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -397,29 +375,16 @@ describe("worker placement dispatch coordinator", () => {
   ] as const)(
     "rejects a joined $kind when its authority is revoked (before joining: $revokedBeforeJoining)",
     async ({ kind, revokedBeforeJoining }) => {
-      const ownerStarted = createDeferredCore();
-      const releaseOwner = createDeferredCore();
       const expectedResult = { state: kind === "dispatch" ? "active" : "local" };
-      const operation = vi.fn(async () => {
-        ownerStarted.resolve();
-        await releaseOwner.promise;
-        return expectedResult;
-      });
-      const service = {
-        dispatch: kind === "dispatch" ? operation : vi.fn(),
-        forceDestroyEnvironment: vi.fn(),
-        move: kind === "move" ? operation : vi.fn(),
-        reclaim: vi.fn(),
-        reconcile: vi.fn(async () => {}),
-        reconcileActive: vi.fn(async () => {}),
-      } as unknown as DispatchService;
+      const operation = createOperationGate(expectedResult);
+      const service = { [kind]: operation.run } as unknown as DispatchService;
       const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
       const invoke = (authorize?: () => void) =>
         kind === "dispatch"
           ? coordinated.dispatch(REQUEST, undefined, authorize)
           : coordinated.move(MOVE_REQUEST, undefined, authorize);
       const owner = invoke();
-      await ownerStarted.promise;
+      await operation.entered;
 
       let revoked = revokedBeforeJoining;
       const observedAuthorizationStates: boolean[] = [];
@@ -432,14 +397,14 @@ describe("worker placement dispatch coordinator", () => {
       const joined = invoke(authorize);
       revoked = true;
       const outcomes = Promise.allSettled([owner, joined]);
-      releaseOwner.resolve();
+      operation.release();
 
       await expect(outcomes).resolves.toEqual([
         { status: "fulfilled", value: expectedResult },
         { status: "rejected", reason: new Error("session access revoked") },
       ]);
       expect(observedAuthorizationStates).toEqual(revokedBeforeJoining ? [true] : [false, true]);
-      expect(operation).toHaveBeenCalledOnce();
+      expect(operation.run).toHaveBeenCalledOnce();
     },
   );
 
@@ -453,14 +418,7 @@ describe("worker placement dispatch coordinator", () => {
       throw dispatchError;
     });
     const reconcileActive = vi.fn(async () => {});
-    const service = {
-      dispatch,
-      forceDestroyEnvironment: vi.fn(),
-      reclaim: vi.fn(),
-      reconcile: vi.fn(async () => {}),
-      reconcileActive,
-    } as unknown as DispatchService;
-    const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
+    const coordinated = coordinate({ dispatch, reconcileActive });
 
     const first = coordinated.dispatch(REQUEST);
     await dispatchStarted.promise;
@@ -492,14 +450,7 @@ describe("worker placement dispatch coordinator", () => {
       await releaseMove.promise;
       return { state: "local" };
     });
-    const service = {
-      dispatch,
-      forceDestroyEnvironment: vi.fn(),
-      move,
-      reclaim: vi.fn(),
-      reconcile: vi.fn(async () => {}),
-      reconcileActive: vi.fn(async () => {}),
-    } as unknown as DispatchService;
+    const service = { dispatch, move } as unknown as DispatchService;
     const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
 
     const moving = coordinated.move(MOVE_REQUEST);
@@ -520,16 +471,10 @@ describe("worker placement dispatch coordinator", () => {
   });
 
   it("waits for same-session preparation before reclaim", async () => {
-    const dispatchStarted = createDeferredCore();
-    const releaseDispatch = createDeferredCore();
-    const dispatch = vi.fn(async () => {
-      dispatchStarted.resolve();
-      await releaseDispatch.promise;
-      return ACTIVE_PLACEMENT;
-    });
+    const dispatch = createOperationGate(ACTIVE_PLACEMENT);
     const reclaim = vi.fn(async () => ({ ...ACTIVE_PLACEMENT, state: "reclaimed" as const }));
-    const service = createCoordinatorTestService({
-      dispatch,
+    const coordinated = coordinate({
+      dispatch: dispatch.run,
       reclaim: async (_request, _authorize, _beforeDrain, serialize, pendingOperations) => {
         await pendingOperations?.settled;
         if (!serialize) {
@@ -538,10 +483,9 @@ describe("worker placement dispatch coordinator", () => {
         return await serialize(reclaim);
       },
     });
-    const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
 
     const dispatching = coordinated.dispatch(REQUEST);
-    await dispatchStarted.promise;
+    await dispatch.entered;
     const reclaiming = coordinated.reclaim({
       sessionId: REQUEST.sessionId,
       sessionKey: REQUEST.sessionKey,
@@ -552,7 +496,7 @@ describe("worker placement dispatch coordinator", () => {
       await setImmediatePromise();
       expect(reclaim).not.toHaveBeenCalled();
     } finally {
-      releaseDispatch.resolve();
+      dispatch.release();
       await Promise.all([dispatching, reclaiming]);
     }
     expect(reclaim).toHaveBeenCalledOnce();
@@ -562,7 +506,7 @@ describe("worker placement dispatch coordinator", () => {
     const fullEntered = createDeferredCore();
     const releaseFull = createDeferredCore();
     const targets: (string | undefined)[] = [];
-    const service = createCoordinatorTestService({
+    const coordinated = coordinate({
       reconcileActive: async (environmentId) => {
         targets.push(environmentId);
         if (environmentId === undefined) {
@@ -571,7 +515,6 @@ describe("worker placement dispatch coordinator", () => {
         }
       },
     });
-    const coordinated = coordinateWorkerPlacementDispatch(service, (_request, run) => run());
     const first = coordinated.reconcileActive();
     await fullEntered.promise;
     const joined = coordinated.reconcileActive();
@@ -585,155 +528,4 @@ describe("worker placement dispatch coordinator", () => {
     await coordinated.reconcileActive();
     expect(targets).toEqual([undefined, "worker-target", "worker-other", undefined]);
   });
-
-  it.each(["full", "targeted"] as const)(
-    "lets a %s environment pass join recovery while that session's dispatch settles",
-    async (kind) => {
-      const dispatchEntered = createDeferredCore();
-      const releaseDispatch = createDeferredCore();
-      const environmentEntered = createDeferredCore();
-      const placement = { ...PROVISIONING_PLACEMENT, ...REQUEST };
-      const recoveryCore = vi.fn(async () => {});
-      let environmentPass: Promise<void> | undefined;
-      const reconcileEnvironmentOnce = () =>
-        (environmentPass ??= (async () => {
-          environmentEntered.resolve();
-          await coordinated.resumeProvisioning(placement, recoveryCore);
-        })().finally(() => {
-          environmentPass = undefined;
-        }));
-      const resumeProvisioning = vi.fn(async (_placement, core) => await core());
-      const coordinated = coordinateWorkerPlacementDispatch(
-        createCoordinatorTestService({
-          dispatch: async () => {
-            dispatchEntered.resolve();
-            await releaseDispatch.promise;
-            return ACTIVE_PLACEMENT;
-          },
-          reconcile: reconcileEnvironmentOnce,
-          reconcileActive: reconcileEnvironmentOnce,
-          resumeProvisioning: admittedRecovery(resumeProvisioning),
-        }),
-        (_request, run) => run(),
-      );
-      const dispatch = coordinated.dispatch(REQUEST);
-      await dispatchEntered.promise;
-      const environment = reconcileEnvironmentOnce();
-      await environmentEntered.promise;
-      const sweep =
-        kind === "full" ? coordinated.reconcile() : coordinated.reconcileActive("worker-active");
-      expect(resumeProvisioning).not.toHaveBeenCalled();
-      releaseDispatch.resolve();
-      await Promise.all([dispatch, environment, sweep]);
-      expect(resumeProvisioning).toHaveBeenCalledOnce();
-      expect(recoveryCore).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(["fulfilled", "rejected"] as const)(
-    "retains recovery admission after foreground %s until the provider settles",
-    async (outcome) => {
-      const providerEntered = createDeferredCore();
-      const providerSettled = createDeferredCore();
-      const failure = new Error("recovery cleanup failed after caller completion");
-      const placement = { ...PROVISIONING_PLACEMENT, ...REQUEST };
-      const released = vi.fn();
-      const recovery = vi.fn(async (_placement, core) => await core());
-      const dispatch = vi.fn(async (request: WorkerPlacementDispatchRequest) => ({
-        ...ACTIVE_PLACEMENT,
-        ...request,
-      }));
-      const unit = vi.fn(async () => {});
-      const coordinated = coordinateWorkerPlacementDispatch(
-        createCoordinatorTestService({
-          dispatch,
-          resumeProvisioning: admittedRecovery(recovery),
-          reconcile: async (_mode, admit) => {
-            expect(await admit!([REQUEST.sessionId], unit)).toBe(false);
-          },
-        }),
-        async (_request, run) => {
-          try {
-            return await run();
-          } finally {
-            released();
-          }
-        },
-      );
-      const foreground = coordinated.resumeProvisioning(placement, async (_signal, retain) => {
-        retain?.(providerSettled.promise);
-        providerEntered.resolve();
-        if (outcome === "rejected") {
-          throw failure;
-        }
-      });
-      const result = foreground.catch((error: unknown) => error);
-      await providerEntered.promise;
-      expect(await result).toBe(outcome === "rejected" ? failure : undefined);
-      expect(released).not.toHaveBeenCalled();
-      expect(coordinated.isPlacementOperationInFlight(REQUEST.sessionId)).toBe(true);
-      await coordinated.resumeProvisioning(placement, async () => {}).catch(() => undefined);
-      expect(recovery).toHaveBeenCalledOnce();
-      await coordinated.reconcile();
-      expect(unit).not.toHaveBeenCalled();
-      const later = coordinated.dispatch(REQUEST);
-      await coordinated.dispatch({ ...REQUEST, sessionId: "unrelated" });
-      expect(dispatch.mock.calls.map(([request]) => request.sessionId)).toEqual(["unrelated"]);
-      providerSettled.resolve();
-      await later;
-      expect(dispatch.mock.calls.map(([request]) => request.sessionId)).toEqual([
-        "unrelated",
-        REQUEST.sessionId,
-      ]);
-      expect(coordinated.isPlacementOperationInFlight(REQUEST.sessionId)).toBe(false);
-    },
-  );
-
-  it.each(["move", "reclaim", "destroy"] as const)(
-    "keeps same-session recovery behind %s while unrelated recovery proceeds",
-    async (kind) => {
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const block = async () => {
-        entered.resolve();
-        await release.promise;
-        return LOCAL_PLACEMENT;
-      };
-      const recover = vi.fn(async (_placement, core) => await core());
-      const coordinated = coordinateWorkerPlacementDispatch(
-        createCoordinatorTestService({
-          move: block,
-          reclaim: preparedReclaim(block),
-          readEnvironmentSessionIds: async () => [REQUEST.sessionId],
-          forceDestroyEnvironment: async () => {
-            await block();
-            return createDispatchEnvironmentFixtures().destroyedEnvironment(2);
-          },
-          resumeProvisioning: admittedRecovery(recover),
-        }),
-        (_request, run) => run(),
-      );
-      const blocking =
-        kind === "move"
-          ? coordinated.move(MOVE_REQUEST)
-          : kind === "reclaim"
-            ? coordinated.reclaim(REQUEST)
-            : coordinated.forceDestroyEnvironment("worker-active");
-      await entered.promise;
-      const same = coordinated.resumeProvisioning(
-        { ...PROVISIONING_PLACEMENT, ...REQUEST },
-        async () => {},
-      );
-      await coordinated.resumeProvisioning(PROVISIONING_PLACEMENT, async () => {});
-      expect(recover.mock.calls.map(([placement]) => placement.sessionId)).toEqual([
-        PROVISIONING_PLACEMENT.sessionId,
-      ]);
-      release.resolve();
-      await Promise.all([blocking, same]);
-      expect(recover.mock.calls.map(([placement]) => placement.sessionId)).toEqual([
-        PROVISIONING_PLACEMENT.sessionId,
-        REQUEST.sessionId,
-      ]);
-    },
-  );
 });

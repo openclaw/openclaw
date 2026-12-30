@@ -1,15 +1,16 @@
-/* @vitest-environment jsdom */
-
 import { expectDefined } from "@openclaw/normalization-core";
+import { Show } from "solid-js";
 import { expect, it } from "vitest";
+/* @vitest-environment jsdom */
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import { prepareChatMessageRender } from "./chat-message-markdown-view.tsx";
 import {
   createTranscriptMessageElements,
   TranscriptMessageElementsContext,
 } from "./chat-transcript-message-elements.ts";
+import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 
 it("keeps conflict roots registered across updates and retires replaced roots", async () => {
   const message = {
@@ -68,6 +69,34 @@ it("keeps conflict roots registered across updates and retires replaced roots", 
 
     view.dispose();
     expect(registry.elements.size).toBe(0);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("registers the working indicator only while it is mounted", async () => {
+  const registry = createTranscriptMessageElements(() => undefined);
+  const view = mountSolid<{ working: boolean }>(
+    (props: { working: boolean }) => (
+      <TranscriptMessageElementsContext value={registry}>
+        <Show when={props.working}>
+          <ChatWorkingIndicator
+            part={{ kind: "reading-indicator", key: "working", startedAt: 1 }}
+            options={{}}
+          />
+        </Show>
+      </TranscriptMessageElementsContext>
+    ),
+    { working: true },
+  );
+  try {
+    await waitForSolid(() =>
+      expect([...registry.workingIndicators]).toEqual([
+        view.container.querySelector(".chat-working-indicator"),
+      ]),
+    );
+    view.update({ working: false });
+    await waitForSolid(() => expect(registry.workingIndicators.size).toBe(0));
   } finally {
     view.dispose();
   }

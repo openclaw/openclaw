@@ -22,7 +22,24 @@ function expectRequest(message: string, facet: string | null, code: string, stat
   expect(classifyReplyRequest(signal)).toMatchObject({ code });
 }
 
-// The shared corpus also feeds retry tests; select only distinct classification paths here.
+it.each([
+  [
+    "invalid_request_error",
+    "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+  ],
+  [
+    "server_error",
+    "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+  ],
+])("routes compatible provider %s input overflow to recovery", (type, message) => {
+  expect(
+    classifyFailoverSignal({
+      status: 400,
+      message: JSON.stringify({ error: { type, param: null, code: null, message } }),
+    }),
+  ).toEqual({ kind: "context_overflow" });
+});
+
 const representativeCorpusIds = new Set([
   "patterns-context-tgi-input",
   "patterns-context-tgi-total",
@@ -37,11 +54,15 @@ const representativeCorpusIds = new Set([
   "billing-minimax-chinese-usage-limit",
   "billing-subscription-quota-refresh",
   "billing-org-period",
+  "patterns-claude-cli-session-limit",
+  "patterns-claude-cli-plain-limit",
+  "patterns-claude-cli-five-hour-limit",
   "retry-429-insufficient-quota-short",
   "billing-cloudflare-521",
   "retry-http-500",
   "openrouter-missing-model",
   "billing-claude-conversation-missing",
+  "gemini-project-without-sessions",
   "patterns-html-407",
   "bedrock-deprecated-temperature",
   "billing-context-reasoning-required",
@@ -130,9 +151,18 @@ it("preserves model-unavailable guidance from the canonical reason", () => {
   expect(classifyProviderRequestFacets({ message })).toBeNull();
   expect(classifyReplyRequest({ message })).toMatchObject({
     code: "provider_model_unavailable",
-    userMessage: expect.stringContaining("Choose another model in the Control UI"),
+    userMessage: expect.stringContaining("Choose another model in the OpenClaw app"),
   });
 });
+
+it("recognizes Copilot's monthly quota without an HTTP status", () =>
+  expectClassification(
+    {
+      provider: "github-copilot",
+      message: "You have exceeded your monthly quota (Request ID: example)",
+    },
+    "rate_limit",
+  ));
 
 it("preserves quota guidance for generic provider text with HTTP 429 evidence", () =>
   expectRequest(
@@ -144,7 +174,7 @@ it("preserves quota guidance for generic provider text with HTTP 429 evidence", 
 it("preserves authentication guidance for provider HTTP 401 failures", () => {
   const message =
     "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
-  expectClassification({ message, status: 401 }, "auth");
+  expect(classifyReplyRequest({ message, status: 401, code: "api_key_expired" })).toBeUndefined();
   expectRequest(message, null, "provider_authentication_error", 401);
 });
 it("preserves provider-internal guidance", () =>

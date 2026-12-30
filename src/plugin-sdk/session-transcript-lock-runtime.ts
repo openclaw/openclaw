@@ -9,9 +9,15 @@ import {
   type TranscriptUpdatePayload,
 } from "../config/sessions/session-accessor.js";
 import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
+import {
+  appendSessionTranscriptMirrorTurn,
+  type SessionTranscriptMirrorTurn,
+} from "../config/sessions/session-transcript-mirror-turn.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
+import { withOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   type SessionTranscriptMemoryHitKey,
@@ -40,7 +46,35 @@ export type InternalSessionTranscriptWriteLockContext = {
   target: InternalSessionTranscriptTarget;
 };
 
-/** Resolves, locks, and publishes one projected transcript write context. */
+export type SessionTranscriptWriteLockParams = InternalSessionTranscriptWriteLockParams;
+
+export type SessionTranscriptWriteContext = Omit<
+  InternalSessionTranscriptWriteLockContext,
+  "appendMessage"
+> & {
+  appendMessage: <TMessage>(
+    options: Omit<
+      LockedTranscriptMessageAppendOptions<TMessage>,
+      | "config"
+      | "prepareMessageAfterIdempotencyCheck"
+      | "prepareMessageAfterIdempotencyCheckAsync"
+      | "beforeFreshMessageCommit"
+    >,
+  ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
+};
+
+export async function withSessionTranscriptWrite<T>(
+  params: SessionTranscriptWriteLockParams,
+  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
+): Promise<T> {
+  return await withProjectedSessionTranscriptWriteLock(
+    params,
+    run,
+    (context) => context,
+    "sequence",
+  );
+}
+
 export async function withProjectedSessionTranscriptWriteLock<
   T,
   TContext extends InternalSessionTranscriptWriteLockContext,
@@ -81,8 +115,6 @@ export async function withProjectedSessionTranscriptWriteLock<
     ...params,
     ...storageTarget,
   };
-  // Keep the selected store and owner through awaits and publication. Individual appends
-  // commit independently, but a failed callback must not publish its queued updates.
   const queuedUpdates: Array<TranscriptUpdatePayload | undefined> = [];
   let callbackClosed = false;
   const whileOpen = <R>(operation: () => Promise<R>): Promise<R> => {
@@ -98,9 +130,12 @@ export async function withProjectedSessionTranscriptWriteLock<
     readEvents: () => whileOpen(locked.readEvents),
     readMessageFacts: (query) => whileOpen(() => locked.readMessageFacts(query)),
     replaceEvents: (events) => whileOpen(() => locked.replaceEvents(events)),
-    appendMessage: (options) => whileOpen(() => locked.appendMessage(options)),
+    appendMessage: (options) =>
+      whileOpen(() => locked.appendMessage(projectSessionTranscriptAppendOptions(options))),
     appendMessageWithMessageSequence: (options) =>
-      whileOpen(() => locked.appendMessageWithMessageSequence(options)),
+      whileOpen(() =>
+        locked.appendMessageWithMessageSequence(projectSessionTranscriptAppendOptions(options)),
+      ),
   });
   const runOpen = async (context: TContext) => {
     try {
@@ -124,7 +159,7 @@ export async function withProjectedSessionTranscriptWriteLock<
           appendMessage: (options) =>
             whileOpen(() =>
               locked.appendMessage({
-                ...options,
+                ...projectSessionTranscriptAppendOptions(options),
                 ...(params.config !== undefined ? { config: params.config } : {}),
               }),
             ),
@@ -141,4 +176,21 @@ export async function withProjectedSessionTranscriptWriteLock<
     }
     return result;
   });
+}
+
+export type SessionTranscriptMirrorBatchParams<TMessage = unknown> =
+  InternalSessionTranscriptWriteLockParams & SessionTranscriptMirrorTurn<TMessage>;
+
+export async function appendSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams,
+): Promise<boolean> {
+  const { assertCurrent, config, cwd, messages, onCommitted, onPublishError, ...requested } =
+    params;
+  const target = await resolveSessionTranscriptRuntimeTarget(requested, config, {
+    keyFormat: "agent-qualified",
+  });
+  return appendSessionTranscriptMirrorTurn(
+    withOwnedSessionTranscriptWriterFence({ ...requested, ...target }),
+    { assertCurrent, config, cwd, messages, onCommitted, onPublishError },
+  );
 }

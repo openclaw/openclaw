@@ -37,7 +37,7 @@ export function createAgentsApiAttemptHooks(
   };
   return { hookContext, complete };
 
-  async function complete(result: EmbeddedRunAttemptResult) {
+  async function complete(result: EmbeddedRunAttemptResult, toolNames: readonly string[]) {
     const terminal = result.terminal;
     runAgentHarnessLlmOutputHook({
       event: {
@@ -65,11 +65,11 @@ export function createAgentsApiAttemptHooks(
       },
       ctx: {
         ...hookContext,
+        toolNames,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(
           { ...params, agentId },
           params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId),
         ),
-        skillWorkshopAvailable: false,
         compacted: false,
       },
     };

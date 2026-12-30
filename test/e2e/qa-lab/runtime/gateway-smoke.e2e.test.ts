@@ -36,7 +36,7 @@ describe("gateway-smoke", () => {
     expect(result.stderr.trim()).toBe(message);
   }
 
-  function healthResponse() {
+  function healthResponse(overrides: Record<string, unknown> = {}) {
     return {
       ok: true,
       payload: {
@@ -48,6 +48,7 @@ describe("gateway-smoke", () => {
         ok: true,
         sessions: {},
         ts: Date.now(),
+        ...overrides,
       },
     };
   }
@@ -124,6 +125,27 @@ describe("gateway-smoke", () => {
   it.each([
     ["bad token", { ok: false, error: "bad token" }, undefined, 2, "connect failed: bad token"],
     ["healthy gateway", connectHelloResponse(), healthResponse(), 0, undefined],
+    [
+      "unpublished health summary",
+      connectHelloResponse(),
+      healthResponse({ defaultAgentId: undefined, durationMs: 0, ts: 0 }),
+      0,
+      undefined,
+    ],
+    [
+      "invalid default agent",
+      connectHelloResponse(),
+      healthResponse({ defaultAgentId: 42 }),
+      3,
+      "health failed: missing health summary payload",
+    ],
+    [
+      "blank default agent",
+      connectHelloResponse(),
+      healthResponse({ defaultAgentId: "  " }),
+      3,
+      "health failed: missing health summary payload",
+    ],
     ["missing hello", { ok: true }, undefined, 2, "connect failed: missing hello-ok payload"],
     [
       "unpaired iOS operator scopes",

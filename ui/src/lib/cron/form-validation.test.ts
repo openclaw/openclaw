@@ -31,18 +31,16 @@ describe("cron form validation", () => {
   ] as const)(
     "normalizes announce delivery for %s/%s",
     (sessionTarget, payloadKind, payloadLocked, deliveryMode) => {
-      expect(
-        normalizeCronFormState({
-          ...DEFAULT_CRON_FORM,
-          sessionTarget,
-          payloadKind,
-          payloadLocked,
-          deliveryMode: "announce",
-        }).deliveryMode,
-      ).toBe(deliveryMode);
+      const form = {
+        ...DEFAULT_CRON_FORM,
+        sessionTarget,
+        payloadKind,
+        payloadLocked,
+        deliveryMode: "announce" as const,
+      };
+      expect(normalizeCronFormState(form).deliveryMode).toBe(deliveryMode);
     },
   );
-
   it("validates key cron form errors", () => {
     const errors = validateCronForm({
       ...DEFAULT_CRON_FORM,
@@ -61,16 +59,30 @@ describe("cron form validation", () => {
       activeHoursEnd: "25:00",
       activeHoursTimezone: "Invalid/Timezone",
     });
-    expect(errors.name).toBe("cron.errors.nameRequired");
+    expect(errors.name).toBeUndefined();
     expect(errors.cronExpr).toBe("cron.errors.cronExprRequired");
     expect(errors.payloadText).toBe("cron.errors.agentMessageRequired");
     expect(errors.triggerScript).toBe("cron.errors.triggerScriptRequired");
     expect(errors.timeoutSeconds).toBe("cron.errors.timeoutInvalid");
-    expect(errors.deliveryTo).toBe("cron.errors.webhookUrlInvalid");
+    expect(errors.deliveryTo).toBe("cron.errors.webhookUrlProtocol");
     expect(errors.activeHoursStart).toBe("cron.errors.activeHoursTime");
     expect(errors.activeHoursEnd).toBe("cron.errors.activeHoursTime");
     expect(errors.activeHoursTimezone).toBe("cron.errors.activeHoursTimezone");
   });
+
+  it.each(["99999999999999999999", "0", "50k", ",", "5,00"])(
+    "rejects token budget %s",
+    (tokenBudget) => {
+      const errors = validateCronForm({
+        ...DEFAULT_CRON_FORM,
+        name: "Daily check",
+        payloadKind: "agentTurn",
+        payloadText: "Check notes",
+        tokenBudget,
+      });
+      expect(errors.tokenBudget).toBe("cron.errors.tokenBudgetInvalid");
+    },
+  );
 
   it("preserves an explicit direct-message block and a valid overnight window", () => {
     const form = {

@@ -4,7 +4,7 @@ import {
   resolveAgentMainSessionKey,
 } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing.js";
@@ -35,7 +35,6 @@ export function resolveLegacyHeartbeatSessionKey(
       defaultAgentId: cfg.agents?.defaults?.sessionStore?.agentId,
       env,
     });
-    // The literal global row belongs to the physical owner of a shared store.
     return {
       sessionKey:
         target.shared && target.agentId !== resolvedAgentId
@@ -46,17 +45,11 @@ export function resolveLegacyHeartbeatSessionKey(
   }
 
   const heartbeatSession = heartbeat?.session;
-  const mainSessionKey =
-    cfg.session?.scope === "global"
-      ? "global"
-      : resolveAgentMainSessionKey({ cfg, agentId: resolvedAgentId });
+  const mainSessionKey = resolveAgentMainSessionKey({ cfg, agentId: resolvedAgentId });
   const selectSession = (sessionKey = mainSessionKey) => ({
     sessionKey,
     storePath,
   });
-  if (cfg.session?.scope === "global") {
-    return selectSession();
-  }
 
   const resolveCandidate = (requestKey: string) => {
     const candidate = toAgentStoreSessionKey({
@@ -79,7 +72,6 @@ export function resolveLegacyHeartbeatSessionKey(
       : undefined;
   };
 
-  // Never route heartbeats to subagent sessions, regardless of entry path.
   const forced = forcedSessionKey?.trim();
   if (forced && isSubagentSessionKey(forced)) {
     return selectSession(mainSessionKey);
@@ -106,7 +98,7 @@ export function resolveLegacyHeartbeatSessionKey(
   return selectSession(resolveCandidate(trimmed) || mainSessionKey);
 }
 
-export function resolveLegacyHeartbeatSession(
+export async function resolveLegacyHeartbeatSession(
   cfg: OpenClawConfig,
   agentId: string,
   heartbeat?: HeartbeatConfig,
@@ -116,7 +108,7 @@ export function resolveLegacyHeartbeatSession(
   const resolved = resolveLegacyHeartbeatSessionKey(cfg, agentId, heartbeat, forcedSessionKey, env);
   return {
     ...resolved,
-    entry: loadSessionEntryReadOnly({
+    entry: await readSessionEntryReadOnlyInWorker({
       agentId,
       storePath: resolved.storePath,
       sessionKey: resolved.sessionKey,

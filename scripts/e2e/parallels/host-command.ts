@@ -1,4 +1,3 @@
-// Host Command script supports OpenClaw repository automation.
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -527,9 +526,6 @@ function runPosixTimedCommandSync(
   timeoutMs: number,
 ): { controlPrefix: string; result: SpawnSyncReturns<string> } {
   const wrapperTimeoutMs = addTimerTimeoutGraceMs(timeoutMs, HOST_COMMAND_WRAPPER_BACKSTOP_MS) ?? 1;
-  // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun stdio fix ships.
-  // TODO(bun): Bun omits extra stdio pipe output from spawnSync results. Use a
-  // nonce-prefixed stderr control channel until it exposes fd 3 like Node.
   const controlPrefix = process.versions.bun
     ? `__OPENCLAW_HOST_COMMAND_CONTROL_${randomUUID()}__`
     : "";
