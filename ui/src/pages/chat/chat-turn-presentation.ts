@@ -6,6 +6,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
@@ -184,6 +185,13 @@ function isFinalReplyGroup(
     item.kind === "group" &&
     !item.isStreaming &&
     assistantGroupCanOwnActiveRunStatus(item) &&
+    !item.messages.every(({ message }) => {
+      if (!assistantOutcomeIsCapped(message)) {
+        return false;
+      }
+      const outcome = outcomeOf(message);
+      return resolveMessageVisibleContent(outcome, normalizeMessage(outcome)) === "none";
+    }) &&
     assistantMessageKind(outcomeOf(item.messages[0]?.message), item.visibleContent) !==
       "commentary" &&
     !groupEndsRunInFailure(item, outcomeOf)
@@ -198,7 +206,9 @@ function isReplyBoundaryGroup(
     assistantGroupCanOwnActiveRunStatus(item) &&
     item.messages.some(
       ({ message }) =>
-        Boolean(extractTextCached(message)?.trim() || item.visibleContent === "non-text") &&
+        Boolean(
+          extractTextCached(outcomeOf(message))?.trim() || item.visibleContent === "non-text",
+        ) &&
         assistantMessageKind(outcomeOf(message), item.visibleContent) !== "commentary",
     )
   );

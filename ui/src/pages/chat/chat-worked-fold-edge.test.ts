@@ -504,3 +504,13 @@ it("partitions a retained full reply after the live expansion is gone", () => {
   expect(shown[1]).toContain("Full answer.");
   expect(shown[1]).not.toContain("Full reasoning.");
 });
+
+it("keeps work inline when an oversized reply recovers as thinking alone", () => {
+  const items = collapse(readThenCapped(), () => ({
+    role: "assistant",
+    content: [fullThinking],
+    stopReason: "stop",
+  }));
+
+  expect(items.some((item) => item.kind === "work-group")).toBe(false);
+});
