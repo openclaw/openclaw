@@ -7,6 +7,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveUsableAgentCredentialModes } from "./agent-auth-credentials.js";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -462,6 +463,7 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
 
 it.each([
   { runtime: "claude-cli", login: "native", allowed: true },
+  { runtime: "claude-cli", login: "unconfirmed", allowed: false },
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
   { runtime: "openclaw", login: "native", allowed: false },
@@ -486,7 +488,19 @@ it.each([
       authModes:
         login === "missing"
           ? {}
-          : { "claude-cli": login === "native" ? { source: "native", mode: "oauth" } : "oauth" },
+          : login === "stored" || login === "collision"
+            ? { "claude-cli": "oauth" }
+            : resolveUsableAgentCredentialModes({
+                "claude-cli": {
+                  type: "api_key",
+                  key: "presence",
+                  nativeAuth: {
+                    runtime: "claude-cli",
+                    mode: "oauth",
+                    loginConfirmed: login === "native",
+                  },
+                },
+              }),
       metadataSnapshot: createPluginMetadataSnapshotFixture({
         plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
       }),
@@ -517,6 +531,12 @@ it.each([
       requiredAuthProfileId: profileId,
     });
     expect(choice.kind === "ready" && choice.validate() === undefined).toBe(allowed);
+    if (login === "unconfirmed") {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/sign in|retry/i),
+      });
+    }
     if (choice.kind === "ready" && allowed) {
       current = false;
       expect(choice.validate()).toBeTruthy();

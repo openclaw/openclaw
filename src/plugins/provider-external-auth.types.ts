@@ -21,6 +21,7 @@ export type ProviderSyntheticAuthResult = {
   nativeAuth?: {
     runtime: string;
     mode: "api-key" | "oauth" | "token";
+    loginConfirmed?: boolean;
     display?: ProviderNativeAuthDisplay;
   };
 };

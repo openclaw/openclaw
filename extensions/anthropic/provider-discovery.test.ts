@@ -72,6 +72,9 @@ it.each([
   const input = capture();
   const auth = await prepare(input);
   expect(Boolean(auth?.apiKey)).toBe(authenticated);
+  if (authenticated) {
+    expect(auth?.nativeAuth?.loginConfirmed).toBe(false);
+  }
   if (!authenticated) {
     expect(
       await provider.catalog!.run({
@@ -172,7 +175,12 @@ it.skipIf(process.platform === "win32").each([
         await vi.importActual<typeof import("./cli-auth-seam.js")>("./cli-auth-seam.js");
       probeClaudeCliAuthStatus.mockImplementation(actual.probeClaudeCliAuthStatus);
       const auth = await prepare({ config: {}, env: { PATH: dir, HOME: dir }, signal: undefined });
-      expect(auth?.nativeAuth).toEqual({ runtime: "claude-cli", mode: "oauth", display });
+      expect(auth?.nativeAuth).toEqual({
+        runtime: "claude-cli",
+        mode: "oauth",
+        loginConfirmed: true,
+        display,
+      });
       expect(JSON.stringify(auth)).not.toMatch(/synthetic@example|private|other|redacted/);
     });
   },

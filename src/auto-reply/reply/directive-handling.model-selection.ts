@@ -9,7 +9,7 @@ import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
-import { resolveCliRuntimeCanonicalProvider } from "../../agents/cli-backends.js";
+import { isCliRuntimeModelBackendForProvider } from "../../agents/cli-backends.js";
 import { resolveBundledCliBackendForNativeProfile } from "../../agents/cli-runner/cli-backend-auth-policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelAliasIndex, ModelRef } from "../../agents/model-selection.js";
@@ -268,9 +268,11 @@ async function validateModelAndProfile(
         if (profile) {
           profileProvider = profile.provider;
         } else if (
-          resolveCliRuntimeCanonicalProvider({
+          isCliRuntimeModelBackendForProvider({
+            provider,
             runtime: resolveBundledCliBackendForNativeProfile(profileId),
-          }) === provider
+            config: params.cfg,
+          })
         ) {
           profileProvider = provider;
         } else {

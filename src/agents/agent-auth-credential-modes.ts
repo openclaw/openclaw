@@ -7,6 +7,7 @@ export type PreparedAgentCredentialMode =
   | Readonly<{
       source: "native";
       mode: "api_key" | "oauth" | "token";
+      loginConfirmed?: boolean;
       display?: ProviderNativeAuthDisplay;
     }>;
 

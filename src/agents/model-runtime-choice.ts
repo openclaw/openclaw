@@ -505,26 +505,29 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
+  const required = params.requiredAuthProfileId;
+  const native = required && resolveBundledCliBackendForNativeProfile(required);
+  if (native) {
+    const mode = owner.authModes?.[native];
+    if (typeof mode !== "object" || mode?.source !== "native" || mode.loginConfirmed !== true) {
+      return {
+        kind: "unavailable",
+        message: `Could not confirm the ${native} sign-in. Sign in on the Gateway host and retry, or choose another account.`,
+      };
+    }
+  }
   const matchesRequiredAccount = (
     evaluation: ModelAuthAvailabilityEvaluation,
     runtimeId?: string,
   ) => {
-    const required = params.requiredAuthProfileId;
-    if (!required) {
-      return true;
-    }
-    const native = resolveBundledCliBackendForNativeProfile(required);
     if (!native) {
-      return evaluation.selectedProfileId === required;
+      return !required || evaluation.selectedProfileId === required;
     }
-    const mode = owner.authModes?.[native];
     return (
       (evaluation.selectedProfileId === undefined || evaluation.selectedProfileId === required) &&
       runtimeId === native &&
       evaluation.runtimeAuth?.id === native &&
-      evaluation.availability === true &&
-      typeof mode === "object" &&
-      mode?.source === "native"
+      evaluation.availability === true
     );
   };
   const decisionParams = (candidate: typeof owner, store: AuthProfileStore) => ({

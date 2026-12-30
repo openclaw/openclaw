@@ -24,6 +24,7 @@ import type {
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../../sessions/model-overrides.js";
 import {
   createModelsTestOwner,
+  createModelsTestRegistry,
   setFastModelsCliBackendDeps,
 } from "./commands-models.test-support.js";
 
@@ -891,6 +892,36 @@ describe("/model chat UX", () => {
       );
       expect(sessionEntry.authProfileOverride).toBe("anthropic:claude-cli");
       expect(sessionEntry.authProfileOverrideSource).toBe("user");
+    },
+  );
+
+  it.each(["anthropic", "claude-cli"])(
+    "accepts the native account for %s with only a setup binding",
+    async (provider) => {
+      const setup = createModelsTestRegistry().cliBackends;
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: () => [],
+        resolvePluginSetupCliBackend: ({ backend }) =>
+          setup.find((row) => row.backend.id === backend),
+      });
+      const model = "claude-opus-4-6";
+      const ref = `${provider}/${model}`;
+      const { sessionEntry } = await persistModelDirectiveForTest({
+        command: `/model ${ref}@anthropic:claude-cli -s`,
+        directiveOnly: true,
+        cfg: {
+          agents: {
+            defaults: {
+              model: { primary: ref },
+              models: { [ref]: { agentRuntime: { id: "claude-cli" } } },
+            },
+          },
+        },
+        provider,
+        model,
+        allowedModelCatalog: [{ provider, id: model, name: "Claude" }],
+      });
+      expect(sessionEntry.authProfileOverride).toBe("anthropic:claude-cli");
     },
   );
 
