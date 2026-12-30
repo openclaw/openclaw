@@ -13,7 +13,6 @@ import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
 } from "../components/solid/new-session-link.tsx";
-import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
@@ -324,11 +323,6 @@ export function ApplicationShell(props: {
                 <ContextNewSessionAction
                   context={view().context}
                   class="header-new-session"
-                  onNavigate={() => {
-                    if (isMobileBrowserPlatform()) {
-                      content.focus({ preventScroll: true });
-                    }
-                  }}
                   agentId={view().selectedAgentId}
                   icon={view().floatingHeader ? "sessionNew" : undefined}
                 />

@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import { resolveNewSessionShortcut } from "../../lib/keyboard-shortcut-contract.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
@@ -79,7 +80,6 @@ const NewSessionLink = renderNewSessionLink;
 
 export function ContextNewSessionAction(props: {
   context: ApplicationContext;
-  onNavigate?: () => void;
   class: string;
   agentId?: string;
   label?: string;
@@ -108,7 +108,9 @@ export function ContextNewSessionAction(props: {
   const onOpen = (id: string) => {
     if (readAccess().allowed) {
       props.context.navigate("new-session", { search: newSessionSearch(id) });
-      props.onNavigate?.();
+      if (isMobileBrowserPlatform()) {
+        document.getElementById("control-ui-main")?.focus({ preventScroll: true });
+      }
     }
   };
   return (
