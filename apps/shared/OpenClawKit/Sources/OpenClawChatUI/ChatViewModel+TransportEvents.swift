@@ -577,6 +577,9 @@ extension OpenClawChatViewModel {
         change: OpenClawChatSessionsChangedEvent) -> OpenClawChatSessionEntry
     {
         var merged = existing
+        if change.sessionFields?.contains("backgroundProcessCount") == true {
+            merged.backgroundProcessCount = snapshot.backgroundProcessCount
+        }
         if change.sessionFields?.contains("yieldWaitReasons") == true {
             merged.yieldWaitReasons = snapshot.yieldWaitReasons
         }
