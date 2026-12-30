@@ -196,8 +196,8 @@ export function collectCheckpointMessages(
     const entry = entryOf(message);
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
-    const answersLatest =
-      !sentElsewhere && !asOptionalRecord(Reflect.get(message, "__openclaw"))?.replyToId;
+    const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+    const answersLatest = !sentElsewhere && !metadata?.replyToId && !metadata?.externalReply;
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
       messages.push({
         ref,

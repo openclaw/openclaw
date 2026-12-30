@@ -1826,6 +1826,8 @@ describe("checkpoint inputs", () => {
       user("OK"),
       says("Use production?"),
       { ...user("Yes"), __openclaw: { replyToId: "an-older-message" } },
+      says("Use production now?"),
+      { ...user("Yes"), __openclaw: { externalReply: { messageId: "an-older-message" } } },
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1845,6 +1847,7 @@ describe("checkpoint inputs", () => {
       [16, undefined],
       [18, "Use the usual port?"],
       [20, undefined],
+      [22, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
