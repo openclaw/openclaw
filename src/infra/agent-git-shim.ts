@@ -264,10 +264,8 @@ query_repository() {
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
-    hooks) "$git" "$@" rev-parse --path-format=absolute --git-path hooks 2>/dev/null ;;
-    hooks_setting) "$git" "$@" config --path --get core.hooksPath 2>/dev/null ;;
-    target_hooks) "$git" "$@" ls-tree --full-tree --name-only "$worktree_target" -- "$hooks_setting/post-checkout" "$hooks_setting/post-index-change" 2>/dev/null ;;
-    checkout_settings) "$git" "$@" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks)$|hook[.]|includeif[.]|filter[.])' 2>/dev/null ;;
+    post_checkout_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/post-checkout 2>/dev/null ;;
+    checkout_settings) "$git" "$@" config --name-only --get-regexp '^(core[.](sparsecheckout|autocrlf|eol|symlinks|attributesfile)$|hook[.]|includeif[.]|filter[.])' 2>/dev/null ;;
     common) "$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -1259,23 +1257,20 @@ worktree_destination() {
   shift
   worktree_path=
   worktree_quiet=
-  worktree_target=
   worktree_operands=0
   while [ "$#" -gt 0 ]; do
     case $1 in
       -q|--quiet) worktree_quiet=--quiet ;;
-      -f|--force|--track|--no-track) ;;
-      -d|--detach) worktree_target=\${worktree_target:-HEAD} ;;
-      -b|-B) [ "$#" -ge 2 ] || return 1; worktree_target=\${worktree_target:-HEAD}; shift ;;
+      -d|--detach|-f|--force|--track|--no-track) ;;
+      -b|-B) [ "$#" -ge 2 ] || return 1; shift ;;
       ''|-*) return 1 ;;
       *)
         worktree_operands=$((worktree_operands + 1))
-        if [ "$worktree_operands" -gt 1 ]; then worktree_target=$1; else worktree_path=\${1%/}; fi ;;
+        [ "$worktree_operands" -gt 1 ] || worktree_path=\${1%/} ;;
     esac
     shift
   done
   case $worktree_operands:$worktree_path in 1:?*|2:?*) ;; *) return 1 ;; esac
-  [ -n "$worktree_target" ] || return 1
   case $worktree_path in /*) ;; *) worktree_path=\${worktree_base:-.}/$worktree_path ;; esac
   case $worktree_path in /*) ;; *) worktree_path=$PWD/$worktree_path ;; esac
   [ ! -e "$worktree_path" ] && [ ! -L "$worktree_path" ]
@@ -1283,13 +1278,7 @@ worktree_destination() {
 worktree_template() {
   command -p -v btrfs >/dev/null 2>&1 || return 1
   common=$(query_repository common "$@") && [ -d "$common/worktrees" ] || return 1
-  hooks=$(query_repository hooks "$@") && [ ! -x "$hooks/post-checkout" ] && [ ! -x "$hooks/post-index-change" ] || return 1
-  hooks_setting=$(query_repository hooks_setting "$@")
-  case $hooks_setting in
-    ''|/*) ;;
-    .*|*/.*) return 1 ;;
-    *) target_hooks=$(query_repository target_hooks "$@") && [ -z "$target_hooks" ] || return 1 ;;
-  esac
+  hook=$(query_repository post_checkout_hook "$@") && [ ! -x "$hook" ] || return 1
   template_name=$(
     cd "$common/worktrees" 2>/dev/null || exit 1
     command -p ls -t $(command -p grep -l '/\\.templates/[0-9a-f-]*/\\.git$' */gitdir 2>/dev/null | command -p sed 's/gitdir$/index/') 2>/dev/null |
@@ -1370,10 +1359,8 @@ add_worktree() {
   worktree_added=1
   trap 'exit 1' HUP INT TERM
   [ -z "$worktree_stopped" ] || exit 1
-  worktree_filled=
-  if fill_worktree; then worktree_filled=1; fi
+  if fill_worktree; then worktree_git clean -ffdxq || exit "$?"; fi
   worktree_git reset --hard --no-recurse-submodules $worktree_quiet || exit "$?"
-  [ -z "$worktree_filled" ] || worktree_git clean -ffdxq || exit "$?"
   worktree_added=
   exit 0
 }

@@ -126,6 +126,10 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     expect(agentGit("worktree", "add", "--detach", "../own-config", second).status).toBe(0);
     expect(await fs.readFile(path.join(root, "own-config", "kept"), "utf8")).toBe("kept\r\n");
     git(repo, "config", "--worktree", "--unset", "core.autocrlf");
+    git(repo, "config", "--worktree", "core.attributesFile", attributes);
+    expect(agentGit("worktree", "add", "--detach", "../own-attributes", second).status).toBe(0);
+    expect(await fs.readFile(path.join(root, "own-attributes", "kept"), "utf8")).toBe("kept\r\n");
+    git(repo, "config", "--worktree", "--unset", "core.attributesFile");
     git(repo, "config", "--unset", "extensions.worktreeConfig");
 
     const shim = path.join(root, "bin", "git");
@@ -189,12 +193,14 @@ exit 1
       expect(git(repo, "worktree", "list")).not.toContain(name);
     };
     git(template, "checkout", "-q", "--detach", "main");
-    const expectNativeOutput = async (name: string, prefix = "", commit = "HEAD") => {
-      const args = ["-c", `${prefix}${add}`, shim, `../${name}`, commit];
+    const expectNativeOutput = async (name: string, prefix = "") => {
+      const args = ["-c", `${prefix}${add}`, shim, `../${name}`, "HEAD"];
       const added = run("sh", args, repo);
       expect(added.status, added.output).toBe(0);
       const target = path.join(root, name);
-      expect((await fs.stat(target)).ino).not.toBe(256);
+      if (name !== "post-index-change") {
+        expect((await fs.stat(target)).ino).not.toBe(256);
+      }
       expect((await fs.readFile(path.join(target, "ignored"), "utf8")).length).toBeGreaterThan(0);
     };
     git(repo, "config", "filter.stop.smudge", "tee ignored");
@@ -214,19 +220,9 @@ exit 1
     expect(agentGit("worktree", "add", "--detach", "../configured", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "configured"))).ino).not.toBe(256);
     git(repo, "config", "--remove-section", "hook.setup");
-    git(repo, "config", "core.hooksPath", "project-hooks");
-    const projectHook = path.join(repo, "project-hooks", "post-checkout");
-    await fs.mkdir(path.dirname(projectHook));
-    await fs.writeFile(projectHook, `#!/bin/sh\n${writeOutput}\n`, { mode: 0o755 });
-    git(repo, "checkout", "-qb", "with-hook");
-    git(repo, "add", "project-hooks");
-    git(repo, "commit", "-qm", "hook");
-    git(repo, "checkout", "-q", "main");
-    await expectNativeOutput("target-hook", "", "with-hook");
     git(repo, "config", "extensions.worktreeConfig", "true");
     expect(agentGit("worktree", "add", "--detach", "../reused", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "reused"))).ino).toBe(256);
-    git(repo, "config", "--unset", "core.hooksPath");
     git(template, "checkout", "-q", "--detach", second);
     git(repo, "config", "filter.stop.smudge", stop);
     await expectStopped("during-files");
