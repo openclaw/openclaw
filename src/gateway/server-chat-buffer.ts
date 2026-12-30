@@ -7,9 +7,13 @@ import {
   type createLiveAssistantTextProjection,
 } from "./live-chat-projector.js";
 
+type LiveAssistantTextProjection = ReturnType<typeof createLiveAssistantTextProjection>;
+type LiveAssistantTextProjectionResult = ReturnType<LiveAssistantTextProjection["replace"]>;
+
 export type ChatRunBufferState = {
   rawBuffer?: string;
   rawOffset?: number;
+  evictionCarry?: string;
   assistantItems?: Map<
     string | symbol | undefined,
     {
@@ -28,9 +32,11 @@ export type ChatRunBufferState = {
   assistantOccurrenceId?: string;
   managedMediaUrls?: Set<string>;
   display?: {
-    projector: ReturnType<typeof createLiveAssistantTextProjection>;
-    current: ReturnType<ReturnType<typeof createLiveAssistantTextProjection>["replace"]>;
-    pendingRawDelta?: string | null;
+    projector: LiveAssistantTextProjection;
+    current: LiveAssistantTextProjectionResult;
+    projectedRawStart?: number;
+    projectedRawEnd?: number;
+    pendingEvictedDelta?: string;
     reset?: boolean;
     textScope?: AssistantTextSnapshot["scope"];
     toolTextAfterSeq?: number;
@@ -95,6 +101,7 @@ export const updateBuffer = (
   input: BufferInput,
   source?: AgentAssistantSourceReceipt,
   appendBase?: string,
+  onEvicted?: (fullSource: string, retainedSource: string, reset: boolean) => void,
 ) => {
   const sourceId = source ? (source.itemId ??= randomUUID()) : undefined;
   const scopeId = sourceId ?? input.itemId;
@@ -123,12 +130,6 @@ export const updateBuffer = (
   const oldScope = record.assistantScope;
   const sameItem = scopeId !== undefined && scopeId === oldScope?.itemId;
   const previousEnd = retainedOffset + previous.length;
-  const canAppendRawDelta =
-    previous.length === 0 ||
-    (previousOccurrence !== undefined &&
-      !previousOccurrence.committed &&
-      previousOccurrence.end === previousEnd &&
-      (previousOccurrence.start ?? previousEnd) < previousEnd);
   const oldScopeOffset = record.assistantScopeOffset;
   const delta = input.delta ?? "";
   const append =
@@ -234,22 +235,19 @@ export const updateBuffer = (
   record.assistantScopeOffset = scopeOffset;
   record.assistantOccurrenceId = itemId;
   const text = snapshot ? capLiveAssistantText(snapshot) : merged;
+  const capped = text.length !== merged.length;
   record.rawOffset = end - text.length;
   record.assistantSnapshot = record.rawOffset === 0 && scopeId ? input.text : undefined;
   record.rawBuffer = text;
+  const resetDisplay = input.replace === true || replacing || item.committed === true;
+  if (record.rawOffset === 0 || resetSource) {
+    delete record.evictionCarry;
+  }
   if (display) {
-    display.reset ||=
-      text.length !== merged.length ||
-      input.replace === true ||
-      replacing ||
-      item.committed === true;
-    display.pendingRawDelta =
-      appendedText !== undefined &&
-      display.pendingRawDelta !== null &&
-      !display.reset &&
-      canAppendRawDelta
-        ? (display.pendingRawDelta ?? "") + appendedText
-        : null;
+    display.reset ||= resetDisplay;
+  }
+  if (capped) {
+    onEvicted?.(merged, text, resetSource || resetDisplay);
   }
   return text.length;
 };

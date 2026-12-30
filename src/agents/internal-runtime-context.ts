@@ -352,13 +352,21 @@ export function stripInternalRuntimeContext(
   let text = input;
   if (options.streaming) {
     const lineStart = text.lastIndexOf("\n") + 1;
-    const tail = text.slice(lineStart).trim();
-    if (
+    const line = text.slice(lineStart);
+    const tail = line.trim();
+    const partialMarker =
       tail &&
       [INTERNAL_RUNTIME_CONTEXT_BEGIN, INTERNAL_RUNTIME_CONTEXT_END, RUNTIME_CONTEXT_HEADER].some(
         (marker) => tail.length < marker.length && marker.startsWith(tail),
-      )
-    ) {
+      );
+    // Canonical line delimiters accept CRLF, not a lone trailing CR. Hold a complete
+    // delimiter through that intermediate boundary until the following LF arrives.
+    const carriageTerminatedMarker =
+      line.endsWith("\r") &&
+      [INTERNAL_RUNTIME_CONTEXT_BEGIN, INTERNAL_RUNTIME_CONTEXT_END, RUNTIME_CONTEXT_HEADER].some(
+        (marker) => tail === marker,
+      );
+    if (partialMarker || carriageTerminatedMarker) {
       text = text.slice(0, lineStart).trimEnd();
     }
   }

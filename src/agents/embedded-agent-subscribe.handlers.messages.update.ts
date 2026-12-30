@@ -278,7 +278,7 @@ export function handleMessageUpdate(
       const projection = (ctx.state.commentaryTextProjection ??=
         createAssistantCommentaryProjection());
       if (preparedDelta !== null && previousProjection) {
-        projection.append(preparedDelta, preparedCommentarySource);
+        projection.append(preparedDelta, preparedCommentarySource, { sourceIsAppend: true });
       } else if (projection.source !== preparedCommentarySource) {
         projection.replace(preparedCommentarySource);
       }
@@ -357,9 +357,10 @@ export function handleMessageUpdate(
     final: finalText,
   });
   const preparedSource = ctx.getPartialReplySourceText();
+  const preparedSourceAppend = snapshot ? undefined : ctx.getPartialReplySourceAppend();
   chunk = snapshot
     ? preparedSource
-    : (ctx.getPartialReplySourceAppend() ?? preparedSource.slice(previousPreparedSource.length));
+    : (preparedSourceAppend ?? preparedSource.slice(previousPreparedSource.length));
   let next = snapshot?.text.trimEnd();
   if (snapshot) {
     ctx.state.deltaBuffer = snapshot.rawText;
@@ -442,17 +443,26 @@ export function handleMessageUpdate(
         projection.projector.replace(previousStream?.raw ?? "");
       }
       previousText = projection.projector.text;
+      const reusePreparedSource =
+        unchangedBlockAppend && projection.projector.source === previousPreparedSource;
+      const projectedSourceIsAppend =
+        textIsAppend && (!reusePreparedSource || preparedSourceAppend !== undefined);
       const projected = textIsAppend
         ? projection.projector.append(
             visibleDelta,
-            unchangedBlockAppend && projection.projector.source === previousPreparedSource
-              ? preparedSource
+            reusePreparedSource ? preparedSource : undefined,
+            reusePreparedSource
+              ? { sourceIsAppend: preparedSourceAppend !== undefined }
               : undefined,
           )
         : projection.projector.replace(nextRawStreamText);
       nextRawStreamText = projection.projector.source;
       blockProjected = textIsAppend
-        ? projection.blockProjector?.append(visibleDelta, nextRawStreamText)
+        ? projectedSourceIsAppend
+          ? projection.blockProjector?.append(visibleDelta, nextRawStreamText, {
+              sourceIsAppend: true,
+            })
+          : projection.blockProjector?.replace(nextRawStreamText)
         : projection.blockProjector?.replace(nextRawStreamText);
       next = projected.text;
       appendDelta = projected.delta;

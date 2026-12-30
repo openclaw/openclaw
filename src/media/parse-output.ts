@@ -68,6 +68,21 @@ function unwrapMediaDirective(line: string): string | undefined {
   return closesEarly ? undefined : inner;
 }
 
+/** Standalone directive spelling shared by the canonical parser and live probes. */
+export function unwrapAssistantMediaDirective(line: string): string | undefined {
+  const unwrapped = unwrapMediaDirective(line);
+  if (unwrapped) {
+    return unwrapped;
+  }
+  const trimmed = line.trim();
+  const width = trimmed.search(/[^`]/u);
+  if (width <= 0 || trimmed.length <= width * 2 || !trimmed.endsWith("`".repeat(width))) {
+    return undefined;
+  }
+  const content = trimmed.slice(width, -width).trim();
+  return /^MEDIA:/i.test(content) ? content : undefined;
+}
+
 function isEscapedBacktickRun(text: string, end: number) {
   let start = end - 1;
   while (text[start - 1] === "`") {

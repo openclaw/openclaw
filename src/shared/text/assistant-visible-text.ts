@@ -2,6 +2,7 @@
 import {
   createPlainTextToolCallBraceProbe,
   projectPlainTextToolCallBlocks,
+  scanPlainTextToolCall,
 } from "../../../packages/tool-call-repair/src/payload.js";
 import { escapeRegExp } from "../regexp.js";
 import {
@@ -20,13 +21,16 @@ import {
   canReuseMarkdownOwnershipForAppend,
   findCodeRegions,
   findCodeOwnership,
+  isInsideCode,
   isInsideSettledBlockCode,
   projectLinesOutsideCode,
 } from "./code-regions.js";
 import { downgradedToolCallTextFilter } from "./downgraded-tool-call-text.js";
+import { boundedEvictionText, compactJsonPrefix } from "./eviction-prefix.js";
 import { orderInternalScaffoldingStages } from "./internal-scaffolding-stages.js";
 import { modelSpecialTokensTextFilter } from "./model-special-tokens.js";
 import { reasoningTagTextFilter } from "./reasoning-tags.js";
+import type { TextProjectionEvictionPrefix } from "./text-projection-types.js";
 import {
   applyTextFilters,
   createConditionalTextProjector,
@@ -93,11 +97,53 @@ type IncrementalTagScan = {
   rescanWhileSuppressed?: boolean;
 };
 
+const EVICTION_ANCHOR_CHARS = 512;
+
+function boundedEvictionPrefix(
+  text: string,
+  start: number,
+): TextProjectionEvictionPrefix | undefined {
+  if (start < 0 || start >= text.length) {
+    return undefined;
+  }
+  return { prefix: text.slice(start, start + EVICTION_ANCHOR_CHARS), order: start };
+}
+
+function trailingPartialOpener(
+  text: string,
+  openers: readonly string[],
+): TextProjectionEvictionPrefix | undefined {
+  const lower = text.toLowerCase();
+  for (let start = lower.indexOf("<"); start !== -1; start = lower.indexOf("<", start + 1)) {
+    const suffix = lower.slice(start);
+    if (suffix.includes(">")) {
+      continue;
+    }
+    const normalized = "<" + suffix.slice(1).trimStart();
+    if (openers.some((opener) => opener.startsWith(normalized))) {
+      return boundedEvictionPrefix(text, start);
+    }
+  }
+  return undefined;
+}
+
+function lastIndexMatching(text: string, pattern: RegExp): number {
+  let last = -1;
+  for (const match of text.matchAll(pattern)) {
+    last = match.index;
+  }
+  return last;
+}
+
 function createBoundedTagProjector(
   transform: (text: string) => string,
   shape: RegExp,
   requires?: RegExp,
   scan?: (text: string) => IncrementalTagScan,
+  evictionAnchor?: (
+    scan: IncrementalTagScan,
+    source: string,
+  ) => TextProjectionEvictionPrefix | string | undefined,
 ): TextProjector {
   let probeTail = "";
   let markerSeen = !requires;
@@ -110,11 +156,13 @@ function createBoundedTagProjector(
   let sourceTail = "";
   let rawSource = "";
   let ownership: ReturnType<typeof findCodeOwnership> | undefined;
+  let lastScan: IncrementalTagScan = { text: "" };
   const runCanonical = (sourceText: string) => {
     const projected = scan?.(sourceText) ?? { text: transform(sourceText) };
     text = projected.text;
     suppressRawAppends = projected.suppressRawAppends ?? false;
     rescanWhileSuppressed = projected.rescanWhileSuppressed ?? false;
+    lastScan = projected;
     codeSyntax ||= /[`~]|\t| {4}/u.test(sourceText);
     sourceTail = sourceText.slice(-3);
     rawSource = sourceText;
@@ -135,26 +183,29 @@ function createBoundedTagProjector(
     probeTail = joined.slice(-32);
     active = markerSeen && shapeSeen;
   };
-  return (input) => {
+
+  const projector: TextProjector = (input, sourceIsAppend = false) => {
+    const originalInput = input;
     const previousText = text;
     if (input.delta === "") {
-      return text === input.text ? input : { text, delta: "" };
+      return text === originalInput.text ? originalInput : { text, delta: "" };
     }
     if (input.delta === null) {
       probeTail = "";
       markerSeen = !requires;
       shapeSeen = false;
       active = false;
+      suppressRawAppends = false;
+      rescanWhileSuppressed = false;
+      lastScan = { text: "" };
       observe(input.text);
       if (!active) {
         text = input.text;
-        suppressRawAppends = false;
-        rescanWhileSuppressed = false;
         codeSyntax = /[`~]|\t| {4}/u.test(input.text);
         sourceTail = input.text.slice(-3);
         rawSource = input.text;
         ownership = undefined;
-        return input;
+        return text === originalInput.text ? originalInput : { text, delta: null };
       }
       runCanonical(input.text);
       return { text, delta: null };
@@ -165,7 +216,7 @@ function createBoundedTagProjector(
         text = input.text;
         rawSource = input.text;
         ownership = undefined;
-        return input;
+        return text === originalInput.text ? originalInput : input;
       }
       runCanonical(input.text);
     } else {
@@ -173,9 +224,11 @@ function createBoundedTagProjector(
         /[`~]|\t| {4}/u.test(sourceTail + input.delta) ||
         (codeSyntax && /[\x5b\x5d()<>"'\\]/u.test(input.delta));
       codeSyntax ||= /[`~]|\t| {4}/u.test(sourceTail + input.delta);
+      // Append provenance lets settled tag tails extend without comparing the complete
+      // accumulated reply. Replacement snapshots are explicitly flagged by the projection
+      // pipeline and still revalidate every prefix-sensitive decision.
       const sourceChanged =
-        input.text.length !== rawSource.length + input.delta.length ||
-        !input.text.startsWith(rawSource);
+        !sourceIsAppend || input.text.length !== rawSource.length + input.delta.length;
       const ownershipChanged =
         sourceChanged ||
         !canReuseMarkdownOwnershipForAppend(rawSource, input.delta) ||
@@ -197,19 +250,24 @@ function createBoundedTagProjector(
         text += input.delta;
         rawSource = input.text;
         sourceTail = input.text.slice(-3);
+        return text === originalInput.text ? originalInput : { text, delta: input.delta };
       } else {
         rawSource = input.text;
         sourceTail = input.text.slice(-3);
+        return text === originalInput.text ? originalInput : { text, delta: "" };
       }
     }
     if (text.startsWith(previousText)) {
       const nextDelta = text.slice(previousText.length);
-      return text === input.text && nextDelta === input.delta ? input : { text, delta: nextDelta };
+      return text === originalInput.text && nextDelta === originalInput.delta
+        ? originalInput
+        : { text, delta: nextDelta };
     }
     return { text, delta: null };
   };
+  projector.getEvictionPrefix = () => evictionAnchor?.(lastScan, rawSource);
+  return projector;
 }
-
 const memoriesShape = /<\s*\/?\s*relevant[-_]memories\b/;
 const memoriesTextFilter: TextFilter = {
   transform: (text) => scanRelevantMemoriesTags(text).text,
@@ -221,6 +279,15 @@ const memoriesTextFilter: TextFilter = {
       (source) => {
         const scanned = scanRelevantMemoriesTags(source);
         return { text: scanned.text, suppressRawAppends: scanned.inMemoryBlock };
+      },
+      (scanned, source) => {
+        if (scanned.suppressRawAppends) {
+          return {
+            prefix: "<relevant-memories>\n",
+            order: Math.max(0, lastIndexMatching(source, /<\s*relevant[-_]memories\b/giu)),
+          };
+        }
+        return trailingPartialOpener(source, ["<relevant-memories>", "<relevant_memories>"]);
       },
     ),
 };
@@ -277,7 +344,7 @@ export function assistantVisibleTextFilters(
       },
       streaming,
     ),
-    ...(profile === "tool-progress" ? [] : [assistantTraceTextFilter]),
+    ...(profile === "tool-progress" || profile === "live-chat" ? [] : [assistantTraceTextFilter]),
     legacyBracketToolCallTextFilter,
     plainToolCallTextFilter,
     downgradedToolCallTextFilter(options),
@@ -309,20 +376,101 @@ export function minimaxToolCallTextFilter(streaming = false): TextFilter {
   return {
     transform,
     create: () =>
-      createBoundedTagProjector(transform, minimaxShape, minimaxRequires, (source) => {
-        const scanned = scanMinimaxToolCallXml(source, { recoverUnclosed: !streaming });
-        return {
-          text: scanned.text,
-          suppressRawAppends: scanned.pending,
-          rescanWhileSuppressed: scanned.rescanWhileSuppressed,
-        };
-      }),
+      createBoundedTagProjector(
+        transform,
+        minimaxShape,
+        minimaxRequires,
+        (source) => {
+          const scanned = scanMinimaxToolCallXml(source, { recoverUnclosed: !streaming });
+          return {
+            text: scanned.text,
+            suppressRawAppends: scanned.pending,
+            rescanWhileSuppressed: scanned.rescanWhileSuppressed,
+          };
+        },
+        (scanned, source) => {
+          if (!scanned.suppressRawAppends && !scanned.rescanWhileSuppressed) {
+            const marker = Math.max(
+              source.lastIndexOf("<minimax:tool_call"),
+              source.lastIndexOf("<]minimax[>"),
+            );
+            if (marker >= 0 && source.slice(marker).length <= EVICTION_ANCHOR_CHARS) {
+              return boundedEvictionPrefix(source, marker);
+            }
+            return trailingPartialOpener(source, [
+              "<minimax:tool_call",
+              "<invoke",
+              "<]minimax[>[<tool_call",
+              "<]minimax[>[",
+            ]);
+          }
+          const encoded = source.lastIndexOf("<]minimax[>");
+          const invoke = source.lastIndexOf("<invoke");
+          const start = Math.max(encoded, invoke);
+          if (start >= 0) {
+            const tagEnd = source.indexOf(">", start);
+            const candidate = source.slice(
+              start,
+              tagEnd >= 0 ? tagEnd + 1 : Math.min(source.length, start + 64),
+            );
+            const prefix = /minimax:tool_call/i.test(candidate)
+              ? candidate
+              : `<minimax:tool_call>\n${candidate}`;
+            return {
+              prefix,
+              order: Math.max(0, start - (source[start - 1] === "]" ? 1 : 0)),
+            };
+          }
+          return { prefix: '<minimax:tool_call>\n<invoke name="unknown">', order: 0 };
+        },
+      ),
   };
+}
+
+function legacyBracketEvictionPrefix(source: string): TextProjectionEvictionPrefix | undefined {
+  const codeRegions = findCodeRegions(source);
+  const scanned = scanLegacyBracketToolCallBlocks(source, codeRegions);
+  if (!scanned.pending) {
+    return undefined;
+  }
+  let openStart = -1;
+  for (const match of source.matchAll(/\[\s*(TOOL_CALL|TOOL_RESULT)\s*\]/giu)) {
+    if (isInsideCode(match.index, codeRegions)) {
+      continue;
+    }
+    const close =
+      match[1]?.toUpperCase() === "RESULT"
+        ? /\[\s*\/\s*TOOL_RESULT\s*\]/giu
+        : /\[\s*\/\s*TOOL_CALL\s*\]/giu;
+    close.lastIndex = match.index + match[0].length;
+    let closed = false;
+    for (let found = close.exec(source); found; found = close.exec(source)) {
+      if (!isInsideCode(found.index, codeRegions)) {
+        closed = true;
+        break;
+      }
+    }
+    if (!closed) {
+      openStart = match.index;
+    }
+  }
+  if (openStart >= 0) {
+    return boundedEvictionPrefix(source, openStart);
+  }
+  const bracket = source.lastIndexOf("[");
+  if (bracket >= 0 && bracket > source.lastIndexOf("]") && !isInsideCode(bracket, codeRegions)) {
+    const tail = source.slice(bracket).replace(/\s+/gu, "").toUpperCase();
+    if (["[TOOL_CALL]", "[TOOL_RESULT]"].some((header) => header.startsWith(tail))) {
+      return boundedEvictionPrefix(source, bracket);
+    }
+  }
+  return undefined;
 }
 
 export const legacyBracketToolCallTextFilter: TextFilter = {
   transform: stripLegacyBracketToolCallBlocks,
   activationTokens: ["TOOL_CALL", "TOOL_RESULT"],
+  evictionPrefix: legacyBracketEvictionPrefix,
   checkpoint(text, boundary, context) {
     const regions = context.codeRegions();
     const scan = scanLegacyBracketToolCallBlocks(text, regions);
@@ -396,6 +544,70 @@ export const assistantTraceTextFilter: TextFilter = {
 };
 
 const plainToolCallActivationTokens = ["<parameter=", "<function=", "to="] as const;
+const PLAIN_TOOL_CALL_LINE_START =
+  /(?:^|[\r\n])[^\S\r\n]*(?:\[(?:tool:)?[A-Za-z0-9_-]+\]|<(?:parameter|function)=|(?:<\|channel\|>)?(?:commentary|analysis|final)[^\S\r\n]+to=)/gi;
+
+function plainToolCallEvictionPrefix(source: string): TextProjectionEvictionPrefix | undefined {
+  const codeRegions = findCodeRegions(source);
+  let match: RegExpExecArray | undefined;
+  for (const candidate of source.matchAll(PLAIN_TOOL_CALL_LINE_START)) {
+    const relative = candidate[0].search(/[^\r\n]/u);
+    match = candidate;
+    if (isInsideCode(candidate.index + Math.max(1, relative), codeRegions)) {
+      match = undefined;
+    }
+  }
+  if (match) {
+    const start = match.index + Math.max(1, match[0].search(/[^\r\n]/u));
+    const scan = scanPlainTextToolCall(source, start);
+    if (scan.kind === "prefix") {
+      if (scan.payloadStart !== undefined) {
+        const payload = source[scan.payloadStart];
+        const header = source.slice(start, scan.payloadStart);
+        const compact =
+          payload === "{" || payload === "[" || payload === '"'
+            ? compactJsonPrefix(source, scan.payloadStart)
+            : "";
+        const prefix = boundedEvictionText(header + compact, 0);
+        if (prefix) {
+          return { prefix, order: start };
+        }
+      }
+      const prefix = boundedEvictionText(source, start);
+      return prefix ? { prefix, order: start } : undefined;
+    }
+  }
+  const lineStart = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1;
+  const tail = source.slice(lineStart).trimStart().toLowerCase();
+  if (!tail) {
+    return undefined;
+  }
+  const harmony = [
+    "<|channel|>",
+    "<|channel|>commentary",
+    "<|channel|>analysis",
+    "<|channel|>final",
+  ];
+  const possible =
+    tail === "[" ||
+    tail.startsWith("[tool:") ||
+    (tail.startsWith("[") && /^\[?[a-z0-9_-]*$/u.test(tail)) ||
+    "<parameter=".startsWith(tail) ||
+    "<function=".startsWith(tail) ||
+    ["commentary", "analysis", "final"].some(
+      (channel) =>
+        channel.startsWith(tail) ||
+        (channel + " to=").startsWith(tail) ||
+        tail.startsWith(channel + " to="),
+    ) ||
+    harmony.some((prefix) => prefix.startsWith(tail) || tail.startsWith(prefix));
+  if (!possible) {
+    return undefined;
+  }
+  const prefix = boundedEvictionText(source, lineStart);
+  return prefix ? { prefix, order: lineStart } : undefined;
+}
+
 function createPlainToolCallTextProjector(preview = false) {
   const checkpoint: NonNullable<TextFilter["checkpoint"]> = (text, settleBefore, context) =>
     projectPlainTextToolCallBlocks(text, {
@@ -421,6 +633,7 @@ function createPlainToolCallTextProjector(preview = false) {
       return active;
     },
     checkpoint,
+    (input) => plainToolCallEvictionPrefix(input.text),
   );
 }
 

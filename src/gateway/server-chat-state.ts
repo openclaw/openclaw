@@ -5,6 +5,7 @@ import type { ChatRef } from "../sessions/chat-ref.js";
 import type { ChatCanvasBlock } from "./chat-display-projection.canvas.js";
 import {
   createLiveAssistantTextProjection,
+  MAX_LIVE_CHAT_BUFFER_CHARS,
   normalizeLiveAssistantBufferedText,
   projectLiveAssistantBufferedText,
 } from "./live-chat-projector.js";
@@ -110,6 +111,44 @@ type PendingLiveTextFlush = {
 };
 
 type LiveDisplayState = NonNullable<assistantText.ChatRunBufferState["display"]>;
+
+type PendingEvictionCursor = {
+  projectedRawStart?: number;
+  projectedRawEnd?: number;
+  pendingEvictedDelta?: string;
+};
+
+// Keep incremental projector state bounded without rebuilding on every capped delta.
+// A full compaction costs one canonical pass over the retained window and happens only
+// after half a window of additional raw input.
+const LIVE_PROJECTION_COMPACT_CHARS = MAX_LIVE_CHAT_BUFFER_CHARS + MAX_LIVE_CHAT_BUFFER_CHARS / 2;
+
+function clearProjectionCursor(cursor: PendingEvictionCursor): void {
+  delete cursor.projectedRawStart;
+  delete cursor.projectedRawEnd;
+  delete cursor.pendingEvictedDelta;
+}
+
+function captureEvictedProjectionDelta(
+  cursor: PendingEvictionCursor,
+  fullSource: string,
+  fullStart: number,
+): void {
+  const projectedRawEnd = cursor.projectedRawEnd;
+  if (projectedRawEnd === undefined) {
+    return;
+  }
+  const fullEnd = fullStart + fullSource.length;
+  if (projectedRawEnd < fullStart || projectedRawEnd > fullEnd) {
+    clearProjectionCursor(cursor);
+    return;
+  }
+  const delta = fullSource.slice(projectedRawEnd - fullStart);
+  if (delta) {
+    cursor.pendingEvictedDelta = (cursor.pendingEvictedDelta ?? "") + delta;
+  }
+  cursor.projectedRawEnd = fullEnd;
+}
 
 type ChatRunRecord = assistantText.ChatRunBufferState & {
   lastActivityAt: number;
@@ -237,6 +276,7 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
     }
     delete record.rawBuffer;
     delete record.rawOffset;
+    delete record.evictionCarry;
     delete record.assistantItems;
     delete record.buffer;
     delete record.bufferIsCurrent;
@@ -284,78 +324,117 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       ...options,
       managedMediaUrls: record.managedMediaUrls ? [...record.managedMediaUrls] : undefined,
     };
-    const createProjector = () => createLiveAssistantTextProjection(projectionOptions);
+    const createProjector = (finalMode: boolean) =>
+      createLiveAssistantTextProjection({
+        managedMediaUrls: projectionOptions.managedMediaUrls,
+        final: finalMode,
+      });
     const rawText = source;
+    const rawOffset = record.rawOffset ?? 0;
+    const rawEnd = rawOffset + rawText.length;
     const tail = assistantText.bufferVisibleText(record);
-    const contextEvicted = (record.rawOffset ?? 0) > 0;
-    const projectTail = (full: LiveDisplayState["current"]) => {
-      if (tail === source && !contextEvicted) {
+    const contextEvicted = rawOffset > 0;
+    const evictionCarry = contextEvicted ? (record.evictionCarry ?? "") : "";
+    const projectorSource = evictionCarry + rawText;
+    const projectTail = (
+      full: LiveDisplayState["current"],
+      finalMode: boolean,
+    ): LiveDisplayState["current"] => {
+      if (tail === source) {
         return full;
       }
-      const suppressed = !contextEvicted && full.suppress;
-      const text = suppressed
-        ? ""
-        : contextEvicted
-          ? tail
-          : normalizeLiveAssistantBufferedText(tail, projectionOptions);
+      if (full.suppress) {
+        return { ...full, text: "", suppress: true };
+      }
+      const text = contextEvicted
+        ? createProjector(finalMode).replace(evictionCarry + tail).text
+        : normalizeLiveAssistantBufferedText(tail, {
+            ...projectionOptions,
+            final: finalMode,
+          });
       return {
         ...full,
         text,
-        suppress: suppressed || !text,
+        suppress: !text,
       };
     };
+    const advanceCursor = (
+      cursor: PendingEvictionCursor,
+      projector: ReturnType<typeof createLiveAssistantTextProjection>,
+      rebuild: boolean,
+    ): LiveDisplayState["current"] | undefined => {
+      const projectedStart = cursor.projectedRawStart;
+      const projectedEnd = cursor.projectedRawEnd;
+      const shouldRebuild =
+        rebuild ||
+        projectedStart === undefined ||
+        projectedEnd === undefined ||
+        projectedEnd < rawOffset ||
+        projectedEnd > rawEnd ||
+        rawEnd - projectedStart > LIVE_PROJECTION_COMPACT_CHARS;
+      if (shouldRebuild) {
+        const next = projector.replace(projectorSource);
+        cursor.projectedRawStart = rawOffset;
+        cursor.projectedRawEnd = rawEnd;
+        delete cursor.pendingEvictedDelta;
+        return next;
+      }
+      const delta =
+        cursor.pendingEvictedDelta ??
+        (projectedEnd === rawEnd ? "" : rawText.slice(projectedEnd - rawOffset));
+      cursor.projectedRawEnd = rawEnd;
+      delete cursor.pendingEvictedDelta;
+      return delta ? projector.append(delta) : undefined;
+    };
+    let display = record.display;
     if (options?.final) {
-      const complete = createProjector().replace(source);
+      const complete = createProjector(true).replace(projectorSource);
       return {
         ...complete,
-        ...(tail !== source || contextEvicted ? { displayText: projectTail(complete).text } : {}),
+        ...(tail !== source || contextEvicted
+          ? { displayText: projectTail(complete, true).text }
+          : {}),
       };
     }
-    let display = record.display;
     if (!display) {
-      const projector = createProjector();
+      const projector = createProjector(false);
+      const liveFull = projector.replace(projectorSource);
       display = record.display = {
         projector,
-        current: projectTail(projector.replace(rawText)),
+        current: projectTail(liveFull, false),
+        projectedRawStart: rawOffset,
+        projectedRawEnd: rawEnd,
         textScope: record.assistantScope,
         toolTextAfterSeq: record.progressSnapshot?.lastSeq ?? 0,
         unsentDelta: null,
       };
-    } else if (display.reset || display.pendingRawDelta !== undefined) {
-      const { projector, pendingRawDelta, reset } = display;
-      if (reset) {
-        display.projector = createProjector();
-      }
-      const delta = reset
-        ? null
-        : pendingRawDelta === null
-          ? rawText.startsWith(projector.source)
-            ? rawText.slice(projector.source.length)
-            : null
-          : pendingRawDelta;
-      const next = projectTail(
-        delta == null
-          ? display.projector.replace(rawText)
-          : display.projector.append(delta, rawText),
-      );
+    } else {
       const previous = display.current.suppress ? "" : display.current.text;
-      const visible = next.suppress ? "" : next.text;
-      next.delta =
-        next.delta !== null &&
-        visible.length === previous.length + next.delta.length &&
-        visible.startsWith(previous)
-          ? next.delta
-          : null;
-      if (next.delta === null || display.textScope !== record.assistantScope) {
-        display.toolTextAfterSeq = record.progressSnapshot?.lastSeq ?? 0;
-        display.textScope = record.assistantScope;
+      const rebuild = display.reset === true;
+      if (rebuild) {
+        display.projector = createProjector(false);
+        clearProjectionCursor(display);
       }
-      display.current = next;
-      display.unsentDelta =
-        display.unsentDelta !== null && display.current.delta !== null
-          ? display.unsentDelta + display.current.delta
-          : null;
-      delete display.pendingRawDelta;
+      const nextFull = advanceCursor(display, display.projector, rebuild);
+      if (nextFull) {
+        const next = projectTail(nextFull, false);
+        const visible = next.suppress ? "" : next.text;
+        next.delta =
+          next.delta !== null &&
+          visible.length === previous.length + next.delta.length &&
+          visible.startsWith(previous)
+            ? next.delta
+            : null;
+        if (next.delta === null || display.textScope !== record.assistantScope) {
+          display.toolTextAfterSeq = record.progressSnapshot?.lastSeq ?? 0;
+          display.textScope = record.assistantScope;
+        }
+        display.current = next;
+        display.unsentDelta =
+          display.unsentDelta !== null && display.current.delta !== null
+            ? display.unsentDelta + display.current.delta
+            : null;
+      }
       delete display.reset;
     }
     record.buffer = display.current.text;
@@ -412,7 +491,42 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       input: Parameters<typeof assistantText.updateBuffer>[1],
       source?: AgentAssistantSourceReceipt,
       appendBase?: string,
-    ) => assistantText.updateBuffer(store.getOrCreate(runId), input, source, appendBase),
+    ) => {
+      const record = store.getOrCreate(runId);
+      return assistantText.updateBuffer(
+        record,
+        input,
+        source,
+        appendBase,
+        (fullSource, retainedSource, reset) => {
+          const managedMediaUrls = record.managedMediaUrls
+            ? [...record.managedMediaUrls]
+            : undefined;
+          const droppedLength = Math.max(0, fullSource.length - retainedSource.length);
+          const droppedSource = fullSource.slice(0, droppedLength);
+          const carryTracker = createLiveAssistantTextProjection({ managedMediaUrls });
+          carryTracker.replace((reset ? "" : (record.evictionCarry ?? "")) + droppedSource);
+          const carry = carryTracker.getEvictionPrefix();
+          if (carry) {
+            record.evictionCarry = carry;
+          } else {
+            delete record.evictionCarry;
+          }
+          const display = record.display;
+          if (!display) {
+            return;
+          }
+          if (reset || display.reset) {
+            display.reset = true;
+            clearProjectionCursor(display);
+            return;
+          }
+          const fullEnd = (record.rawOffset ?? 0) + retainedSource.length;
+          const fullStart = fullEnd - fullSource.length;
+          captureEvictedProjectionDelta(display, fullSource, fullStart);
+        },
+      );
+    },
     retireBuffer: (runId: string, itemIds: readonly string[]) =>
       assistantText.retireBuffer(store.getOrCreate(runId), itemIds),
     retireSource: (runId: string, source: AgentAssistantSourceReceipt) =>

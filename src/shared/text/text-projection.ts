@@ -11,13 +11,20 @@ import {
 import { stripLeadingEmptyLines } from "./strip-leading-empty-lines.js";
 import type {
   TextProjection,
+  TextProjectionAppendOptions,
+  TextProjectionEvictionPrefix,
   TextProjectionUpdate,
   TextProjector,
 } from "./text-projection-types.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
 
 export { trimTextPreservingCode };
-export type { TextProjection, TextProjector } from "./text-projection-types.js";
+export type {
+  TextProjection,
+  TextProjectionAppendOptions,
+  TextProjectionEvictionPrefix,
+  TextProjector,
+} from "./text-projection-types.js";
 
 type TextCheckpoint = {
   text: string;
@@ -36,19 +43,23 @@ export type TextFilter = {
   transform: (text: string) => string;
   checkpoint?: CheckpointTransform;
   boundaryWhitespaceOnly?: true;
+  evictionPrefix?: (text: string) => TextProjectionEvictionPrefix | string | undefined;
 } & ({ activationTokens: readonly string[] } | { create: () => TextProjector });
 
 export function createConditionalTextProjector(
   transform: (text: string) => string,
   shouldTransform: (input: TextProjection) => boolean,
   checkpoint?: CheckpointTransform,
+  getEvictionAnchor?: (input: TextProjection) => TextProjectionEvictionPrefix | string | undefined,
 ): TextProjector {
   const project = checkpoint ? createCheckpointTransform(checkpoint) : undefined;
   let previous = "";
   let checkpointActive = false;
   let previousRetained: TextProjectionUpdate["retained"];
+  let latestInput: TextProjection = { text: "", delta: "" };
   let identity = true;
-  const projector: TextProjector = (input) => {
+  const projector: TextProjector = (input, sourceIsAppend = false) => {
+    latestInput = input;
     if (input.delta === "") {
       if (previousRetained) {
         return { text: identity ? input.text : previous, delta: "", retained: previousRetained };
@@ -57,7 +68,7 @@ export function createConditionalTextProjector(
     }
     const shouldProject = shouldTransform(input);
     const checkpointResult = shouldProject
-      ? project?.(input.text, input.delta, previous, input.retained)
+      ? project?.(input.text, input.delta, previous, input.retained, sourceIsAppend)
       : undefined;
     const text = checkpointResult?.text ?? (shouldProject ? transform(input.text) : input.text);
     const nextIdentity = text === input.text;
@@ -80,6 +91,7 @@ export function createConditionalTextProjector(
     return result;
   };
   projector.canReplaceFrom = (start) => checkpointActive && project?.canReplaceFrom(start) === true;
+  projector.getEvictionPrefix = () => getEvictionAnchor?.(latestInput);
   return projector;
 }
 
@@ -102,14 +114,15 @@ function createCheckpointTransform(project: CheckpointTransform) {
     source: string,
     inputDelta: string | null,
     previousOutput: string,
-    retained?: TextProjectionUpdate["retained"],
+    retained: TextProjectionUpdate["retained"] | undefined,
+    sourceIsAppend: boolean,
   ): TextProjectionUpdate => {
     if (inputDelta === null && retained && initialized) {
       const offset = sourceLength - pending.length;
       pending = pending.slice(0, retained.prefix.length - offset) + retained.tail;
     } else {
       pending +=
-        inputDelta !== null && source.length === sourceLength + inputDelta.length
+        inputDelta !== null && sourceIsAppend && source.length === sourceLength + inputDelta.length
           ? inputDelta
           : source.slice(sourceLength);
     }
@@ -207,7 +220,8 @@ function createActivatedProjector(
   const overlap = Math.max(0, ...filter.activationTokens.map((token) => token.length - 1));
   let tail = "";
   let active = false;
-  return createConditionalTextProjector(
+  let latestText = "";
+  const conditional = createConditionalTextProjector(
     filter.transform,
     (input) => {
       if (!active) {
@@ -219,6 +233,14 @@ function createActivatedProjector(
     },
     filter.checkpoint,
   );
+  const projector: TextProjector = (input, sourceIsAppend = false) => {
+    latestText = input.text;
+    return conditional(input, sourceIsAppend);
+  };
+  projector.canReplaceFrom = (start) => conditional.canReplaceFrom?.(start) === true;
+  projector.getEvictionPrefix = () =>
+    conditional.getEvictionPrefix?.() ?? filter.evictionPrefix?.(latestText);
+  return projector;
 }
 
 export function applyTextFilters(input: string, filters: readonly TextFilter[]): string {
@@ -236,7 +258,7 @@ export function createTextProjector(filters: readonly TextFilter[]) {
     }),
   );
   const project = Object.assign(
-    (value: TextProjectionUpdate) => {
+    (value: TextProjectionUpdate, sourceIsAppend = false) => {
       project.boundaryWhitespaceOnly = true;
       let input = value;
       for (const stage of stages) {
@@ -250,7 +272,7 @@ export function createTextProjector(filters: readonly TextFilter[]) {
               ? stage.filter.create()
               : createActivatedProjector(stage.filter);
         }
-        let next = stage.projector(input);
+        let next = stage.projector(input, sourceIsAppend);
         if (!stage.filter.boundaryWhitespaceOnly) {
           const identity = next === input || next.text === input.text;
           if (!identity) {
@@ -273,7 +295,75 @@ export function createTextProjector(filters: readonly TextFilter[]) {
       }
       return input;
     },
-    { boundaryWhitespaceOnly: true, canReplaceFrom: () => true },
+    {
+      boundaryWhitespaceOnly: true,
+      canReplaceFrom: () => true,
+      getEvictionPrefix: () => {
+        const anchors = stages
+          .map((stage, index) => {
+            const value = stage.projector?.getEvictionPrefix?.();
+            if (!value) {
+              return undefined;
+            }
+            const anchor = typeof value === "string" ? { prefix: value } : value;
+            if (!anchor.prefix) {
+              return undefined;
+            }
+            return {
+              prefix: anchor.prefix,
+              order: anchor.order ?? Number.MAX_SAFE_INTEGER,
+              index,
+            };
+          })
+          .filter((anchor) => anchor !== undefined);
+        if (anchors.length === 0) {
+          return undefined;
+        }
+        // Later stages synthesize complete blocks that can already include a code fence
+        // opener the inline directive stage rebuilt on its own. Replaying both would
+        // duplicate the fence and either strand a fence or hide the reconstructed header.
+        const fenceLine = /(?:^|\r?\n)[ \t]{0,3}(?:`{3,}|~{3,})/u;
+        const fenceOnly = /^(?: {0,3}(?:`{3,}|~{3,})\r?\n?[`~]*| {4})$/u;
+        const hasFenceAnchor = anchors.some(
+          (anchor) => !fenceOnly.test(anchor.prefix) && fenceLine.test(anchor.prefix),
+        );
+        const remaining = anchors.filter(
+          (anchor) => !(hasFenceAnchor && fenceOnly.test(anchor.prefix)),
+        );
+        if (remaining.length === 0) {
+          return undefined;
+        }
+        remaining.sort((left, right) => left.order - right.order || left.index - right.index);
+        // Anchors that land on the same offset describe the same source syntax. A later
+        // stage can refine an earlier prefix (for example adding the managed media URL),
+        // so keep the longer prefix and drop an unrelated later interpretation.
+        const coalesced: typeof remaining = [];
+        for (const anchor of remaining) {
+          const current = coalesced.at(-1);
+          if (current && current.order === anchor.order) {
+            if (anchor.prefix.startsWith(current.prefix)) {
+              coalesced[coalesced.length - 1] = anchor;
+            }
+            continue;
+          }
+          coalesced.push(anchor);
+        }
+        let prefix = "";
+        for (const anchor of coalesced) {
+          if (!prefix.endsWith(anchor.prefix)) {
+            prefix += anchor.prefix;
+          }
+        }
+        if (!prefix) {
+          return undefined;
+        }
+        const order = coalesced[0]?.order;
+        return {
+          prefix,
+          ...(order !== undefined && order !== Number.MAX_SAFE_INTEGER ? { order } : {}),
+        };
+      },
+    },
   );
   return project;
 }
@@ -296,12 +386,22 @@ export function createTextProjection(filters: readonly TextFilter[]) {
     get settledLength() {
       return settledLength;
     },
+    getEvictionPrefix: () => project.getEvictionPrefix?.(),
     get matchesTrimmedSource(): boolean {
       return (matchesTrimmedSource ??=
         text.length === Math.max(0, trimEnd - trimStart) &&
         (project.boundaryWhitespaceOnly || source.startsWith(text, trimStart)));
     },
-    append(delta: string, preparedSource?: string): TextProjection {
+    append(
+      delta: string,
+      preparedSource?: string,
+      options?: TextProjectionAppendOptions,
+    ): TextProjection {
+      const sourceIsAppend =
+        options?.sourceIsAppend ??
+        (preparedSource === undefined ||
+          (preparedSource.length === source.length + delta.length &&
+            preparedSource.startsWith(source)));
       if (trimEnd === 0) {
         trimStart += delta.length - delta.trimStart().length;
       }
@@ -311,7 +411,7 @@ export function createTextProjection(filters: readonly TextFilter[]) {
       }
       source = preparedSource ?? source + delta;
       matchesTrimmedSource = undefined;
-      const next = project({ text: source, delta });
+      const next = project({ text: source, delta: sourceIsAppend ? delta : null }, sourceIsAppend);
       settledLength = next.retained?.prefix.length ?? next.text.length;
       if (next.delta === null && next.text.startsWith(text)) {
         next.delta = next.text.slice(text.length);
@@ -324,7 +424,7 @@ export function createTextProjection(filters: readonly TextFilter[]) {
       trimStart = value.length - value.trimStart().length;
       trimEnd = value.trimEnd().length;
       matchesTrimmedSource = undefined;
-      const next = project({ text: source, delta: null });
+      const next = project({ text: source, delta: null }, false);
       settledLength = next.retained?.prefix.length ?? next.text.length;
       next.delta = null;
       text = next.text;

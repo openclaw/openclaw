@@ -9,6 +9,10 @@ const CHANNEL_CONTEXT_HEADER = `Context: ${INBOUND_CONTEXT_MARKER}`;
 const ACTIVE_MEMORY_CONTEXT_HEADER = "Context:";
 const ACTIVE_MEMORY_OPEN_TAG = "<active_memory_plugin>";
 const ACTIVE_MEMORY_CLOSE_TAG = "</active_memory_plugin>";
+// Carry marker for a requester-profile block whose JSON prefix was evicted with the
+// bounded stream window. Canonical stripping treats its trailing legacy hint as part
+// of the block even though the retained JSON suffix can no longer be parsed alone.
+const EVICTED_REQUESTER_PROFILE_HEADER = `Conversation info [stream window]: ${INBOUND_CONTEXT_MARKER}`;
 // Historical producer bytes: this companion preceded the marked JSON hint field.
 const LEGACY_REQUESTER_PROFILE_HINT =
   'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
@@ -122,6 +126,7 @@ export {
   ACTIVE_MEMORY_CONTEXT_HEADER,
   ACTIVE_MEMORY_OPEN_TAG,
   CHANNEL_CONTEXT_HEADER,
+  EVICTED_REQUESTER_PROFILE_HEADER,
   INBOUND_CONTEXT_MARKER,
   INBOUND_METADATA_SENTINELS,
   LEADING_TIMESTAMP_PREFIX_RE,

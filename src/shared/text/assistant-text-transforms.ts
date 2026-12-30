@@ -82,6 +82,9 @@ function findIncompleteEncodedToolCallStart(
     ) {
       return start;
     }
+    if (boundary === 0) {
+      break;
+    }
     boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY, boundary - 1);
   }
   return undefined;
@@ -101,6 +104,9 @@ function findIncompleteInvocationStart(
       !isInsideCode(start, codeRegions)
     ) {
       return start;
+    }
+    if (start === 0) {
+      break;
     }
     start = text.lastIndexOf("<", start - 1);
   }

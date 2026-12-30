@@ -97,10 +97,12 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       trimTextFilter("both", { preserveCodeIndentation: true }),
     ]));
     const wasFiltered = preview.source !== preview.text;
-    const projected =
-      !data.replace && data.text.length === preview.source.length + data.delta.length
-        ? preview.append(data.delta, data.text)
-        : preview.replace(data.text);
+    const appended =
+      isStreamAppend(scope.delivery) &&
+      data.text.length === preview.source.length + data.delta.length;
+    const projected = appended
+      ? preview.append(data.delta, data.text, { sourceIsAppend: true })
+      : preview.replace(data.text);
     if (wasFiltered || projected.text !== data.text) {
       data = { ...data, text: projected.text, delta: projected.text, replace: true };
     }

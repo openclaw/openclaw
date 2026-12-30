@@ -222,7 +222,10 @@ function createCommentaryStream(projectDirectives = true): CommentaryStream {
       return previousResult;
     }
     const update = (projection: typeof rawProjection, text: string, suffix: string | null) =>
-      (suffix === null ? projection.replace(text) : projection.append(suffix, text)).text;
+      (suffix === null
+        ? projection.replace(text)
+        : projection.append(suffix, text, { sourceIsAppend: true })
+      ).text;
     const visible = update(rawProjection, raw, delta);
     let text: string | undefined = visible;
     if (projectDirectives && last > 0) {
@@ -507,7 +510,9 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       const projected =
         params.rawDirectiveDelta === undefined
           ? rawProjection.replace(params.rawDirectiveSource)
-          : rawProjection.append(params.rawDirectiveDelta, params.rawDirectiveSource);
+          : rawProjection.append(params.rawDirectiveDelta, params.rawDirectiveSource, {
+              sourceIsAppend: true,
+            });
       preparedRawText = projected.text;
       ownershipDelta = projected.delta;
       settledDirectiveSource = undefined;

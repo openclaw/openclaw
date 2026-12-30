@@ -16,6 +16,7 @@ import {
 import {
   isToolCallTagPrefix,
   stripToolCallXmlTagsInternal,
+  toolCallXmlEvictionPrefix,
   TOOL_CALL_QUICK_RE,
   type ToolCallXmlProjection,
   type StripToolCallXmlOptions,
@@ -243,7 +244,7 @@ export function toolCallXmlTextFilter(
                 : null,
         };
       };
-      return (input) => {
+      const projector: TextProjector = (input) => {
         const result = render(input);
         const upstream =
           result.retained ?? (input.retained ? { prefix: "", tail: result.text } : undefined);
@@ -253,6 +254,8 @@ export function toolCallXmlTextFilter(
             : upstream;
         return settled ? { ...result, retained: settled } : result;
       };
+      projector.getEvictionPrefix = () => toolCallXmlEvictionPrefix(source, options, streaming);
+      return projector;
     },
   };
 }

@@ -1,5 +1,6 @@
 import { RUNTIME_CONTEXT_FOOTER, RUNTIME_CONTEXT_HEADER } from "../llm/types.js";
 import { escapeRegExp } from "../shared/regexp.js";
+import { boundedEvictionText } from "../shared/text/eviction-prefix.js";
 import type { TextFilter, TextProjector } from "../shared/text/text-projection.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
@@ -19,20 +20,28 @@ const STREAM_DELIMITERS = [
   RUNTIME_CONTEXT_HEADER,
 ] as const;
 const STREAM_DELIMITERS_LOWER = STREAM_DELIMITERS.map((token) => token.toLowerCase());
+const PARTIAL_WITHHOLD_DELIMITERS = [
+  INTERNAL_RUNTIME_CONTEXT_BEGIN,
+  INTERNAL_RUNTIME_CONTEXT_END,
+  RUNTIME_CONTEXT_HEADER,
+] as const;
 const STREAM_SCAN_LENGTH = 96;
 const NORMALIZED_CURRENT_HEADER = normalizeScan(RUNTIME_CONTEXT_HEADER).trimStart();
 const EVENT_PREFIX_FAILURE = buildPrefixFailure(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
 const NORMALIZED_RUNTIME_NOTICE = normalizeScan(OPENCLAW_RUNTIME_CONTEXT_NOTICE).trim();
-const CARRIER_HEADERS = RUNTIME_CONTEXT_PROMPT_HEADERS.flatMap((header) => {
+const CARRIER_HEADER_ENTRIES = RUNTIME_CONTEXT_PROMPT_HEADERS.flatMap((header) => {
   const sentences = header.split(". ");
-  return sentences.map((_, index) => normalizeScan(sentences.slice(index).join(". ")).trim());
+  return sentences.map((_, index) => {
+    const canonical = sentences.slice(index).join(". ");
+    return { canonical, normalized: normalizeScan(canonical).trim() };
+  });
 });
+const CARRIER_HEADERS = CARRIER_HEADER_ENTRIES.map((entry) => entry.normalized);
 const CARRIER_HEADER_SET = new Set(CARRIER_HEADERS);
 const CARRIER_TARGETS = new Set(
   CARRIER_HEADERS.map((header) => `${header} ${NORMALIZED_RUNTIME_NOTICE}`),
 );
 const MAX_CARRIER_LENGTH = Math.max(...[...CARRIER_TARGETS].map((target) => target.length));
-const CARRIER_PROBE_WINDOW = 4_096;
 
 function delimitedTokenPattern(token: string): RegExp {
   return new RegExp(`(?:^|\\r?\\n)[ \\t]*${escapeRegExp(token)}[ \\t]*(?=\\r?\\n|$)`, "g");
@@ -50,6 +59,8 @@ type CarrierProbe = {
   lineWhitespace: boolean;
   target: string | null;
   targetWhitespace: boolean;
+  lineStart: number;
+  targetStart: number;
 };
 
 function normalizeScan(text: string): string {
@@ -107,7 +118,14 @@ function hasTrigger(lowerText: string): boolean {
 }
 
 function createCarrierProbe(): CarrierProbe {
-  return { line: "", lineWhitespace: false, target: null, targetWhitespace: false };
+  return {
+    line: "",
+    lineWhitespace: false,
+    target: null,
+    targetWhitespace: false,
+    lineStart: 0,
+    targetStart: 0,
+  };
 }
 
 function canStartCarrierHeader(line: string): boolean {
@@ -123,8 +141,15 @@ function canContinueCarrierTarget(target: string): boolean {
   return false;
 }
 
-function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = true): boolean {
-  for (const char of text) {
+function advanceCarrierProbe(
+  probe: CarrierProbe,
+  text: string,
+  stopAtMatch = true,
+  baseOffset = 0,
+): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text.charAt(index);
+    const offset = baseOffset + index;
     if (probe.target !== null) {
       if (/\s/u.test(char)) {
         probe.targetWhitespace = true;
@@ -136,6 +161,7 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
           probe.targetWhitespace = false;
           probe.line = "";
           probe.lineWhitespace = false;
+          probe.lineStart = offset + 1;
         }
         continue;
       }
@@ -146,6 +172,7 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
       probe.targetWhitespace = false;
       if (probe.target.length > MAX_CARRIER_LENGTH || !canContinueCarrierTarget(probe.target)) {
         probe.target = null;
+        probe.targetStart = offset + 1;
       }
       continue;
     }
@@ -156,6 +183,7 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
       } else {
         probe.line = "";
         probe.lineWhitespace = false;
+        probe.lineStart = offset + 1;
       }
       continue;
     }
@@ -166,6 +194,9 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
       probe.lineWhitespace ||= probe.line.length > 0;
       continue;
     }
+    if (probe.line.length === 0) {
+      probe.lineStart = offset;
+    }
     if (probe.lineWhitespace) {
       probe.line += " ";
     }
@@ -173,6 +204,7 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
     probe.lineWhitespace = false;
     if (CARRIER_HEADER_SET.has(probe.line)) {
       probe.target = probe.line;
+      probe.targetStart = probe.lineStart;
       probe.line = null;
     } else if (!canStartCarrierHeader(probe.line)) {
       probe.line = null;
@@ -181,17 +213,32 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = tr
   return probe.target !== null && CARRIER_TARGETS.has(probe.target);
 }
 
+function carrierEvictionPrefix(probe: CarrierProbe): string | undefined {
+  if (probe.target === null) {
+    return undefined;
+  }
+  const header = CARRIER_HEADER_ENTRIES.filter(
+    (entry) =>
+      probe.target === entry.normalized ||
+      probe.target?.startsWith(`${entry.normalized} `) === true,
+  ).toSorted((left, right) => right.normalized.length - left.normalized.length)[0];
+  if (!header) {
+    return undefined;
+  }
+  const noticeLength = Math.max(0, (probe.target?.length ?? 0) - header.normalized.length - 1);
+  const target = `${header.canonical} ${OPENCLAW_RUNTIME_CONTEXT_NOTICE}`.slice(
+    0,
+    header.canonical.length + 1 + noticeLength,
+  );
+  return boundedEvictionText(probe.targetWhitespace ? `${target} ` : target, 0);
+}
+
 function primeCarrierProbe(text: string): CarrierProbe {
   const probe = createCarrierProbe();
-  // The carrier header can sit on the line above a partial notice, including after a
-  // replacement snapshot; scan an aligned tail window instead of only the last line.
-  const windowStart = Math.max(0, text.length - CARRIER_PROBE_WINDOW);
-  const alignedNewline = windowStart === 0 ? -1 : text.indexOf("\n", windowStart);
-  const scanStart =
-    alignedNewline >= 0 && alignedNewline < text.length ? alignedNewline + 1 : windowStart;
-  // Priming must pass completed carriers and retain the actual tail. Incremental
-  // scans still stop at the first match so the canonical scrub runs immediately.
-  advanceCarrierProbe(probe, text.slice(scanStart), false);
+  // Replacements may contain an arbitrarily long whitespace gap between a carrier
+  // header and its notice. Prime from the full replacement once; ordinary appends
+  // only advance this probe by the newly appended bytes.
+  advanceCarrierProbe(probe, text, false);
   return probe;
 }
 
@@ -199,7 +246,7 @@ function isPartialDelimiter(line: string): boolean {
   const tail = line.trim();
   return (
     tail.length > 0 &&
-    STREAM_DELIMITERS.some(
+    PARTIAL_WITHHOLD_DELIMITERS.some(
       (delimiter) => tail.length < delimiter.length && delimiter.startsWith(tail),
     )
   );
@@ -260,12 +307,17 @@ function stripCompletedLegacyRuntimeEvents(text: string): string {
 }
 
 function openBoundary(text: string): WaitingBoundary | null {
-  if (hasOpenProtectedBlock(text)) {
+  // A delimiter followed by a lone CR is one LF short of matching the canonical
+  // CRLF line grammar. Treat it as the same provisional boundary until that byte arrives.
+  const boundaryText = text.endsWith("\r") ? text.slice(0, -1) : text;
+  if (hasOpenProtectedBlock(boundaryText)) {
     return "protected";
   }
   // Canonical stripping removes protected blocks, then completed legacy events, before
   // current headers. An inner header from a removed block must not keep later text withheld.
-  const openable = stripCompletedLegacyRuntimeEvents(stripCompletedProtectedRuntimeContext(text));
+  const openable = stripCompletedLegacyRuntimeEvents(
+    stripCompletedProtectedRuntimeContext(boundaryText),
+  );
   const event = openable.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
   if (
     event >= 0 &&
@@ -311,8 +363,12 @@ function atLineStart(text: string): boolean {
   return /^[ \t\r]*$/u.test(lastLine(text));
 }
 
+function canonicalLastLine(text: string): string {
+  return text.slice(text.lastIndexOf("\n") + 1).replace(/\r$/u, "");
+}
+
 function hasProvisionalProtectedOpening(text: string): boolean {
-  return lastLine(text).trim() === INTERNAL_RUNTIME_CONTEXT_BEGIN;
+  return canonicalLastLine(text).trim() === INTERNAL_RUNTIME_CONTEXT_BEGIN;
 }
 
 function advanceLineStart(lineStart: boolean, appended: string): boolean {
@@ -381,9 +437,11 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   let lineStart = true;
   let provisionalProtectedOpening = false;
   let provisionalCurrentOpening = false;
+  let partialDelimiter: string | null = null;
   let normalizeCarrierWhitespace = false;
   let awaitingVisibleAfterTransform = false;
   let carrierProbe = createCarrierProbe();
+  let lastSource = "";
 
   const result = (
     input: Parameters<TextProjector>[0],
@@ -435,7 +493,15 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     // A header that is the whole unterminated final line can still become prose;
     // a later non-whitespace byte must be allowed to re-run the canonical scrubber.
     provisionalCurrentOpening =
-      waiting === "current" && lastLine(input.text).trim() === RUNTIME_CONTEXT_HEADER;
+      waiting === "current" && canonicalLastLine(input.text).trim() === RUNTIME_CONTEXT_HEADER;
+    const partialLine = canonicalLastLine(input.text).trim();
+    partialDelimiter =
+      partialLine &&
+      PARTIAL_WITHHOLD_DELIMITERS.some(
+        (delimiter) => partialLine.length < delimiter.length && delimiter.startsWith(partialLine),
+      )
+        ? partialLine
+        : null;
     normalizeCarrierWhitespace = hasRuntimeContextPromptPreface(input.text);
     carrierProbe = primeCarrierProbe(input.text);
     const delta =
@@ -444,10 +510,11 @@ export function createRuntimeContextStreamProjector(): TextProjector {
   };
 
   const projector: TextProjector = (input) => {
-    const appended = input.delta;
-    if (appended === null) {
+    lastSource = input.text;
+    if (input.delta === null) {
       return projectFull(input);
     }
+    const appended = input.delta;
     if (appended === "") {
       return identity && input.text === published ? input : result(input, published, "");
     }
@@ -484,7 +551,7 @@ export function createRuntimeContextStreamProjector(): TextProjector {
       return projectFull(input);
     }
 
-    if (advanceCarrierProbe(carrierProbe, appended)) {
+    if (advanceCarrierProbe(carrierProbe, appended, true, input.text.length - appended.length)) {
       return projectFull(input);
     }
 
@@ -535,6 +602,7 @@ export function createRuntimeContextStreamProjector(): TextProjector {
 
     const resumedWithoutWithholding = withheld !== "";
     withheld = "";
+    partialDelimiter = null;
     sourceLength = input.text.length;
     const appendedText = normalizeCarrierWhitespace
       ? appendCarrierNormalized(published, complete)
@@ -549,6 +617,50 @@ export function createRuntimeContextStreamProjector(): TextProjector {
     return result(input, published, appendedText);
   };
   projector.canReplaceFrom = () => true;
+  projector.getEvictionPrefix = () => {
+    let statePrefix: string | undefined;
+    let stateOrder = 0;
+    if (waiting === "protected") {
+      statePrefix = `\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\n`;
+      stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, BEGIN_LINE));
+    } else if (waiting === "current") {
+      statePrefix = `\n${RUNTIME_CONTEXT_HEADER}\n`;
+      stateOrder = Math.max(0, findLastDelimitedTokenIndex(lastSource, CURRENT_HEADER_LINE));
+    } else if (waiting === "event") {
+      statePrefix = INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX;
+      stateOrder = Math.max(0, lastSource.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX));
+    } else if (withheld) {
+      statePrefix = withheld;
+      stateOrder = Math.max(0, lastSource.length - withheld.length);
+    } else if (partialDelimiter) {
+      statePrefix = partialDelimiter;
+      stateOrder = Math.max(0, lastSource.length - partialDelimiter.length);
+    } else if (eventPrefixMatch > 0) {
+      statePrefix = INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.slice(0, eventPrefixMatch);
+      stateOrder = Math.max(0, lastSource.length - eventPrefixMatch);
+    }
+    const carrierPrefix = carrierEvictionPrefix(carrierProbe);
+    const partialCarrierPrefix =
+      carrierProbe.target === null &&
+      carrierProbe.line !== null &&
+      carrierProbe.line.length > 0 &&
+      canStartCarrierHeader(carrierProbe.line)
+        ? boundedEvictionText(lastSource, carrierProbe.lineStart)
+        : undefined;
+    const carrierAnchor = carrierPrefix ?? partialCarrierPrefix;
+    const carrierStart = carrierPrefix ? carrierProbe.targetStart : carrierProbe.lineStart;
+    if (!carrierAnchor) {
+      return statePrefix ? { prefix: statePrefix, order: stateOrder } : undefined;
+    }
+    if (!statePrefix) {
+      return { prefix: carrierAnchor, order: carrierStart };
+    }
+    const prefix = boundedEvictionText(
+      `${carrierAnchor}${statePrefix.startsWith("\n") ? statePrefix : `\n${statePrefix}`}`,
+      0,
+    );
+    return prefix ? { prefix, order: Math.min(carrierStart, stateOrder) } : undefined;
+  };
   return projector;
 }
 

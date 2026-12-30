@@ -4,15 +4,21 @@ import {
   createConditionalTextProjector,
   type TextFilter,
   type TextProjection,
+  type TextProjectionEvictionPrefix,
   type TextProjector,
 } from "../../shared/text/text-projection.js";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "./delivery-hints.js";
-import { metadataBlockEnd, stripInboundMetadata } from "./strip-inbound-meta-block.js";
+import {
+  metadataBlockEnd,
+  stripInboundMetadata,
+  stripTrailingLineBreaks,
+} from "./strip-inbound-meta-block.js";
 import {
   ACTIVE_MEMORY_CLOSE_TAG,
   ACTIVE_MEMORY_CONTEXT_HEADER,
   ACTIVE_MEMORY_OPEN_TAG,
   CHANNEL_CONTEXT_HEADER,
+  EVICTED_REQUESTER_PROFILE_HEADER,
   INBOUND_CONTEXT_MARKER,
   INBOUND_METADATA_SENTINELS,
   LEADING_TIMESTAMP_PREFIX_RE,
@@ -81,6 +87,9 @@ export function createInboundMetadataStreamProjector(options?: {
   let pendingActiveMemorySourceStart: number | null = null;
   let provisionalActiveMemoryCloseStart: number | null = null;
   let provisionalActiveMemorySourceStart: number | null = null;
+  let channelContextStart = 0;
+  let heldBlockAnchor: TextProjectionEvictionPrefix | null = null;
+  let heldLineAnchor: TextProjectionEvictionPrefix | null = null;
   let appendOnly = true;
 
   // Internal active-memory reparses retain the already delivered output baseline.
@@ -109,6 +118,9 @@ export function createInboundMetadataStreamProjector(options?: {
     pendingActiveMemorySourceStart = null;
     provisionalActiveMemoryCloseStart = null;
     provisionalActiveMemorySourceStart = null;
+    channelContextStart = 0;
+    heldBlockAnchor = null;
+    heldLineAnchor = null;
     appendOnly = true;
   };
 
@@ -130,16 +142,22 @@ export function createInboundMetadataStreamProjector(options?: {
       // belong to the provisional block rather than the visible prefix.
       return options?.preserveBoundaryWhitespace ? body : trimInboundStreamBoundary(body);
     }
-    if (
-      options?.withholdUnclosedActiveMemory &&
-      activeMemorySourceStart !== null &&
-      activeMemoryOutputStart !== null
-    ) {
-      const prefix =
-        passthroughStart !== null
-          ? text.slice(passthroughStart, activeMemorySourceStart)
-          : body.slice(0, activeMemoryOutputStart);
-      return prefix.replace(/^(?:\r?\n)+/u, "");
+    if (options?.withholdUnclosedActiveMemory) {
+      const withheldStart =
+        activeMemorySourceStart ??
+        pendingActiveMemorySourceStart ??
+        unclosedActiveMemorySourceStart;
+      if (withheldStart !== null) {
+        const prefix =
+          activeMemorySourceStart !== null && activeMemoryOutputStart !== null
+            ? passthroughStart !== null
+              ? text.slice(passthroughStart, activeMemorySourceStart)
+              : body.slice(0, activeMemoryOutputStart)
+            : passthroughStart !== null
+              ? text.slice(passthroughStart, withheldStart)
+              : text.slice(0, withheldStart);
+        return prefix.replace(/^(?:\r?\n)+/u, "");
+      }
     }
     if (
       skipBlankLines &&
@@ -195,12 +213,59 @@ export function createInboundMetadataStreamProjector(options?: {
     }
     body = body.slice(0, lineBodyStart);
   };
-  const holdCurrentLine = (text: string) => {
+  const holdCurrentLine = (text: string, anchor?: TextProjectionEvictionPrefix) => {
     prepareCurrentLine(text);
     cursor = lineStart;
     holdLine = true;
     holdLineMayBeRejected = false;
+    heldBlockAnchor = anchor ?? null;
+    heldLineAnchor = null;
     appendOnly = false;
+  };
+
+  const contextBlockEvictionAnchor = (
+    text: string,
+    header: TextLine,
+  ): TextProjectionEvictionPrefix => {
+    const requesterProfileHeader =
+      header.trimmed === `Conversation info: ${INBOUND_CONTEXT_MARKER}` ||
+      header.trimmed === EVICTED_REQUESTER_PROFILE_HEADER;
+    const headerLine = requesterProfileHeader
+      ? EVICTED_REQUESTER_PROFILE_HEADER
+      : `Sender: ${INBOUND_CONTEXT_MARKER}`;
+    const first = readTextLine(text, header.next);
+    const blockEnd = metadataBlockEnd(text, header);
+    if (blockEnd > text.length) {
+      const firstRaw = first ? text.slice(first.start, first.end).replace(/\r$/u, "") : "";
+      const firstPending = Boolean(first && first.next > text.length);
+      const fencePartial = firstPending && firstRaw && "```json".startsWith(firstRaw.trim());
+      const fence = first?.trimmed === "```json" ? "```json\n" : firstRaw;
+      if (first?.trimmed === "```json" || fencePartial) {
+        return { prefix: `${headerLine}\n${fence}`, order: header.start };
+      }
+      return { prefix: `${headerLine}\n`, order: header.start };
+    }
+    // The only non-fenced hold is a historical requester companion waiting after a
+    // qualifying JSON block. Reconstruct only the semantic state, not the payload.
+    const close = first?.trimmed === "```json" ? findTextLine(text, "```", first.next) : undefined;
+    let candidate = "";
+    if (close) {
+      let line = readTextLine(text, close.next);
+      while (line && line.trimmed === "") {
+        line = readTextLine(text, line.next);
+      }
+      if (line && LEGACY_REQUESTER_PROFILE_HINT.startsWith(line.trimmed)) {
+        const raw = text.slice(line.start, line.end).replace(/\r$/u, "");
+        candidate =
+          line.next <= text.length && raw === LEGACY_REQUESTER_PROFILE_HINT
+            ? `${LEGACY_REQUESTER_PROFILE_HINT}\n`
+            : line.trimmed;
+      }
+    }
+    return {
+      prefix: [headerLine, "```json", '{"requester_profile":{}}', "```", "", candidate].join("\n"),
+      order: header.start,
+    };
   };
   const settleLeadingTimestamp = (text: string) => {
     if (!holdLine) {
@@ -233,15 +298,19 @@ export function createInboundMetadataStreamProjector(options?: {
     if (!close) {
       return true;
     }
-    const parsed = safeParseJsonRecord(text.slice(first.next, close.start));
-    if (
-      !isRecord(parsed) ||
-      !isRecord(parsed.requester_profile) ||
-      "requester_profile_hint" in parsed
-    ) {
+    const requesterProfileHeader =
+      header.trimmed === `Conversation info: ${INBOUND_CONTEXT_MARKER}` ||
+      header.trimmed === EVICTED_REQUESTER_PROFILE_HEADER;
+    if (!requesterProfileHeader) {
       return true;
     }
-    if (header.trimmed !== `Conversation info: ${INBOUND_CONTEXT_MARKER}`) {
+    const parsed = safeParseJsonRecord(text.slice(first.next, close.start));
+    if (
+      header.trimmed !== EVICTED_REQUESTER_PROFILE_HEADER &&
+      (!isRecord(parsed) ||
+        !isRecord(parsed.requester_profile) ||
+        "requester_profile_hint" in parsed)
+    ) {
       return true;
     }
     // The historical companion only joins after a blank separator, so a line at the
@@ -356,10 +425,11 @@ export function createInboundMetadataStreamProjector(options?: {
       prepareCurrentLine(text);
       removedMetadata = true;
       appendOnly = false;
+      channelContextStart = lineStart;
       discardSuffix = true;
       // Canonical stripping removes the header and every following byte, including the
       // separator before the header. No passthrough span may own later appends.
-      body = body.replace(/(?:\r?\n)+$/u, "");
+      body = stripTrailingLineBreaks(body);
       passthroughStart = null;
       cursor = text.length;
       return false;
@@ -369,12 +439,8 @@ export function createInboundMetadataStreamProjector(options?: {
       appendOnly = false;
       const header = readTextLine(text, lineStart)!;
       const blockEnd = metadataBlockEnd(text, header);
-      if (blockEnd > text.length) {
-        holdCurrentLine(text);
-        return false;
-      }
-      if (!jsonBlockLookaheadIsSettled(text, header)) {
-        holdCurrentLine(text);
+      if (blockEnd > text.length || !jsonBlockLookaheadIsSettled(text, header)) {
+        holdCurrentLine(text, contextBlockEvictionAnchor(text, header));
         return false;
       }
       removedMetadata = true;
@@ -472,10 +538,24 @@ export function createInboundMetadataStreamProjector(options?: {
       // every streamed prefix consistent without rescanning the settled reply.
       prepareCurrentLine(text);
       appendOnly = false;
-      body += stripInboundMetadata(text.slice(lineStart));
+      const candidateLine = text.slice(lineStart);
+      body += stripInboundMetadata(candidateLine);
       cursor = text.length;
       holdLine = true;
       holdLineMayBeRejected = true;
+      heldBlockAnchor = null;
+      if (candidateLine.length <= 1024) {
+        heldLineAnchor = { prefix: candidateLine, order: lineStart };
+      } else {
+        const marker = candidateLine.lastIndexOf(INBOUND_CONTEXT_MARKER);
+        heldLineAnchor =
+          marker >= 0
+            ? { prefix: `x${INBOUND_CONTEXT_MARKER}`, order: lineStart + marker }
+            : {
+                prefix: candidateLine.slice(-INBOUND_CONTEXT_MARKER.length),
+                order: text.length - INBOUND_CONTEXT_MARKER.length,
+              };
+      }
       return;
     }
     advanceRaw(text, text.length);
@@ -531,6 +611,11 @@ export function createInboundMetadataStreamProjector(options?: {
           cursor = text.length;
           holdLine = true;
           holdLineMayBeRejected = true;
+          heldBlockAnchor = null;
+          heldLineAnchor = {
+            prefix: remaining.length <= 64 ? remaining : remaining.slice(0, 64),
+            order: cursor,
+          };
           return;
         }
       }
@@ -569,7 +654,9 @@ export function createInboundMetadataStreamProjector(options?: {
     }
   };
 
+  let lastSource = "";
   const projector: TextProjector = (input) => {
+    lastSource = input.text;
     if (input.delta === "") {
       observeMetadataSentinel(input);
       return { text: currentText(input.text), delta: "" };
@@ -626,6 +713,40 @@ export function createInboundMetadataStreamProjector(options?: {
     return result(input, currentText(input.text), input.delta);
   };
 
+  projector.getEvictionPrefix = () => {
+    if (
+      activeMemorySourceStart !== null ||
+      pendingActiveMemorySourceStart !== null ||
+      unclosedActiveMemorySourceStart !== null ||
+      provisionalActiveMemoryCloseStart !== null
+    ) {
+      return {
+        prefix: `${ACTIVE_MEMORY_CONTEXT_HEADER}\n${ACTIVE_MEMORY_OPEN_TAG}\n`,
+        order:
+          provisionalActiveMemorySourceStart ??
+          pendingActiveMemorySourceStart ??
+          unclosedActiveMemorySourceStart ??
+          activeMemorySourceStart ??
+          0,
+      };
+    }
+    if (discardSuffix) {
+      return { prefix: `${CHANNEL_CONTEXT_HEADER}\n`, order: channelContextStart };
+    }
+    if (holdLine) {
+      return heldBlockAnchor ?? heldLineAnchor ?? undefined;
+    }
+    if (skipBlankLines) {
+      return {
+        prefix: `${ACTIVE_MEMORY_CONTEXT_HEADER}\n${ACTIVE_MEMORY_OPEN_TAG}\n${ACTIVE_MEMORY_CLOSE_TAG}\n`,
+        order: 0,
+      };
+    }
+    if (removedMetadata && !hasVisiblePrefix(lastSource)) {
+      return { prefix: `Sender: ${INBOUND_CONTEXT_MARKER}\n\n`, order: 0 };
+    }
+    return undefined;
+  };
   return projector;
 }
 

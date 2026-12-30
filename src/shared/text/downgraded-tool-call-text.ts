@@ -4,6 +4,8 @@ import {
   skipHorizontalWhitespace,
 } from "../../../packages/tool-call-repair/src/grammar.js";
 import { findCodeRegions, isInsideCode } from "./code-regions.js";
+import { boundedEvictionText, compactJsonPrefix } from "./eviction-prefix.js";
+import type { TextProjectionEvictionPrefix } from "./text-projection-types.js";
 import {
   createTextProjector,
   trimTextFilter,
@@ -59,6 +61,95 @@ type DowngradedToolCallScan = {
   text: string;
   pending: boolean;
 };
+
+const DOWNGRADED_HEADERS = ["[tool call:", "[tool result", "[historical context:"] as const;
+
+function boundedDowngradedPrefix(
+  text: string,
+  start: number,
+): TextProjectionEvictionPrefix | undefined {
+  const prefix = boundedEvictionText(text, start);
+  return prefix ? { prefix, order: start } : undefined;
+}
+
+function partialDowngradedHeader(text: string): string | undefined {
+  const bracket = text.lastIndexOf("[");
+  if (bracket < 0 || text.indexOf("]", bracket) >= 0) {
+    return undefined;
+  }
+  const tail = text.slice(bracket).toLowerCase().trimEnd();
+  if (!DOWNGRADED_HEADERS.some((header) => header.startsWith(tail) || tail.startsWith(header))) {
+    return undefined;
+  }
+  return boundedEvictionText(text, bracket);
+}
+
+function downgradedToolCallEvictionPrefix(text: string): TextProjectionEvictionPrefix | undefined {
+  const partial = partialDowngradedHeader(text);
+  if (partial) {
+    return { prefix: partial, order: Math.max(0, text.lastIndexOf("[")) };
+  }
+  const codeRegions = findCodeRegions(text);
+  let start = -1;
+  let headerEnd = -1;
+  for (const match of text.matchAll(/\[Tool Call:[^\]]*\]/gi)) {
+    if (!isInsideCode(match.index, codeRegions)) {
+      start = match.index;
+      headerEnd = match.index + match[0].length;
+    }
+  }
+  if (start < 0) {
+    return undefined;
+  }
+  let cursor = headerEnd;
+  while (cursor < text.length && /[ \t\r\n]/u.test(text[cursor] ?? "")) {
+    cursor += 1;
+  }
+  if (normalizeLowercaseStringOrEmpty(text.slice(cursor, cursor + 9)) === "arguments") {
+    cursor += 9;
+    cursor = skipHorizontalWhitespace(text, cursor);
+    if (text[cursor] === ":") {
+      cursor += 1;
+    }
+    cursor = skipHorizontalWhitespace(text, cursor);
+  }
+  if (text[cursor] === "{" || text[cursor] === "[" || text[cursor] === '"') {
+    if (consumeJsonish(text, cursor) !== null) {
+      return undefined;
+    }
+    const compact = compactJsonPrefix(text, cursor);
+    return { prefix: (text.slice(start, cursor) + compact).slice(0, 512), order: start };
+  }
+  // A complete non-arguments header is safe to drop by itself. Keep it as an anchor
+  // only when the evicted tail could still be the start of an arguments payload.
+  return cursor >= text.length ? boundedDowngradedPrefix(text, start) : undefined;
+}
+
+function downgradedPatternEvictionPrefix(
+  text: string,
+  pattern: RegExp,
+  ownsTail: boolean,
+): TextProjectionEvictionPrefix | undefined {
+  const partial = partialDowngradedHeader(text);
+  if (partial) {
+    return { prefix: partial, order: Math.max(0, text.lastIndexOf("[")) };
+  }
+  const codeRegions = findCodeRegions(text);
+  let start = -1;
+  for (const match of text.matchAll(pattern)) {
+    if (!isInsideCode(match.index, codeRegions)) {
+      start = match.index;
+    }
+  }
+  if (start < 0) {
+    return undefined;
+  }
+  const scan = scanDowngradedPattern(text, pattern, ownsTail, codeRegions);
+  if (!scan.pending) {
+    return undefined;
+  }
+  return boundedDowngradedPrefix(text, start);
+}
 
 function scanDowngradedToolCalls(
   input: string,
@@ -164,8 +255,10 @@ export function downgradedToolCallTextFilter(options?: {
     transform: (text) => stripDowngradedToolCallText(text, options),
     create() {
       let tail = "";
+      let latestText = "";
       let project: TextProjector | undefined;
-      return (input) => {
+      const projector: TextProjector = (input, sourceIsAppend = false) => {
+        latestText = input.text;
         if (!project) {
           const probe = tail + (input.delta ?? input.text);
           tail = probe.slice(-20);
@@ -173,8 +266,18 @@ export function downgradedToolCallTextFilter(options?: {
             return input;
           }
           project = createTextProjector([
-            ...downgradedScanners.map((scan): TextFilter => ({
+            ...downgradedScanners.map((scan, index): TextFilter => ({
               activationTokens,
+              evictionPrefix: (text) =>
+                index === 0
+                  ? downgradedToolCallEvictionPrefix(text)
+                  : downgradedPatternEvictionPrefix(
+                      text,
+                      index === 1
+                        ? /\[Tool Result for ID[^\]]*\]\n?[\s\S]*?(?=\n*\[Tool |\n*$)/gi
+                        : /\[Historical context:[^\]]*\]\n?/gi,
+                      index === 1,
+                    ),
               transform: (text) => scan(text).text,
               checkpoint(text, boundary, context) {
                 const regions = context.codeRegions();
@@ -192,10 +295,13 @@ export function downgradedToolCallTextFilter(options?: {
               preserveCodeIndentation: true,
             }),
           ]);
-          return project({ ...input, delta: null });
+          return project({ ...input, delta: null }, false);
         }
-        return project(input);
+        return project(input, sourceIsAppend);
       };
+      projector.getEvictionPrefix = () =>
+        project?.getEvictionPrefix?.() ?? downgradedToolCallEvictionPrefix(latestText);
+      return projector;
     },
   };
 }

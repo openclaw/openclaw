@@ -5,7 +5,11 @@ import {
 } from "../agents/internal-runtime-context-stream.js";
 import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
 import { inboundMetadataTextFilter } from "../auto-reply/reply/strip-inbound-meta.js";
-import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
+import {
+  isRelativeAssistantMediaReference,
+  splitMediaOutput,
+  unwrapAssistantMediaDirective,
+} from "../media/parse-output.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
 import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
 import {
@@ -14,6 +18,7 @@ import {
   createTextProjection,
   type TextFilter,
   type TextProjection,
+  type TextProjectionEvictionPrefix,
   type TextProjector,
 } from "../shared/text/text-projection.js";
 import { cleanDeferredFinalText } from "../tts/captioned-final.js";
@@ -23,6 +28,8 @@ import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projecti
 
 export const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
 const MEDIA_DIRECTIVE_PREFIX = "MEDIA:";
+const MAX_MANAGED_MEDIA_URL_CHARS = 4096;
+const MAX_MEDIA_EVICTION_PREFIX_CHARS = MAX_MANAGED_MEDIA_URL_CHARS + 64;
 
 export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   const { text, scope } = snapshot;
@@ -55,7 +62,13 @@ export function normalizeLiveAssistantBufferedText(
     streaming?: boolean;
   },
 ): string {
-  return applyTextFilters(text, createLiveAssistantTextFilters(options));
+  return applyTextFilters(
+    text,
+    createLiveAssistantTextFilters({
+      ...options,
+      streaming: options?.streaming === true,
+    }),
+  );
 }
 
 function stripPendingLiveAssistantTail(text: string): string {
@@ -78,34 +91,170 @@ const pendingLiveAssistantTailFilter: TextFilter = {
     let openBrackets = false;
     let possibleMediaLine = true;
     let mediaPrefixLength = 0;
-    return createConditionalTextProjector(stripPendingLiveAssistantTail, (input) => {
-      for (const char of input.delta ?? input.text) {
-        if (previousChar === "[" && char === "[") {
-          openBrackets = true;
-        } else if (previousChar === "]" && char === "]") {
-          openBrackets = false;
+    let mediaPrefixComplete = false;
+    return createConditionalTextProjector(
+      stripPendingLiveAssistantTail,
+      (input) => {
+        for (const char of input.delta ?? input.text) {
+          if (previousChar === "[" && char === "[") {
+            openBrackets = true;
+          } else if (previousChar === "]" && char === "]") {
+            openBrackets = false;
+          }
+          previousChar = char;
+          if (char === "\n" || char === "\r") {
+            possibleMediaLine = true;
+            mediaPrefixLength = 0;
+            mediaPrefixComplete = false;
+          } else if (possibleMediaLine && mediaPrefixLength < 5) {
+            if (mediaPrefixLength === 0 && /\s/u.test(char)) {
+              continue;
+            }
+            if (mediaPrefixLength === 0 && "*_`".includes(char)) {
+              continue;
+            }
+            possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
+            if (possibleMediaLine) {
+              mediaPrefixLength += 1;
+            } else {
+              mediaPrefixLength = 0;
+            }
+          } else if (possibleMediaLine && mediaPrefixLength === 5 && !mediaPrefixComplete) {
+            if (char === ":") {
+              mediaPrefixComplete = true;
+            } else {
+              possibleMediaLine = false;
+              mediaPrefixLength = 0;
+            }
+          }
         }
-        previousChar = char;
-        if (char === "\n") {
-          possibleMediaLine = true;
-          mediaPrefixLength = 0;
-        } else if (possibleMediaLine && mediaPrefixLength < 5) {
-          if (mediaPrefixLength === 0 && /\s/u.test(char)) {
-            continue;
-          }
-          if (mediaPrefixLength === 0 && "*_`".includes(char)) {
-            continue;
-          }
-          possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
-          if (possibleMediaLine) {
-            mediaPrefixLength += 1;
-          }
+        return openBrackets || previousChar === "[" || (possibleMediaLine && mediaPrefixLength > 0);
+      },
+      undefined,
+      (input) => {
+        const lineStart = Math.max(input.text.lastIndexOf("\n"), input.text.lastIndexOf("\r")) + 1;
+        const mediaPrefix = !possibleMediaLine
+          ? ""
+          : mediaPrefixLength === 5 && mediaPrefixComplete
+            ? MEDIA_DIRECTIVE_PREFIX
+            : mediaPrefixLength > 0
+              ? MEDIA_DIRECTIVE_PREFIX.slice(0, mediaPrefixLength)
+              : "";
+        let bracketPrefix = "";
+        let bracketOrder = input.text.length;
+        if (openBrackets) {
+          const marker = input.text.lastIndexOf("[[");
+          bracketPrefix = "[[";
+          bracketOrder = marker >= 0 ? marker : Math.max(0, input.text.length - 2);
+        } else if (previousChar === "[") {
+          bracketPrefix = "[";
+          bracketOrder = Math.max(0, input.text.length - 1);
         }
-      }
-      return openBrackets || previousChar === "[" || (possibleMediaLine && mediaPrefixLength > 0);
-    });
+        const prefix = mediaPrefix + bracketPrefix;
+        return prefix ? { prefix, order: mediaPrefix ? lineStart : bracketOrder } : undefined;
+      },
+    );
   },
 };
+
+function mediaValuePrefix(partial: string, target: string): boolean {
+  return target.startsWith(partial);
+}
+
+/**
+ * Reconstruct only the evicted prefix of a managed MEDIA line. Keeping the exact URL
+ * prefix lets the retained suffix reach canonical parser parity without copying an
+ * unbounded line payload into the live projection carry.
+ */
+function managedMediaEvictionPrefix(
+  text: string,
+  managedMediaUrls: readonly string[],
+  streaming = false,
+): TextProjectionEvictionPrefix | undefined {
+  const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
+  const rawLine = text.slice(lineStart).replace(/^[ \t]+/u, "");
+  if (!rawLine) {
+    return undefined;
+  }
+  const probedLine = rawLine.slice(0, MAX_MEDIA_EVICTION_PREFIX_CHARS);
+  let wrapper = "";
+  let directive = probedLine;
+  const first = probedLine[0] ?? "";
+  if ("*_`".includes(first)) {
+    let end = 1;
+    while (probedLine[end] === first) {
+      end += 1;
+    }
+    if (first !== "`" && end > 2) {
+      return undefined;
+    }
+    wrapper = probedLine.slice(0, end);
+    directive = probedLine.slice(end);
+    if (!directive) {
+      return { prefix: wrapper, order: lineStart };
+    }
+  }
+  const directivePrefix = MEDIA_DIRECTIVE_PREFIX.toLowerCase();
+  if (directive.length <= directivePrefix.length) {
+    return directivePrefix.startsWith(directive.toLowerCase())
+      ? { prefix: rawLine, order: lineStart }
+      : undefined;
+  }
+  if (!directive.slice(0, directivePrefix.length).toLowerCase().startsWith(directivePrefix)) {
+    return undefined;
+  }
+  if (directive.slice(0, directivePrefix.length).toLowerCase() !== directivePrefix) {
+    return undefined;
+  }
+  const directiveHead = probedLine.slice(
+    0,
+    probedLine.length - directive.length + directivePrefix.length,
+  );
+  if (rawLine.length > probedLine.length) {
+    return streaming ? { prefix: directiveHead, order: lineStart } : undefined;
+  }
+  const payload = directive.slice(directivePrefix.length);
+  if (!payload) {
+    return { prefix: directiveHead, order: lineStart };
+  }
+  const leadingWhitespace = payload.length - payload.trimStart().length;
+  const value = payload.slice(leadingWhitespace);
+  if (!value) {
+    return { prefix: directiveHead, order: lineStart };
+  }
+  for (const rawUrl of managedMediaUrls) {
+    const url = rawUrl.trim();
+    if (!url || url.length > MAX_MANAGED_MEDIA_URL_CHARS) {
+      continue;
+    }
+    if (mediaValuePrefix(value, url)) {
+      return { prefix: rawLine, order: lineStart };
+    }
+    if (!value.startsWith(url)) {
+      continue;
+    }
+    const trailing = value.slice(url.length);
+    if (wrapper) {
+      if (!trailing || trailing === wrapper || wrapper.startsWith(trailing)) {
+        return { prefix: rawLine, order: lineStart };
+      }
+      return undefined;
+    }
+    if (/^[ \t]*$/u.test(trailing)) {
+      return {
+        prefix: `${directiveHead}${payload.slice(0, leadingWhitespace)}${url}`,
+        order: lineStart,
+      };
+    }
+    return undefined;
+  }
+  if (!streaming) {
+    return undefined;
+  }
+  // An unfinished media line can still become a managed relative reference. Keep its
+  // bounded source prefix so the retained suffix remains withheld until the line settles.
+  return { prefix: rawLine, order: lineStart };
+}
 
 function hasRemovedTrailingMediaDirective(source: string, visible: string): boolean {
   let end = source.length;
@@ -118,7 +267,7 @@ function hasRemovedTrailingMediaDirective(source: string, visible: string): bool
   const lineStart =
     Math.max(source.lastIndexOf("\n", end - 1), source.lastIndexOf("\r", end - 1)) + 1;
   const line = source.slice(lineStart, end);
-  return /^\s*MEDIA:/iu.test(line) && !visible.trimEnd().endsWith(line);
+  return unwrapAssistantMediaDirective(line) !== undefined && !visible.trimEnd().endsWith(line);
 }
 
 /** Parse complete managed-media lines once, then extend only Markdown-safe prose. */
@@ -127,9 +276,16 @@ function createMediaDirectiveDisplayFilter(
   final: boolean,
 ): TextFilter {
   const transform = (text: string) =>
-    stripAssistantMediaDirectivesForDisplay(text, managedMediaUrls);
+    stripAssistantMediaDirectivesForDisplay(
+      final ? text : stripPendingLiveAssistantTail(text),
+      managedMediaUrls,
+    );
   if (final) {
-    return { activationTokens: [MEDIA_DIRECTIVE_PREFIX], transform };
+    return {
+      activationTokens: [MEDIA_DIRECTIVE_PREFIX],
+      evictionPrefix: (text) => managedMediaEvictionPrefix(text, managedMediaUrls),
+      transform,
+    };
   }
 
   return {
@@ -143,6 +299,7 @@ function createMediaDirectiveDisplayFilter(
       let pendingTrailingWhitespace = "";
       let lineStart = 0;
       let linePrefixLength = 0;
+      let lineWrapper = "";
       let linePrefixPossible = true;
       let linePrefixComplete = false;
       let lineHasContent = false;
@@ -166,9 +323,51 @@ function createMediaDirectiveDisplayFilter(
         );
       };
 
+      const advanceLineProbe = (char: string, lineHasNonWhitespaceBefore: boolean) => {
+        if (!linePrefixPossible || linePrefixComplete) {
+          return;
+        }
+        if (!lineHasNonWhitespaceBefore && /\s/u.test(char)) {
+          return;
+        }
+        if (linePrefixLength === 0 && !lineWrapper) {
+          if ("*_`".includes(char)) {
+            lineWrapper = char;
+            return;
+          }
+          if (char.toUpperCase() === MEDIA_DIRECTIVE_PREFIX[0]) {
+            linePrefixLength = 1;
+            linePrefixComplete = linePrefixLength === MEDIA_DIRECTIVE_PREFIX.length;
+            return;
+          }
+          linePrefixPossible = false;
+          return;
+        }
+        if (lineWrapper && linePrefixLength === 0) {
+          if (char === lineWrapper[0] && (lineWrapper[0] === "`" || lineWrapper.length < 2)) {
+            lineWrapper += char;
+            return;
+          }
+          if (char.toUpperCase() === MEDIA_DIRECTIVE_PREFIX[0]) {
+            linePrefixLength = 1;
+            linePrefixComplete = linePrefixLength === MEDIA_DIRECTIVE_PREFIX.length;
+            return;
+          }
+          linePrefixPossible = false;
+          return;
+        }
+        if (char.toUpperCase() === MEDIA_DIRECTIVE_PREFIX[linePrefixLength]) {
+          linePrefixLength += 1;
+          linePrefixComplete = linePrefixLength === MEDIA_DIRECTIVE_PREFIX.length;
+        } else {
+          linePrefixPossible = false;
+        }
+      };
+
       const resetLineProbe = (text: string) => {
         lineStart = 0;
         linePrefixLength = 0;
+        lineWrapper = "";
         linePrefixPossible = true;
         linePrefixComplete = false;
         lineHasContent = false;
@@ -178,6 +377,7 @@ function createMediaDirectiveDisplayFilter(
           if (char === "\r" || char === "\n") {
             lineStart = index + 1;
             linePrefixLength = 0;
+            lineWrapper = "";
             linePrefixPossible = true;
             linePrefixComplete = false;
             lineHasContent = false;
@@ -185,19 +385,8 @@ function createMediaDirectiveDisplayFilter(
             continue;
           }
           lineHasContent = true;
+          advanceLineProbe(char, lineHasNonWhitespace);
           lineHasNonWhitespace ||= /\S/u.test(char);
-          if (!linePrefixPossible || linePrefixComplete) {
-            continue;
-          }
-          if (linePrefixLength === 0 && /\s/u.test(char)) {
-            continue;
-          }
-          if (char.toUpperCase() === MEDIA_DIRECTIVE_PREFIX[linePrefixLength]) {
-            linePrefixLength += 1;
-            linePrefixComplete = linePrefixLength === MEDIA_DIRECTIVE_PREFIX.length;
-          } else {
-            linePrefixPossible = false;
-          }
         }
       };
 
@@ -205,7 +394,9 @@ function createMediaDirectiveDisplayFilter(
         source = text;
         visible = transform(text);
         identity = visible === source;
-        active = /(?:^|[\r\n])\s*MEDIA:/iu.test(source);
+        active = source
+          .split(/\r\n?|\n/)
+          .some((line) => unwrapAssistantMediaDirective(line) !== undefined);
         mediaRemovalPending = hasRemovedTrailingMediaDirective(source, visible);
         capturePendingTrailingWhitespace();
         resetLineProbe(source);
@@ -239,6 +430,7 @@ function createMediaDirectiveDisplayFilter(
             }
             lineStart = offset + 1;
             linePrefixLength = 0;
+            lineWrapper = "";
             linePrefixPossible = true;
             linePrefixComplete = false;
             lineHasContent = false;
@@ -247,21 +439,11 @@ function createMediaDirectiveDisplayFilter(
           }
 
           lineHasContent = true;
-          lineHasNonWhitespace ||= /\S/u.test(char);
           if (completedMediaLine && /\S/u.test(char)) {
             nonWhitespaceAfterMediaLine = true;
           }
-          if (linePrefixPossible && !linePrefixComplete) {
-            if (linePrefixLength === 0 && /\s/u.test(char)) {
-              continue;
-            }
-            if (char.toUpperCase() === MEDIA_DIRECTIVE_PREFIX[linePrefixLength]) {
-              linePrefixLength += 1;
-              linePrefixComplete = linePrefixLength === MEDIA_DIRECTIVE_PREFIX.length;
-            } else {
-              linePrefixPossible = false;
-            }
-          }
+          advanceLineProbe(char, lineHasNonWhitespace);
+          lineHasNonWhitespace ||= /\S/u.test(char);
           if (
             mediaRemovalPending &&
             /\S/u.test(char) &&
@@ -318,6 +500,8 @@ function createMediaDirectiveDisplayFilter(
               : null;
         return identity && delta === appended ? input : { text: visible, delta };
       };
+      projector.getEvictionPrefix = () =>
+        managedMediaEvictionPrefix(source, managedMediaUrls, true);
       return projector;
     },
   };
@@ -329,11 +513,11 @@ function createLiveAssistantTextFilters(options?: {
   final?: boolean;
   streaming?: boolean;
 }): readonly TextFilter[] {
-  const streaming = options?.final !== true;
+  const streaming = options?.streaming ?? options?.final !== true;
   const managedMediaUrls = [...(options?.managedMediaUrls ?? [])];
   return [
     inlineDirectiveDisplayTextFilter,
-    options?.final ? runtimeContextFinalTextFilter : runtimeContextStreamingTextFilter,
+    streaming ? runtimeContextStreamingTextFilter : runtimeContextFinalTextFilter,
     { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...assistantVisibleTextFilters("live-chat", streaming),
     inboundMetadataTextFilter(streaming, {
@@ -341,10 +525,10 @@ function createLiveAssistantTextFilters(options?: {
       // The terminal event must not republish a block the stream already withheld.
       withholdUnclosedActiveMemory: true,
     }),
-    ...(streaming ? [pendingLiveAssistantTailFilter] : []),
     ...(managedMediaUrls.length
       ? [createMediaDirectiveDisplayFilter(managedMediaUrls, Boolean(options?.final))]
       : []),
+    ...(streaming ? [pendingLiveAssistantTailFilter] : []),
   ];
 }
 
@@ -364,8 +548,12 @@ export function createLiveAssistantTextProjection(options?: {
     get source() {
       return projection.source;
     },
-    append: (delta: string, preparedSource?: string) =>
-      present(projection.append(delta, preparedSource)),
+    getEvictionPrefix: () => projection.getEvictionPrefix?.()?.prefix,
+    append: (
+      delta: string,
+      preparedSource?: string,
+      appendOptions?: { sourceIsAppend?: boolean },
+    ) => present(projection.append(delta, preparedSource, appendOptions)),
     replace: (text: string) => present(projection.replace(text), true),
   };
 }

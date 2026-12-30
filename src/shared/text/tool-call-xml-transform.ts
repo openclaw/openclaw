@@ -6,7 +6,9 @@ import {
 } from "../../../packages/tool-call-repair/src/grammar.js";
 import { findCodeRegions, isInsideCode } from "./code-ranges.js";
 import type { findCodeOwnership } from "./code-regions.js";
+import { boundedEvictionText } from "./eviction-prefix.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
+import type { TextProjectionEvictionPrefix } from "./text-projection-types.js";
 import { createQuotedStringScanner, parseXmlTagAt, type ParsedToolCallTag } from "./xml-tag-at.js";
 
 export const TOOL_CALL_QUICK_RE =
@@ -167,6 +169,46 @@ function findAdjacentOpeningToolCallTag(
 function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
   const tag = parseXmlTagAt(text, start);
   return tag && TOOL_CALL_TAG_NAMES.has(tag.tagName) ? tag : null;
+}
+
+/**
+ * Retain only the unclosed tool-call tag chain that can still affect parsing. Feeding
+ * this prefix back with the capped live buffer preserves visibility without
+ * reprojecting the retained reply.
+ */
+export function toolCallXmlEvictionPrefix(
+  text: string,
+  _options: StripToolCallXmlOptions = {},
+  _streaming = false,
+): TextProjectionEvictionPrefix | undefined {
+  const codeRegions = findCodeRegions(text);
+  const openTags: Array<{ name: string; start: number }> = [];
+  let trailingPrefix = -1;
+  for (let start = text.indexOf("<"); start !== -1; start = text.indexOf("<", start + 1)) {
+    if (isInsideCode(start, codeRegions)) {
+      continue;
+    }
+    const tag = parseToolCallTagAt(text, start);
+    if (!tag || tag.isTruncated) {
+      if (tag?.isTruncated || isToolCallTagPrefix(text, start)) {
+        trailingPrefix = start;
+      }
+      continue;
+    }
+    trailingPrefix = -1;
+    if (tag.isClose) {
+      const index = openTags.findLastIndex((entry) => entry.name === tag.tagName);
+      if (index >= 0) {
+        openTags.splice(index);
+      }
+    } else if (!tag.isSelfClosing) {
+      openTags.push({ name: tag.tagName, start });
+    }
+    start = tag.end - 1;
+  }
+  const start = openTags[0]?.start ?? trailingPrefix;
+  const prefix = boundedEvictionText(text, start);
+  return prefix ? { prefix, order: start } : undefined;
 }
 
 function scanXmlTags(

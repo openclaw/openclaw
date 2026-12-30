@@ -5,6 +5,7 @@ import {
   ACTIVE_MEMORY_CONTEXT_HEADER,
   ACTIVE_MEMORY_OPEN_TAG,
   CHANNEL_CONTEXT_HEADER,
+  EVICTED_REQUESTER_PROFILE_HEADER,
   INBOUND_CONTEXT_MARKER,
   LEADING_TIMESTAMP_PREFIX_RE,
   LEGACY_REQUESTER_PROFILE_HINT,
@@ -28,8 +29,11 @@ export function metadataBlockEnd(text: string, header: TextLine): number {
     }
     const hint = readTextLine(text, skipEmptyLines(text, close.next));
     const separator = hint && readTextLine(text, hint.next);
+    const requesterProfileHeader =
+      header.trimmed === `Conversation info: ${INBOUND_CONTEXT_MARKER}` ||
+      header.trimmed === EVICTED_REQUESTER_PROFILE_HEADER;
     if (
-      header.trimmed === `Conversation info: ${INBOUND_CONTEXT_MARKER}` &&
+      requesterProfileHeader &&
       hint &&
       hint.start > close.next &&
       text.slice(hint.start, hint.end).replace(/\r$/u, "") === LEGACY_REQUESTER_PROFILE_HINT &&
@@ -37,9 +41,10 @@ export function metadataBlockEnd(text: string, header: TextLine): number {
     ) {
       const metadata = safeParseJsonRecord(text.slice(line.next, close.start));
       if (
-        metadata &&
-        isRecord(metadata.requester_profile) &&
-        !("requester_profile_hint" in metadata)
+        header.trimmed === EVICTED_REQUESTER_PROFILE_HEADER ||
+        (metadata &&
+          isRecord(metadata.requester_profile) &&
+          !("requester_profile_hint" in metadata))
       ) {
         // The old companion belongs to this block, not to later quoted user text.
         return skipEmptyLines(text, hint.next);
@@ -93,6 +98,14 @@ function stripActiveMemoryPromptPrefixBlocks(text: string): string {
   return removeLineSpans(text, spans);
 }
 
+export function stripTrailingLineBreaks(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "\n") {
+    end -= text[end - 2] === "\r" ? 2 : 1;
+  }
+  return text.slice(0, Math.max(0, end));
+}
+
 function stripTrailingContextBlockSuffix(text: string): string {
   const header = findTextLine(text, CHANNEL_CONTEXT_HEADER);
   if (!header) {
@@ -136,12 +149,7 @@ export function stripInboundMetadata(text: string): string {
     }
   }
   const stripped = removeLineSpans(source, spans).replace(/^(?:\r?\n)+/u, "");
-  // Scan backwards: an end-anchored regex retries from every line break in a long run.
-  let end = stripped.length;
-  while (stripped[end - 1] === "\n") {
-    end -= stripped[end - 2] === "\r" ? 2 : 1;
-  }
-  return stripped.slice(0, end).replace(LEADING_TIMESTAMP_PREFIX_RE, "");
+  return stripTrailingLineBreaks(stripped).replace(LEADING_TIMESTAMP_PREFIX_RE, "");
 }
 
 /** Returns the leading metadata boundary without rewriting any later content. */
