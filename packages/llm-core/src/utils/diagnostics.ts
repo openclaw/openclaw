@@ -56,6 +56,23 @@ export function isProviderRefusalAssistantError(
   );
 }
 
+const RETRY_AFTER_HEADER_DIAGNOSTIC = "provider_retry_after_header";
+
+export function recordRetryAfterHeader(message: AssistantMessage): void {
+  appendAssistantMessageDiagnostic(message, {
+    type: RETRY_AFTER_HEADER_DIAGNOSTIC,
+    timestamp: Date.now(),
+  });
+}
+
+export function hasRetryAfterHeader(message: {
+  diagnostics?: AssistantMessageDiagnostic[];
+}): boolean {
+  return Boolean(
+    message.diagnostics?.some((diagnostic) => diagnostic.type === RETRY_AFTER_HEADER_DIAGNOSTIC),
+  );
+}
+
 export function formatThrownValue(value: unknown): string {
   if (value instanceof Error) {
     return value.message || value.name;

@@ -3,6 +3,7 @@ import {
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
 import {
+  hasRetryAfterHeader,
   isProviderRefusalAssistantError,
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
@@ -76,7 +77,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
-    providerSentRetryAfter: typeof message.retryAfterMs === "number",
+    providerSentRetryAfter: hasRetryAfterHeader(message),
     details: extractFailoverSignalDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };

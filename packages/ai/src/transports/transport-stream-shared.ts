@@ -9,10 +9,12 @@ import type {
 import { asNonArrayRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
+import { parseRetryAfterErrorTiming } from "../internal/retry-after.js";
 import {
   appendAssistantMessageDiagnostic,
   createAssistantMessageDiagnostic,
   projectDiagnosticValue,
+  recordRetryAfterHeader,
 } from "../utils/diagnostics.js";
 import { createAssistantMessageEventStream } from "../utils/event-stream.js";
 import { shortHash } from "../utils/hash.js";
@@ -656,6 +658,12 @@ export function assignTransportErrorDetails(
       output,
       createAssistantMessageDiagnostic(LOCAL_SERVICE_ERROR_CODE, projection.errorMessage),
     );
+  }
+  if (
+    projection.stopReason === "error" &&
+    Number.isFinite(parseRetryAfterErrorTiming(error)?.explicitSeconds)
+  ) {
+    recordRetryAfterHeader(output);
   }
   if (
     output.usage.usageReport?.state !== "available" &&

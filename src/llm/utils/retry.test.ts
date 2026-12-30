@@ -54,9 +54,9 @@ describe("isRetryableAssistantError", () => {
   );
 
   it.each([
-    [15_000, true],
-    [undefined, false],
-  ])("retries a named outage by the provider's delay: %s", (retryAfterMs, retry) => {
+    ["a Retry-After header", [{ type: "provider_retry_after_header", timestamp: 0 }], true],
+    ["a delay from the body", undefined, false],
+  ])("retries a named outage only with %s", (_name, diagnostics, retry) => {
     const error = {
       code: "model_temporarily_unavailable",
       message: "Model is not in its catalog",
@@ -66,7 +66,8 @@ describe("isRetryableAssistantError", () => {
       errorCode: error.code,
       errorType: error.type,
       errorBody: JSON.stringify(error),
-      retryAfterMs,
+      retryAfterMs: 15_000,
+      diagnostics,
     });
   });
 

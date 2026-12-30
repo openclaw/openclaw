@@ -1,5 +1,4 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
-import { parseGoogleRetryDelaySeconds } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -267,7 +266,6 @@ function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): 
     type === "invalid_request_error" &&
     typeof message === "string" &&
     Object.values(rest).every((value) => value === null) &&
-    parseGoogleRetryDelaySeconds(message) === undefined &&
     failoverReasonFromClassification(
       classifyFailoverDetailCandidates([message], signal.provider, status, true),
     ) !== "format"

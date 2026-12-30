@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { assignTransportErrorDetails } from "../../../packages/ai/src/transports/transport-stream-shared.js";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -42,6 +43,11 @@ const catalogMiss = {
   code: "model_temporarily_unavailable",
   message: "Model synthetic-model is not in its catalog right now",
 };
+function recordProviderFailure(error: unknown) {
+  const output = makeAssistantMessageFixture({ provider: "synthetic" });
+  assignTransportErrorDetails(output, error);
+  return output;
+}
 
 describe("failover classification", () => {
   it.each([
@@ -177,7 +183,7 @@ describe("failover classification", () => {
       ...catalogMiss,
       message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
     };
-    const projected = projectProviderError({
+    const recorded = recordProviderFailure({
       status: 503,
       message: `503 ${error.message}`,
       headers: new Headers({ "retry-after": "15" }),
@@ -185,9 +191,7 @@ describe("failover classification", () => {
       type: error.type,
       error,
     });
-    const signal = buildAssistantFailoverSignal(
-      makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
-    );
+    const signal = buildAssistantFailoverSignal(recorded);
     expect(signal).toMatchObject({ code: catalogMiss.code, retryAfterMs: 15_000 });
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "server_error" });
@@ -203,6 +207,7 @@ describe("failover classification", () => {
   const diagnostic = "Provider detail. ".repeat(40);
   const rejectedArgument = "Unrecognized request argument supplied: 'temporarily unavailable'";
   const unlisted = "The 'logprobs' option was not accepted";
+  const hinted = `${catalogMiss.message} (scheduler hint: {"retryDelay":"15s"})`;
   type Layout = {
     name: string;
     fields: Record<string, unknown>;
@@ -247,8 +252,13 @@ describe("failover classification", () => {
     },
     {
       name: "outage, retryDelay in message",
-      fields: { ...outage, message: 'Option rejected: {"retryDelay":"15s"}' },
+      fields: { ...outage, message: hinted },
       retryAfter: false,
+    },
+    {
+      name: "outage, retryDelay in message and Retry-After header",
+      fields: { ...outage, message: hinted },
+      lifted: true,
     },
     ...["param", "detail", "body"].map((key) => ({
       name: `outage echoed in ${key}`,
@@ -325,17 +335,15 @@ describe("failover classification", () => {
       message: rejected.message,
       ...layout.fields,
     };
-    const projected = projectProviderError({
+    const recorded = recordProviderFailure({
       status,
       message: `${status} ${String(error.message)}`,
       error,
       ...(errorBody ? { errorBody } : {}),
       ...(layout.retryAfter !== false && { headers: new Headers({ "retry-after": "15" }) }),
     });
-    expect(projected.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in layout.fields);
-    const signal = buildAssistantFailoverSignal(
-      makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
-    );
+    expect(recorded.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in layout.fields);
+    const signal = buildAssistantFailoverSignal(recorded);
     const mainReason = (layout.formatOnMain ?? [generic]).includes(type)
       ? "format"
       : status === 404
