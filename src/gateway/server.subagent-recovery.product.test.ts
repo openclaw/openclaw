@@ -14,6 +14,7 @@ import * as wake from "../agents/subagents/registry/subagent-registry-requester-
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import * as recoveryControl from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { GatewayOperatorAccessDeniedError } from "../infra/operator-authority-error.js";
@@ -32,11 +33,58 @@ import {
 import { sessionMutationForbiddenError } from "./session-mutation-authorization-error.js";
 import * as admission from "./session-sharing-authorization-async.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
+import * as placementContext from "./session-worker-placement-context.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
+import { WorkerPlacementInventoryChangedError } from "./worker-environments/placement-inventory-changed-error.js";
+
+function trackPlacementReads(sessionId: string) {
+  const counts = { acquired: 0, released: 0, lateChecks: 0, changed: false };
+  const resolve = placementContext.resolveSessionWorkerPlacementContext;
+  vi.spyOn(placementContext, "resolveSessionWorkerPlacementContext").mockImplementation((owner) => {
+    const context = resolve(owner);
+    const service = context.workerSessionPlacementService;
+    if (!service?.prepareRuntimeRefresh) {
+      return context;
+    }
+    const prepare = service.prepareRuntimeRefresh;
+    return {
+      ...context,
+      workerSessionPlacementService: {
+        ...service,
+        async prepareRuntimeRefresh(id) {
+          const observation = await prepare(id);
+          if (id !== sessionId) {
+            return observation;
+          }
+          counts.acquired++;
+          let released = false;
+          return {
+            ...observation,
+            assertCurrent() {
+              if (released) {
+                counts.lateChecks++;
+              }
+              observation.assertCurrent();
+              if (counts.changed) {
+                throw new WorkerPlacementInventoryChangedError();
+              }
+            },
+            release() {
+              counts.released++;
+              released = true;
+              observation.release();
+            },
+          };
+        },
+      },
+    };
+  });
+  return counts;
+}
 
 it.each([
   "resume",
@@ -47,6 +95,8 @@ it.each([
   "limited-retry",
   "revoked-caller",
   "revoked-resume",
+  "changed-model",
+  "changed-placement",
   "revoked-retry",
   "global-same",
   "global-cross",
@@ -311,19 +361,22 @@ it.each([
         expect(recoveryControl.isRecoverablePause(run)).toBe(true);
       }
       const checkGlobalRoster = async (subagentView: "working" | "finished") => {
-        for (const agentId of ["research", "worker"]) {
-          const page = await gateway.client.request<{ sessions: { key: string }[] }>(
-            "sessions.list",
-            {
-              agentId,
-              spawnedBy: "global",
-              subagentView,
-              configuredAgentsOnly: true,
-            },
-          );
-          expect(page.sessions.some((row) => row.key === childSessionKey)).toBe(
-            agentId === "research",
-          );
+        const query = { spawnedBy: "global", subagentView, configuredAgentsOnly: true };
+        for (const [filter, visible] of [
+          [{}, true],
+          [{ agentId: "worker" }, childAgent === "worker"],
+          [{ agentId: "research" }, childAgent === "research"],
+          [{ subagentRequesterAgentId: "research" }, true],
+          [{ subagentRequesterAgentId: "worker" }, false],
+          [{ subagentRequesterAgentId: "research", agentId: childAgent }, true],
+          [{ subagentRequesterAgentId: "worker", agentId: childAgent }, false],
+        ] as const) {
+          const page = await gateway.client.request<{
+            sessions: { key: string }[];
+            totalCount: number;
+          }>("sessions.list", { ...query, ...filter });
+          expect(page.sessions.map((row) => row.key)).toEqual(visible ? [childSessionKey] : []);
+          expect(page.totalCount).toBe(Number(visible));
         }
       };
       if (globalParent) {
@@ -349,6 +402,12 @@ it.each([
           lastRunId: "other-run",
         }),
       ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
+      const observations = trackPlacementReads(input.sessionId);
+      const expectReleased = () => {
+        expect(observations.acquired).toBeGreaterThan(0);
+        expect(observations.released).toBe(observations.acquired);
+        expect(observations.lateChecks).toBe(0);
+      };
       const inspected = await gateway.client.request<
         import("../../packages/gateway-protocol/src/schema/subagent-recovery.js").SubagentRecoveryResult
       >("sessions.subagentRecovery", {
@@ -359,6 +418,7 @@ it.each([
         status: "available",
         actions: retry ? ["retry"] : ["resume", "takeover"],
       });
+      expectReleased();
       const recovery = { ...input, action, target: inspected.target! };
       await expect(
         gateway.client.request("sessions.subagentRecovery", {
@@ -467,7 +527,9 @@ it.each([
         }),
       ).resolves.toMatchObject({ status: "stale" });
       expect(childModels).toEqual(retry ? [] : ["checklist"]);
-      if (scenario === "refused" || scenario.startsWith("revoked-")) {
+      expectReleased();
+      const changedTarget = scenario.startsWith("changed-");
+      if (scenario === "refused" || scenario.startsWith("revoked-") || changedTarget) {
         if (scenario === "refused") {
           const resolve = modelAdmission.resolveAgentRunAdmissionModel;
           vi.spyOn(modelAdmission, "resolveAgentRunAdmissionModel").mockImplementationOnce(
@@ -499,7 +561,7 @@ it.each([
             reason: refusal,
           });
         } else {
-          const atFacade = scenario === "revoked-resume";
+          const atFacade = scenario === "revoked-resume" || changedTarget;
           const entered = createDeferred();
           const release = createDeferred();
           let ended = false;
@@ -516,7 +578,7 @@ it.each([
               ) {
                 entered.resolve();
                 await release.promise;
-                ended = true;
+                ended = !changedTarget;
               }
               return result;
             });
@@ -550,6 +612,7 @@ it.each([
                 pending,
                 "Resume never reached admission",
               );
+              expect(observations.acquired - observations.released).toBe(1);
               const other = await connectGatewayClient({
                 url: "ws://127.0.0.1:" + gateway.port,
                 token: "subagent-recovery-fixture",
@@ -570,18 +633,24 @@ it.each([
                 ).resolves.toEqual(waiting);
                 await expect(
                   other.request(method, { ...input, action: "inspect" }),
-                ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
+                ).resolves.toEqual(waiting);
               } finally {
                 await disconnectGatewayClient(other);
               }
             }
+            if (scenario === "changed-model") {
+              await updateSessionEntry(scope, () => ({ modelOverride: "replacement" }));
+            }
+            observations.changed = scenario === "changed-placement";
             release.resolve();
             await expect(pending).resolves.toMatchObject({
               status: "rejected",
               actions: [],
               operation: action,
               target: recovery.target,
-              reason: expect.stringMatching(/access.*Gateway admin/i),
+              reason: expect.stringMatching(
+                changedTarget ? /task changed/i : /access.*Gateway admin/i,
+              ),
             });
           } finally {
             release.resolve();
@@ -589,6 +658,7 @@ it.each([
             revoked.mockRestore();
           }
         }
+        expectReleased();
         expect(subagentRuns.get(runId)?.recoveryAttempt?.admission).toBe("rejected");
         const inspect = { ...recovery, action: "inspect" };
         await expect(
@@ -599,6 +669,10 @@ it.each([
           target: recovery.target,
           actions: [],
         });
+        observations.changed = false;
+        if (scenario === "changed-model") {
+          await updateSessionEntry(scope, () => ({ modelOverride: session?.modelOverride }));
+        }
         await expect(
           gateway.client.request("sessions.subagentRecovery", {
             ...inspect,
@@ -659,6 +733,7 @@ it.each([
       await expect(
         gateway.client.request("sessions.subagentRecovery", recovery),
       ).resolves.toMatchObject({ status: "accepted" });
+      expectReleased();
       const checkReceipt = async () => {
         await expect(
           gateway.client.request("sessions.subagentRecovery", recovery),

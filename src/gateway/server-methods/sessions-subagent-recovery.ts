@@ -63,10 +63,13 @@ import { bindParentSubagentResume, controlsSubagentRun } from "../session-subage
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "../session-transcript-readers.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import { resolveSessionWorkerPlacementContext } from "../session-worker-placement-context.js";
+import { WorkerPlacementInventoryChangedError } from "../worker-environments/placement-inventory-changed-error.js";
 import { matchesWorkerPlacementTarget } from "../worker-environments/placement-target.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
+
+class RecoveryTargetChangedError extends Error {}
 
 const inspectOnly: SubagentRecoveryResult = { status: "inspect-only", actions: [] };
 const stale: SubagentRecoveryResult = {
@@ -83,6 +86,9 @@ function sessionRefusal(error: unknown) {
 }
 
 function recoveryRefusal(error: unknown) {
+  if (error instanceof RecoveryTargetChangedError) {
+    return stale.reason;
+  }
   if (error instanceof OperatorRefusalError) {
     return operatorRefusalText(error.refusal, "recover this subagent");
   }
@@ -284,25 +290,32 @@ async function recover(
     return refused;
   }
   if (run.recovery === "resuming" || run.recovery === "retrying") {
-    if (action !== "inspect") {
-      return run.recoveryAttempt?.action === action
-        ? reconcileRecovery(run, target, action)
-        : stale;
+    const attempt = run.recoveryAttempt;
+    if (
+      !attempt ||
+      attempt.admission ||
+      attempt.action !== (run.recovery === "resuming" ? "resume" : "retry") ||
+      attempt.runId !== target.runId ||
+      attempt.generation !== target.generation ||
+      attempt.createdAt !== target.createdAt ||
+      (action !== "inspect" && action !== attempt.action) ||
+      selectRun() !== run
+    ) {
+      return refused;
     }
-    return {
-      status: "inspect-only",
-      actions: [],
-      reason: "A recovery request is unconfirmed. Inspect the task before continuing.",
-    };
+    return reconcileRecovery(run, target, attempt.action);
   }
   const { child, parent } = rows;
   const placement =
     await resolveSessionWorkerPlacementContext(
       context,
     ).workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
-  const owner = placement?.placement;
+  if (!placement) {
+    return refused;
+  }
+  admissions.defer(placement.release);
+  const owner = placement.placement;
   if (
-    !placement ||
     placement.move ||
     placement.pendingResult ||
     (owner &&
@@ -321,9 +334,16 @@ async function recover(
   }
   const assertBound = () => {
     if (!select(projection, rows)) {
-      throw new Error("The child or parent session changed.");
+      throw new RecoveryTargetChangedError("The child or parent session changed.");
     }
-    placement.assertCurrent();
+    try {
+      placement.assertCurrent();
+    } catch (error) {
+      if (error instanceof WorkerPlacementInventoryChangedError) {
+        throw new RecoveryTargetChangedError("The helper placement changed.", { cause: error });
+      }
+      throw error;
+    }
   };
   const cfg = context.getRuntimeConfig();
   const model = await resolveGatewaySessionTurnModelRef({

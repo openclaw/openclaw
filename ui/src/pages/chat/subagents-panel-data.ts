@@ -120,15 +120,21 @@ type RecoveryCheck = RecoveryRead & {
   outcome?: SubagentRecoveryResult;
 };
 
-function matchesRecoveryReceipt(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
+function matchesRecoveryCheck(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
   const { target } = result;
   return (
-    (result.status === "accepted" || result.status === "rejected") &&
     result.operation === check.operation &&
     target?.runId === check.target.runId &&
     target.taskRunId === check.target.taskRunId &&
     target.generation === check.target.generation &&
     target.createdAt === check.target.createdAt
+  );
+}
+
+function matchesRecoveryReceipt(result: SubagentRecoveryResult, check: RecoveryCheck): boolean {
+  return (
+    (result.status === "accepted" || result.status === "rejected") &&
+    matchesRecoveryCheck(result, check)
   );
 }
 
@@ -349,7 +355,7 @@ export class SubagentsPanelData {
     );
     return {
       ...childSessionListQuery(parent.sessionKey),
-      ...(parent.sessionKey === "global" ? { agentId: parent.agentId } : {}),
+      ...(parent.sessionKey === "global" ? { subagentRequesterAgentId: parent.agentId } : {}),
     };
   }
 
@@ -387,7 +393,7 @@ export class SubagentsPanelData {
           nativeSubagents?: NativeSubagentsSnapshot;
         }>("sessions.describe", {
           key: query.spawnedBy,
-          ...(query.agentId ? { agentId: query.agentId } : {}),
+          ...(query.subagentRequesterAgentId ? { agentId: query.subagentRequesterAgentId } : {}),
           includeNativeSubagents: true,
         });
         if (!this.current(generation)) {
@@ -596,6 +602,19 @@ export class SubagentsPanelData {
     return [...this.unresolved].filter((check) => check.owner === owner);
   }
 
+  private trackRecovery(
+    recovery: Recovery,
+    target: RecoveryCheck["target"],
+    operation: SubagentRecoveryAction,
+    pending?: RecoveryCheck["pending"],
+  ): RecoveryCheck {
+    const { owner, request, version } = recovery;
+    const check = { owner, request, version, target, operation, pending };
+    this.unresolved.add(check);
+    recovery.checks = this.checksFor(owner);
+    return check;
+  }
+
   get recoveryOffer() {
     const recovery = this.recovery;
     const result = recovery?.result;
@@ -747,6 +766,12 @@ export class SubagentsPanelData {
         recovery.request.lastRunId !== result.target.runId
       ) {
         recovery.reason = t("chat.subagentsPanel.recovery.refused");
+      } else if (result.status === "unconfirmed" && result.target && result.operation) {
+        if (!recovery.checks.some((entry) => matchesRecoveryCheck(result, entry))) {
+          this.trackRecovery(recovery, result.target, result.operation);
+        }
+        recovery.result = undefined;
+        recovery.reason = undefined;
       } else {
         recovery.result = result;
         if (result.status === "rejected" && unsettled.length) {
@@ -829,18 +854,9 @@ export class SubagentsPanelData {
     ) {
       return;
     }
-    const check: RecoveryCheck = {
-      owner: recovery.owner,
-      request: recovery.request,
-      version: recovery.version,
-      target: offer.target,
-      operation: action,
-      pending: { scope, offer },
-    };
-    this.unresolved.add(check);
+    const check = this.trackRecovery(recovery, offer.target, action, { scope, offer });
     recovery.pending = true;
     recovery.reason = undefined;
-    recovery.checks = this.checksFor(recovery.owner);
     this.changed();
     let response: SubagentRecoveryResult | undefined;
     try {

@@ -82,7 +82,12 @@ it("retains detail while hidden and applies a show request after its complete sc
     if (method === "sessions.list") {
       const rows =
         typeof values?.spawnedBy === "string"
-          ? [child(values.agentId === "worker" ? "worker" : "main", values.spawnedBy)]
+          ? [
+              child(
+                values.subagentRequesterAgentId === "worker" ? "worker" : "main",
+                values.spawnedBy,
+              ),
+            ]
           : [];
       return { ...sessionsResult(rows, 1), hasMore: false, nextOffset: null };
     }
@@ -121,7 +126,7 @@ it("retains detail while hidden and applies a show request after its complete sc
   await waitForSolid(() =>
     expect(request).toHaveBeenCalledWith(
       "sessions.list",
-      expect.objectContaining({ spawnedBy: "global", agentId: "worker" }),
+      expect.objectContaining({ spawnedBy: "global", subagentRequesterAgentId: "worker" }),
     ),
   );
   pane()!.subagentReader?.onBack();
@@ -310,6 +315,49 @@ const openSelector = (mobile?: boolean) =>
 
 const recoveryTarget = { taskRunId: "task-one", runId: "run-two", generation: 2, createdAt: 123 };
 const recoveryButtons = ".chat-subagents__recovery button";
+
+it.each(["resume", "retry"] as const)(
+  "lets a fresh tab check a pending %s without submitting it",
+  async (operation) => {
+    const row =
+      operation === "resume" ? waitingChild("selected") : finishedChild("selected", "failed");
+    const selected = { ...row, lastRunId: recoveryTarget.runId };
+    const requests: Record<string, unknown>[] = [];
+    const f = mountRows(() => [selected], false, {
+      recovery: (request) => {
+        requests.push(request);
+        return {
+          status: requests.length < 3 ? "unconfirmed" : "accepted",
+          actions: [],
+          operation,
+          target: recoveryTarget,
+        };
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    for (let count = 1; count <= 2; count++) {
+      await waitForSolid(() => {
+        expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+        expect(f.find(recoveryButtons)?.disabled).toBe(false);
+        expect(requests).toHaveLength(count);
+      });
+      f.find(recoveryButtons)!.click();
+    }
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    const inspect = {
+      key: selected.key,
+      agentId: "worker",
+      parentKey,
+      sessionId: selected.sessionId,
+      lastRunId: recoveryTarget.runId,
+      action: "inspect",
+    };
+    const check = { ...inspect, operation, target: recoveryTarget };
+    expect(requests).toEqual([inspect, check, check]);
+    expect(f.find(recoveryButtons)).toBeNull();
+  },
+);
 
 it("does not offer an action for a successor ahead of the selected roster", async () => {
   const selected = { ...finishedChild("selected", "failed"), lastRunId: "old-run" };
@@ -1104,11 +1152,14 @@ it("reconciles an off-page helper under the original global parent across agents
   let reconnected = false;
   const requests: Record<string, unknown>[] = [];
   const f = mountRows(
-    (query) => (query?.spawnedBy === "global" && query.agentId === "research" ? [helper] : []),
+    (query) =>
+      query?.spawnedBy === "global" && query.subagentRequesterAgentId === "research"
+        ? [helper]
+        : [],
     false,
     {
-      list: ({ subagentView, search, agentId }) =>
-        search === helper.key && agentId === "research"
+      list: ({ subagentView, search, subagentRequesterAgentId }) =>
+        search === helper.key && subagentRequesterAgentId === "research"
           ? page([done])
           : reconnected
             ? subagentView === "finished"
@@ -1176,7 +1227,7 @@ it.each(["research", "worker"])(
     const f = mountRows(() => [helper], false, {
       list: (query) =>
         query.search === helper.key
-          ? page(query.agentId === "research" ? [helper] : [])
+          ? page(query.subagentRequesterAgentId === "research" ? [helper] : [])
           : page([], { hasMore: true, nextOffset: 1, totalCount: 2 }),
       describe: (key) => {
         if (key === helper.key) {
@@ -1206,7 +1257,7 @@ it.each(["research", "worker"])(
       "sessions.list",
       expect.objectContaining({
         spawnedBy: "global",
-        agentId,
+        subagentRequesterAgentId: agentId,
         search: helper.key,
         subagentView: "finished",
       }),

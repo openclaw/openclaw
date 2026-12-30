@@ -287,6 +287,78 @@ it("lists a legacy global helper under the unambiguous requester without a recor
   });
 });
 
+it("keeps worker and requester filters independent across global pages", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: "global", subagentView: "working", limit: 1 } as const;
+    const add = async (
+      agentId: string,
+      requesterAgentId: string,
+      updatedAt: number,
+      hidden = false,
+    ) => {
+      const key = `agent:${agentId}:subagent:helper-${updatedAt}`;
+      await upsertSessionEntryCore(
+        {
+          agentId,
+          sessionKey: key,
+          storePath: resolvePhysicalSessionStorePath({ agentId }, config),
+        },
+        {
+          sessionId: key,
+          updatedAt,
+          spawnedBy: "global",
+          status: "done",
+          visibility: hidden ? "draft" : "shared",
+          createdActor: { type: "human", source: "profile", id: "other@example.test" },
+        },
+      );
+      await addReadSubagent(key, key, "global", {
+        requesterAgentId,
+        childAgentId: agentId,
+        pauseReason: "sessions_yield",
+        endedAt: 3,
+        endedReason: "subagent-complete",
+      });
+      return key;
+    };
+    const local = await add("research", "research", 1);
+    const delegated = await add("worker", "research", 2);
+    const other = await add("worker", "worker", 3);
+    await add("worker", "research", 4, true);
+    const requester = { ...query, subagentRequesterAgentId: "research" };
+    const first = await list(requester);
+    expect(first).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: 1,
+      sessions: [{ key: delegated }],
+    });
+    const workers = await list({ ...query, agentId: "worker", limit: 4 });
+    expect(workers.sessions.map((row) => row.key)).toEqual([other, delegated]);
+    expect(await list({ ...requester, offset: 1 })).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: null,
+      sessions: [{ key: local }],
+    });
+    expect(await list({ ...requester, agentId: "worker" })).toMatchObject({
+      totalCount: 1,
+      sessions: [{ key: delegated }],
+    });
+    expect((await list({ ...query, limit: 4 })).sessions.map((row) => row.key)).toEqual([
+      other,
+      delegated,
+      local,
+    ]);
+  });
+});
+
 it("pages working child agents ahead of newer finished sessions within the parent scope", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };

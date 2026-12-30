@@ -38,7 +38,7 @@ type DetailConfirmation = {
 type ParentScope = {
   agentId: string;
   includeDescendants: boolean;
-  query: { spawnedBy: string; agentId?: string };
+  query: { spawnedBy: string; subagentRequesterAgentId?: string };
 };
 
 export class SubagentsPanelSelection {
@@ -79,7 +79,7 @@ export class SubagentsPanelSelection {
   }
 
   get globalParentAgentId(): string | undefined {
-    return this.input?.query.spawnedBy === "global" ? this.input.query.agentId : undefined;
+    return this.input?.query.subagentRequesterAgentId;
   }
 
   select(key: string | null, agentId?: string): void {
@@ -350,7 +350,7 @@ export class SubagentsPanelSelection {
         if (rootKey && parent === "global") {
           if (
             this.snapshot?.hasCompleteRoster ||
-            !root.agentId ||
+            !root.subagentRequesterAgentId ||
             !firstParent ||
             !session.sessionId
           ) {
@@ -359,7 +359,7 @@ export class SubagentsPanelSelection {
           const result = await this.sessions
             .list({
               ...childSessionListQuery(parent, 1),
-              agentId: root.agentId,
+              subagentRequesterAgentId: root.subagentRequesterAgentId,
               subagentView:
                 session.status === "queued" || isUnfinishedSubagent(session)
                   ? "working"

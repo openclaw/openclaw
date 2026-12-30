@@ -765,17 +765,12 @@ export function prepareProjectedSessionList(params: {
     params.personalPins !== undefined &&
     (!opts.activeOnly || !params.personalPins?.size) &&
     (opts.sortBy ?? "updatedAt") === "updatedAt";
-  const globalParent =
-    opts.subagentView &&
-    opts.spawnedBy === "global" &&
-    projection.state.cfg.session?.scope === "global"
-      ? opts.agentId?.trim().toLowerCase()
+  const globalParent = opts.subagentRequesterAgentId?.trim().toLowerCase();
+  const readRequester =
+    globalParent !== undefined
+      ? createSubagentReadRequesterResolver(projection.state.cfg)
       : undefined;
-  const rosterOptions = globalParent ? { ...opts, agentId: undefined } : opts;
-  const readRequester = globalParent
-    ? createSubagentReadRequesterResolver(projection.state.cfg)
-    : undefined;
-  const prepared = prepareSessionRowSelection(projection, rosterOptions, {
+  const prepared = prepareSessionRowSelection(projection, opts, {
     key: exactKey,
     candidateKeys: params.candidateKeys,
     now,
