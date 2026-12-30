@@ -1202,6 +1202,26 @@ function emitDiagnosticEventWithTrust(
     return;
   }
 
+  let subagentTrigger = false;
+  if (
+    trusted &&
+    (event.type === "run.started" ||
+      event.type === "run.completed" ||
+      event.type === "harness.run.started" ||
+      event.type === "harness.run.completed" ||
+      event.type === "harness.run.error") &&
+    event.runId
+  ) {
+    const scope = subagentDiagnosticRun.getStore();
+    if (scope?.ownsRun(event.runId)) {
+      subagentTrigger = !event.trigger || event.trigger === "user";
+      if (event.type === "run.started") {
+        scope.completed = undefined;
+      } else if (event.type === "run.completed") {
+        scope.completed = event.trace ?? getActiveDiagnosticTraceContext();
+      }
+    }
+  }
   const interested = hasInternalDiagnosticEventInterest(event.type, trusted);
   if (
     !interested &&
@@ -1211,26 +1231,8 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
-  if (
-    trusted &&
-    (enriched.type === "run.started" ||
-      enriched.type === "run.completed" ||
-      enriched.type === "harness.run.started" ||
-      enriched.type === "harness.run.completed" ||
-      enriched.type === "harness.run.error") &&
-    enriched.runId
-  ) {
-    const scope = subagentDiagnosticRun.getStore();
-    if (scope?.ownsRun(enriched.runId)) {
-      if (!enriched.trigger || enriched.trigger === "user") {
-        enriched.trigger = "subagent";
-      }
-      if (enriched.type === "run.started") {
-        scope.completed = undefined;
-      } else if (enriched.type === "run.completed" && enriched.trace) {
-        scope.completed = enriched.trace;
-      }
-    }
+  if (subagentTrigger) {
+    Object.assign(enriched, { trigger: "subagent" });
   }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {

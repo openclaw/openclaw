@@ -102,8 +102,9 @@ afterEach(() => {
 });
 
 describe("diagnostic-events", () => {
-  it("does not give a replacement run the prior owner's completed trace", () => {
-    onTrusted(() => {});
+  it("keeps the owned child trace for a harness-only listener until replacement", async () => {
+    const listener = vi.fn();
+    onTrusted(listener, { include: ["harness.run.started"] });
     const trace = createTrace();
     const owner = {};
     const runs = new Map([["child", owner]]);
@@ -122,6 +123,8 @@ describe("diagnostic-events", () => {
         expect(getCompletedSubagentRunTrace("child")).toBeUndefined();
       },
     );
+    await drain();
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it("does not read or queue payloads until a consumer accepts their trust and type", async () => {
