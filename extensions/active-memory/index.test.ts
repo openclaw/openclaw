@@ -2748,6 +2748,39 @@ describe("active-memory plugin", () => {
     expect(getCachedResult(key(1))).toBeUndefined();
   });
 
+  it.each(["plugin", "host"])("recalls again after %s memory settings change", async (scope) => {
+    const recall = async () => {
+      mockSummary("The locker code is 4412.");
+      return await runRecall(sessionKey);
+    };
+    const sessionKey = seedRecallSession(`${scope}-settings`);
+    setAgents(
+      { main: { memory: { search: { rememberAcrossConversations: false } } } },
+      { model: { primary: "github-copilot/gpt-5.4-mini" } },
+    );
+    registerPluginConfig({ cacheTtlMs: 120_000 });
+    await recall();
+    configFile = { ...configFile, session: { mainKey: "main" } };
+    await recall();
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+
+    const plugins = configFile.plugins as { entries: Record<string, unknown> };
+    configFile = {
+      ...configFile,
+      ...(scope === "host"
+        ? { memory: { search: { enabled: true } } }
+        : {
+            plugins: {
+              ...plugins,
+              entries: { ...plugins.entries, "any-memory": { config: { restricted: true } } },
+            },
+          }),
+    };
+    await recall();
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+    runEmbeddedAgent.mockReset();
+  });
+
   it("partitions cached recall by turn authority and memory resource scope", () => {
     const base = {
       agentId: "main",
@@ -2755,7 +2788,7 @@ describe("active-memory plugin", () => {
       query: "same prompt",
       authorityFingerprint: "authority-a",
       recallToolNames: ["memory_search"],
-      memorySlot: "memory-core",
+      memoryConfig: [{ slots: { memory: "memory-core" } }],
       activeProjectKeys: ["project-a"],
       modelProviderId: "openai",
       modelId: "gpt-5",
@@ -2765,6 +2798,7 @@ describe("active-memory plugin", () => {
       { authorityFingerprint: "authority-b" },
       { activeProjectKeys: ["project-b"] },
       { modelId: "gpt-5-mini" },
+      { memoryConfig: [{ slots: { memory: "other" } }] },
       { recallToolNames: ["memory_get"] },
       { resourceScope: "same-agent-private:sessions" },
     ]) {
