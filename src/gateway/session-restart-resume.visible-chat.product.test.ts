@@ -29,10 +29,10 @@ import {
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it(
-  "resumes a person's new chat turn in the visible task where they sent it",
+it.for(["chat.send", "wake"] as const)(
+  "resumes a new %s turn in the visible task where it was running",
   { timeout: 90_000 },
-  async ({ signal }) =>
+  async (method, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("visible-chat-restart"), async () => {
       const target = {
         agentId: "main",
@@ -44,7 +44,6 @@ it(
       const prompt = "Finish the remaining items in this chat.";
       const answer = "Remaining items accounted for.";
       const reached = createDeferred();
-      const resumed = createDeferred();
       const restartNotice = "The Gateway restarted while you were working.";
       const fixture = createChatFixture("visible-chat-restart", {
         configure: (cfg) => ({
@@ -55,7 +54,6 @@ it(
         }),
         async respond(body) {
           if (body.includes(restartNotice)) {
-            resumed.resolve();
             return answer;
           }
           if (body.includes(prompt)) {
@@ -77,6 +75,10 @@ it(
             spawnedBy: parent,
             spawnDepth: 1,
           });
+          await replaceSessionEntry(
+            { agentId: target.agentId, sessionKey: parent },
+            { sessionId: randomUUID(), updatedAt: Date.now(), status: "done" },
+          );
           subagentRuns.set(
             oldRun,
             createSubagentRunRecord({
@@ -90,15 +92,27 @@ it(
             }),
           );
           expect(
-            await fixture.client.request("chat.send", {
-              sessionKey: target.sessionKey,
-              message: prompt,
-              idempotencyKey: randomUUID(),
-            }),
-          ).toMatchObject({ status: "started" });
+            await fixture.client.request(
+              method,
+              method === "wake"
+                ? { mode: "now", sessionKey: target.sessionKey, text: prompt }
+                : {
+                    sessionKey: target.sessionKey,
+                    message: prompt,
+                    idempotencyKey: randomUUID(),
+                  },
+            ),
+          ).toMatchObject(method === "wake" ? { ok: true } : { status: "started" });
           await withinTest(reached.promise, signal);
           await fixture.restart();
-          await withinTest(resumed.promise, signal);
+          await vi.waitFor(
+            () =>
+              expect(
+                fixture.requests.map((body) => body.includes(restartNotice)),
+                "interrupted turn resumed",
+              ).toEqual([false, true]),
+            { timeout: 20_000 },
+          );
           const timeoutMs = 10_000;
           const deadline = performance.now() + timeoutMs;
           expect(
