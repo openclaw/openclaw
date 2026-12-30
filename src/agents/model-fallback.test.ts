@@ -429,7 +429,15 @@ describe("runWithModelFallback", () => {
     };
     const store: AuthProfileStore = {
       version: AUTH_STORE_VERSION,
-      profiles: { [profileId]: { type: "oauth", provider: "openai", access: "synthetic", refresh:"synthetic",expires:Date.now()+3600000 } },
+      profiles: {
+        [profileId]: {
+          type: "oauth",
+          provider: "openai",
+          access: "synthetic",
+          refresh: "synthetic",
+          expires: Date.now() + 3600000,
+        },
+      },
     };
     const agentDir = installAuthStore(store);
     const reserved = () =>
