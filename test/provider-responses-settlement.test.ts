@@ -1869,7 +1869,7 @@ it.each([
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].flatMap((timingEnabled) =>
-      ([false, true, "late"] as const).flatMap((reader) =>
+      ([false, true, "late", "unset"] as const).flatMap((reader) =>
         (reader || timingEnabled
           ? ["plain"]
           : ["plain", "held first", "held last", "live first", "buffered first"]
@@ -1882,7 +1882,9 @@ it.each(
   async ({ wrapper, timingEnabled, reader, delivery }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    setStreamTimingInterest(source, reader === true);
+    if (reader !== "unset" && reader !== "late") {
+      setStreamTimingInterest(source, reader);
+    }
     const base: StreamFn = () => source;
     const invoke =
       wrapper === "sdk"
@@ -1916,7 +1918,8 @@ it.each(
       content: [{ type: "text", text: marker }, tool],
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
-    const independent = Boolean(reader) && !timingEnabled;
+    const observed = timingEnabled || reader === true || reader === "late";
+    const independent = observed && !timingEnabled;
     const mixed = delivery !== "plain";
     const whitespace = independent || delivery.startsWith("held");
     const bufferedFirst = delivery === "held first" || delivery === "buffered first";
@@ -1939,13 +1942,12 @@ it.each(
     const received = [];
     for await (const event of stream) {
       if (event.type === "toolcall_delta") {
+        const times = getAssistantEventTimes(event);
         received.push({
           delta: event.delta,
           buffered: Boolean(event.buffered),
-          arrivals: getAssistantEventTimes(event)?.toolArrivals?.map((part) => [
-            part.timing.first - start,
-            part.visible,
-          ]),
+          timed: times !== undefined,
+          arrivals: times?.toolArrivals?.map((part) => [part.timing.first - start, part.visible]),
         });
       }
     }
@@ -1954,13 +1956,13 @@ it.each(
       {
         delta: whitespace ? '  {"path":"here"}' : '{"path":"here"}',
         buffered: delivery === "held last" || delivery === "buffered first",
-        arrivals:
-          timingEnabled || reader
-            ? [
-                [40, !independent],
-                [70, true],
-              ]
-            : undefined,
+        timed: observed,
+        arrivals: observed
+          ? [
+              [40, !independent],
+              [70, true],
+            ]
+          : undefined,
       },
     ]);
   },

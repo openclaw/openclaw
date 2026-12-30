@@ -60,9 +60,9 @@ export function shareStreamTimingInterest(source: object, target: object) {
   streamInterest.set(target, state);
 }
 
-export function captureStreamToolTiming(stream: object, requested: boolean) {
-  if (requested) {
-    setStreamTimingInterest(stream, true);
+export function captureStreamToolTiming(stream: object, requested: boolean | undefined) {
+  if (requested !== undefined) {
+    setStreamTimingInterest(stream, requested);
   }
   return () => {
     const interest = getStreamTimingInterest(stream);

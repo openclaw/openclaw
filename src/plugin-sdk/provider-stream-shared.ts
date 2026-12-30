@@ -6,7 +6,7 @@ import {
   resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
-import { observesOutputTiming, providerRequestObservation } from "@openclaw/ai/internal/shared";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
@@ -178,7 +178,7 @@ function wrapPlainTextToolCallStream(
   source: Awaited<ReturnType<StreamFn>>,
   context: Parameters<StreamFn>[1],
   model: Model,
-  observeTools: boolean,
+  observeTools: boolean | undefined,
 ): Awaited<ReturnType<StreamFn>> {
   const toolNames = new Set(
     (context.tools ?? []).map((tool) => tool.name).filter((name) => name.trim()),
@@ -247,7 +247,7 @@ export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | un
         stream,
         context,
         model,
-        observesOutputTiming(providerRequestObservation.get(options)),
+        providerRequestObservation.timingInterest(options),
       ),
     );
   };

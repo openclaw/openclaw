@@ -81,6 +81,10 @@ type ObservationCarrier = object & {
 };
 
 export const providerRequestObservation = {
+  timingInterest(options: ObservationCarrier | undefined): boolean | undefined {
+    const observation = options?.[observationKey];
+    return observation && observesOutputTiming(observation);
+  },
   tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
     return observesOutputTiming(options?.[observationKey]) && Boolean(options?.[snapshotTextKey]);
   },

@@ -1,9 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  observesOutputTiming,
-  providerRequestObservation,
-  providerSnapshotText,
-} from "@openclaw/ai/internal/shared";
+import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import { copyAssistantEventTimes, captureStreamToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
@@ -69,7 +65,7 @@ function createTextToolCallPolicy(
 function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
   policy: ReturnType<typeof createTextToolCallPolicy>,
-  observeTools: boolean,
+  observeTools: boolean | undefined,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
 ): AssistantStream {
   const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
@@ -208,7 +204,7 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
       wrapStreamPromoteStandaloneTextToolCalls(
         stream,
         policy,
-        observesOutputTiming(providerRequestObservation.get(streamOptions)),
+        providerRequestObservation.timingInterest(streamOptions),
         onResult,
       ),
     );
