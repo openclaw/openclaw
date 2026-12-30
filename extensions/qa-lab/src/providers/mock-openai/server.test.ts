@@ -4386,6 +4386,33 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it("recalls both codes only for the same issued handoff after history is trimmed", async () => {
+    const server = await startMockServer();
+    const options = { client_metadata: { session_id: "switch-trim" }, tools: [READ_TOOL] };
+    const first = "Read QA_MODEL_SWITCH.md first.";
+    const original = findToolCall(await respondOpenAi(server, first, options), "read");
+    const prior = toolResult(callIdOf(original, "read"), "Read code: aaaaaaaa-1111");
+    const primary = await openAiReply(server, userInputs(first, prior), options);
+    const followup = "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.";
+    const input = userInputs(project(`[user]\n${first}\n\n[assistant]\n${primary}`, followup));
+    const alternate = { ...options, model: "gpt-5.6-luna-alt" };
+    const call = findToolCall(await respondOpenAi(server, input, alternate), "read");
+    const current = toolResult(callIdOf(call, "read"), "Read code: bbbbbbbb-2222");
+    const answer = await openAiReply(server, userInputs(followup, call, current), alternate);
+    expectIncludes(answer, "aaaaaaaa-1111", "bbbbbbbb-2222");
+    const other = { ...call, arguments: JSON.stringify({ path: "OTHER.md" }) };
+    expect(
+      await openAiReply(server, userInputs(followup, other, current), alternate),
+    ).not.toContain("aaaaaaaa-1111");
+    expect(
+      await openAiReply(
+        server,
+        userInputs(followup + " Include context.", call, current),
+        alternate,
+      ),
+    ).not.toContain("aaaaaaaa-1111");
+  });
+
   it.each([
     ["guest", "exec"],
     ["guest", "wait"],
@@ -4441,15 +4468,13 @@ describe("qa mock openai server", () => {
       native && wire === "exec" ? { ...receipt, type: "custom_tool_call_output" } : receipt;
     const answer = await openAiReply(server, [completed], options);
     expectIncludes(answer, "aaaaaaaa-1111", "bbbbbbbb-2222");
+    expect(await openAiReply(server, userInputs(alt, completed), options)).toBe(answer);
     const resume = "Continue after compaction.";
-    const projectWith = (output: string) =>
+    const projectWith = (output: string, trimmed = false) =>
       userInputs(
         project(
-          "[user]\n" +
-            first +
-            "\n\n[assistant]\n" +
-            primary +
-            "\n\n[user]\n" +
+          (trimmed ? "" : `[user]\n${first}\n\n[assistant]\n${primary}\n\n`) +
+            "[user]\n" +
             alt +
             "\n\n[toolResult]\ntool result: " +
             id +
@@ -4462,13 +4487,9 @@ describe("qa mock openai server", () => {
           resume,
         ),
       );
-    expectNoTool(
-      await respondOpenAi(
-        server,
-        projectWith(native ? header.trimEnd() + "\n" + value : value),
-        options,
-      ),
-    );
+    const output = native ? header.trimEnd() + "\n" + value : value;
+    expectNoTool(await respondOpenAi(server, projectWith(output), options));
+    expectNoTool(await respondOpenAi(server, projectWith(output, true), options));
     for (const results of [
       [prior, completed],
       [completed, prior],

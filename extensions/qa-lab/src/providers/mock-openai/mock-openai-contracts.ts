@@ -185,7 +185,12 @@ type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "p
 export type MockToolPlan = MockCallIdentity & {
   completed?: true;
   cursor?: number;
-  readReply?: { failedReadMarker?: string; priorReadCodes?: string[]; handoff?: boolean };
+  readReply?: {
+    promptDigest?: string;
+    failedReadMarker?: string;
+    priorReadCodes?: string[];
+    handoff?: boolean;
+  };
 } & Pick<
     MockOpenAiRequestSnapshot,
     | "plannedToolName"

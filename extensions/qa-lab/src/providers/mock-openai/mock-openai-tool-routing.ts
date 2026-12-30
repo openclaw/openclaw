@@ -524,6 +524,7 @@ function conflictsWithToolPlan(
       expected.plannedWireToolName !== "exec" &&
       !recovering &&
       expected.plannedToolName !== "write" &&
+      !(expected.plannedToolName === "read" && expected.readReply?.handoff) &&
       expected.plannedToolName !== "sessions_yield"
     ) {
       return false;

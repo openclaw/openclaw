@@ -2098,6 +2098,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const readReply =
       activeTask.failedReadMarker || activeTask.priorReadCodes
         ? {
+            promptDigest,
             failedReadMarker: activeTask.failedReadMarker,
             priorReadCodes: activeTask.priorReadCodes?.slice(0, 2),
             handoff: activeTask.handoff,

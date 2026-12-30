@@ -21,6 +21,7 @@ import {
   parseNativeCodeModeOutput,
   parseToolOutputJson,
   scenarioHistory,
+  scenarioPromptDigest,
   stringifyFunctionCallOutput,
 } from "./mock-openai-input.js";
 
@@ -398,7 +399,15 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         const seededRead = text.includes("QA_MODEL_SWITCH.md");
         const handoff = /tool continuity check/i.test(text);
-        const previous = seededRead || handoff ? priorReadCodes(history, findPlan) : undefined;
+        const retained = seededRead || handoff ? priorReadCodes(history, findPlan) : undefined;
+        const issued = readReceipt ? readReceipt.task : boundary?.readReply;
+        const previous =
+          handoff &&
+          !retained?.length &&
+          issued?.handoff &&
+          issued.promptDigest === scenarioPromptDigest(text)
+            ? (issued.priorReadCodes ?? retained)
+            : retained;
         return {
           prompt: text,
           readAnswered: previous
