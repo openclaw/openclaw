@@ -1,14 +1,18 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString as text } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { boundSessionParticipationSchema } from "../../config/sessions/session-participation-source.js";
 import {
   pickScheduleLineage,
   type ScheduleLineage,
 } from "../../gateway/openclaw-id/schedule-lineage.js";
-import { GUEST_JOB_ERROR, UNREADABLE_GUEST_ID as id } from "../human-owner.js";
 import { createTrustedCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAccessSource } from "../types.js";
 
+export const UNREADABLE_GUEST_ID = "unreadable";
+export const GUEST_JOB_ERROR =
+  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can choose themselves as Owner on the Automations page, then turn it on.";
+const id = UNREADABLE_GUEST_ID;
 const UNREADABLE_GUEST_LIMIT = {
   kind: "send",
   profileId: id,
@@ -19,16 +23,6 @@ const UNREADABLE_GUEST_LIMIT = {
 };
 const UNKNOWN_PERSON_ERROR =
   "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function humanProfileId(actor: unknown): string | undefined {
-  return isRecord(actor) && actor.type === "human" && actor.source === "profile"
-    ? text(actor.id)
-    : undefined;
-}
 
 function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) {
@@ -62,7 +56,7 @@ function savedAccessSource(
   const accountId = text(sender?.accountId);
   return {
     kind: authority || tunnel ? "openclaw-id" : "gateway",
-    ...(authority ? { lineage: pickScheduleLineage(authority as ScheduleLineage) } : {}),
+    ...(authority ? { lineage: pickScheduleLineage(authority as ScheduleLineage) } : {}), // SAFETY: an OpenClaw ID sign-in always saved a ScheduleLineage.
     ...(watcherOnly
       ? {
           watcher:
@@ -103,9 +97,10 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     return { config };
   }
   const snapshots = saved.map(savedSnapshot).filter((value) => value !== undefined);
+  const actor = isRecord(job.createdActor) ? job.createdActor : undefined;
   const ownerProfileId =
     text(job.ownerProfileId) ??
-    humanProfileId(job.createdActor) ??
+    (actor?.type === "human" && actor.source === "profile" ? text(actor.id) : undefined) ??
     snapshots.map((snapshot) => text(snapshot.profileId)).find(Boolean);
   const provenance = isRecord(job.toolsAllowProvenance) ? job.toolsAllowProvenance : undefined;
   const origin = isRecord(provenance?.callerOrigin) ? provenance.callerOrigin : undefined;

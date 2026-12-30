@@ -4,7 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
-import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
@@ -57,6 +56,7 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { isChannelOwner } from "./operator-admission.js";
 import { readOperatorRefusalCause } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -593,7 +593,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           params.listedOwnerOnly &&
           !(
             resolved.ok &&
-            isConfiguredCommandOwner(runtimeConfig, { ...resolved, senderId: resolved.to })
+            isChannelOwner(runtimeConfig, {
+              channelId: resolved.channel,
+              accountId: resolved.accountId,
+              senderId: resolved.to,
+            })
           )
         ) {
           throw new Error("No listed Gateway owner can be reached");

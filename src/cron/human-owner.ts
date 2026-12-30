@@ -6,6 +6,7 @@ import {
   readResidentUserProfileId,
 } from "../state/user-profile-list.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
+import { GUEST_JOB_ERROR, UNREADABLE_GUEST_ID } from "./store/saved-login-retirement.js";
 import type { CronStoredJob } from "./types.js";
 
 export class CronHumanOwnerUnavailableError extends Error {
@@ -16,10 +17,6 @@ export class CronHumanOwnerUnavailableError extends Error {
     super(operatorRefusalText(cause, "run this automation"));
   }
 }
-
-export const UNREADABLE_GUEST_ID = "unreadable";
-export const GUEST_JOB_ERROR =
-  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can choose themselves as Owner on the Automations page, then turn it on.";
 
 type RecordedJobOwner = Pick<CronStoredJob, "ownerProfileId" | "createdActor">;
 
@@ -60,9 +57,7 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-export function cronExecutionActor(
-  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
-): SessionCreatedActor | undefined {
+export function cronExecutionActor(job: RecordedJobOwner): SessionCreatedActor | undefined {
   return job.ownerProfileId
     ? { type: "human", source: "profile", id: job.ownerProfileId }
     : job.createdActor;

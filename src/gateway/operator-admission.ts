@@ -514,7 +514,7 @@ export type ChannelSenderFacts = Readonly<
   UserChannelIdentity & { authentication: "verified" | "asserted" }
 >;
 
-const isChannelOwner = (config: OpenClawConfig, sender: UserChannelIdentity) =>
+export const isChannelOwner = (config: OpenClawConfig, sender: Partial<UserChannelIdentity>) =>
   isConfiguredCommandOwner(config, { ...sender, channel: sender.channelId });
 
 export async function prepareChannelSenderAdmission(
@@ -1133,6 +1133,7 @@ export async function admitScheduledHostRequester(params: {
   agentId: string | undefined;
   requester: Parameters<typeof admitScheduledRequesterGrant>[2];
   sandboxed?: boolean;
+  requireOwner?: boolean;
   assertCurrent: () => void;
 }) {
   const action = "run this automation";
@@ -1154,6 +1155,9 @@ export async function admitScheduledHostRequester(params: {
   }
   if (admission.sandboxRequired && !params.sandboxed) {
     throw new OperatorRefusalError("automation-host-sandbox-required", { action });
+  }
+  if (params.requireOwner && !scopes.includes("operator.admin")) {
+    throw new OperatorRefusalError("requester-access-ended", { action });
   }
   const profileId =
     admission.principal.kind === "profile" ? admission.principal.profileId : undefined;

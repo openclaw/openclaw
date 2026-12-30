@@ -98,16 +98,16 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
-- With [roles](/gateway/operator-scopes), each start checks the owner's role. Scheduled agent turns need `operator.cron` or `operator.write`; commands, watched commands and streams need `operator.write`. If refused, ask an administrator to restore the role.
+- With [roles](/gateway/operator-scopes), each start checks the owner's role. Agent turns need `operator.cron` or `operator.write`; commands and streams need `operator.write`. If refused, ask an administrator to restore the role.
 - Only a personal automation's owner and administrators can change it. An administrator who changes what it does on **Automations** becomes its owner when allowed.
-- Owner status is checked before each change. If access is denied, ask as an owner or administrator, or use **Automations**.
+- If access is denied, ask as an owner or administrator, or use **Automations**.
 
 ### When plans change
 
 - **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text. It does not end the automation: to make one end by itself, say when in its message, and keep `automations` allowed if you limit its tools.
 - **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and OpenClaw posts a note in that chat naming the automation that changed, turned off or was deleted.
 - **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
-- **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
+- **Several people on one OpenClaw.** Each person's private chats know only their own automations. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
 - **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
 - **Turn it back on.** Ask the agent, or use **Automations**.
 

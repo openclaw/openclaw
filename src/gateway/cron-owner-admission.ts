@@ -59,11 +59,9 @@ export async function admitCronHostRun(params: {
       agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
       requester,
       sandboxed: params.sandboxed,
+      requireOwner: needsOwnerSender && !requester.scopeLimit,
       assertCurrent,
     });
-    if (needsOwnerSender && !requester.scopeLimit && !admission.scopes.includes("operator.admin")) {
-      throw new OperatorRefusalError("requester-access-ended", { action: "run this automation" });
-    }
     noteActiveCronJobOperator(job.id, admission.profileId);
     return { ...admission, config };
   } catch (error) {
