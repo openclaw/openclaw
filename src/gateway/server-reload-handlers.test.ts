@@ -3984,22 +3984,25 @@ describe("gateway Gmail hot reload handlers", () => {
         await harness.reloader.stop();
       }
     });
-    it("keeps writer restart intent across an intervening automatic port edit", async () => {
-      const harness = await deferPortRestart({ mode: "restart", reason: "plugin source changed" });
-      try {
-        await writeAndPromote(
-          harness,
-          withGateway(harness.initialConfig, { port: 18791 }),
-          "port-two",
-          2,
-        );
-        await writeAndPromote(harness, harness.initialConfig, "revert", 3);
-        await drainUntilRestart(harness);
-        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
-      } finally {
-        await harness.reloader.stop();
-      }
-    });
+    it.each(["plugin source changed", "gateway.port"])(
+      "keeps writer restart intent (%s) across an intervening automatic port edit",
+      async (reason) => {
+        const harness = await deferPortRestart({ mode: "restart", reason });
+        try {
+          await writeAndPromote(
+            harness,
+            withGateway(harness.initialConfig, { port: 18791 }),
+            "port-two",
+            2,
+          );
+          await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+          await drainUntilRestart(harness);
+          expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+        } finally {
+          await harness.reloader.stop();
+        }
+      },
+    );
 
     it("does not restart after a config write reverts to the running config", async () => {
       const harness = await deferPortRestart();

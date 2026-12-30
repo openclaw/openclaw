@@ -706,7 +706,7 @@ export function startGatewayConfigReloader(
         : { compareConfig: currentCompareConfig, installRecords: currentPluginInstallRecords };
       await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
-      deferredRestartRuntimeBaseline = baseline;
+      deferredRestartRuntimeBaseline = followUp.requiresRestart ? undefined : baseline;
       settleCandidateApplications(candidate, "restart-pending");
       return completeApplication();
     }
