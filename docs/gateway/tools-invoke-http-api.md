@@ -66,13 +66,16 @@ There is no approval prompt here. If you allow `exec`, callers can run any comma
 
 These tools are blocked over HTTP even when policy allows them:
 
-| Tools                                                                                               | Why                                              |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `exec`, `spawn`, `shell`, `terminal`                                                                | Run commands.                                    |
-| `fs_write`, `fs_delete`, `fs_move`, `apply_patch`                                                   | Change files.                                    |
-| `sessions_spawn`, `sessions_send`, `conversations_list`, `conversations_send`, `conversations_turn` | Start agents or send messages in other sessions. |
-| `automations` (alias `cron`), `gateway`, `plugins`, `openclaw`                                      | Change the Gateway.                              |
-| `nodes`, `computer`, `mobile_ui`, `portal`                                                          | Control other devices or open network access.    |
+| Tools                                                            | Why                                              |
+| ---------------------------------------------------------------- | ------------------------------------------------ |
+| `exec`, `spawn`, `shell`, `terminal`                             | Run commands.                                    |
+| `fs_write`, `fs_delete`, `fs_move`, `apply_patch`                | Change files.                                    |
+| `sessions_create`, `sessions_spawn`, `sessions_send`             | Start agents or send messages in other sessions. |
+| `conversations_list`, `conversations_send`, `conversations_turn` | Access external conversations.                   |
+| `automations` (alias `cron`), `gateway`, `plugins`, `openclaw`   | Change the Gateway.                              |
+| `nodes`, `computer`, `mobile_ui`, `portal`                       | Control other devices or open network access.    |
+
+If an HTTP client needs to create independent sessions, add `sessions_create` to `gateway.tools.allow`. This does not unblock `sessions_spawn`.
 
 Change the list with `gateway.tools`:
 
