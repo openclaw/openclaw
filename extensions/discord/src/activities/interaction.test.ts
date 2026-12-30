@@ -242,28 +242,39 @@ describe("Discord Activity presenter", () => {
     });
   });
 
-  it("rejects public threads before posting and rolls back only the undelivered widget", async () => {
-    const existingId = await store.createWidget(storedWidget);
-    await store.markWidgetDelivered(existingId, "1000000000000000000");
-    const createWidget = vi.spyOn(store, "createWidget");
-    const { rest, getMock, postMock } = makeDiscordRest();
-    getMock.mockResolvedValue({ id: context.nativeChannelId, type: ChannelType.PublicThread });
-    postMock.mockResolvedValue({ id: delivery.messageId, channel_id: context.nativeChannelId });
-    const { sendDiscordComponentMessage } =
-      await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
-    sendRuntime.send.mockImplementationOnce((to, spec, opts) =>
-      sendDiscordComponentMessage(to, spec, { ...opts, rest }),
-    );
+  it.each([
+    ["a public thread", { type: ChannelType.PublicThread }, /public thread.*regular text channel/i],
+    ["a failed lookup", new Error("HTTP 503"), /verify.*channel type.*try again/i],
+    ["a missing channel type", {}, /verify.*channel type.*try again/i],
+  ] as const)(
+    "rejects %s before posting and rolls back only the undelivered widget",
+    async (_, channel, message) => {
+      const existingId = await store.createWidget(storedWidget);
+      await store.markWidgetDelivered(existingId, "1000000000000000000");
+      const createWidget = vi.spyOn(store, "createWidget");
+      const { rest, getMock, postMock } = makeDiscordRest();
+      if (channel instanceof Error) {
+        getMock.mockRejectedValue(channel);
+      } else {
+        getMock.mockResolvedValue({ id: context.nativeChannelId, ...channel });
+      }
+      postMock.mockResolvedValue({ id: delivery.messageId, channel_id: context.nativeChannelId });
+      const { sendDiscordComponentMessage } =
+        await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
+      sendRuntime.send.mockImplementationOnce((to, spec, opts) =>
+        sendDiscordComponentMessage(to, spec, { ...opts, rest }),
+      );
 
-    await expect(present()).rejects.toThrow(/public thread.*regular text channel/i);
-    expect(postMock).not.toHaveBeenCalled();
-    const rejectedId = await createWidget.mock.results[0]!.value;
-    await expect(store.lookupWidget(rejectedId)).resolves.toBeUndefined();
-    await expect(latestWidget()).resolves.toMatchObject({
-      id: existingId,
-      widget: { title: "Existing" },
-    });
-  });
+      await expect(present()).rejects.toThrow(message);
+      expect(postMock).not.toHaveBeenCalled();
+      const rejectedId = await createWidget.mock.results[0]!.value;
+      await expect(store.lookupWidget(rejectedId)).resolves.toBeUndefined();
+      await expect(latestWidget()).resolves.toMatchObject({
+        id: existingId,
+        widget: { title: "Existing" },
+      });
+    },
+  );
 
   it("keeps a delivered widget when later component bookkeeping fails", async () => {
     sendRuntime.send.mockImplementationOnce(async (...args) => {

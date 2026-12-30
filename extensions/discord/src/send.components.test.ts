@@ -112,9 +112,16 @@ it.each(["send", "edit"] as const)("awaits registry settlement after %s", async 
   }
 });
 
-it("still posts ordinary buttons in public threads", async () => {
+it.each([
+  ["in public threads", { id: "789", type: ChannelType.PublicThread }],
+  ["when channel lookup fails", new Error("HTTP 503")],
+] as const)("still posts ordinary buttons %s", async (_, channel) => {
   const { rest, getMock, postMock } = makeDiscordRest();
-  getMock.mockResolvedValueOnce({ id: "789", type: ChannelType.PublicThread });
+  if (channel instanceof Error) {
+    getMock.mockRejectedValueOnce(channel);
+  } else {
+    getMock.mockResolvedValueOnce(channel);
+  }
   postMock.mockResolvedValueOnce({ id: "1002", channel_id: "789" });
 
   await expect(
