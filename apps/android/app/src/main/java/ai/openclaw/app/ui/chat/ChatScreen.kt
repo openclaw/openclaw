@@ -276,6 +276,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.abs
@@ -3096,6 +3097,7 @@ private fun ToolActivityItem(
             ?.takeIf { it.isNotEmpty() }
             ?.takeUtf16Safe(120)
             ?: if (
+              (tool.arguments?.get("scriptInputPresent") as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true ||
               tool.arguments
                 ?.get("code")
                 .asJsonStringOrNull()

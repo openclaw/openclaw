@@ -183,6 +183,8 @@ class RoomChatTranscriptCacheTest {
   @Test
   fun toolOnlyAssistantKeepsUnknownUsageAfterOfflineReload() =
     runTest {
+      val patchInput = "*** Begin Patch\n*** Add File: example.txt\n+UNNECESSARY_PATCH_INPUT_" + "p".repeat(650) + "\n*** End Patch"
+      val scriptInput = "/* UNNECESSARY_SCRIPT_BODY_" + "s".repeat(650) + " */\nconsole.log('ready')"
       val cases =
         listOf(
           Triple("clear-map", "{}", "{}"),
@@ -192,11 +194,22 @@ class RoomChatTranscriptCacheTest {
           Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
           Triple("typed-cmd-string", """{"cmd":"false"}""", """{"cmd":"false"}"""),
           Triple("typed-title", """{"title":"Inspect saved report","description":"Check report"}""", """{"title":"Inspect saved report","description":"Check report"}"""),
+          Triple("typed-patch", JsonObject(mapOf("input" to JsonPrimitive(patchInput))).toString(), null),
+          Triple(
+            "typed-script",
+            JsonObject(mapOf("id" to JsonPrimitive("openclaw:main:exec"), "args" to JsonObject(mapOf("title" to JsonPrimitive("Inspect saved script"), "input" to JsonPrimitive(scriptInput))))).toString(),
+            """{"title":"Inspect saved script","scriptInputPresent":true}""",
+          ),
         )
       val rows =
         cases
           .flatMap { (id, args, _) ->
-            val name = if (id.startsWith("typed-")) "exec" else "progress_card"
+            val name =
+              when (id) {
+                "typed-patch" -> "apply_patch"
+                "typed-script" -> "mcp__openclaw__dispatch_action"
+                else -> if (id.startsWith("typed-")) "exec" else "progress_card"
+              }
             val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
             val arguments = args?.let { ""","arguments":$it""" }.orEmpty()
             listOf(
@@ -221,6 +234,10 @@ class RoomChatTranscriptCacheTest {
       advanceUntilIdle()
       assertTrue(offline.messagesFromCache.value)
       assertTrue(offline.messages.value.all { it.entryId == null && it.activity == null })
+      val persisted = database.dao().messages("gateway-a", "main", "main")
+      assertEquals(2 + cases.size * 2, persisted.size)
+      assertTrue("Unrelated patch input must not be persisted in Room", persisted.none { it.textPartsJson.contains("UNNECESSARY_PATCH_INPUT_") })
+      assertTrue("Script input bodies must not be persisted in Room", persisted.none { it.textPartsJson.contains("UNNECESSARY_SCRIPT_BODY_") })
       for (messages in listOf(controller.messages.value, offline.messages.value)) {
         assertEquals(2 + cases.size * 2, messages.size)
         assertEquals(null, messages[1].usage)
@@ -233,6 +250,7 @@ class RoomChatTranscriptCacheTest {
         for ((id, _, expected) in cases) {
           val tool = tools.first { it.toolCallId == id }
           assertEquals("arguments for $id", expected?.let { Json.parseToJsonElement(it).jsonObject }, tool.arguments)
+          if (id == "typed-script") assertEquals("exec", tool.name)
           val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
           assertTrue(tools.any { it.toolCallId == id && it.result == output })
           if (id.startsWith("typed-")) {
@@ -684,6 +702,7 @@ class RoomChatTranscriptCacheTest {
           """[{"type":"text","text":"structured legacy"}]""",
           """{"content":[],"provenance":{"kind":"internal_system","sourceTool":"restart-sentinel"},"__openclaw":{"kind":"compaction","id":"checkpoint-1","tokensBefore":42500.0,"tokensAfter":2000.0}}""",
           """{"content":[],"provenance":{"kind":"internal_system"},"__openclaw":{"kind":"compaction"}}""",
+          """{"content":[{"type":"toolResult","toolActivity":{"toolCallId":"legacy-script","name":"exec","detail":null,"result":"Legacy script output.","isError":false,"arguments":{"input":"1 + 1"}}}]}""",
         )
       database.dao().insertMessages(
         encoded.mapIndexed { index, payload ->
@@ -709,6 +728,9 @@ class RoomChatTranscriptCacheTest {
       assertEquals(ChatTranscriptMarker("compaction", "checkpoint-1", 42_500.0, 2_000.0), loaded[2].transcriptMarker)
       assertEquals(ChatMessageProvenance("internal_system"), loaded[3].provenance)
       assertEquals(ChatTranscriptMarker("compaction"), loaded[3].transcriptMarker)
+      val legacyScript = checkNotNull(loaded[4].content.single().toolActivity)
+      assertEquals(Json.parseToJsonElement("""{"input":"1 + 1"}"""), legacyScript.arguments)
+      assertEquals("Legacy script output.", legacyScript.result)
 
       saveTranscript(messages = loaded)
       assertEquals(

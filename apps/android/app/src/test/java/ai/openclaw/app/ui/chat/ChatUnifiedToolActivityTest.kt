@@ -49,12 +49,12 @@ class ChatUnifiedToolActivityTest {
   }
 
   @Test fun liveDispatcherArgumentsFillMissingHistoryArguments() {
-    val args = Json.parseToJsonElement("""{"id":"client:client:exec","args":{"command":"printf ready"}}""").jsonObject
+    val args = Json.parseToJsonElement("""{"id":"client:client:exec","args":{"command":"printf ready","input":"1 + 1","scriptInputPresent":true}}""").jsonObject
     val call = first.copy(name = "tool_call", args = args)
     val history = result("read").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "exec", null, "ready", false))))
     val group = timeline(listOf(user, history), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     val tool = group.tools.single().activity
-    assertEquals(args["args"], tool.arguments)
+    assertEquals(Json.parseToJsonElement("""{"command":"printf ready","input":"1 + 1"}"""), tool.arguments)
     assertEquals("printf ready", completedCommandText(tool))
     assertEquals("ready", tool.result)
     assertEquals(call.copy(isComplete = true), group.liveTools.values.single())
@@ -65,6 +65,7 @@ class ChatUnifiedToolActivityTest {
       Triple("exec", JsonObject(emptyMap()), "printf ready"),
       Triple("mcp__openclaw__exec", JsonObject(emptyMap()), "printf ready"),
       Triple("exec", Json.parseToJsonElement("""{"command":"printf durable"}""").jsonObject, "printf durable"),
+      Triple("exec", Json.parseToJsonElement("""{"scriptInputPresent":true}""").jsonObject, null),
     )) {
       val original = ChatToolActivity("read", historyName, null, "ready", false, historyArguments)
       val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = original)))
@@ -92,7 +93,7 @@ class ChatUnifiedToolActivityTest {
       assertFalse(hasToolActivityPresentation(projected))
     }
 
-    val raw = Json.parseToJsonElement("""{"id":"exec","args":{"command":42,"cmd":false}}""").jsonObject
+    val raw = Json.parseToJsonElement("""{"id":"exec","args":{"command":42,"cmd":false,"scriptInputPresent":true}}""").jsonObject
     val invalid = call.copy(name = "mcp_openclaw_tool_call", args = raw)
     val rejected = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "exec", null, "Live failure output retained.", true))))
     val overlaid =
@@ -103,7 +104,18 @@ class ChatUnifiedToolActivityTest {
         .tools
         .single()
         .activity
-    assertEquals(raw["args"], overlaid.arguments)
+    val invalidDisplay = Json.parseToJsonElement("""{"command":42,"cmd":false}""")
+    assertEquals(invalidDisplay, overlaid.arguments)
+    assertEquals(
+      invalidDisplay,
+      timeline(listOf(user), listOf(invalid))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity.arguments,
+    )
     assertEquals(null, completedCommandText(overlaid))
     assertEquals("Live failure output retained.", overlaid.result)
     assertTrue(overlaid.hasFailedOutcome)

@@ -9704,13 +9704,22 @@ private fun toolDetail(args: JsonObject?): String? {
   }
 }
 
-private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
+private fun toolPresentationArguments(
+  name: String,
+  args: JsonObject?,
+): JsonObject? {
   if (args == null) return null
   val projected =
     buildJsonObject {
-      listOf("command", "cmd", "title", "input", "code", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
-        val value = if (key == "command" || key == "cmd" || key == "title" || key == "input" || key == "code") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
+      listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
+        val value = if (key == "command" || key == "cmd") args[key].asJsonStringOrNull() else args[key].asStringOrNull()
         boundedToolText(value, CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
+      }
+      if (normalizedToolName(name) == "exec") {
+        boundedToolText(args["title"].asJsonStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put("title", JsonPrimitive(it)) }
+        if (args["input"].asJsonStringOrNull()?.isNotBlank() == true || args["code"].asJsonStringOrNull()?.isNotBlank() == true) {
+          put("scriptInputPresent", JsonPrimitive(true))
+        }
       }
       (args["plan"] as? JsonArray)?.let { plan ->
         put(
@@ -9762,7 +9771,7 @@ private fun parseToolActivityContent(
         detail = toolDetail(displayCall.args),
         result = result,
         isError = isChatToolError(obj),
-        arguments = toolPresentationArguments(displayCall.args),
+        arguments = toolPresentationArguments(displayCall.name, displayCall.args),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
       ),
   )

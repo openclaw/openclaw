@@ -183,11 +183,11 @@ class ChatMessageContentParsingTest {
     assertEquals("command: ./gradlew test", call?.toolActivity?.detail)
     assertEquals(null, call?.toolActivity?.result)
     for (key in listOf("input", "code")) {
-      val script = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":"  ${"x".repeat(601)}  ","token":"hidden"}}"""))?.toolActivity
-      assertEquals(Json.parseToJsonElement("""{"$key":"${"x".repeat(600)}…"}"""), script?.arguments)
+      val script = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":"  ${"x".repeat(601)}  ","token":"hidden","scriptInputPresent":false}}"""))?.toolActivity
+      assertEquals(Json.parseToJsonElement("""{"scriptInputPresent":true}"""), script?.arguments)
       assertNull(script?.detail)
       for (invalid in listOf("true", "3", "null", "[]", "{}", "\" \"")) {
-        val rejected = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":$invalid}}"""))?.toolActivity
+        val rejected = parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolCall","id":"script","name":"exec","arguments":{"$key":$invalid,"scriptInputPresent":true}}"""))?.toolActivity
         assertNull(rejected?.arguments)
       }
     }

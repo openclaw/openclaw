@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.dispatcherNames
 import ai.openclaw.app.chat.normalizedToolName
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
+import kotlinx.serialization.json.JsonObject
 
 /** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
 internal class LiveToolActivityBridge {
@@ -79,8 +80,12 @@ internal fun PreparedChatHistory.projectToolActivity(
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
+    val displayArgs =
+      displayCall.args?.let { args ->
+        if (args.containsKey("scriptInputPresent") && normalizedToolName(displayCall.name) == "exec") JsonObject(args - "scriptInputPresent") else args
+      }
     if (index < 0) {
-      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, call.activity != null)))
+      tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayArgs, call.activity, call.activity != null)))
       index = tools.lastIndex
     }
     val entry = tools[index]
@@ -98,7 +103,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         activity =
           tool.copy(
             name = if (resolvedName != null) displayCall.name else tool.name,
-            arguments = tool.arguments?.takeUnless { it.isEmpty() && argumentName != "progress_card" && argumentName != "update_plan" } ?: displayCall.args,
+            arguments = tool.arguments?.takeUnless { it.isEmpty() && argumentName != "progress_card" && argumentName != "update_plan" } ?: displayArgs,
             isError = tool.isError || call.isError == true,
             activityPrepared = tool.activityPrepared || call.activity != null,
             activity =
