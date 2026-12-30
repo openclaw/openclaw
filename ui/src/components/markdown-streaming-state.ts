@@ -26,6 +26,15 @@ export type StreamingMarkdownCursor = {
   pendingLinkReference: StreamingMarkdownLinkReferenceCandidate | null;
 };
 
+export type StreamingMarkdownSegment = { markdown: string; parseLimit: number; stable: boolean };
+
+type StreamingMarkdownRender = {
+  options: string;
+  markdown: string;
+  html: string;
+  mathExpressions: number;
+};
+
 export type StreamingMarkdownState = {
   input?: { source: string; normalized: string };
   split?: {
@@ -34,17 +43,21 @@ export type StreamingMarkdownState = {
     rawTail: boolean;
     result: StreamingMarkdownSplit;
   };
-  rendered?: {
-    options: string;
-    markdown: string;
-    html: string;
-    mathExpressions: number;
-  };
+  built?: StreamingMarkdownRender & { highlighted?: boolean };
+  rendered?: StreamingMarkdownRender;
+  display?: (source: string) => readonly StreamingMarkdownSegment[];
 };
 const streamingCache = new Map<string, StreamingMarkdownState>();
 
 export function streamingMarkdownStableHtml(streamKey?: string): string {
   return streamKey ? (streamingCache.get(streamKey)?.rendered?.html ?? "") : "";
+}
+
+export function streamingMarkdownDisplay(
+  streamKey: string,
+  source: string,
+): readonly StreamingMarkdownSegment[] | undefined {
+  return streamingCache.get(streamKey)?.display?.(source);
 }
 
 export function streamingMarkdownState(streamKey?: string): StreamingMarkdownState | undefined {

@@ -97,7 +97,7 @@ export function compileTranscriptSearch(
     message: unknown,
     recovery?: ChatMessageRecovery,
     skillCommands?: readonly SlashCommandDef[],
-    streaming = false,
+    streamKey?: string,
   ) => {
     const completions = messageSubagentCompletions(message);
     if (
@@ -147,7 +147,7 @@ export function compileTranscriptSearch(
       markdownVisibleTexts(message, prepared.displayMarkdown, {
         parseLimit: MARKDOWN_CHAR_LIMIT,
         prepared,
-        streaming,
+        streamKey,
         assistant: prepared.normalizedMessage.role === "assistant",
         userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
       }),
@@ -160,7 +160,13 @@ export function compileTranscriptSearch(
     matchesStreams: (items, prepare) =>
       items.some(
         (item) =>
-          item.kind === "stream" && matchMessage(prepare(item).message, undefined, undefined, true),
+          item.kind === "stream" &&
+          matchMessage(
+            prepare(item).message,
+            undefined,
+            undefined,
+            item.isStreaming ? item.key : undefined,
+          ),
       ),
   };
 }

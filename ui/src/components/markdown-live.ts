@@ -1,12 +1,16 @@
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
-import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
+import { markdownHighlightingPending, markdownHighlightingReady } from "./markdown-code-blocks.ts";
 import {
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
-import { streamingMarkdownState } from "./markdown-streaming-state.ts";
+import {
+  streamingMarkdownState,
+  type StreamingMarkdownSegment,
+  type StreamingMarkdownState,
+} from "./markdown-streaming-state.ts";
 import {
   canAppendStreamingMarkdown,
   hasFileLabelCollision,
@@ -51,23 +55,81 @@ function filePaths(html: string): Set<string> {
   return new Set([...html.matchAll(/data-file-path="([^"]*)"/gu)].map((match) => match[1]!));
 }
 
+type StreamingDomParts = [MarkdownContent, MarkdownContent];
+type StreamingDisplay = {
+  key: string;
+  highlighting?: string;
+  source: string;
+  segments: readonly StreamingMarkdownSegment[];
+  unclaimed?: StreamingDomParts;
+};
+const streamingDisplays = new WeakMap<StreamingMarkdownState, StreamingDisplay>();
+
+function highlightingState(): string {
+  return `${markdownHighlightingReady()}\0${markdownHighlightingPending()}`;
+}
+
 export function toStreamingMarkdownDomParts(
   markdownLocal: string,
   options: MarkdownRenderOptions = {},
   streamKey?: string,
-): [MarkdownContent, MarkdownContent] {
+): StreamingDomParts {
   const renderOptions = normalizeMarkdownRenderOptions(options);
   if (renderOptions.humanMentions.length) {
     return partitionMarkdownHtml(toSanitizedMarkdownHtml(markdownLocal, options), streamKey);
   }
   renderOptions.hexPalette = "stream";
+  const state = streamingMarkdownState(streamKey);
+  if (!state) {
+    return renderStreamingDisplay(markdownLocal, renderOptions).parts;
+  }
+  const resolve = (source: string) => {
+    const key = markdownRenderKey(renderOptions);
+    let display = streamingDisplays.get(state);
+    if (
+      display?.source !== source ||
+      display.key !== key ||
+      (display.highlighting !== undefined && display.highlighting !== highlightingState())
+    ) {
+      const { parts, segments } = renderStreamingDisplay(source, renderOptions, streamKey);
+      const highlightable = [state.built?.html ?? "", ...parts.map(markdownContentHtml)].some(
+        (html) => HIGHLIGHTABLE_CODE_RE.test(html),
+      );
+      display = {
+        key,
+        source,
+        segments,
+        unclaimed: parts,
+        highlighting: highlightable ? highlightingState() : undefined,
+      };
+      streamingDisplays.set(state, display);
+    }
+    return display;
+  };
+  state.display = (source) => resolve(source).segments;
+  const display = resolve(markdownLocal);
+  const parts =
+    display.unclaimed ?? renderStreamingDisplay(markdownLocal, renderOptions, streamKey).parts;
+  display.unclaimed = undefined;
+  return parts;
+}
+
+function renderStreamingDisplay(
+  markdownLocal: string,
+  renderOptions: ReturnType<typeof normalizeMarkdownRenderOptions>,
+  streamKey?: string,
+): { parts: StreamingDomParts; segments: StreamingMarkdownSegment[] } {
   const rawInput = normalizeStreamingMarkdownInput(markdownLocal, streamKey);
+  const { parseLimit } = renderOptions;
   if (isMarkdownBlockArtText(rawInput)) {
-    return ["", renderSanitizedMarkdown(rawInput, renderOptions)];
+    return {
+      parts: ["", renderSanitizedMarkdown(rawInput, renderOptions)],
+      segments: [{ markdown: rawInput, parseLimit, stable: false }],
+    };
   }
 
   if (!rawInput.trim()) {
-    return ["", ""];
+    return { parts: ["", ""], segments: [] };
   }
   const truncated = truncateText(rawInput, MARKDOWN_CHAR_LIMIT);
   const input = appendMarkdownTruncationNotice(truncated);
@@ -81,7 +143,12 @@ export function toStreamingMarkdownDomParts(
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
   const state = streamingMarkdownState(streamKey);
-  const previous = state?.rendered;
+  const latest = state?.built;
+  const previous =
+    latest &&
+    (latest.highlighted === undefined || latest.highlighted === markdownHighlightingReady())
+      ? latest
+      : state?.rendered;
   const renderKey = markdownRenderKey(renderOptions);
   const append = previous && stableMarkdown.startsWith(previous.markdown);
   const incremental =
@@ -120,32 +187,47 @@ export function toStreamingMarkdownDomParts(
       stableHtml += appendedHtml;
     }
   }
+  const built = {
+    options: renderKey,
+    markdown: stableMarkdown,
+    html: stableHtml,
+    mathExpressions: mathBudget.rendered,
+  };
+  if (state) {
+    state.built = {
+      ...built,
+      highlighted: HIGHLIGHTABLE_CODE_RE.test(stableHtml) ? markdownHighlightingReady() : undefined,
+    };
+  }
   if (HIGHLIGHTABLE_CODE_RE.test(stableHtml) && markdownHighlightingPending()) {
-    const retained = previous?.options === renderKey && append ? previous : undefined;
+    const shown = state?.rendered;
+    const retained =
+      shown?.options === renderKey && stableMarkdown.startsWith(shown.markdown) ? shown : undefined;
     boundary = retained?.markdown.length ?? 0;
     stableHtml = retained?.html ?? "";
     mathBudget.rendered = retained?.mathExpressions ?? 0;
     streamingTail = input.slice(boundary);
   } else if (state) {
-    state.rendered = {
-      options: renderKey,
-      markdown: stableMarkdown,
-      html: stableHtml,
-      mathExpressions: mathBudget.rendered,
-    };
+    state.rendered = built;
   }
+  const segments: StreamingMarkdownSegment[] = boundary
+    ? [{ markdown: input.slice(0, boundary), parseLimit, stable: true }]
+    : [];
   if (!streamingTail.trim()) {
-    return [stableHtml, ""];
+    return { parts: [stableHtml, ""], segments };
   }
   const tailParseLimit = streamingTailParseLimit(renderOptions.parseLimit, streamingTail.length);
   const tailOptions =
     tailParseLimit === renderOptions.parseLimit
       ? renderOptions
       : { ...renderOptions, parseLimit: tailParseLimit };
-  const tailHtml = renderSanitizedMarkdown(
+  const tail =
     tailRepairStart === null
       ? streamingTail
-      : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary),
+      : repairStreamingMarkdownTail(streamingTail, tailRepairStart - boundary);
+  segments.push({ markdown: tail, parseLimit: tailParseLimit, stable: false });
+  const tailHtml = renderSanitizedMarkdown(
+    tail,
     {
       ...tailOptions,
       mathBudget: { rendered: mathBudget.rendered },
@@ -154,5 +236,5 @@ export function toStreamingMarkdownDomParts(
     false,
     renderMarkdownTokens,
   );
-  return [stableHtml, tailHtml];
+  return { parts: [stableHtml, tailHtml], segments };
 }

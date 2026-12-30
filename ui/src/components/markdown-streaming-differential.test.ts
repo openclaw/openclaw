@@ -26,7 +26,7 @@ vi.mock(import("./markdown-parser.ts"), async (importOriginal) => {
 });
 
 const options = { fileLinks: true, parseLimit: MARKDOWN_CHAR_LIMIT, sessionLinks: true };
-const findOptions = { parseLimit: MARKDOWN_CHAR_LIMIT, streaming: true, assistant: true };
+const findOptions = { parseLimit: MARKDOWN_CHAR_LIMIT, assistant: true };
 
 function dom(html: string): string {
   return htmlFragment(html).innerHTML.replace(/>\s+</g, "><").trim();
@@ -63,8 +63,13 @@ describe("chunked streaming matches a one-shot render", () => {
         expect(dom(toStreamingMarkdownParts(prefix, options, key).join("")), prefix).toBe(
           dom(toStreamingMarkdownParts(prefix, options).join("")),
         );
-        expect(markdownVisibleTexts(owner, prefix, findOptions).texts, prefix).toEqual(
-          markdownVisibleTexts({}, prefix, { ...findOptions, userSkillCommands: [] }).texts,
+        toStreamingMarkdownParts(prefix, options, `fresh-${key}-${end}`);
+        expect(
+          markdownVisibleTexts(owner, prefix, { ...findOptions, streamKey: key }).texts,
+          prefix,
+        ).toEqual(
+          markdownVisibleTexts({}, prefix, { ...findOptions, streamKey: `fresh-${key}-${end}` })
+            .texts,
         );
       }
       expect(dom(toStreamingMarkdownParts(source, options, key).join(""))).toBe(
@@ -99,9 +104,21 @@ describe("incremental parser work", () => {
       source.length * 3,
     );
     const owner = {};
-    expect(work(source, (prefix) => markdownVisibleTexts(owner, prefix, findOptions))).toBeLessThan(
-      source.length * 3,
-    );
+    for (const [order, findFirst] of [false, true].entries()) {
+      const streamKey = `find-${order}-${name}`;
+      toStreamingMarkdownParts(source.slice(0, 1400), options, streamKey);
+      expect(
+        work(source, (prefix) => {
+          if (!findFirst) {
+            toStreamingMarkdownParts(prefix, options, streamKey);
+          }
+          markdownVisibleTexts(owner, prefix, { ...findOptions, streamKey });
+          if (findFirst) {
+            toStreamingMarkdownParts(prefix, options, streamKey);
+          }
+        }),
+      ).toBeLessThan(source.length * 6);
+    }
   });
 
   it("resumes formatting once an oversized list closes", () => {

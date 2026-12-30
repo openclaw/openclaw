@@ -1,10 +1,10 @@
 import type { MarkdownIt, Token } from "markdown-it";
 import { ASSISTANT_TRANSCRIPT_ROLE_NODE_TYPE } from "../../../packages/markdown-core/src/assistant-transcript.js";
+import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
 import { truncateText } from "../lib/format.ts";
-import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -13,19 +13,16 @@ import {
   normalizeMarkdownRenderOptions,
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
-import type { StreamingMarkdownState } from "./markdown-streaming-state.ts";
 import {
-  canAppendStreamingMarkdown,
-  hasFileLabelCollision,
-  splitStableStreamingMarkdown,
-  streamingTailParseLimit,
-} from "./markdown-streaming.ts";
+  streamingMarkdownDisplay,
+  type StreamingMarkdownSegment,
+} from "./markdown-streaming-state.ts";
+import { canAppendStreamingMarkdown, hasFileLabelCollision } from "./markdown-streaming.ts";
+import { isMarkdownBlockArtText } from "./markdown-text.ts";
 import {
   appendMarkdownTruncationNotice,
-  HIGHLIGHTABLE_CODE_RE,
   MARKDOWN_CHAR_LIMIT,
   normalizeMarkdownInput,
-  toSanitizedMarkdownHtml,
 } from "./markdown.ts";
 
 let parser: MarkdownIt | undefined;
@@ -33,10 +30,9 @@ const PLAIN_PROSE = /^(?:\p{L}[\p{L}\p{N} ,!?]*\.?(?:\n|$)|\n)*$/u;
 type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode" | "parseLimit"> & {
   prepared?: ChatMessageRenderPreparation;
   assistant?: boolean;
-  streaming?: boolean;
+  streamKey?: string;
   userSkillCommands?: readonly SlashCommandDef[];
 };
-type MarkdownVisiblePart = { markdown: string; parseLimit: number; stable?: boolean };
 type SessionLinkReference = {
   key: string;
   href: string;
@@ -59,24 +55,9 @@ type Projection = {
   mathLabels: string[];
   filePaths: Set<string>;
 };
-// Live messages are new objects on every delta, so reuse is keyed by their append-only text.
-type StreamProjection = {
-  key: string;
-  split: StreamingMarkdownState;
-  stable?: Projection & { markdown: string };
-};
-const STREAM_PROJECTION_LIMIT = 8;
-const streamProjections: StreamProjection[] = [];
-
-function streamProjection(key: string, markdown: string): StreamProjection {
-  const index = streamProjections.findIndex(
-    (entry) => entry.key === key && markdown.startsWith(entry.split.split?.markdown ?? ""),
-  );
-  const entry = index < 0 ? { key, split: {} } : streamProjections.splice(index, 1)[0]!;
-  streamProjections.unshift(entry);
-  streamProjections.length = Math.min(streamProjections.length, STREAM_PROJECTION_LIMIT);
-  return entry;
-}
+type StablePrefix = Projection & { markdown: string };
+const STREAM_PREFIX_LIMIT = 8;
+const streamPrefixes = new Map<string, StablePrefix>();
 
 function emptyProjection(assistant: boolean): Projection {
   return {
@@ -95,7 +76,7 @@ const visibleTexts = new WeakMap<
     document: boolean;
     parseLimit: number;
     assistant: boolean;
-    streaming: boolean;
+    segments: readonly StreamingMarkdownSegment[] | undefined;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
     visible: VisibleTexts;
   }
@@ -205,7 +186,10 @@ export function markdownVisibleTexts(
   const parseLimit =
     options.parseLimit ?? (document ? Number.POSITIVE_INFINITY : MARKDOWN_PARSE_LIMIT);
   const assistant = options.assistant === true;
-  const streaming = options.streaming === true;
+  const shownSegments =
+    options.streamKey === undefined || document
+      ? undefined
+      : streamingMarkdownDisplay(options.streamKey, markdown);
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
@@ -213,7 +197,7 @@ export function markdownVisibleTexts(
     cached.document === document &&
     cached.parseLimit === parseLimit &&
     cached.assistant === assistant &&
-    cached.streaming === streaming &&
+    cached.segments === shownSegments &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.visible;
@@ -222,7 +206,6 @@ export function markdownVisibleTexts(
   const texts: string[] = [];
   let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
-  let highlightPending = false;
   let tree: string | undefined;
   const humanMentions = prepared?.humanMentions;
   const mentionSource =
@@ -242,54 +225,18 @@ export function markdownVisibleTexts(
   const formattedMarkdown = truncated
     ? appendMarkdownTruncationNotice(truncated)
     : normalizedMarkdown;
-  const parsedParts: MarkdownVisiblePart[] = [];
-  let live: StreamProjection | undefined;
-  if (streaming && !document) {
-    if (humanMentions?.length) {
-      parsedParts.push({ markdown: formattedMarkdown, parseLimit });
-    } else {
-      live = streamProjection(
-        `${assistant}\0${parseLimit}\0${options.userSkillCommands?.length ?? -1}`,
-        formattedMarkdown,
-      );
-      let { boundary } = splitStableStreamingMarkdown(
-        formattedMarkdown,
-        live.split,
-        truncated?.text.length ?? formattedMarkdown.length,
-      );
-      if (
-        markdownHighlightingPending() &&
-        HIGHLIGHTABLE_CODE_RE.test(toSanitizedMarkdownHtml(formattedMarkdown.slice(0, boundary)))
-      ) {
-        highlightPending = true;
-        const shown = live.stable?.markdown;
-        boundary = shown && formattedMarkdown.startsWith(shown) ? shown.length : 0;
-      }
-      const tailParseLimit = streamingTailParseLimit(
-        parseLimit,
-        formattedMarkdown.length - boundary,
-      );
-      const stableMarkdown = formattedMarkdown.slice(0, boundary);
-      const tailMarkdown = formattedMarkdown.slice(boundary);
-      if (stableMarkdown) {
-        parsedParts.push({ markdown: stableMarkdown, parseLimit, stable: true });
-      }
-      if (tailMarkdown) {
-        parsedParts.push({ markdown: tailMarkdown, parseLimit: tailParseLimit });
-      }
-      if (parsedParts.length === 0) {
-        parsedParts.push({ markdown: formattedMarkdown, parseLimit });
-      }
-    }
-  } else if (limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText)) {
-    parsedParts.push({ markdown: formattedMarkdown, parseLimit });
-  }
-  const partFormattedLength = (part: MarkdownVisiblePart) =>
-    Math.min(part.markdown.length, MARKDOWN_CHAR_LIMIT);
+  const parsedParts: readonly StreamingMarkdownSegment[] =
+    shownSegments ??
+    (limitText.length <= parseLimit && !PLAIN_PROSE.test(limitText)
+      ? [{ markdown: formattedMarkdown, parseLimit, stable: false }]
+      : []);
+  const isLiteral = (part: StreamingMarkdownSegment) =>
+    Math.min(part.markdown.length, MARKDOWN_CHAR_LIMIT) > part.parseLimit ||
+    (shownSegments !== undefined && isMarkdownBlockArtText(part.markdown));
   const json =
+    !shownSegments &&
     parsedParts.length === 1 &&
-    parsedParts[0]!.markdown === formattedMarkdown &&
-    partFormattedLength(parsedParts[0]!) <= parsedParts[0]!.parseLimit &&
+    !isLiteral(parsedParts[0]!) &&
     !PLAIN_PROSE.test(formattedMarkdown)
       ? parseMarkdownJson(formattedMarkdown)
       : null;
@@ -317,10 +264,11 @@ export function markdownVisibleTexts(
           target,
         );
       for (const part of parsedParts) {
-        if (partFormattedLength(part) > part.parseLimit) {
+        if (isLiteral(part)) {
           parts.push(part.markdown);
-        } else if (part.stable && live) {
-          let stable = live.stable;
+        } else if (part.stable) {
+          const streamKey = options.streamKey!;
+          let stable = streamPrefixes.get(streamKey);
           if (stable?.markdown !== part.markdown) {
             const appended = emptyProjection(assistant);
             const reuse = stable && canAppendStreamingMarkdown(stable.markdown, part.markdown);
@@ -345,11 +293,15 @@ export function markdownVisibleTexts(
               stable!.mathLabels.push(...appended.mathLabels);
               appended.filePaths.forEach((path) => stable!.filePaths.add(path));
             }
-            live.stable = stable;
           }
+          streamPrefixes.delete(streamKey);
+          streamPrefixes.set(streamKey, stable!);
+          pruneMapToMaxSize(streamPrefixes, STREAM_PREFIX_LIMIT);
           parts.push(...stable!.parts);
           trees?.push(...stable!.trees!);
-          projection.sessionLinks.push(...stable!.sessionLinks.map((link) => ({ ...link })));
+          projection.sessionLinks.push(
+            ...stable!.sessionLinks.map((link) => Object.assign({}, link)),
+          );
           projection.mathLabels.push(...stable!.mathLabels);
         } else if (PLAIN_PROSE.test(part.markdown)) {
           parts.push(part.markdown);
@@ -369,17 +321,17 @@ export function markdownVisibleTexts(
         projections?.push(parts);
       }
       if (projections) {
-        sessionTexts = projections.map((projection) => {
+        sessionTexts = projections.map((visibleParts) => {
           const segments: SessionTextPart[] = [];
           let cursor = 0;
           for (const link of sessionLinks) {
-            segments.push(projection.slice(cursor, link.start).join(""), {
+            segments.push(visibleParts.slice(cursor, link.start).join(""), {
               link,
-              text: projection.slice(link.start, link.end).join(""),
+              text: visibleParts.slice(link.start, link.end).join(""),
             });
             cursor = link.end;
           }
-          segments.push(projection.slice(cursor).join(""));
+          segments.push(visibleParts.slice(cursor).join(""));
           return segments;
         });
       }
@@ -434,13 +386,13 @@ export function markdownVisibleTexts(
       return resolved;
     };
   }
-  if (cacheOwner && !highlightPending) {
+  if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
       parseLimit,
       assistant,
-      streaming,
+      segments: shownSegments,
       userSkillCommands: options.userSkillCommands,
       visible,
     });
