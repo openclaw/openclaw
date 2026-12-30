@@ -182,6 +182,8 @@ describe("reads lists back no worse than before native lists", () => {
     "without a link": (list: string) => `Plan\n\n${list}\n\nDone`,
     "with a bare link": (list: string) =>
       `Runbook https://example.com/releases/rollout\n\n${list}\n\nAsk ops@example.com`,
+    "with a styled link": (list: string) =>
+      `See **https://example.com/runbook** or ***www.example.org***\n\n${list}`,
     "with a labelled link": (list: string) => `See [runbook](https://example.com/a)\n\n${list}`,
     alone: (list: string) => list,
   };
@@ -201,16 +203,17 @@ describe("reads lists back no worse than before native lists", () => {
     }
   });
 
-  it("matches emoji that Slack returns as names in the message text", () => {
+  it.each([
+    ["✅", ":white_check_mark:"],
+    ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
+    ["🇩🇪", ":flag-de:"],
+    ["❤️", ":heart:"],
+  ])("keeps a sent list whole when Slack returns %s as %s", (emoji, name) => {
     const [sent] = markdownToSlackMessages(
-      "Runbook https://example.com/releases/rollout\n\n- ✅ Stage\n  - 👩🏽‍💻 Check\n- 🇩🇪 ❤️ Deploy",
+      `Runbook https://example.com/releases/rollout/production\n\n- ${emoji} Stage\n- Deploy`,
       4000,
     );
-    const stored = sent?.text
-      .replace("✅", ":white_check_mark:")
-      .replace("👩🏽‍💻", ":female-technologist::skin-tone-4:")
-      .replace("🇩🇪", ":flag-de:")
-      .replace("❤️", ":heart:");
+    const stored = sent?.text.replace(emoji, name);
     expect(resolveSlackMessageText({ text: stored, blocks: sent?.blocks })).toBe(stored);
   });
 

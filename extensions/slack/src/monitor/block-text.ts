@@ -167,7 +167,7 @@ function keepsSlackBlocksDetail(messageText: string, blocksText: string): boolea
   const message = messageText.replace(EMOJI_RE, " :emoji: ");
   const expected = blocksText
     .replace(EMOJI_RE, " :emoji: ")
-    .replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|\1>/gu, "$1");
+    .replace(/<(?:mailto:|http:\/\/)?([^|>\n]+)\|([*_~]*)\1([*_~]*)>/gu, "$2$1$3");
   const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
   return (
     containsWordsInOrder(message, expected) &&
