@@ -63,7 +63,7 @@ export function createSessionGroups(host: {
   ): SessionPatch {
     return {
       category,
-      ...(isSidebarSessionChild(session, scope.context)
+      ...(!session.category && isSidebarSessionChild(session, scope.context)
         ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };

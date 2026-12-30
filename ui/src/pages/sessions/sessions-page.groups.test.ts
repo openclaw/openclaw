@@ -200,6 +200,23 @@ describe("sessions page new group", () => {
     },
   );
 
+  it("keeps the saved thread when a grouped row changes or leaves its group", async () => {
+    const { page, sessions } = await mount(async () => "completed");
+    const child = { ...row, sidebarParentKey: "agent:main:thread" };
+    page.result = sessionsResult([{ ...child, category: "Planning" }], 1);
+    await page.onAssignCategory(key, null);
+    await page.onAssignCategory(key, group);
+    await page.requestNewCategory(key);
+    page.result = sessionsResult([child], 2);
+    await page.onAssignCategory(key, group);
+    expect(vi.mocked(sessions.patch).mock.calls.map(([, patch]) => patch)).toEqual([
+      { category: null },
+      { category: group },
+      { category: group },
+      expect.objectContaining({ category: group, sidebarRoot: true }),
+    ]);
+  });
+
   it("requires a refresh before starting an unbound move", async () => {
     const { page, sessions } = await mount(async () => "completed");
     page.result = sessionsResult([{ key, kind: "direct" }], 1);
