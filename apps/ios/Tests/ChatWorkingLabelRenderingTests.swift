@@ -62,6 +62,39 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         try await checkSweeps(0, name: "Finished run")
     }
 
+    func testLabelReplacedDuringItsFadeDoesNotComeBack() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        for _ in 1...5 {
+            let host = UIHostingController(
+                rootView: ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: "Waiting for a response…"))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            Self.blockMainThread(milliseconds: 120)
+            host.rootView = ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: nil)
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(700))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while self.sweepCount(in: window) != 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(self.sweepCount(in: window), 0, "The replaced label came back")
+        }
+    }
+
+    private static func blockMainThread(milliseconds: UInt32) {
+        usleep(milliseconds * 1000)
+    }
+
     private func sweepCount(in view: UIView) -> Int {
         var layers = [view.layer]
         var views = [view]

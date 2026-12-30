@@ -14,11 +14,11 @@ import {
 } from "./configure.wizard.test-support.js";
 import { resolveGatewayStartupTiming } from "./gateway-startup-timing.js";
 
-const callGateway = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
-// mock-isolation: The old-port check must not reach a Gateway on the test machine.
-vi.mock("../gateway/call.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../gateway/call.js")>()),
-  callGateway,
+const readActiveGatewayLockPort = vi.hoisted(() => vi.fn<() => Promise<number | undefined>>());
+// mock-isolation: The owner check must not read the test machine's own Gateway lock.
+vi.mock("../infra/gateway-lock.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/gateway-lock.js")>()),
+  readActiveGatewayLockPort,
 }));
 
 const { maybeInstallDaemon } = mocks;
@@ -78,7 +78,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
   vi.resetAllMocks();
   setupWizardTestDefaults();
-  callGateway.mockRejectedValue(new Error("connection refused"));
+  readActiveGatewayLockPort.mockResolvedValue(undefined);
   setupBaseWizardState();
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -142,26 +142,40 @@ it("saves a new Daemon port and lets a later Gateway section change it back", as
   ]);
 });
 
-it("keeps the config on a Gateway that still runs after the Daemon install", async () => {
-  setupBaseWizardState({ gateway: { mode: "local", tls: { enabled: true } } });
+it.each([
+  { owner: 18789, saved: undefined },
+  { owner: 19500, saved: 19500 },
+])("checks which port this profile's Gateway holds: $owner", async ({ owner, saved }) => {
+  localGateway();
   queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
-  callGateway.mockResolvedValueOnce({ ok: true });
   maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    readActiveGatewayLockPort.mockResolvedValueOnce(owner);
     await savePort?.();
     return "succeeded";
   });
 
   await configure(["daemon"]);
 
-  expect(callGateway).toHaveBeenCalledExactlyOnceWith({
-    method: "health",
-    config: expect.objectContaining({ gateway: { mode: "local", tls: { enabled: true } } }),
-    localPortOverride: 18789,
-    timeoutMs: 10_000,
-    sharedStateMode: "read-only",
+  expect(mocks.writeConfigFile.mock.lastCall?.[0].gateway?.port).toBe(saved);
+  if (!saved) {
+    expect(noted("Gateway")).toContain("another Gateway is still running on port 18789");
+  }
+});
+
+it("keeps the config when the Gateway lock cannot be inspected", async () => {
+  localGateway();
+  queueWizardPrompts({ select: ["local"], confirm: [], text: "19500" });
+  maybeInstallDaemon.mockImplementationOnce(async ({ savePort }) => {
+    readActiveGatewayLockPort.mockRejectedValueOnce(new Error("owner is in another container"));
+    await savePort?.();
+    return "succeeded";
   });
+
+  await configure(["daemon"]);
+
+  expect(readActiveGatewayLockPort).toHaveBeenCalledWith({ requireInspection: true });
   expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-  expect(noted("Gateway")).toContain("another Gateway is still running on port 18789");
+  expect(noted("Gateway")).toContain("owner is in another container");
 });
 
 it("keeps the installed service when its new port cannot be saved", async () => {

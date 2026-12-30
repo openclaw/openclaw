@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { withProgress } from "../cli/progress.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { sanitizeServiceInspectionError } from "../daemon/service-inspection-error.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { describeGatewayServiceRestart, resolveGatewayService } from "../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../daemon/systemd.js";
@@ -124,6 +126,7 @@ export async function maybeInstallDaemon(params: {
     if (params.savePort) {
       // A systemd drop-in or a preserved Windows task can run another command or executable.
       let executable: string | undefined;
+      let inspectionError = "";
       const command = await service
         .readCommand(process.env, {
           requireEffective: true,
@@ -132,7 +135,10 @@ export async function maybeInstallDaemon(params: {
           },
           requireLoaded: process.platform === "win32",
         })
-        .catch(() => null);
+        .catch((error: unknown) => {
+          inspectionError = ` ${sanitizeServiceInspectionError(error).message}`;
+          return null;
+        });
       if (
         installedArguments &&
         executable === installedArguments[0] &&
@@ -141,7 +147,7 @@ export async function maybeInstallDaemon(params: {
         await params.savePort();
       } else {
         note(
-          `gateway.port was not changed because the service could not be confirmed to use port ${params.port}.`,
+          `gateway.port was not changed because the service could not be confirmed to use port ${params.port}.${inspectionError} Check the service with ${formatCliCommand("openclaw gateway status --deep")}.`,
           "Gateway",
         );
       }

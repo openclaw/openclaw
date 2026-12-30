@@ -14,10 +14,10 @@ import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { logConfigUpdated } from "../config/logging.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createChannelSetupHooks, setupChannels } from "../flows/channel-setup.js";
-import { callGateway } from "../gateway/call.js";
 import { validateGatewayPortInput } from "../gateway/gateway-config-prompts.shared.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../gateway/probe-auth.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { readActiveGatewayLockPort } from "../infra/gateway-lock.js";
 import { canAccess } from "../infra/path-existence.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { formatWindowsGatewayFirewallGuidance } from "../infra/windows-gateway-firewall-diagnostics.js";
@@ -434,20 +434,19 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
 
     const saveDaemonPort = async () => {
       // A Gateway started outside the service keeps the new one from starting; stay connected to it.
-      const oldPort = resolveGatewayPort(nextConfig);
-      const oldGatewayResponds = await callGateway({
-        method: "health",
-        config: nextConfig,
-        localPortOverride: oldPort,
-        timeoutMs: 10_000,
-        sharedStateMode: "read-only",
-      }).then(
-        () => true,
-        () => false,
-      );
-      if (oldGatewayResponds) {
+      let activePort: number | undefined;
+      try {
+        activePort = await readActiveGatewayLockPort({ requireInspection: true });
+      } catch (error) {
         note(
-          `gateway.port was not changed because another Gateway is still running on port ${oldPort}.`,
+          `gateway.port was not changed because another Gateway may still be running. ${formatErrorMessage(error)}`,
+          "Gateway",
+        );
+        return;
+      }
+      if (activePort !== undefined && activePort !== gatewayPort) {
+        note(
+          `gateway.port was not changed because another Gateway is still running on port ${activePort}.`,
           "Gateway",
         );
         return;
@@ -465,7 +464,6 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         hasPendingConfig = true;
         await persistPendingConfig(current.hash);
       } catch (error) {
-        // The file may already have the new port, so this wizard's copy can no longer be trusted.
         if (error instanceof ConfigWritePostCommitError && error.rollbackStatus !== "restored") {
           throw error;
         }
@@ -477,10 +475,10 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         );
         return;
       }
-      const activePort = resolveGatewayPort(nextConfig);
-      if (activePort !== gatewayPort) {
+      const selectedPort = resolveGatewayPort(nextConfig);
+      if (selectedPort !== gatewayPort) {
         note(
-          `OPENCLAW_GATEWAY_PORT currently selects port ${activePort}; set it to ${gatewayPort} so other commands find this Gateway.`,
+          `OPENCLAW_GATEWAY_PORT currently selects port ${selectedPort}; set it to ${gatewayPort} so other commands find this Gateway.`,
           "Gateway",
         );
       }

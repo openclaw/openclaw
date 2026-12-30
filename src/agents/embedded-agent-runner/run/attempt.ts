@@ -130,6 +130,13 @@ async function runEmbeddedAttemptOwned(
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
   if (input.sessionForkRequest) {
+    const { onlyAccount } = input.sessionForkRequest;
+    if (
+      onlyAccount &&
+      onlyAccount.authProfileId !== input.runtimePlan?.auth.forwardedAuthProfileId
+    ) {
+      throw new Error("The account that served this session is no longer the one in use.");
+    }
     const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
     if (fork !== input.sessionForkRequest) {
       params = { ...input, sessionForkRequest: fork };
@@ -373,7 +380,7 @@ async function runEmbeddedAttemptOwned(
     registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
-    const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
+    const { uncompactedEffectiveTools } = preparedBundleTools;
     toolSearchCatalogApplied = toolSearchCatalogRef !== undefined;
     const preparedToolCatalog = await prepare("attempt.tool-catalog", () =>
       prepStages.measure("tool-catalog", () =>
@@ -381,7 +388,7 @@ async function runEmbeddedAttemptOwned(
           attempt: params,
           setup,
           preparedToolBase,
-          bundleTools: { clientTools, uncompactedEffectiveTools },
+          bundleTools: preparedBundleTools,
           abortSignal: runAbortController.signal,
           executeCodeModeTool: (toolParams) => executeCatalogTool(toolParams, "Code Mode"),
         }),

@@ -132,9 +132,39 @@ afterEach(async () => {
   await Promise.all(fakeRoots.splice(0).map((root) => fs.rm(root, { recursive: true })));
 });
 
+function trackOutcome(operation: Promise<unknown>) {
+  const outcome = operation.catch((error: unknown) => error);
+  fakeOperations.push(outcome);
+  return outcome;
+}
+
 function trackOperation<T>(operation: Promise<T>): Promise<T> {
   fakeOperations.push(operation.catch(() => undefined));
   return operation;
+}
+
+function observeGatewayExit(instance: OpenClawTestInstance, control: FakeGatewayControl) {
+  const exited = createDeferred();
+  control.observers.onLaunch = () => {
+    instance.child?.once("exit", () => exited.resolve());
+  };
+  return exited.promise;
+}
+
+function observeFirstLeaderExit(instance: OpenClawTestInstance, control: FakeGatewayControl) {
+  const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
+  control.observers.onLaunch = () => {
+    if (control.launches.length !== 1) {
+      return;
+    }
+    const leader = instance.child;
+    if (!leader) {
+      exited.reject(new Error("fixture launched without a process owner"));
+      return;
+    }
+    leader.once("exit", (code, signal) => exited.resolve({ code, signal }));
+  };
+  return exited.promise;
 }
 
 async function observeCliExit() {
@@ -673,10 +703,7 @@ describe("openclaw test instance", () => {
     async (action, { signal }) => {
       const control = await createGatewayControl();
       const { instance } = await createFakeGateway(action, { control, signal });
-      const exited = createDeferred();
-      control.observers.onLaunch = () => {
-        instance.child?.once("exit", () => exited.resolve());
-      };
+      const exited = observeGatewayExit(instance, control);
       const competitor = net.createServer((socket) => socket.destroy());
       const startup = startGatewayForPortLifecycle(instance, signal);
       const outcome = startup.catch((error: unknown) => error);
@@ -687,7 +714,7 @@ describe("openclaw test instance", () => {
           competitor.listen(instance.port, "127.0.0.1", resolve);
         });
         if (action === "late-unrelated") {
-          await Promise.race([exited.promise, outcome]);
+          await Promise.race([exited, outcome]);
           expect(instance.child?.stderr.closed).toBe(false);
           expect(instance.logs()).not.toContain("unrelated startup failure");
         }
@@ -1142,8 +1169,8 @@ describe("openclaw test instance", () => {
       control: { url: control.url, holdPreparation: true },
       signal: controller.signal,
     });
-    const first = trackOperation(instance.startGateway());
-    const firstOutcome = first.catch((error: unknown) => error);
+    const first = instance.startGateway();
+    const firstOutcome = trackOutcome(first);
     await Promise.race([control.reached, first]);
     const borrower = await createOpenClawTestInstance({
       name: "shared-entrypoint-borrower",
@@ -1155,10 +1182,9 @@ describe("openclaw test instance", () => {
       },
     });
     fakeInstances.push({ instance: borrower });
-    const borrowedStart = trackOperation(borrower.startGateway());
-    const borrowedOutcome = borrowedStart.catch((error: unknown) => error);
+    const borrowedOutcome = trackOutcome(borrower.startGateway());
     controller.abort(cancelled);
-    const laterStart = trackOperation(instance.startGateway()).catch((error: unknown) => error);
+    const laterStart = trackOutcome(instance.startGateway());
     await control.release();
     expect(await firstOutcome).toBe(cancelled);
     expect(await laterStart).toBeInstanceOf(Error);
@@ -1205,8 +1231,8 @@ describe("openclaw test instance", () => {
           });
       await runQaGatewayFixture(
         async () => {
-          const startup = trackOperation(instance.startGateway());
-          const outcome = startup.catch((error: unknown) => error);
+          const startup = instance.startGateway();
+          const outcome = trackOutcome(startup);
           if (control) {
             await Promise.race([control.reached, startup]);
             child = instance.child;
@@ -1247,8 +1273,8 @@ describe("openclaw test instance", () => {
       signal: controller.signal,
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const command = trackOperation(instance.cli(["wait"], { timeoutMs: 1_000 }));
-    const outcome = command.catch((error: unknown) => error);
+    const command = instance.cli(["wait"], { timeoutMs: 1_000 });
+    const outcome = trackOutcome(command);
     try {
       await withinTest(
         awaitGateBeforeSettlement(
@@ -1307,7 +1333,7 @@ describe("openclaw test instance", () => {
     });
     let error: unknown;
     try {
-      error = await trackOperation(instance.startGateway()).catch((failure: unknown) => failure);
+      error = await trackOutcome(instance.startGateway());
     } finally {
       restoreClock();
       fetchSpy.mockRestore();
@@ -1439,16 +1465,10 @@ describe("openclaw test instance", () => {
     if (action === "profile-legacy-refuse" || action.startsWith("startup-")) {
       instance.env.OPENCLAW_PROFILE = "qa-fixture";
     }
-    const exited = createDeferred();
+    const exited = control && observeGatewayExit(instance, control);
+    const outcome = trackOutcome(instance.startGateway());
     if (control) {
-      control.observers.onLaunch = () => {
-        instance.child?.once("exit", () => exited.resolve());
-      };
-    }
-    const startup = trackOperation(instance.startGateway());
-    const outcome = startup.catch((error: unknown) => error);
-    if (control) {
-      await Promise.race([exited.promise, outcome]);
+      await Promise.race([exited, outcome]);
       await Promise.race([control.reached, outcome]);
       expect(instance.child?.stderr.closed).toBe(false);
       expect(instance.logs()).not.toContain(message);
@@ -1485,9 +1505,7 @@ describe("openclaw test instance", () => {
       instance.env.OPENCLAW_PROFILE = "different-fixture";
     }
     const { restoreClock } = freezePolicyClock(context.signal);
-    const error = await trackOperation(instance.startGateway())
-      .catch((failure: unknown) => failure)
-      .finally(restoreClock);
+    const error = await trackOutcome(instance.startGateway()).finally(restoreClock);
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({
       message: expect.stringContaining("gateway exited before readiness"),
@@ -1504,13 +1522,10 @@ describe("openclaw test instance", () => {
       control,
       signal: controller.signal,
     });
-    const exited = createDeferred();
-    control.observers.onLaunch = () => {
-      instance.child?.once("exit", () => exited.resolve());
-    };
-    const startup = trackOperation(instance.startGateway());
-    const outcome = startup.catch((error: unknown) => error);
-    await Promise.race([exited.promise, startup]);
+    const exited = observeGatewayExit(instance, control);
+    const startup = instance.startGateway();
+    const outcome = trackOutcome(startup);
+    await Promise.race([exited, startup]);
     await Promise.race([control.reached, startup]);
     expect(instance.child?.stderr.closed).toBe(false);
     controller.abort(new Error("instance owner cancelled during refusal drain"));
@@ -1532,24 +1547,11 @@ describe("openclaw test instance", () => {
         control,
       });
       const { restoreClock } = freezePolicyClock(testSignal);
-      const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
-      if (control) {
-        control.observers.onLaunch = () => {
-          if (control.launches.length !== 1) {
-            return;
-          }
-          const leader = instance.child;
-          if (!leader) {
-            exited.reject(new Error("fixture launched without a process owner"));
-            return;
-          }
-          leader.once("exit", (code, signal) => exited.resolve({ code, signal }));
-        };
-      }
+      const exited = control && observeFirstLeaderExit(instance, control);
       const startup = trackOperation(instance.startGateway());
       try {
         if (control) {
-          expect(await Promise.race([exited.promise, startup])).toEqual({ code: 1, signal: null });
+          expect(await Promise.race([exited, startup])).toEqual({ code: 1, signal: null });
           await Promise.race([control.reached, startup]);
           expect(instance.child?.stderr.closed).toBe(false);
           expect(instance.logs()).not.toContain(MIGRATION_CONVERGENCE_REFUSAL);
@@ -1742,21 +1744,10 @@ describe("openclaw test instance", () => {
         },
       );
       const { clock, now, fixtureTime, restoreClock } = freezePolicyClock(testSignal);
-      const exited = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
-      control.observers.onLaunch = () => {
-        if (control.launches.length !== 1) {
-          return;
-        }
-        const leader = instance.child;
-        if (!leader) {
-          exited.reject(new Error("fixture launched without a process owner"));
-          return;
-        }
-        leader.once("exit", (code, signal) => exited.resolve({ code, signal }));
-      };
+      const exited = observeFirstLeaderExit(instance, control);
       const startup = trackOperation(instance.startGateway());
       try {
-        expect(await Promise.race([exited.promise, startup])).toEqual({ code: 7, signal: null });
+        expect(await Promise.race([exited, startup])).toEqual({ code: 7, signal: null });
         const drainStartedAt = now();
         clock.mockImplementation(() => fixtureTime + now() - drainStartedAt);
         const startupError = await startup.catch((error: unknown) => error);
@@ -1851,12 +1842,11 @@ describe("openclaw test instance", () => {
         expect(stdout).toBe("UTF-8 cases completed");
       };
       await trackOperation(
-        Promise.race([
+        awaitGateBeforeSettlement(
           control.reached,
-          completed.then(() => {
-            throw new Error("log helper child exited before reaching the trimming gate");
-          }),
-        ]),
+          completed,
+          "log helper child exited before reaching the trimming gate",
+        ),
       );
     });
 

@@ -290,17 +290,19 @@ async function runDoctorHealthFlowWithResult(
           return undefined;
         }
       }
+      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
+      const { restoreMovedFolder } = await import("../config/sessions/foreign-agent-folder.js");
       const refreshRecoveryInventory =
-        maintenance &&
-        databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
-          "unavailable";
+        (standaloneMaintenance && (await restoreMovedFolder(process.env, doctorRuntime.log))) ||
+        (maintenance &&
+          databasePreflight?.agentDatabaseMigrationDiscovery?.discovery.deletionJournal.status ===
+            "unavailable");
       let schemas =
         databasePreflight && !refreshRecoveryInventory
           ? databasePreflight
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
-      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
       if (standaloneMaintenance) {
         const { ensureDoctorPostgresRetention } =
           await import("../infra/update-doctor-migration-context.js");

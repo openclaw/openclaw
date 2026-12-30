@@ -3,6 +3,7 @@ import { select as clackSelect } from "@clack/prompts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runtimeFixture } from "../cli/update-cli/update-command-fixtures.test-support.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
+import { ServiceDefinitionInspectionError } from "../daemon/service-inspection-error.js";
 import type { GatewayService } from "../daemon/service-types.js";
 import { defaultRuntime as runtime } from "../runtime.js";
 import { createRuntimeProbeResult } from "../wizard/setup.finalize.test-support.js";
@@ -315,7 +316,9 @@ it.each([
       if (args) {
         service.readCommand.mockImplementation(loadedCommand(args, executable));
       } else {
-        service.readCommand.mockRejectedValue(new Error("unreadable"));
+        service.readCommand.mockRejectedValue(
+          new ServiceDefinitionInspectionError("/service/unit"),
+        );
       }
     });
 
@@ -326,9 +329,9 @@ it.each([
       onEffectiveExecutable: expect.any(Function),
     });
     expect(savePort).toHaveBeenCalledTimes(saved);
-    expect(note.mock.calls.some(([text]) => text.includes("gateway.port was not changed"))).toBe(
-      saved === 0,
-    );
+    const notes = note.mock.calls.map(([text]) => text).join("\n");
+    expect(notes.includes("gateway.port was not changed")).toBe(saved === 0);
+    expect(notes.includes('"/service/unit" is unreadable')).toBe(!args);
   },
 );
 

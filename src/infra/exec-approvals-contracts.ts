@@ -11,7 +11,9 @@ export type ExecApprovalsDefaultOverrides = {
 };
 
 export type AllowAlwaysPersistenceReason =
+  | "companion-upgrade-required"
   | "no-reusable-pattern"
+  | "node-upgrade-required"
   | "prompt-only"
   | "runtime-payload"
   | "unplanned";
