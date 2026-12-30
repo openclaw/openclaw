@@ -34,11 +34,71 @@ const allowedKeys = new Set([
 ]);
 const excluded = new Set([".git", ".svn", ".hg", "__pycache__", "node_modules"]);
 
+function explicitFloat(value) {
+  const scalar = value.replaceAll("_", "").toLowerCase();
+  const sign = scalar.startsWith("-") ? -1 : 1;
+  const magnitude = scalar.replace(/^[+-]/, "");
+  if (magnitude === ".inf") return sign * Infinity;
+  if (magnitude === ".nan") return NaN;
+  return (
+    sign *
+    magnitude.split(":").reduce((sum, component) => {
+      const part = component.trim();
+      if (/^[+-]?nan$/.test(part)) return NaN;
+      if (/^[+-]?inf(?:inity)?$/.test(part)) {
+        return sum * 60 + (part.startsWith("-") ? -Infinity : Infinity);
+      }
+      if (!/^[+-]?(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:e[+-]?\p{Nd}+)?$/u.test(part)) {
+        throw new Error("Invalid !!float value");
+      }
+      const decimal = part.replace(/[\p{Nd}--[0-9]]/gv, (digit) => {
+        const code = digit.codePointAt(0);
+        let first = code;
+        while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+        return String((code - first) % 10);
+      });
+      return sum * 60 + Number(decimal);
+    }, 0)
+  );
+}
+
+function resolveTimestamp(value) {
+  const match =
+    /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(?:[Tt]|[ \t]+)(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d*))?(?:[ \t]*(?:Z|([+-])(\d{1,2})(?::(\d{2}))?))?)?$/.exec(
+      value,
+    );
+  if (!match) throw new Error("Invalid !!timestamp value");
+  const [, year, month, day, hour, minute, second, fraction, sign, tzHour, tzMinute] = match;
+  const date = new Date(0);
+  // Date.UTC remaps years below 100. Check the source date before applying the
+  // offset so rolling into the next month cannot turn an invalid date valid.
+  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+  const offset = Number(tzHour ?? 0) * 60 + Number(tzMinute ?? 0);
+  if (
+    Number(year) === 0 ||
+    date.getUTCMonth() !== Number(month) - 1 ||
+    date.getUTCDate() !== Number(day) ||
+    Number(hour) > 23 ||
+    Number(minute) > 59 ||
+    Number(second) > 59 ||
+    offset >= 24 * 60
+  ) {
+    throw new Error("Invalid !!timestamp value");
+  }
+  date.setUTCHours(
+    Number(hour ?? 0),
+    Number(minute ?? 0),
+    Number(second ?? 0),
+    Number((fraction ?? "").slice(0, 3).padEnd(3, "0")),
+  );
+  return new Date(date.getTime() - (sign === "-" ? -offset : offset) * 60_000);
+}
+
 // The shipped validator used PyYAML's SafeLoader. Its implicit scalar grammar
 // preserves single-letter names, invalid octal forms, short dates and
 // exponent-only descriptions as strings.
 function skillYamlTags(tags) {
-  return tags.map((tag) => {
+  return tags.flatMap((tag) => {
     if (tag.tag === "tag:yaml.org,2002:bool") {
       return {
         ...tag,
@@ -52,7 +112,11 @@ function skillYamlTags(tags) {
         return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)[eE][-+]\d+$/ };
       }
       if (!tag.format && tag.test.test("1.")) {
-        return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)$/ };
+        // An explicit tag chooses its constructor independently of the implicit grammar.
+        return [
+          { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)$/ },
+          { ...tag, default: false, resolve: explicitFloat },
+        ];
       }
     }
     if (tag.tag === "tag:yaml.org,2002:int") {
@@ -64,14 +128,14 @@ function skillYamlTags(tags) {
       }
     }
     if (tag.tag === "tag:yaml.org,2002:timestamp") {
-      return {
-        ...tag,
-        test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?))?)$/,
-        // PyYAML permits an empty fractional part; yaml's constructor requires a digit.
-        // Normalize only that spelling, preserving the timestamp type and constructor.
-        resolve: (value) =>
-          tag.resolve(value.replace(/\.(?=[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?)?$)/, ".0")),
-      };
+      return [
+        {
+          ...tag,
+          test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?))?)$/,
+          resolve: resolveTimestamp,
+        },
+        { ...tag, default: false, resolve: resolveTimestamp },
+      ];
     }
     return tag;
   });

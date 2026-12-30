@@ -87,6 +87,13 @@ describe("detached skill-creator CLI", () => {
 
   const cases: [string, boolean, string][] = [
     ["name: y\ndescription: 1e3\nmetadata: {group: [yes, no]}", true, "valid"],
+    ["name: valid\ndescription: !!float 1e3", false, "Description must be a string"],
+    [
+      "name: valid\ndescription: useful\nmetadata: [!!float 1e3, !!float 3, !!float 1:20]",
+      true,
+      "valid",
+    ],
+    ["name: valid\ndescription: useful\nmetadata: {scale: !!float 1e3oops}", false, "Invalid YAML"],
     ["name: yes\ndescription: useful", false, "Name must be a string"],
     ["name: valid\ndescription: 1.3e+2", false, "Description must be a string"],
     ["name: old--name\nname: valid\ndescription: >-\n  a descriptive\n  sentence", true, "valid"],
@@ -113,10 +120,23 @@ describe("detached skill-creator CLI", () => {
       "2026-01-05 12:34:56. +02:30",
       "!!timestamp 2026-01-05T12:34:56.Z",
       "2026-01-05T12:34:56.125Z",
+      "2024-02-29T00:00:00+02:30",
+      "!!timestamp 0001-2-3",
     ].map((timestamp): [string, boolean, string] => [
       `name: valid\ndescription: useful\nmetadata: {created: ${timestamp}}`,
       true,
       "valid",
+    ]),
+    ...[
+      "2026-02-30",
+      "0000-01-01",
+      "!!timestamp 2026-2-30",
+      "2026-01-05T24:00:00Z",
+      "2026-01-05T10:00:00+25:00",
+    ].map((timestamp): [string, boolean, string] => [
+      `name: valid\ndescription: useful\nmetadata: {created: ${timestamp}}`,
+      false,
+      "Invalid YAML",
     ]),
     [
       "name: valid\ndescription: useful\nmetadata: {created: !!timestamp 2026-01-05T12:34:56.invalidZ}",
