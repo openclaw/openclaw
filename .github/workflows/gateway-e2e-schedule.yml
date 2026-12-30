@@ -1,0 +1,52 @@
+name: Gateway E2E Schedule
+
+on:
+  schedule:
+    - cron: "7 0,12 * * *"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: gateway-e2e-schedule
+  cancel-in-progress: false
+
+jobs:
+  admit:
+    if: github.repository == 'openclaw/openclaw' && vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.admit.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+      - id: admit
+        env:
+          BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+          BOAT_ORG: ${{ vars.BOAT_ORG }}
+        run: |
+          if [[ -z "$(git log -1 --since='6 hours ago' --format=%h)" ]]; then
+            echo "main has not changed for six hours"
+          else
+            node scripts/gateway-e2e-admission.mts >> "$GITHUB_OUTPUT"
+          fi
+
+  gateway:
+    needs: admit
+    if: needs.admit.outputs.run == 'true'
+    uses: ./.github/workflows/openclaw-repo-e2e-reusable.yml
+    with:
+      ref: ${{ github.sha }}
+      workflow_repository: ${{ github.repository }}
+      workflow_sha: ${{ github.sha }}
+      build_profile: full
+      suites: '[{"name":"Gateway 1/4","command":"pnpm test:e2e:gateway --shard=1/4"},{"name":"Gateway 2/4","command":"pnpm test:e2e:gateway --shard=2/4"},{"name":"Gateway 3/4","command":"pnpm test:e2e:gateway --shard=3/4"},{"name":"Gateway 4/4","command":"pnpm test:e2e:gateway --shard=4/4"}]'
+      use_github_hosted_runners: false
+      allow_unreleased_changelog: true
+      allow_frozen_target_scenario_omissions: false

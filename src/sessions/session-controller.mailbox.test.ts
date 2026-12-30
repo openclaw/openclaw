@@ -46,6 +46,7 @@ import {
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
   tryClaimSessionControllerTask,
+  wakeSessionControllerMailboxes,
 } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
@@ -374,6 +375,52 @@ describe("controller mailbox scheduling", () => {
       release();
       await person.done;
       expect(order).toEqual(["result", "person"]);
+    });
+
+    it("holds a queued message until the chat has its awaited result", async () => {
+      const active = activeOperation("running-turn");
+      let awaiting = true;
+      const ran: string[] = [];
+      const queued = source("queued message");
+      const settings = { mode: "followup" as const, debounceMs: 0 };
+      enqueueFollowupRun(key, queued, settings, "none", async (run) => {
+        ran.push(run.prompt);
+      });
+      const person = queued.controllerInput!;
+      person.fromPerson = true;
+      person.chatAwaitsResult = () => awaiting;
+      ownedInputs.push(person);
+      const result = queueTask(ran, "result");
+      active.complete();
+      await result.done;
+      person.mailbox.wake();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ran).toEqual(["result"]);
+      awaiting = false;
+      person.mailbox.wake();
+      await vi.waitFor(() => expect(ran).toEqual(["result", "queued message"]));
+    });
+
+    it("wakes every agent's chat that shares a name", () => {
+      const wakes = ["main", "work"].map((agentId) => {
+        const input = reserveSessionControllerSource("global", {
+          policy: { mode: "followup" },
+          target: captureSessionTarget({
+            storeScope: `store-${agentId}`,
+            sessionKey: "global",
+            incarnation: `session-${agentId}`,
+            agentId,
+          }),
+        });
+        ownedInputs.push(input);
+        return vi.spyOn(input.mailbox, "wake");
+      });
+      wakeSessionControllerMailboxes("global");
+      for (const wake of wakes) {
+        expect(wake).toHaveBeenCalled();
+      }
     });
 
     it("lets results behind a held one run while people keep writing", async () => {

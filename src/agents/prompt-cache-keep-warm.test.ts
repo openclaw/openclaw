@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { keepSqliteWorkersWarm } from "../../test/setup-removed-databases.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -47,7 +48,21 @@ import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
 
+/** Runs a pass and waits for the summary that it started. */
+const runPass = async (signal: AbortSignal) => {
+  const next = await runPromptCacheKeepWarm(signal);
+  const summaries = [...promptCacheKeepWarmState.summaries.values()].flatMap(
+    ({ idle }) => idle ?? [],
+  );
+  if (summaries.length > 0) {
+    await Promise.all(summaries);
+    await new Promise(setImmediate);
+  }
+  return next;
+};
+
 const keepWarmInfo = vi.hoisted(() => vi.fn());
+keepSqliteWorkersWarm();
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -233,7 +248,7 @@ it("recovers an empty prompt cache without loading the model resolver", async ()
   vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({});
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   try {
-    await expect(runPromptCacheKeepWarm(new AbortController().signal)).resolves.toBe(Infinity);
+    await expect(runPass(new AbortController().signal)).resolves.toBe(Infinity);
     expect(targets).toHaveBeenCalledOnce();
     expect(modelRuntime.loaded).toBe(false);
   } finally {
@@ -255,12 +270,12 @@ it("defers keep-warm session recovery until host memory returns", async () => {
   vi.spyOn(Date, "now").mockReturnValue(10_000);
   try {
     const signal = new AbortController().signal;
-    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(70_000);
+    await expect(runPass(signal)).resolves.toBe(70_000);
     expect(targets).not.toHaveBeenCalled();
     expect(promptCacheKeepWarmState.recoverAtMs).toBe(0);
 
     pressure.mockReturnValue(false);
-    await expect(runPromptCacheKeepWarm(signal)).resolves.toBe(Infinity);
+    await expect(runPass(signal)).resolves.toBe(Infinity);
     expect(targets).toHaveBeenCalledOnce();
   } finally {
     promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
@@ -1095,7 +1110,7 @@ describe("keep-warm eligibility", () => {
           await mockWorker(workspaceDir);
           const forkSpy = mockPing();
 
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           const sent = forkSpy.mock.calls.map(([params]) => ({
             slot: params.cachePrewarm ? "ping" : "summary",
             through: params.source.entryId,
@@ -1151,7 +1166,7 @@ describe("keep-warm eligibility", () => {
               ),
             );
 
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
             "agent:main:dashboard:standard",
           ]);
@@ -1164,10 +1179,10 @@ describe("keep-warm eligibility", () => {
             storePath,
             dueAtMs: replyTs + 28 * 60_000,
           });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(skipReasons()).toHaveLength(1);
           await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(skipReasons()).toEqual([
             "prewarm unsupported on the ultrafast tier",
             "prewarm unsupported on the ultrafast tier",
@@ -1187,7 +1202,7 @@ describe("keep-warm eligibility", () => {
       });
       const forkSpy = mockPing();
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
         "agent:main:dashboard:untiered",
       ]);
@@ -1207,7 +1222,7 @@ describe("keep-warm eligibility", () => {
       await mockWorker(workspaceDir);
       mockPing(output);
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(
         (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.promptCacheKeepWarm
           ?.pings,
@@ -1231,7 +1246,7 @@ describe("keep-warm eligibility", () => {
         const sent = vi
           .spyOn(sessionForkRun, "runSessionFork")
           .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
-        const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
+        const pass = () => runPass(new AbortController().signal);
 
         await pass();
         now.mockReturnValue(dueNow + 10_000);
@@ -1276,7 +1291,7 @@ describe("keep-warm eligibility", () => {
           return settle({ ok: false, error: new Error(failure), cancelled: false });
         });
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(promptCacheKeepWarmState.providerBackoffUntil.has("openai")).toBe(backsOff);
       });
     },
@@ -1326,7 +1341,7 @@ describe("keep-warm eligibility", () => {
             );
           });
 
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(phases).toEqual([]);
           expect(failures).toEqual([
             expect.stringMatching(
@@ -1342,7 +1357,7 @@ describe("keep-warm eligibility", () => {
 
   describe("recovery of idle chats", () => {
     const keyOf = (name: string) => `agent:main:dashboard:${name}`;
-    const pass = (signal = new AbortController().signal) => runPromptCacheKeepWarm(signal);
+    const pass = (signal = new AbortController().signal) => runPass(signal);
 
     function withRecoverableChat(
       name: string,
@@ -1900,12 +1915,12 @@ describe("keep-warm eligibility", () => {
         if (longRetention) {
           const dueAt = replyTs + (isAnthropic ? 4 : 28) * 60_000;
           now.mockReturnValue(dueAt - 1);
-          expect(await runPromptCacheKeepWarm(new AbortController().signal)).toBe(dueAt);
+          expect(await runPass(new AbortController().signal)).toBe(dueAt);
           expect(forkSpy).not.toHaveBeenCalled();
           now.mockReturnValue(dueAt);
         }
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(forkSpy).toHaveBeenCalledTimes(renews ? 1 : 0);
         if (longRetention) {
           expect(forkSpy.mock.calls[0]?.[0].cachePrewarm).toBe(true);
@@ -1941,7 +1956,7 @@ describe("keep-warm eligibility", () => {
       await mockWorker(workspaceDir, { resolved: resolvedTestModel(200_000) });
       const forkSpy = vi.spyOn(sessionForkRun, "runSessionFork");
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(forkSpy).not.toHaveBeenCalled();
       expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     });
@@ -1967,7 +1982,7 @@ describe("keep-warm eligibility", () => {
         return settle(forkSuccess({ durationMs: 35_000, cacheRead: 79_990, output: 5, text: "" }));
       });
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(sentAt).toEqual({
         "agent:main:dashboard:one": dueNow,
         "agent:main:dashboard:two": dueNow + 35_000,
@@ -2012,7 +2027,7 @@ describe("keep-warm eligibility", () => {
         return settle(forkSuccess({ cacheRead: 79_990, output: 5, text: "" }));
       });
 
-      await runPromptCacheKeepWarm(new AbortController().signal);
+      await runPass(new AbortController().signal);
       expect(sent).toEqual(["agent:main:dashboard:next"]);
       expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     });
@@ -2042,7 +2057,7 @@ describe("keep-warm eligibility", () => {
           );
         });
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(sent).toEqual(["agent:main:dashboard:ping"]);
         expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
       } finally {
@@ -2091,10 +2106,10 @@ describe("keep-warm eligibility", () => {
           );
         });
 
-        const retryAt = await runPromptCacheKeepWarm(new AbortController().signal);
+        const retryAt = await runPass(new AbortController().signal);
         expect(summaries).toEqual([]);
         now.mockReturnValue(retryAt);
-        await runPromptCacheKeepWarm(new AbortController().signal);
+        await runPass(new AbortController().signal);
         expect(summaries).toEqual([true]);
       } finally {
         promptCacheKeepWarmState.held.clear();
@@ -2279,6 +2294,24 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    {
+      name: "a refused summary while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
+      busy: true,
+      slot: "ping",
+    },
+    {
+      name: "a session above the history guard while another chat's summary is written",
+      firstAnswer: { provider: "anthropic", bytes: 14_000_000 },
+      busy: true,
+      slot: "none",
+    },
+    {
+      name: "a last look to a waiting summary",
+      busy: true,
+      afterDueMs: 50_000,
+      slot: "none",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
@@ -2318,7 +2351,7 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
-      promptCacheKeepWarmState.early.clear();
+      promptCacheKeepWarmState.summaries.clear();
       const sessionKey =
         "historyLimit" in row
           ? `agent:main:telegram:group:${scope.sessionId}`
@@ -2369,15 +2402,27 @@ describe("keep-warm eligibility", () => {
           );
         }
         const cancelEarly = vi.fn();
-        if ("early" in row) {
-          promptCacheKeepWarmState.early.set(key, {
+        if ("early" in row || "busy" in row) {
+          promptCacheKeepWarmState.summaries.set("busy" in row ? "main\u0000other" : key, {
             route: { provider: "openai", model: "gpt-5.6" },
-            ...(row.early === "sent"
-              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+            ...("busy" in row ? { idle: Promise.resolve() } : {}),
+            ...("early" in row && row.early === "sent"
+              ? {
+                  sent: {
+                    throughEntryId: anchorEntryId,
+                    tokensBefore: 0,
+                    ended: Promise.resolve(),
+                    end: () => {},
+                  },
+                }
               : {}),
             cancel: cancelEarly,
             cancelIfReplaced: () => {},
-            done: Promise.resolve(false),
+            signal: new AbortController().signal,
+            onAttempt: () => {},
+            onProgress: () => {},
+            end: () => {},
+            done: Promise.resolve(),
           });
         }
         if ("heldBefore" in row || "heldOther" in row) {
@@ -2516,7 +2561,11 @@ describe("keep-warm eligibility", () => {
           ).mockResolvedValue({ routeContext: { peerId: routePeer } } as never);
         }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const now = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(
+            replyTs + 28 * 60_000 + ("afterDueMs" in row ? (row.afterDueMs ?? 0) : 1_000),
+          );
         const lateAt = replyTs + 3 * 3_600_000;
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
@@ -2648,7 +2697,7 @@ describe("keep-warm eligibility", () => {
             });
           });
 
-        await runPromptCacheKeepWarm(controller.signal);
+        await runPass(controller.signal);
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"
@@ -2659,6 +2708,16 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("afterDueMs" in row) {
+          const next = promptCacheKeepWarmState.candidates.get(key)?.dueAtMs;
+          expect(next).toBeGreaterThan(Date.now());
+          expect(next).toBeLessThan(replyTs + 29 * 60_000);
+          const fullReads = () => reads.mock.calls.filter(([, options]) => options?.through).length;
+          expect(fullReads()).toBe(1);
+          promptCacheKeepWarmState.candidates.get(key)!.dueAtMs = 0;
+          await runPass(controller.signal);
+          expect(fullReads()).toBe(1);
+        }
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
         }
@@ -2819,7 +2878,7 @@ describe("keep-warm eligibility", () => {
           if ("append" in row) {
             expect(secondAppend).toBeTruthy();
             now.mockReturnValue(replyTs + 35 * 60_000);
-            await runPromptCacheKeepWarm(new AbortController().signal);
+            await runPass(new AbortController().signal);
             expect(forkSpy).toHaveBeenCalledTimes(1);
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
           }
@@ -2872,7 +2931,7 @@ describe("keep-warm eligibility", () => {
               promptTokens: row.promptTokens,
               pings: row.pings,
             });
-            await runPromptCacheKeepWarm(controller.signal);
+            await runPass(controller.signal);
             expect(promptCacheKeepWarmState.held.get(key, binding)?.source.entryId).toBe(entryId);
             expect(promptCacheKeepWarmState.held.get(key, target)).toBe(held);
             expect(promptCacheKeepWarmState.held.get(key, other)?.source.sessionId).toBe(
@@ -2914,7 +2973,7 @@ describe("keep-warm eligibility", () => {
             promptTokens: row.promptTokens,
             pings: row.pings,
           });
-          await runPromptCacheKeepWarm(controller.signal);
+          await runPass(controller.signal);
           expect(forkSpy).toHaveBeenCalledTimes(2);
           const second = promptCacheKeepWarmState.held.get(key, secondTarget);
           expect(second?.source.entryId).toBe(secondAnchor);
@@ -2946,7 +3005,7 @@ describe("keep-warm eligibility", () => {
           vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
             agents: { defaults: { promptCacheKeepWarm: false } },
           });
-          await runPromptCacheKeepWarm(new AbortController().signal);
+          await runPass(new AbortController().signal);
           expect(promptCacheKeepWarmState.held.get(key, originalManager.getSessionTarget())).toBe(
             pending,
           );
@@ -3051,7 +3110,7 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
-        promptCacheKeepWarmState.early.clear();
+        promptCacheKeepWarmState.summaries.clear();
         promptCacheKeepWarmState.recoverAtMs = recoverAtMs;
         vi.restoreAllMocks();
       }

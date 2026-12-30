@@ -438,7 +438,6 @@ export default definePluginEntry({
 
         const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
         const videos: GeneratedVideoAsset[] = [];
-        const downloadLabel = `Runway generated video download for task ${taskId}`;
         for (const [index, url] of outputUrls.entries()) {
           videos.push(
             await downloadGeneratedVideoAsset({
@@ -447,27 +446,14 @@ export default definePluginEntry({
               defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
               fetchFn,
               provider: "runway",
-              label: downloadLabel,
-              requestFailedMessage: `${downloadLabel} failed`,
+              taskId,
+              label: "Runway generated video download",
+              requestFailedMessage: "Runway generated video download failed",
               index,
               maxBytes,
               validateBinaryResponse: true,
               metadata: { sourceUrl: url },
               dispatcherPolicy,
-            }).catch((error: unknown) => {
-              const message = error instanceof Error ? error.message : String(error);
-              if (
-                (error instanceof Error && error.name === "TimeoutError") ||
-                message.startsWith(downloadLabel) ||
-                message.startsWith(deadline.label)
-              ) {
-                throw error;
-              }
-              const failure = error instanceof Error ? error : new Error(message, { cause: error });
-              Object.defineProperty(failure, "message", {
-                value: `${downloadLabel}: ${message}; retrieve this task through the Runway API, then download its output.`,
-              });
-              throw failure;
             }),
           );
         }
