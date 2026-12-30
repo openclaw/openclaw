@@ -253,7 +253,7 @@ function combineTextTiming(
     const previous = textAppends ?? textArrivals(start, prefix.length, prefixBuffered);
     const length = prefix.length + suffixLength;
     if (!previous.previous && !/\S/u.test(suffix)) {
-      textAppends = { ...previous, end: length };
+      textAppends = { ...unverifiedArrival(latest, prefixBuffered), end: length };
     } else if (previous.previous?.previous) {
       textAppends = {
         ...unverifiedArrival(latest, suffixBuffered),

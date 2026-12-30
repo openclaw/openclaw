@@ -5346,6 +5346,44 @@ it.each([
   });
 });
 
+it.each([false, true])(
+  "passive whitespace becomes visible across appends: split=%s",
+  async (split) => {
+    const clock = producerClock();
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const inner = await wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: "\n\n", to: "<br>" }],
+    })(model, { messages: [] });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      () => queue,
+      callContext(model, "newlines"),
+    )(model, { messages: [] });
+    clock.mockReturnValue(start + 10);
+    source.push({ type: "text_delta", contentIndex: 0, delta: split ? "\n" : "\n\n" });
+    if (split) {
+      clock.mockReturnValue(start + 40);
+      source.push({ type: "text_delta", contentIndex: 0, delta: "\n" });
+    }
+    const next = await inner[Symbol.asyncIterator]().next();
+    if (next.done || next.value.type !== "text_delta") {
+      throw new Error("missing replacement");
+    }
+    queue.push(next.value);
+    clock.mockReturnValue(start + 100);
+    finishTextAt100(queue, model, "<br>");
+    expect(await collectTextDelivery(stream)).toEqual([["<br>", false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "<br>" }]);
+    expect(await exportedTiming()).toEqual(
+      split
+        ? { first: undefined, bound: 40, generation: undefined }
+        : { first: 10, bound: undefined, generation: 90 },
+    );
+  },
+);
+
 it.each([
   "blank snapshot",
   "visible snapshot",
