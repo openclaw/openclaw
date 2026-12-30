@@ -935,6 +935,22 @@ class GatewaySwitchFixture(GatewayFixture):
             cache.unlink(missing_ok=True)
             system_router = router.rename(alternate / router.name)
             system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+            # A quoted path works in GIO. Generic XDG already delivers
+            # through the system index or through its cacheless scan.
+            spaced_image = outer.rename(outer.with_name("Selected image.AppImage"))
+            os.environ["APPIMAGE"] = str(spaced_image)
+            for indexed in (True, False):
+                if not indexed:
+                    system_cache.unlink()
+                generated.write_text(legacy_entry.replace(str(previous), str(spaced_image)))
+                app = restart_for_registration(inner)
+                expect_current_handler(spaced_image, declaration=mime)
+                if cache.exists() or self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("A quoted choice masked the working system router")
+                generated.unlink()
+            spaced_image.rename(outer)
+            os.environ["APPIMAGE"] = str(outer)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             spaced = f"[Default Applications]\n{mime} ={system_router.name};\n".encode()
             preferences.write_bytes(spaced)
             app = restart_for_registration(inner)
@@ -1181,6 +1197,20 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_current_handler(outer, declaration=mime)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Selecting the portable image did not deliver the link")
+            # XFCE can select a route that is already shared. A move
+            # should leave that route available in other sessions.
+            preferences.unlink()
+            desktop.write_bytes(single_default)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            outer = outer.rename(outer.with_name("Shared.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer, declaration=mime)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if cache.read_bytes() != listed or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("Moving the XFCE selection removed the existing shared route")
+            expect_handler(generated.name)
+            desktop.unlink()
             # Generic xdg-utils skip Tauri's quoted command and use the
             # lower saved router. GIO still honors the user's first choice.
             preferences.write_bytes(single_default)

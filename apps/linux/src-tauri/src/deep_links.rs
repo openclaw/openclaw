@@ -1159,6 +1159,19 @@ pub(crate) fn register_linux(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let exec = desktop_exec(target);
+    // A quoted choice can work only in GIO. When generic XDG already
+    // reaches a system fallback, keep both routes instead of hiding that
+    // fallback behind a new user slot or a cacheless declaration.
+    let selection_only = desktop_only
+        || (matches!(action, Registration::Selected { .. })
+            && prior_order.is_empty()
+            && exec.as_deref().is_some_and(|line| line.starts_with('"'))
+            && default.as_deref().is_ok_and(|id| {
+                !id.is_empty()
+                    && id != generated
+                    && (id != launcher || !drops_url)
+                    && installed_handler(id)
+            }));
     // GIO can reach a saved backup while XDG sees an empty or
     // stale result. A failed query is not evidence of either.
     let missing_backup = matches!(
@@ -1168,7 +1181,7 @@ pub(crate) fn register_linux(
             ..
         }
     ) && default.is_ok();
-    let mut defer = desktop_only && !installed;
+    let mut defer = selection_only && !installed;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {
         // D-Bus activation can omit Exec. A removal still names the
@@ -1202,7 +1215,7 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        defer = desktop_only && (withdraw || (withdrawn && !advertises));
+        defer = selection_only && (withdraw || (withdrawn && !advertises));
         // GIO alone may have selected this ID only for the current
         // desktop. A conflicting XDG choice still needs its own route.
         let restore = withdrawn && !removed && !defer && (!keep || shared_router);
@@ -1289,9 +1302,11 @@ pub(crate) fn register_linux(
                         return false;
                     }
                 }
-                // A desktop-only repair can revive a dead shared entry.
-                // Keep live declarations intact, including Tauri's bare type.
-                defer |= desktop_only && glib::find_program_in_path(&previous).is_none();
+                // A move makes the old command disappear. Keep an existing
+                // leading slot without promoting a desktop-only backup.
+                defer |= selection_only
+                    && !(advertises && prior_order.first() == Some(&generated))
+                    && glib::find_program_in_path(&previous).is_none();
                 can_repair_target(&entry, &previous, target, product, &mime, image_version)
             });
         let exec = exec.filter(|_| repair);
@@ -1319,7 +1334,7 @@ pub(crate) fn register_linux(
             }
         }
         let write = registered.as_deref() != Some(exec.as_str())
-            || (!preserve_discovery && !desktop_only && types == mime)
+            || (!preserve_discovery && !selection_only && types == mime)
             || restore_order
             || (!record_only && command.as_deref() != Some(exec.as_str()))
             || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
@@ -1347,7 +1362,7 @@ pub(crate) fn register_linux(
             }
             entry.set_value("Desktop Entry", "MimeType", "");
             entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else if !desktop_only && !preserve_discovery {
+        } else if !selection_only && !preserve_discovery {
             // The generic cacheless scan needs a literal trailing delimiter.
             entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         }
@@ -1360,7 +1375,7 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if removed || preserve_discovery {
+    if removed || preserve_discovery || selection_only {
         return Ok(());
     }
     if offer {
