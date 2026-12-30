@@ -4,6 +4,7 @@ import {
   skipHorizontalWhitespace,
   skipWhitespace,
 } from "../../tool-call-repair/src/grammar.js";
+import { isInAssistantTraceLine } from "./assistant-trace-lines.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
 import {
   findMarkdownCodeRegions as findCodeRegions,
@@ -358,6 +359,9 @@ export function stripToolCallXmlTagsInternal(
     }
 
     const tag = parseToolCallTagAt(text, idx);
+    if (tag && !tag.isClose && toolCallBlockTagName === null && isInAssistantTraceLine(text, idx)) {
+      continue;
+    }
     if (projection && (tag?.isTruncated || isToolCallTagPrefix(text, idx))) {
       projection.appendSafe = false;
     }

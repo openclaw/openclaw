@@ -1355,6 +1355,15 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: [
+      "[Tool Result for ID lookup]\n~~~text\n[Tool Call: lookup]\ninternal output\n~~~",
+      "NO_REPLY",
+    ],
+    enforce: false,
+    recover: false,
+    delivered: [],
+  },
+  {
     text: ["```", "const n = 1;\n```"],
     enforce: false,
     recover: false,
@@ -1686,6 +1695,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "Tool result: <tool_call>{}\n<final>Counter B.</final>\n<tool_call>{}</tool_call>",
     "Tool result: [TOOL_RESULT] output: started\n<final>Counter B.</final>\n[TOOL_RESULT] {} [/TOOL_RESULT]",
     '[Tool Result for ID lookup]\n{"output":"ok"}\n<think>Checked.</think><final>Counter B.</final>',
     [

@@ -1,12 +1,12 @@
 import {
   consumeJsonish,
   type DowngradedToolCallScan,
-  INTERNAL_TRACE_LINE_RE,
   scanDowngradedToolCalls,
   scanLegacyBracketToolCallBlocks,
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
 } from "./assistant-text-transforms.js";
+import { isInAssistantTraceLine } from "./assistant-trace-lines.js";
 import { isInsideMarkdownCodeRegion as isInsideCode } from "./markdown-code-regions.js";
 import {
   findMarkdownCodeRegions as findCodeRegions,
@@ -49,7 +49,7 @@ function scanHistoricalContext(
 }
 
 const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\x5b\x5d\r\n]*(?:\]|(?=\r?\n\[|$))/gi;
-const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/i;
+const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/gi;
 
 function structuredResultEnd(input: string, headerEnd: number): number | null {
   const payload = input.slice(headerEnd).trimStart();
@@ -84,8 +84,14 @@ function resultEnd(
     return structured;
   }
   const after = structured ?? headerEnd;
-  const next = input.slice(after, end).search(NEXT_TOOL_HEADER);
-  return next < 0 ? end : after + next;
+  const rest = input.slice(after, end);
+  let code: ReturnType<typeof findCodeRegions> | undefined;
+  for (const next of rest.matchAll(NEXT_TOOL_HEADER)) {
+    if (!isInsideCode(next.index + next[0].length, (code ??= findCodeRegions(rest)))) {
+      return after + next.index;
+    }
+  }
+  return end;
 }
 
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
@@ -181,10 +187,9 @@ export function stripBlockToolResults(
   let index = 0;
   for (const match of source.matchAll(TOOL_RESULT_HEADER)) {
     const start = match.index;
-    const lineStart = source.lastIndexOf("\n", start) + 1;
     const previousEnd = hidden.at(-1)?.end;
     if (
-      INTERNAL_TRACE_LINE_RE.test(source.slice(lineStart, start).trim()) ||
+      isInAssistantTraceLine(source, start) ||
       isInsideCode(start, hidden) ||
       regions.some(
         (region) =>
