@@ -3128,7 +3128,6 @@ gh() {
 promote_android_release_asset() { record android; }
 promote_windows_release_assets() { record windows; }
 wait_for_core_npm_visibility() { :; }
-sync_npm_beta_floor() { :; }
 verify_published_release() {
   record "verify:workflow=$openclaw_npm_expected_workflow_ref"
   record "verify-attempt:\${openclaw_npm_run_attempt:-}"
