@@ -19,6 +19,8 @@ read_when:
 
 Do not compare the latency of the two. Filter by this attribute, or by the operation name in `gen_ai.client.operation.duration`.
 
+Model-call byte counts and time-to-first-byte measurements keep observed zero values in both spans and histograms. Missing measurements stay absent, and negative or non-finite values are omitted. Time to first byte is the first observable streamed event, not first content or token timing.
+
 For Codex, each provider response inside the turn also appears as an `openclaw.model.response.observed` event on the turn's span, with the token counts Codex reported. These events can be incomplete. Use `openclaw.tokens` for accounting.
 
 ## Claude Code CLI model-call fidelity
