@@ -938,6 +938,50 @@ describe("history guard compaction at the request boundary", () => {
     ]);
   });
 
+  it("leaves room for more images after a compaction for stored size", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Check each screen", timestamp: 1 });
+    const compactedAt: number[] = [];
+    for (let step = 0; step < 30; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+      });
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: SettingsManager.inMemory({
+          compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 20_000 },
+          retry: { enabled: false },
+        }),
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      replies = ["summary"];
+      await f.prepareRequest(100).catch((error: unknown) => {
+        expect(error).toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+        compactedAt.push(step);
+      });
+      f.session.dispose();
+    }
+    expect(compactedAt.length).toBeGreaterThan(1);
+    const stepsBetween = compactedAt.slice(1).map((step, index) => step - compactedAt[index]!);
+    expect(Math.min(...stepsBetween)).toBeGreaterThanOrEqual(6);
+  });
+
   it("sends unseen images with a later message that has images of its own", async () => {
     const limits = { maxBytes: 262_144, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
