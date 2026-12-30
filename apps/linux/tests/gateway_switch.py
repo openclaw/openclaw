@@ -323,15 +323,23 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.unlink(missing_ok=True)
         generated.unlink()
         inactive = preferences.with_name("other-mimeapps.list")
-        inactive.write_text("[Default Applications]\nbroken\n")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        if not generated.is_file() or preferences.exists():
-            raise RuntimeError("An unreadable inactive desktop should block only a global default")
+        broken = b"[Default Applications]\nbroken\n"
+        for invalid in (preferences, inactive):
+            invalid.write_bytes(broken)
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            if not generated.is_file() or invalid.read_bytes() != broken or (invalid != preferences and preferences.exists()):
+                raise RuntimeError("A malformed preference should block only a global default")
+            if shutil.which("update-desktop-database"):
+                expect_current_handler()
+            if invalid == preferences:
+                preferences.unlink()
+                generated.unlink()
+                cache.unlink(missing_ok=True)
         inactive.write_bytes(single_default)
         cache.unlink(missing_ok=True)
-        record("restart creates a launcher without overriding an unreadable desktop preference")
+        record("restart indexes a launcher without replacing malformed active or inactive preferences")
 
         # An interrupted registration can leave only the command on disk.
         if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
@@ -389,18 +397,18 @@ class GatewaySwitchFixture(GatewayFixture):
         receiver.chmod(0o700)
         received = Path.home() / "link-received"
 
-        def restart_with_receiver(handler_id, *, offline=False, redirect=None):
+        def restart_with_receiver(handler_id, *, offline=None, redirect=None):
             selected = preferences.read_bytes()
             saved = generated.read_bytes()
             expect_handler(handler_id)
             unavailable = receiver.with_suffix(".offline")
-            if offline:
-                receiver.rename(unavailable)
+            if offline is not None:
+                offline.rename(unavailable)
             app = restart()
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")
-            if offline:
-                unavailable.rename(receiver)
+            if offline is not None:
+                unavailable.rename(offline)
             if preferences.read_bytes() != selected or generated.read_bytes() != saved:
                 raise RuntimeError(f"Restart displaced the selected command for {handler_id}")
             if redirect is not None:
@@ -420,27 +428,31 @@ class GatewaySwitchFixture(GatewayFixture):
             )
             preferences.write_text(f"[Default Applications]\n{mime}={stale.name};\n")
             app = restart_with_receiver(stale.name)
-            app = restart_with_receiver(stale.name, offline=True)
+            app = restart_with_receiver(stale.name, offline=receiver)
             working.unlink()
         record("restart preserves working launchers shadowed by stale copies of the same ID")
 
         # A user can edit the generated entry to launch a wrapper with the
         # original executable's name. Its file identity is different.
         preferences.write_bytes(single_default)
+        indexed_entry = old_entry.replace(f"MimeType={mime}\n", f"MimeType={mime};\n")
         for name in (binary.name, "OpenClaw.AppImage", "OpenClaw-2026.12.23-amd64.AppImage"):
             wrapper = installed / name
             receiver.rename(wrapper)
-            generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
+            generated.write_text(indexed_entry.replace(f'"{previous}"', str(wrapper)))
             app = restart_with_receiver(generated.name)
+            if name == binary.name:
+                generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
+                app = restart_with_receiver(generated.name, offline=wrapper)
             wrapper.rename(receiver)
         # The same symlink can select a different program after startup.
         alias = installed / binary.name
         alias.symlink_to(binary)
-        generated.write_text(old_entry.replace(f'"{previous}"', str(alias)))
+        generated.write_text(indexed_entry.replace(f'"{previous}"', str(alias)))
         app = restart_with_receiver(generated.name, redirect=alias)
         current = installed / "current"
         current.symlink_to(binary.parent)
-        generated.write_text(old_entry.replace(f'"{previous}"', str(current / binary.name)))
+        generated.write_text(indexed_entry.replace(f'"{previous}"', str(current / binary.name)))
         app = restart_with_receiver(generated.name, redirect=current)
         current.unlink()
         alias.unlink()

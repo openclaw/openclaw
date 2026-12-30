@@ -248,7 +248,7 @@ fn saved_registration(
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut selected = false;
-    let assign = others.is_empty() && gio != generated;
+    let mut assign = others.is_empty() && gio != generated;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -264,7 +264,19 @@ fn saved_registration(
                 continue;
             }
             let entry = KeyFile::new();
-            entry.load_from_file(&file, KeyFileFlags::NONE)?;
+            if let Err(error) = entry.load_from_file(&file, KeyFileFlags::NONE) {
+                // GIO skips malformed files. A fresh profile can still index
+                // its launcher, but must not write a default over that file.
+                if !installed
+                    && gio.is_empty()
+                    && xdg.is_empty()
+                    && error.matches(glib::KeyFileError::Parse)
+                {
+                    assign = false;
+                    continue;
+                }
+                return Err(error.into());
+            }
             if !entry.has_group(DEFAULTS) || !entry.has_key(DEFAULTS, mime)? {
                 continue;
             }
@@ -433,9 +445,18 @@ pub(crate) fn register_linux(
             .ancestors()
             .take_while(|path| !target.starts_with(path))
             .any(Path::is_symlink);
+        // Tauri always quoted Exec. Only this registrar writes unquoted
+        // commands, and it always terminates the MIME list. A mixed pair
+        // identifies an edited command even while its program is missing.
+        let edited = previous != target
+            && !command.starts_with('"')
+            && entry
+                .value("Desktop Entry", "MimeType")
+                .is_ok_and(|types| !types.ends_with(';'));
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
             || redirected
+            || edited
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || (!same_or_missing(&previous, target)
                 && !upgrades_image(&entry, &previous, product, &mime, &version))
