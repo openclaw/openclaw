@@ -3,6 +3,7 @@ import { parseAccessGroupAllowFromEntry } from "../channels/allow-from.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
 import { readChannelAllowFromStore } from "./pairing-store.read.js";
+import type { PairingChannel } from "./pairing-store.types.js";
 
 type ChannelSettings = {
   accounts?: Record<string, ChannelSettings | undefined>;
@@ -37,10 +38,11 @@ function listDirectSenders(accountId: string): string[] {
 }
 
 export async function readPairedAndListedDirectSenders(
-  ...args: Parameters<typeof readChannelAllowFromStore>
+  channel: PairingChannel,
+  env?: NodeJS.ProcessEnv,
+  accountId?: string,
 ): Promise<string[]> {
-  const [channel, , accountId] = args;
-  const paired = await readChannelAllowFromStore(...args);
+  const paired = await readChannelAllowFromStore(channel, env, accountId);
   return channel === "qqbot"
     ? [...paired, ...listDirectSenders(normalizeAccountId(accountId))]
     : paired;
