@@ -1434,9 +1434,15 @@ describe("runMessageAction plugin dispatch", () => {
         jsonResult({ ok: true }),
       );
       const resolveAutoThreadId = vi.fn(
-        ({ replyToId, accountId }: { replyToId?: string | null; accountId?: string | null }) =>
+        ({
+          replyToId,
+          accountId: lookupAccount,
+        }: {
+          replyToId?: string | null;
+          accountId?: string | null;
+        }) =>
           mode === "empty"
-            ? accountId
+            ? lookupAccount
               ? "77"
               : undefined
             : replyToId === "005"
