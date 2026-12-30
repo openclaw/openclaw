@@ -356,11 +356,10 @@ describe("renderAssistantRequestFailureCopy", () => {
 
   it("renders bounded recovery guidance for local ACP coordination detail codes without raw lease ids", () => {
     for (const detailCode of [
-      AcpRuntimeError.toolOwnershipChanged,
+      "ACPX_TOOL_OWNERSHIP_CHANGED",
       ACPX_STALE_HANDLE,
-      AcpRuntimeError.generationSuperseded,
-      AcpRuntimeError.processLeaseConflict,
-      AcpRuntimeError.sessionChangedBeforeSend,
+      "ACPX_GENERATION_SUPERSEDED",
+      "ACPX_PROCESS_LEASE_CONFLICT",
     ]) {
       const error = new AcpRuntimeError(
         "ACP_TURN_FAILED",
@@ -377,10 +376,10 @@ describe("renderAssistantRequestFailureCopy", () => {
   });
 
   it("orders ACP tool binding and process lease guidance by what clears them", () => {
-    const toolBinding = renderRuntimeCoordinationFailureCopy(AcpRuntimeError.toolOwnershipChanged);
+    const toolBinding = renderRuntimeCoordinationFailureCopy("ACPX_TOOL_OWNERSHIP_CHANGED");
     expect(toolBinding).toContain("Start a new conversation with /new, then send");
     expect(toolBinding).not.toMatch(/try your message again/iu);
-    const lease = renderRuntimeCoordinationFailureCopy(AcpRuntimeError.processLeaseConflict);
+    const lease = renderRuntimeCoordinationFailureCopy("ACPX_PROCESS_LEASE_CONFLICT");
     expect(lease).toContain("could not confirm that it owns the local agent process");
     expect(lease).toMatch(
       /Restart OpenClaw, then send.*If it is still refused, start a new conversation with \/new/u,

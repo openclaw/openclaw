@@ -110,21 +110,20 @@ describe("ACP runtime errors", () => {
   it("preserves foreign detailCode and recognizes local ACP coordination fences only", () => {
     const foreign = Object.assign(new Error("ACP session tool ownership changed."), {
       code: "ACP_TURN_FAILED",
-      detailCode: AcpRuntimeError.toolOwnershipChanged,
+      detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
     });
     const wrapped = toAcpRuntimeError({ error: foreign, ...fallback });
-    expect(wrapped.detailCode).toBe(AcpRuntimeError.toolOwnershipChanged);
-    expect(getAcpRuntimeCoordinationDetailCode(foreign)).toBe(AcpRuntimeError.toolOwnershipChanged);
-    expect(getAcpRuntimeCoordinationDetailCode(wrapped)).toBe(AcpRuntimeError.toolOwnershipChanged);
+    expect(wrapped.detailCode).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(getAcpRuntimeCoordinationDetailCode(foreign)).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(getAcpRuntimeCoordinationDetailCode(wrapped)).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
     expect(isAcpRuntimeCoordinationError(foreign)).toBe(true);
     expect(isAcpRuntimeCoordinationError(wrapped)).toBe(true);
 
     for (const detailCode of [
       ACPX_STALE_HANDLE,
-      AcpRuntimeError.sessionChangedBeforeSend,
-      AcpRuntimeError.toolOwnershipChanged,
-      AcpRuntimeError.generationSuperseded,
-      AcpRuntimeError.processLeaseConflict,
+      "ACPX_TOOL_OWNERSHIP_CHANGED",
+      "ACPX_GENERATION_SUPERSEDED",
+      "ACPX_PROCESS_LEASE_CONFLICT",
     ]) {
       const error = new AcpRuntimeError("ACP_TURN_FAILED", "local fence", { detailCode });
       expect(getAcpRuntimeCoordinationDetailCode(error)).toBe(detailCode);
@@ -147,7 +146,7 @@ describe("ACP runtime errors", () => {
     expect(
       isAcpRuntimeCoordinationError(
         Object.assign(new Error("not an acp error"), {
-          detailCode: AcpRuntimeError.toolOwnershipChanged,
+          detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
         }),
       ),
     ).toBe(false);

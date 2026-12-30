@@ -267,7 +267,7 @@ it.each([
     "local ACP tool ownership fence",
     () =>
       new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
-        detailCode: AcpRuntimeError.toolOwnershipChanged,
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
       }),
     false,
   ],
@@ -283,7 +283,7 @@ it.each([
     "local ACP generation superseded fence",
     () =>
       new AcpRuntimeError("ACP_TURN_FAILED", "ACP runtime operation was superseded by reset.", {
-        detailCode: AcpRuntimeError.generationSuperseded,
+        detailCode: "ACPX_GENERATION_SUPERSEDED",
       }),
     false,
   ],
@@ -291,7 +291,7 @@ it.each([
     "local ACP process lease conflict fence",
     () =>
       new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP process lease belongs to another owner", {
-        detailCode: AcpRuntimeError.processLeaseConflict,
+        detailCode: "ACPX_PROCESS_LEASE_CONFLICT",
       }),
     false,
   ],

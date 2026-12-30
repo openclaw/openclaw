@@ -13,7 +13,6 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { AcpRuntimeError } from "../runtime-api.js";
 import {
   createHeldCall,
   createTestGate,
@@ -194,7 +193,7 @@ it("does not latch non-native tool ownership on a cold persisted status read bef
       });
       await expect(runtime.ensureSession(admissionInput)).rejects.toMatchObject({
         code: "ACP_TURN_FAILED",
-        detailCode: AcpRuntimeError.toolOwnershipChanged,
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
         message: "ACP session tool ownership changed.",
       });
     } finally {

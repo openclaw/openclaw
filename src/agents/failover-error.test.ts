@@ -671,19 +671,16 @@ describe("isNonProviderRuntimeCoordinationError", () => {
   it("treats local ACP runtime coordination fences as coordination without masking provider errors", () => {
     const coordinationErrors = [
       new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
-        detailCode: AcpRuntimeError.toolOwnershipChanged,
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
       }),
       new AcpRuntimeError("ACP_TURN_FAILED", "ACP runtime operation was superseded by reset.", {
-        detailCode: AcpRuntimeError.generationSuperseded,
+        detailCode: "ACPX_GENERATION_SUPERSEDED",
       }),
       new AcpRuntimeError("ACP_TURN_FAILED", "ACP handle no longer owns this runtime record.", {
         detailCode: ACPX_STALE_HANDLE,
       }),
       new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP process lease belongs to another owner", {
-        detailCode: AcpRuntimeError.processLeaseConflict,
-      }),
-      new AcpRuntimeError("ACP_TURN_FAILED", "Conversation history changed before send.", {
-        detailCode: AcpRuntimeError.sessionChangedBeforeSend,
+        detailCode: "ACPX_PROCESS_LEASE_CONFLICT",
       }),
     ];
     for (const error of coordinationErrors) {

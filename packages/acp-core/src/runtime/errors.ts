@@ -19,9 +19,6 @@ const ACP_ERROR_CODE_SET = new Set<AcpRuntimeErrorCode>(ACP_ERROR_CODES);
 
 export class AcpRuntimeError extends Error {
   static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
-  static readonly toolOwnershipChanged = "ACPX_TOOL_OWNERSHIP_CHANGED";
-  static readonly generationSuperseded = "ACPX_GENERATION_SUPERSEDED";
-  static readonly processLeaseConflict = "ACPX_PROCESS_LEASE_CONFLICT";
   readonly code: AcpRuntimeErrorCode;
   readonly detailCode?: string;
   override readonly cause?: unknown;
@@ -41,10 +38,9 @@ export class AcpRuntimeError extends Error {
 
 const ACPX_LOCAL_COORDINATION_DETAIL_CODES = new Set<string>([
   ACPX_STALE_HANDLE,
-  AcpRuntimeError.sessionChangedBeforeSend,
-  AcpRuntimeError.toolOwnershipChanged,
-  AcpRuntimeError.generationSuperseded,
-  AcpRuntimeError.processLeaseConflict,
+  "ACPX_TOOL_OWNERSHIP_CHANGED",
+  "ACPX_GENERATION_SUPERSEDED",
+  "ACPX_PROCESS_LEASE_CONFLICT",
 ]);
 
 function getForeignAcpRuntimeError(value: unknown): {

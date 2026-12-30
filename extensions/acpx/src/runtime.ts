@@ -124,6 +124,7 @@ const OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV = "OPENCLAW_TOOLS_MCP_AGENT_SESSI
 const ACPX_IDLE_WORKER_TIMEOUT_MS = 15 * 60_000;
 const ACPX_MAX_IDLE_WORKERS = 4;
 const ACPX_NATIVE_CANCEL_GRACE_MS = 10_000;
+const ACPX_PROCESS_LEASE_CONFLICT = "ACPX_PROCESS_LEASE_CONFLICT";
 type AcpxHandleOperationSnapshot = Readonly<{
   generation: AcpxGeneration;
   record: AcpLoadedSessionRecord;
@@ -752,7 +753,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         throw new AcpRuntimeError(
           "ACP_TURN_FAILED",
           `ACPX process lease ${identity.leaseId} belongs to another gateway`,
-          { detailCode: AcpRuntimeError.processLeaseConflict },
+          { detailCode: ACPX_PROCESS_LEASE_CONFLICT },
         );
       }
       if (
@@ -764,7 +765,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         throw new AcpRuntimeError(
           "ACP_TURN_FAILED",
           `ACPX process lease ${identity.leaseId} belongs to another session`,
-          { detailCode: AcpRuntimeError.processLeaseConflict },
+          { detailCode: ACPX_PROCESS_LEASE_CONFLICT },
         );
       }
     }
@@ -961,14 +962,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       throw new AcpRuntimeError(
         "ACP_SESSION_INIT_FAILED",
         "ACP process lease belongs to another owner",
-        { detailCode: AcpRuntimeError.processLeaseConflict },
+        { detailCode: ACPX_PROCESS_LEASE_CONFLICT },
       );
     }
     if (!isOpenClawLeaseAwareAcpxProcessCommand({ command, wrapperRoot: this.wrapperRoot })) {
       throw new AcpRuntimeError(
         "ACP_SESSION_INIT_FAILED",
         "ACP process lease has no owned wrapper",
-        { detailCode: AcpRuntimeError.processLeaseConflict },
+        { detailCode: ACPX_PROCESS_LEASE_CONFLICT },
       );
     }
     await this.processLeaseStore.save({

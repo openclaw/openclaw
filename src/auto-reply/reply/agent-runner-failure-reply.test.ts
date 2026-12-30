@@ -176,26 +176,13 @@ it("does not trust provider codes as runtime coordination provenance", () => {
 });
 
 it.each([
-  [
-    AcpRuntimeError.toolOwnershipChanged,
-    "ACP session tool ownership changed.",
-    "tool binding changed",
-  ],
+  ["ACPX_TOOL_OWNERSHIP_CHANGED", "ACP session tool ownership changed.", "tool binding changed"],
   [ACPX_STALE_HANDLE, "ACP handle no longer owns this runtime record.", "was replaced"],
+  ["ACPX_GENERATION_SUPERSEDED", "ACP runtime operation was superseded by reset.", "was reset"],
   [
-    AcpRuntimeError.generationSuperseded,
-    "ACP runtime operation was superseded by reset.",
-    "was reset",
-  ],
-  [
-    AcpRuntimeError.processLeaseConflict,
+    "ACPX_PROCESS_LEASE_CONFLICT",
     "ACPX process lease lease-canary-987654 belongs to another gateway",
     "could not confirm that it owns the local agent process",
-  ],
-  [
-    AcpRuntimeError.sessionChangedBeforeSend,
-    "Conversation history changed before send.",
-    "changed before your message was sent",
   ],
 ] as const)(
   "renders actionable recovery guidance for local ACP coordination fence %s without raw diagnostics",
@@ -224,7 +211,7 @@ it.each([
 
 it("does not trust forged provider codes as ACP coordination provenance", () => {
   const forged = new FailoverError("private provider diagnostic", {
-    code: AcpRuntimeError.toolOwnershipChanged,
+    code: "ACPX_TOOL_OWNERSHIP_CHANGED",
     provider: "private-provider",
     reason: "server_error",
     status: 500,
