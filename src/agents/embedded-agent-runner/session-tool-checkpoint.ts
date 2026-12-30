@@ -90,7 +90,7 @@ function fingerprintSettings(
   output: Map<string, string>,
 ): ReadonlyMap<string, string> {
   const depth = path[0] === "plugins" ? (path[1] === "entries" ? 5 : 2) : 2;
-  if (path.length < depth && isRecord(value)) {
+  if (path.length < depth && isRecord(value) && Object.keys(value).length > 0) {
     for (const [key, child] of Object.entries(value)) {
       fingerprintSettings(child, [...path, key], output);
     }

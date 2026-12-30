@@ -2158,6 +2158,11 @@ describe("session tool surface", () => {
       "plugins.entries.search.config.webSearch",
     ],
     [
+      "an empty plugin entry",
+      { plugins: { entries: { search: { config: { webSearch: {} } }, other: {} } } },
+      "plugins.entries.other",
+    ],
+    [
       "a rule for one sender",
       { tools: { toolsBySender: { "e164:+15550100": { deny: ["exec"] } } } },
       "tools.toolsBySender",
