@@ -394,11 +394,22 @@ export async function captureSessionEventTargetForHost(
     const destinationSettings = entry
       ? { permissionMode: entry.permissionMode, toolOverrides: entry.toolOverrides }
       : undefined;
+    const savedSettings = producerPolicy?.settings;
+    const savedMode = savedSettings?.permissionMode;
+    const currentMode = destinationSettings?.permissionMode;
+    const producerPolicySettings =
+      options.restored && savedSettings
+        ? {
+            ...savedSettings,
+            permissionMode:
+              savedMode === "read-only" || (savedMode && currentMode) ? savedMode : currentMode,
+          }
+        : savedSettings;
     const callerSettings = callerAgentMatches ? caller?.sessionEventSettings : undefined;
     const producerSettings =
-      producerPolicy?.settings && callerSettings
-        ? narrowSessionEventSettings(producerPolicy.settings, callerSettings)
-        : (producerPolicy?.settings ?? callerSettings);
+      producerPolicySettings && callerSettings
+        ? narrowSessionEventSettings(producerPolicySettings, callerSettings)
+        : (producerPolicySettings ?? callerSettings);
     const requester =
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
     const asker = requester?.asker ?? requester;

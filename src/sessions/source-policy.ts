@@ -62,10 +62,6 @@ export function restoreSourcePolicy(
   const captured = captureSourcePolicy(policy ?? {}, origin);
   return {
     ...captured,
-    settings: captured.settings && {
-      ...captured.settings,
-      permissionMode: captured.settings.permissionMode ?? "full",
-    },
     ...(!trusted && { toolsAllow: [] }),
     sender: signIn
       ? {

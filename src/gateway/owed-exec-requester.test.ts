@@ -648,6 +648,22 @@ describe("configured channel owner's saved work after a restart", () => {
       turns: [inDirect, inGroup],
     },
     {
+      name: "a chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "guarded" } }],
+      turns: [{ senderId: "111" }],
+    },
+    {
+      name: "a read-only chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "read-only" } }],
+      turns: [{ mode: "read-only", senderId: "111" }],
+    },
+    {
+      name: "a chat that got a permission mode",
+      saved: [{ settings: {} }],
+      current: "guarded",
+      turns: [{ mode: "guarded", senderId: "111" }],
+    },
+    {
       name: "a limit that cannot be read",
       saved: [{ toolsAllow: 7, sender: anna }],
       turns: [{ tools: [], senderId: "111" }],
@@ -657,24 +673,30 @@ describe("configured channel owner's saved work after a restart", () => {
       saved: [{ toolsAllow: ["read"], sender: { senderId: "222" } }],
       turns: [{ tools: [], senderId: "111" }],
     },
-  ])("gives each turn only its own saved limit and sender: $name", ({ saved, turns }) =>
+  ])("gives each turn only its own saved limit and sender: $name", ({ saved, current, turns }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec } = await ownerFixture(stateDir);
       for (const [index, sourcePolicy] of saved.entries()) {
         await oweExec(`exec:${index}`, source, { sourceRunId: "one-run", sourcePolicy });
       }
+      if (current) {
+        await patchSessionEntryCore(exec.target, () => ({ permissionMode: "guarded" }), {});
+      }
       const wakes = await wakesDuring(() => scan(exec));
       expect(
         wakes.map(({ target }) => ({
+          mode: target?.settings?.permissionMode,
           tools: target?.toolsAllow,
           sender: target && readSessionEventTargetTurnSender(target),
           savedAgain: execNotify.captureExecSource(target).sourcePolicy?.sender,
         })),
       ).toEqual(
-        turns.map(({ tools, ...facts }: { tools?: string[]; senderId: string }) => {
-          const sender = { messageProvider: "discord", accountId: "default", ...facts };
-          return { tools, sender, savedAgain: sender };
-        }),
+        turns.map(
+          ({ mode, tools, ...facts }: { mode?: string; tools?: string[]; senderId: string }) => {
+            const sender = { messageProvider: "discord", accountId: "default", ...facts };
+            return { mode, tools, sender, savedAgain: sender };
+          },
+        ),
       );
     }),
   );
