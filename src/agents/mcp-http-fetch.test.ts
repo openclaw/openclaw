@@ -374,6 +374,10 @@ describe("MCP HTTP fetch helpers", () => {
   });
 
   it("propagates Request.signal and honors signal overrides for Request inputs", async () => {
+    const guardSpy = vi.spyOn(pool, "fetchWithProviderHttpGuard");
+    onTestFinished(() => {
+      guardSpy.mockRestore();
+    });
     const requestController = new AbortController();
     const overrideController = new AbortController();
     const request = new Request("https://mcp.example.com/mcp", {
@@ -384,6 +388,14 @@ describe("MCP HTTP fetch helpers", () => {
     await fetch(request);
     await fetch(request, { signal: overrideController.signal });
     await fetch(request, { signal: null });
+
+    const [inheritedGuard, overriddenGuard, detachedGuard] = guardSpy.mock.calls.map(
+      ([options]) => options,
+    );
+    expect(inheritedGuard?.signal).toBe(request.signal);
+    expect(overriddenGuard?.signal).toBe(overrideController.signal);
+    expect(detachedGuard?.signal).toBeUndefined();
+    expect(detachedGuard && "signal" in detachedGuard).toBe(false);
 
     const [inheritedSignal, overriddenSignal, detachedSignal] = fetchCalls.map(
       (init) => init?.signal,

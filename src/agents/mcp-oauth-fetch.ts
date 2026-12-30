@@ -1,4 +1,5 @@
 import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
+import { resolveMcpCallerSignal } from "./mcp-http-fetch.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth.js";
 
@@ -8,19 +9,6 @@ function withBearerHeader(init: RequestInit, accessToken: string): RequestInit {
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${accessToken}`);
   return { ...init, headers };
-}
-
-function resolveCallerSignal(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): AbortSignal | undefined {
-  if (init?.signal === null) {
-    return undefined;
-  }
-  if (init?.signal !== undefined) {
-    return init.signal;
-  }
-  return input instanceof Request ? input.signal : undefined;
 }
 
 async function toFetchInit(request: Request, signal?: AbortSignal): Promise<RequestInit> {
@@ -49,7 +37,7 @@ export function withMcpOAuthBearer(params: {
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
   return async (input, init) => {
-    const signal = resolveCallerSignal(input, init);
+    const signal = resolveMcpCallerSignal(input, init);
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
     const requestUrl = request.url;

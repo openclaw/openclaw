@@ -33,11 +33,24 @@ type McpOAuthHttpFetchParams = McpHttpFetchParams & {
   headers?: Record<string, string>;
 };
 
+export function resolveMcpCallerSignal(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): AbortSignal | undefined {
+  if (init?.signal === null) {
+    return undefined;
+  }
+  if (init?.signal !== undefined) {
+    return init.signal;
+  }
+  return input instanceof Request ? input.signal : undefined;
+}
+
 function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
+  const signal = resolveMcpCallerSignal(input, init);
   if (input instanceof Request) {
     const request = new Request(input, init);
     const body = request.body ?? undefined;
-    const signal = init?.signal === null ? undefined : (init?.signal ?? input.signal);
     return {
       url: request.url,
       signal,
@@ -50,11 +63,15 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
       } satisfies RequestInit & { duplex?: "half" },
     };
   }
-  const { signal, ...requestInit } = init ?? {};
+  let requestInit: RequestInit | undefined;
+  if (init) {
+    requestInit = { ...init };
+    delete requestInit.signal;
+  }
   return {
     url: input instanceof URL ? input.toString() : input,
-    signal: signal ?? undefined,
-    init: init ? requestInit : undefined,
+    signal,
+    init: requestInit,
   };
 }
 
