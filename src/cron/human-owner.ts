@@ -6,6 +6,7 @@ import {
   readResidentUserProfileId,
 } from "../state/user-profile-list.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
+import { GUEST_JOB_ERROR, UNREADABLE_GUEST_ID } from "./store/saved-login-retirement.js";
 import type { CronStoredJob } from "./types.js";
 
 export class CronHumanOwnerUnavailableError extends Error {
@@ -56,47 +57,37 @@ export async function assertCronOccurrenceHumanOwner(job: RecordedJobOwner): Pro
   requireExistingOwner(profile?.profileId);
 }
 
-export function isCronScriptClonerSource(
-  job: Pick<CronStoredJob, "createdActor" | "ownerProfileId">,
-  source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
-): boolean {
-  return (
-    source?.kind === "gateway" &&
-    job.createdActor?.type === "human" &&
-    job.createdActor.source === "profile" &&
-    job.createdActor.id === source.snapshot.profileId &&
-    job.ownerProfileId === source.snapshot.profileId
-  );
-}
-
-export function cronExecutionActor(
-  job: Pick<CronStoredJob, "ownerProfileId" | "createdActor">,
-): SessionCreatedActor | undefined {
+export function cronExecutionActor(job: RecordedJobOwner): SessionCreatedActor | undefined {
   return job.ownerProfileId
     ? { type: "human", source: "profile", id: job.ownerProfileId }
     : job.createdActor;
 }
 
-export function resolveCronOwnerTransferRecoveryError(
+export function cronRunsHostCommand(
+  job: Pick<CronStoredJob, "payload" | "schedule" | "streamSandbox">,
+): boolean {
+  return (
+    job.payload.kind === "command" ||
+    job.schedule.kind === "on-exit" ||
+    (job.schedule.kind === "stream" && !job.streamSandbox)
+  );
+}
+
+export function resolveCronOwnerTransferError(
   job: Pick<
     CronStoredJob,
-    | "ownerTransferPending"
-    | "useTransferredOwnerAccount"
-    | "operatorSource"
-    | "ownerProfileId"
-    | "payload"
+    "ownerTransferPending" | "payload" | "schedule" | "streamSandbox" | "trigger" | "guestLimit"
   >,
 ): string | undefined {
-  if (
-    (job.ownerTransferPending ||
-      (job.useTransferredOwnerAccount &&
-        (!job.ownerProfileId ||
-          job.operatorSource?.source.snapshot.profileId !== job.ownerProfileId))) &&
-    (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
-  ) {
-    return "This automation needs fresh execution authority. Reauthorize it from an authenticated owner turn before running it.";
+  if (job.guestLimit?.profileId === UNREADABLE_GUEST_ID) {
+    return GUEST_JOB_ERROR;
   }
-  return undefined;
+  if (!job.ownerTransferPending || (job.payload.kind === "command" && !job.trigger)) {
+    return undefined;
+  }
+  return cronRunsHostCommand(job)
+    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed."
+    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {
@@ -116,11 +107,10 @@ export function clearCronOwnerAccountPins(job: CronStoredJob): void {
 }
 
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
-  job.ownerTransferPending = true;
-  delete job.useTransferredOwnerAccount;
-  delete job.operatorSource;
+  if (job.runtimeAuthority) {
+    job.runtimeAuthorityRecoveryRequired = true;
+  }
   delete job.inferenceBinding;
   delete job.runtimeAuthority;
-  job.runtimeAuthorityRecoveryRequired = true;
   delete job.toolsAllowProvenance;
 }

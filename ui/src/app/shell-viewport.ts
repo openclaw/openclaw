@@ -159,6 +159,9 @@ export function connectShellViewport(): () => void {
     return () => {};
   }
   const root = document.documentElement;
+  const landscapeBrowser = window.matchMedia?.(
+    "(display-mode: browser) and (pointer: coarse) and (orientation: landscape)",
+  );
   let frame: number | null = null;
   let checkFit = true;
   let restoreFit: (() => void) | undefined;
@@ -169,7 +172,8 @@ export function connectShellViewport(): () => void {
     frame = null;
     const layoutHeight = root.clientHeight || window.innerHeight;
     const nextWidth = root.clientWidth || window.innerWidth;
-    const height = viewport.height > 0 ? viewport.height : layoutHeight;
+    const hasVisualHeight = viewport.height > 0;
+    const height = hasVisualHeight ? viewport.height : layoutHeight;
     const offsetTop = Math.max(0, viewport.offsetTop);
     const focused = hasKeyboardFocus();
     if (width !== nextWidth || !focused) {
@@ -188,6 +192,11 @@ export function connectShellViewport(): () => void {
       checkFit = false;
       restoreFit?.();
       restoreFit = nativeScale ? refreshStandaloneViewportFit() : undefined;
+    }
+    if (nativeScale && hasVisualHeight && landscapeBrowser?.matches) {
+      root.style.setProperty("--shell-canvas-height", "min(100lvh, var(--shell-viewport-height))");
+    } else {
+      root.style.removeProperty("--shell-canvas-height");
     }
     root.toggleAttribute("data-shell-keyboard", keyboard);
     if (keyboard) {
@@ -243,6 +252,7 @@ export function connectShellViewport(): () => void {
     if (frame !== null) {
       cancelAnimationFrame(frame);
     }
+    root.style.removeProperty("--shell-canvas-height");
     root.style.removeProperty("--shell-viewport-height");
     root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");

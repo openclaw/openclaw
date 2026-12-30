@@ -311,10 +311,6 @@ export async function settleSessionEventAttempt(params: {
       if (provider !== undefined) {
         await automation?.providerRunSlot?.wait(provider, signal);
       }
-      if (automation?.readmitOperator) {
-        const admission = await automation.readmitOperator(signal);
-        options.scheduledAutomation = { ...automation, ...admission };
-      }
       signal.throwIfAborted();
     } catch (error) {
       const stopped = params.onSettling(error instanceof Error ? error : String(error));

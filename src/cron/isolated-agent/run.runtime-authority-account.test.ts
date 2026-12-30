@@ -5,7 +5,6 @@ import {
   loadSessionEntryReadOnly,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
-import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
 import {
   createCronFixture,
   SESSION,
@@ -18,10 +17,7 @@ import { connectUserModelAccount } from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
-import {
-  createControlUiDevice,
-  installOperatorRunFixture,
-} from "./run.authority-fixture.test-support.js";
+import { installOperatorRunFixture } from "./run.authority-fixture.test-support.js";
 import { prepareAuthorityConfig } from "./run.authority.test-support.js";
 import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
 import {
@@ -126,15 +122,6 @@ it.each([
   context.resolveGatewayContext = () => context;
   const owner = alice();
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-  const { snapshot } = await createOperatorRecoveryFixture({
-    stateDir,
-    context,
-    config,
-    profileId: runsAs(),
-    sessionKey: SESSION,
-    sessionId: SESSION_ID,
-    device: createControlUiDevice(),
-  });
   replaceSessionEntrySync(
     { sessionKey: SESSION },
     {
@@ -159,9 +146,7 @@ it.each([
     },
     {
       createdActor: { type: "human", source: "profile", id: owner },
-      operatorSource: pageSignIn
-        ? { version: 1, kind: "gateway", agentId: "main", sourceRunId: "page-save", snapshot }
-        : { version: 1, agentId: "main", sessionKey: SESSION, sourceRunId: "chat", snapshot },
+      saver: { profileId: runsAs() },
       ...(pageSignIn ? {} : { sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID } }),
       scheduledToolPolicy: {
         version: 1,
@@ -178,7 +163,8 @@ it.each([
     },
   );
   const job = "job" in added ? added.job : added;
-  expect(job.operatorSource?.source.snapshot.profileId).toBe(runsAs());
+  expect(job).toMatchObject({ ownerProfileId: runsAs(), accessSource: { kind: "gateway" } });
+  expect(job.accessSource?.unsigned).toBeUndefined();
   expect(job.runtimeAuthority).toBeDefined();
   const runSessionKey = `agent:main:cron:${job.id}`;
   const olderPin = "runSessionPin" in row ? accountOf(bob()) : undefined;

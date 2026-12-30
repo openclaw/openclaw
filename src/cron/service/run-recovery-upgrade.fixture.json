@@ -1,0 +1,101 @@
+{
+  "recurring": {
+    "config": "sha256:77K8yDxTsmVcOo7fzp75LkM-Ok2N19K1EIv7nFRIYp4",
+    "job": {
+      "id": "interrupted",
+      "name": "interrupted",
+      "agentId": "main",
+      "enabled": true,
+      "createdAtMs": 1799999940000,
+      "updatedAtMs": 1799999940000,
+      "schedule": {
+        "kind": "every",
+        "everyMs": 60000,
+        "anchorMs": 1800000000000
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "next-heartbeat",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "resume the recorded work",
+        "timeoutSeconds": 10
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.admin"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "none"
+      },
+      "state": {}
+    }
+  },
+  "oneShot": {
+    "config": "sha256:sckLhGfLcxQCePzggLLJ6jkN3hg-jfBlUJcIF60fjjU",
+    "job": {
+      "id": "interrupted",
+      "name": "interrupted",
+      "agentId": "main",
+      "enabled": true,
+      "createdAtMs": 1799999940000,
+      "updatedAtMs": 1799999940000,
+      "schedule": {
+        "kind": "at",
+        "at": "2027-01-15T08:00:00.000Z"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "next-heartbeat",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "resume the recorded work",
+        "timeoutSeconds": 10
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "alice"
+      },
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "old",
+          "snapshot": {
+            "profileId": "alice",
+            "scopes": [
+              "operator.admin"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "removed-device"
+          }
+        },
+        "executionRevision": "old"
+      },
+      "delivery": {
+        "mode": "none"
+      },
+      "state": {}
+    }
+  }
+}
