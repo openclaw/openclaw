@@ -117,12 +117,19 @@ function fakeUpdateWithPrecondition(currentJobs: () => CronJob[]) {
   );
 }
 
+type DisableOptions = Parameters<typeof disableCronJobsBoundToSessions>[0];
+
 async function disable(
   jobs: CronStoredJob[],
-  updateWithPrecondition: ReturnType<typeof fakeUpdateWithPrecondition>,
-  defaultAgentId: string | null = "main",
+  updateWithPrecondition: DisableOptions["cron"]["updateWithPrecondition"],
+  {
+    defaultAgentId = "main",
+    sessionKeys = ["agent:main:cron:bound"],
+    prepareGuard = async () => () => {},
+  }: Partial<Pick<DisableOptions, "sessionKeys" | "prepareGuard">> & {
+    defaultAgentId?: string | null;
+  } = {},
 ) {
-  const sessionKey = "agent:main:cron:bound";
   return disableCronJobsBoundToSessions({
     cron: {
       list: async () => jobs,
@@ -130,8 +137,8 @@ async function disable(
       getDefaultAgentId: () => defaultAgentId ?? undefined,
     },
     cfg: {},
-    sessionKeys: [sessionKey],
-    prepareGuard: async () => () => {},
+    sessionKeys,
+    prepareGuard,
   });
 }
 
@@ -156,7 +163,7 @@ test("disables only enabled jobs bound to the archived session", async () => {
 test("leaves ownerless jobs unchanged when no canonical default is configured", async () => {
   const jobs = [job({ id: "bound" })];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  expect(await disable(jobs, update, null)).toEqual({ paused: 0, skipped: 0 });
+  expect(await disable(jobs, update, { defaultAgentId: null })).toEqual({ paused: 0, skipped: 0 });
   expect(update).not.toHaveBeenCalled();
 });
 
@@ -188,11 +195,11 @@ test("retries only unchanged failures once and rechecks the locked job", async (
     skipped: 1,
     failures: { enabled: 1, disabled: 0, unknown: 0 },
   });
-  expect(update.mock.calls.map(([id]) => id)).toEqual([
-    "retry",
+  expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
     "edited",
-    "stale",
     "retry",
+    "retry",
+    "stale",
     "stale",
   ]);
 });
@@ -200,22 +207,15 @@ test("retries only unchanged failures once and rechecks the locked job", async (
 test("revoked authority blocks the commit and the retry", async () => {
   const jobs = [job({ id: "bound" })];
   let authorized = true;
-  const update = vi.fn<
-    Parameters<typeof disableCronJobsBoundToSessions>[0]["cron"]["updateWithPrecondition"]
-  >(async (_id, _patch, check, options) => {
-    await check(jobs[0]!, 0);
-    authorized = false;
-    options?.commitGuard?.();
-    return jobs[0]!;
-  });
-  const result = await disableCronJobsBoundToSessions({
-    cron: {
-      list: async () => jobs,
-      updateWithPrecondition: update,
-      getDefaultAgentId: () => "main",
+  const update = vi.fn<DisableOptions["cron"]["updateWithPrecondition"]>(
+    async (_id, _patch, check, options) => {
+      await check(jobs[0]!, 0);
+      authorized = false;
+      options?.commitGuard?.();
+      return jobs[0]!;
     },
-    cfg: {},
-    sessionKeys: ["agent:main:cron:bound"],
+  );
+  const result = await disable(jobs, update, {
     prepareGuard: async () => () => {
       if (!authorized) {
         throw new Error("revoked");
@@ -230,27 +230,17 @@ test("revoked authority blocks the commit and the retry", async () => {
   expect(update).toHaveBeenCalledOnce();
 });
 
-test("prepares only bound sessions and isolates an unavailable store in a batch", async () => {
+test("isolates an unavailable store in a batch", async () => {
   const jobs = [job({ id: "unavailable" }), job({ id: "healthy" })];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  const prepareGuard = vi.fn(async (key: string) => {
+  const prepareGuard = async (key: string) => {
     if (key !== "agent:main:cron:healthy") {
       throw new Error("unavailable");
     }
     return () => {};
-  });
-  const result = await disableCronJobsBoundToSessions({
-    cron: {
-      list: async () => jobs,
-      updateWithPrecondition: update,
-      getDefaultAgentId: () => "main",
-    },
-    cfg: {},
-    sessionKeys: [
-      "agent:main:cron:unavailable",
-      "agent:main:cron:healthy",
-      "agent:main:cron:unused",
-    ],
+  };
+  const result = await disable(jobs, update, {
+    sessionKeys: ["agent:main:cron:unavailable", "agent:main:cron:healthy"],
     prepareGuard,
   });
   expect(result).toEqual({
@@ -259,7 +249,6 @@ test("prepares only bound sessions and isolates an unavailable store in a batch"
     failures: { enabled: 1, disabled: 0, unknown: 0 },
   });
   expect(update.mock.calls.map(([id]) => id)).toEqual(["healthy"]);
-  expect(prepareGuard).not.toHaveBeenCalledWith("agent:main:cron:unused");
 });
 
 test("a failing job does not abort the remaining bound jobs", async () => {

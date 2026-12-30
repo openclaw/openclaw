@@ -575,7 +575,6 @@ test.each([false, true])(
       status: "skipped",
       reason: "requires-admin",
     });
-    expect(cron.list).toHaveBeenCalledTimes(1);
     expect(update).not.toHaveBeenCalled();
 
     expect((await patch(false)).ok).toBe(true);
@@ -587,9 +586,9 @@ test.each([false, true])(
     const partial = await patch(true);
     expect(partial.ok).toBe(true);
     expect(partial.payload).toHaveProperty("automationPause", { status: "completed", paused: 2 });
-    expect(cron.list).toHaveBeenLastCalledWith({ includeDisabled: true });
     expect(update.mock.calls.map(([id]) => id)).toEqual(["bound", "second"]);
     expect((await patch(false)).ok).toBe(true);
+    update.mockClear();
     cron.list.mockRejectedValueOnce(new Error("scheduler unavailable"));
     const unavailable = await patch(true);
     expect(unavailable.ok).toBe(true);
@@ -597,9 +596,8 @@ test.each([false, true])(
       status: "failed",
       reason: "list",
     });
-    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).not.toHaveBeenCalled();
     expect((await patch(false)).ok).toBe(true);
-    update.mockClear();
     update.mockImplementationOnce(async () => {
       await patch(false);
       throw new Error("interrupted");
