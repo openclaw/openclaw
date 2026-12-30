@@ -173,6 +173,7 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     onRestartResumeSaved: (signal?: AbortSignal) => Promise<void>;
     finalDispatchClaimed: boolean;
     finalDeliveryError?: unknown;
+    finalReplyLost?: boolean;
     agentRunFailed?: boolean;
     deferredToActiveRun?: "steer" | "followup";
     sendPolicyDenied?: boolean;

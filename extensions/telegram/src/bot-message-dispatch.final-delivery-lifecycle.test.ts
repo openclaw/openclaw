@@ -382,6 +382,34 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     },
   );
 
+  it.each([
+    { mode: "off", refused: "Answer one" },
+    { mode: "off", refused: "Answer two" },
+    { mode: "partial", refused: "Answer one" },
+    { mode: "partial", refused: "Answer two" },
+  ] as const)(
+    "reports a refused reply next to a delivered one: $refused, streaming $mode",
+    async ({ mode, refused }) => {
+      const { bot, messages, sendMessage } = await observeTransport();
+      const send = sendMessage.getMockImplementation();
+      sendMessage.mockImplementation(async (...args) => {
+        if (args[1] === refused) {
+          throw new Error("Bad Request: message refused");
+        }
+        return await send!(...args);
+      });
+      const answers = ["Answer one", "Answer two"];
+      resolveReply(async () => answers.map((text) => ({ text })));
+
+      await dispatchTurn(bot, { streamMode: mode });
+
+      expect([...messages.values()]).toEqual([
+        ...answers.filter((text) => text !== refused),
+        "I couldn't deliver one of my replies. Please ask again.",
+      ]);
+    },
+  );
+
   it("does not retry or erase an accepted final after late cancellation", async () => {
     const { bot, messages, sendMessage, deliver } = await observeTransport();
     const status = createReactions();

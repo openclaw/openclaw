@@ -692,6 +692,8 @@ export function handleReplyError(
     );
     if (isChannelPartialDeliveryError(err)) {
       turn.deliveryState.markDelivered();
+    } else {
+      turn.finalReplyLost = true;
     }
   }
   if (shouldReportTelegramError(turn, err)) {
