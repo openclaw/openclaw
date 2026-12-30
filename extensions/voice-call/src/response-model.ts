@@ -26,24 +26,18 @@ export function resolveVoiceResponseModel(params: {
     }
     return { provider: configured.provider, model: configured.model };
   }
-  const selection = {
-    cfg: params.cfg,
-    agentId: params.agentId,
-    defaultProvider: params.agentRuntime.defaults.provider,
-  };
+  const slashIndex = modelRef.indexOf("/");
+  if (slashIndex !== -1) {
+    return { provider: modelRef.slice(0, slashIndex), model: modelRef.slice(slashIndex + 1) };
+  }
+  const defaultProvider = params.agentRuntime.defaults.provider;
+  const selection = { cfg: params.cfg, agentId: params.agentId, defaultProvider };
   const aliased = resolveModelRefFromString({
     ...selection,
     raw: modelRef,
     aliasIndex: buildModelAliasIndex(selection),
   });
-  if (aliased?.alias) {
-    return { provider: aliased.ref.provider, model: aliased.ref.model };
-  }
-  const slashIndex = modelRef.indexOf("/");
-
-  return {
-    provider:
-      slashIndex === -1 ? params.agentRuntime.defaults.provider : modelRef.slice(0, slashIndex),
-    model: slashIndex === -1 ? modelRef : modelRef.slice(slashIndex + 1),
-  };
+  return aliased?.alias
+    ? { provider: aliased.ref.provider, model: aliased.ref.model }
+    : { provider: defaultProvider, model: modelRef };
 }
