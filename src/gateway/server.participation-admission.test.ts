@@ -240,7 +240,7 @@ it("readmits pending native child and scheduled work under current invitation bo
         payload: { kind: "agentTurn", message: "NATIVE_OCCURRENCE" },
         delivery: { mode: "none" },
       };
-      await fixture.saveGuestAutomation(parent.key, automation, "workspace");
+      await fixture.saveGuestAutomation(parent.key, automation);
       const { sender, invited } = fixture;
       let sequence = 0;
       const reply = (response: Parameters<typeof writeToolCall>[0], text = "DONE") => {

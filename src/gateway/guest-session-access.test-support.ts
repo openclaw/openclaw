@@ -10,6 +10,7 @@ import { prepareGatewayRestartIteration } from "../cli/gateway-cli/run-loop-star
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createAccountCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { loadCronStore, saveCronStore } from "../cron/store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -366,11 +367,7 @@ async function startInvitedGuestGateway(
       invited = await connectInvited();
       await gateway.server.startupSettled;
     },
-    async saveGuestAutomation(
-      sessionKey: string,
-      definition: object = {},
-      permission: "guarded" | "workspace" = "guarded",
-    ) {
+    async saveGuestAutomation(sessionKey: string, definition: object = {}) {
       const added = await sender.request<{ id: string; job?: { id: string } }>(
         "cron.add",
         {
@@ -404,8 +401,22 @@ async function startInvitedGuestGateway(
           sessionId: entry.sessionId,
           lifecycleRevision: entry.lifecycleRevision,
         };
-        job.createdActor = { type: "human", source: "profile", id: carol.id };
-        job.owner = { agentId: "main", sessionKey };
+        job.createdActor = {
+          type: "human",
+          source: "profile",
+          id: alice.id,
+          delegatedBy: { type: "human", source: "profile", id: carol.id },
+        };
+        job.owner = { agentId: "main", sessionKey, accountId: "default" };
+        job.scheduledToolPolicy = createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "default",
+        });
+        job.toolsAllowProvenance = {
+          version: 1,
+          source: "final-executable-surface",
+          callerOrigin: { kind: "external", channel: "webchat" },
+        };
         job.scopeLimit = invitedScopes;
         job.accessSource = { kind: "gateway" };
         job.guestLimit = {
@@ -413,7 +424,7 @@ async function startInvitedGuestGateway(
           profileId: carol.id,
           sessionKey,
           tools: options.invitedTools ?? [],
-          permission,
+          permission: "workspace",
           source: captureSessionParticipationSource(
             sessionKey,
             { agentId: "main", canonicalKey: sessionKey, entry },
