@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Value } from "typebox/value";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { isGatewayOperatorAccessRetryable } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   ErrorCodes,
   SubagentRecoveryParamsSchema,
@@ -47,7 +46,11 @@ import {
   isCompetingSessionControllerWorkActive,
 } from "../../sessions/session-controller.context.js";
 import { bindInProcessSubagentResume } from "../in-process-subagent-resume.js";
-import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  refuseGatewayOperatorAccess,
+} from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { runWithOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { dispatchGatewayMethodInProcess } from "../server-plugin-in-process-dispatch.js";
@@ -398,10 +401,7 @@ async function recover(
         original?.authority.signal?.throwIfAborted();
       } catch (cause) {
         if (cause instanceof GatewayOperatorAccessDeniedError) {
-          throw new OperatorRefusalError(
-            isGatewayOperatorAccessRetryable(cause) ? "access-check-unavailable" : "access-ended",
-            { cause },
-          );
+          throw refuseGatewayOperatorAccess(cause);
         }
         throw cause;
       }

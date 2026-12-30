@@ -348,7 +348,12 @@ export class SubagentsPanelSelection {
           session.childOwnerSessionKeys &&
           (target === check.targets[0] ? anchor : target.firstParent);
         if (rootKey && parent === "global") {
-          if (!root.agentId || !firstParent || !session.sessionId) {
+          if (
+            this.snapshot?.hasCompleteRoster ||
+            !root.agentId ||
+            !firstParent ||
+            !session.sessionId
+          ) {
             continue;
           }
           const result = await this.sessions
