@@ -1,4 +1,3 @@
-// Discord provider module implements model/runtime integration.
 import { EventEmitter } from "node:events";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -27,6 +26,7 @@ type ProviderMonitorTestMocks = {
     }) => { getApprovers: () => string[]; resolveApproval: () => Promise<boolean> }
   >;
   createExecApprovalButtonMock: Mock<(ctx?: unknown) => unknown>;
+  createAgentComponentControlMock: Mock<(ctx?: unknown) => unknown>;
   createDiscordNativeCommandMock: Mock<(params?: { command?: { name?: string } }) => unknown>;
   createDiscordMessageHandlerMock: Mock<() => unknown>;
   createNoopThreadBindingManagerMock: Mock<() => { stop: ReturnType<typeof vi.fn> }>;
@@ -92,6 +92,7 @@ const providerMonitorTestMocks: ProviderMonitorTestMocks = vi.hoisted(() => {
       resolveApproval: async () => false,
     })),
     createExecApprovalButtonMock: vi.fn(() => ({ id: "exec-approval" })),
+    createAgentComponentControlMock: vi.fn(() => ({ id: "agent-control" })),
     createDiscordNativeCommandMock: vi.fn((params?: { command?: { name?: string } }) => ({
       name: params?.command?.name ?? "mock-command",
     })),
@@ -188,9 +189,7 @@ export function getProviderMonitorTestMocks(): typeof providerMonitorTestMocks {
   return providerMonitorTestMocks;
 }
 
-export function resetDiscordProviderMonitorMocks(params?: {
-  nativeCommands?: NativeCommandSpecMock[];
-}) {
+export function resetDiscordProviderMonitorMocks() {
   clientDeployCommandsMock.mockClear().mockResolvedValue(undefined);
   clientFetchUserMock.mockClear().mockResolvedValue({ id: "bot-1" });
   clientGetPluginMock.mockClear().mockReturnValue(undefined);
@@ -228,9 +227,7 @@ export function resetDiscordProviderMonitorMocks(params?: {
   getAcpSessionStatusMock.mockClear().mockResolvedValue({ state: "idle" });
   listNativeCommandSpecsForConfigMock
     .mockClear()
-    .mockReturnValue(
-      params?.nativeCommands ?? [{ name: "cmd", description: "built-in", acceptsArgs: false }],
-    );
+    .mockReturnValue([{ name: "cmd", description: "built-in", acceptsArgs: false }]);
   prepareSkillCommandsForAgentsMock.mockClear().mockResolvedValue([]);
   monitorLifecycleMock.mockClear().mockImplementation(async (monitorParams) => {
     monitorParams.threadBindings.stop();
@@ -269,24 +266,9 @@ export const baseConfig = (): OpenClawConfig =>
 vi.mock("../internal/discord.js", async () => {
   const actual =
     await vi.importActual<typeof import("../internal/discord.js")>("../internal/discord.js");
-  class RateLimitError extends Error {
-    status = 429;
-    discordCode?: number;
-    retryAfter: number;
-    scope: string | null;
-    bucket: string | null;
-    constructor(
-      response: Response,
-      body: { message: string; retry_after: number; global: boolean },
-    ) {
-      super(body.message);
-      this.retryAfter = body.retry_after;
-      this.scope = body.global ? "global" : response.headers.get("X-RateLimit-Scope");
-      this.bucket = response.headers.get("X-RateLimit-Bucket");
-    }
-  }
   class Client {
     listeners: unknown[];
+    plugins: NonNullable<ConstructorParameters<typeof actual.Client>[2]>;
     rest: {
       options: { timeout: number };
       get: ReturnType<typeof vi.fn>;
@@ -296,9 +278,14 @@ vi.mock("../internal/discord.js", async () => {
       delete: ReturnType<typeof vi.fn>;
     };
     options: unknown;
-    constructor(options: unknown, handlers: { listeners?: unknown[] }) {
+    constructor(
+      options: unknown,
+      handlers: { listeners?: unknown[] },
+      plugins: ConstructorParameters<typeof actual.Client>[2] = [],
+    ) {
       this.options = options;
       this.listeners = handlers.listeners ?? [];
+      this.plugins = [...plugins];
       this.rest = {
         options: { timeout: 15_000 },
         get: vi.fn(async () => undefined),
@@ -316,10 +303,10 @@ vi.mock("../internal/discord.js", async () => {
       return await clientFetchUserMock(target);
     }
     getPlugin(name: string) {
-      return clientGetPluginMock(name);
+      return clientGetPluginMock(name) ?? this.plugins.find((plugin) => plugin.id === name);
     }
   }
-  return { ...actual, Client, RateLimitError };
+  return { ...actual, Client };
 });
 
 vi.mock("../internal/gateway.js", () => ({
@@ -462,15 +449,9 @@ vi.mock(buildDiscordSourceModuleId("voice/command.js"), () => ({
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/agent-components.js"), () => ({
-  createAgentComponentButton: () => ({ id: "btn" }),
-  createAgentSelectMenu: () => ({ id: "menu" }),
-  createDiscordComponentButton: () => ({ id: "btn2" }),
-  createDiscordComponentChannelSelect: () => ({ id: "channel" }),
-  createDiscordComponentMentionableSelect: () => ({ id: "mentionable" }),
+  createAgentComponentControls: [providerMonitorTestMocks.createAgentComponentControlMock],
+  createDiscordComponentControls: [],
   createDiscordComponentModal: () => ({ id: "modal" }),
-  createDiscordComponentRoleSelect: () => ({ id: "role" }),
-  createDiscordComponentStringSelect: () => ({ id: "string" }),
-  createDiscordComponentUserSelect: () => ({ id: "user" }),
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/auto-presence.js"), () => ({
@@ -500,6 +481,7 @@ vi.mock(buildDiscordSourceModuleId("monitor/gateway-plugin.js"), () => ({
 vi.mock(buildDiscordSourceModuleId("monitor/listeners.js"), () => ({
   DiscordInteractionListener: function DiscordInteractionListener() {},
   DiscordMessageListener: function DiscordMessageListener() {},
+  DiscordMessageUpdateListener: function DiscordMessageUpdateListener() {},
   DiscordPresenceListener: function DiscordPresenceListener() {},
   DiscordReactionListener: function DiscordReactionListener() {},
   DiscordReactionRemoveListener: function DiscordReactionRemoveListener() {},
@@ -543,4 +525,8 @@ vi.mock(buildDiscordSourceModuleId("monitor/thread-bindings.js"), () => ({
   createThreadBindingManager: createThreadBindingManagerMock,
   reconcileAcpThreadBindingsOnStartup: reconcileAcpThreadBindingsOnStartupMock,
   resolveThreadBindingIdleTimeoutMs: vi.fn(() => 24 * 60 * 60 * 1000),
+}));
+
+vi.mock(buildDiscordSourceModuleId("monitor/thread-bindings.manager.js"), () => ({
+  createThreadBindingManager: createThreadBindingManagerMock,
 }));

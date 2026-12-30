@@ -2,13 +2,14 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
-import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
+import { resolveNewSessionShortcut } from "../../lib/keyboard-shortcut-contract.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { newSessionSearch, type NewSessionTarget } from "../../pages/new-session/location.ts";
-import { Icon } from "./icon.tsx";
+import { Icon, type IconName } from "./icon.tsx";
 import { ShortcutHint } from "./kbd.tsx";
 import "../tooltip.ts";
 
@@ -18,46 +19,58 @@ export function renderNewSessionLink(params: {
   target?: NewSessionTarget;
   class: string;
   label: string;
+  tooltip?: string;
   disabledReason?: string;
   showShortcut?: boolean;
+  showTooltip?: boolean;
+  showLabel?: boolean;
+  icon?: IconName;
   onOpen?: (agentId: string, target?: NewSessionTarget) => void;
 }): JSX.Element {
   const disabled = () => Boolean(params.disabledReason);
   const href = () =>
     `${pathForRoute("new-session", params.basePath)}${newSessionSearch(params.agentId, params.target)}`;
-  return (
+  const link = (
+    <a
+      class={params.class}
+      role="link"
+      href={disabled() ? undefined : href()}
+      aria-label={params.label}
+      aria-disabled={disabled() ? "true" : undefined}
+      tabindex={disabled() ? -1 : undefined}
+      onContextMenu={(event: MouseEvent) => {
+        event.stopPropagation();
+      }}
+      onClick={(event: MouseEvent) => {
+        if (disabled()) {
+          event.preventDefault();
+          return;
+        }
+        if (params.onOpen) {
+          handleNavigationClick(event, () => params.onOpen?.(params.agentId, params.target));
+        }
+      }}
+    >
+      <Icon name={params.icon ?? "plus"} />
+      {params.showLabel ? <span>{params.label}</span> : undefined}
+    </a>
+  );
+  return params.showTooltip === false ? (
+    link
+  ) : (
     <openclaw-tooltip
-      prop:content={params.disabledReason ?? (params.showShortcut ? undefined : params.label)}
+      prop:content={
+        params.disabledReason ??
+        (params.showShortcut ? undefined : (params.tooltip ?? params.label))
+      }
+      prop:pointerThrough={true}
     >
       <Show when={params.disabledReason == null && params.showShortcut}>
         <span slot="content">
-          <ShortcutHint label={params.label} combo={KEYBOARD_SHORTCUT_COMBOS.newSession} />
+          <ShortcutHint label={params.label} combo={resolveNewSessionShortcut()} />
         </span>
       </Show>
-      <a
-        class={params.class}
-        role="link"
-        href={disabled() ? undefined : href()}
-        aria-label={params.label}
-        aria-disabled={disabled() ? "true" : undefined}
-        tabindex={disabled() ? -1 : undefined}
-        onContextMenu={(event: MouseEvent) => {
-          // Section menus must not replace the browser's Open Link in New Tab actions.
-          event.stopPropagation();
-        }}
-        onClick={(event: MouseEvent) => {
-          if (disabled()) {
-            event.preventDefault();
-            return;
-          }
-          if (params.onOpen && shouldHandleNavigationClick(event)) {
-            event.preventDefault();
-            params.onOpen?.(params.agentId, params.target);
-          }
-        }}
-      >
-        <Icon name="plus" />
-      </a>
+      {link}
     </openclaw-tooltip>
   );
 }
@@ -68,18 +81,23 @@ export function ContextNewSessionAction(props: {
   context: ApplicationContext;
   class: string;
   agentId?: string;
+  label?: string;
+  showTooltip?: boolean;
+  showLabel?: boolean;
+  icon?: IconName;
 }) {
+  const gateway = createMemo(() => projectGateway(props.context.gateway));
   const agentId = () =>
     props.agentId ??
     normalizeAgentId(
-      props.context.agentSelection.state.selectedId ??
-        props.context.gateway.snapshot.assistantAgentId,
+      props.context.agentSelection.state.selectedId ?? gateway().read().snapshot.assistantAgentId,
     );
   const readAccess = () =>
-    readSessionMethodAccess(props.context.gateway.snapshot, {
+    readSessionMethodAccess(gateway().read().snapshot, {
       method: "sessions.create",
       params: {},
       sessionScope: true,
+      missingScopeReasonKey: "sessionsView.createPermissionDenied",
     });
   const access = createMemo(readAccess);
   const disabledReason = () => {
@@ -96,8 +114,11 @@ export function ContextNewSessionAction(props: {
       basePath={props.context.basePath}
       agentId={agentId()}
       class={props.class}
-      label={t("agentChip.newConversation")}
+      label={props.label ?? t("agentChip.newConversation")}
       showShortcut
+      showTooltip={props.showTooltip}
+      showLabel={props.showLabel}
+      icon={props.icon}
       disabledReason={disabledReason()}
       onOpen={onOpen}
     />

@@ -2,14 +2,11 @@ import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
 export type StreamOutputChannel = "stdout" | "stderr";
 
-// A drop severs the retained partial line, but only a "midline" drop leaves
-// the next fragment's head inside an unknown line.
 export type DroppedTail = false | "clean" | "midline";
 
 export type BufferedOutput = {
   channel: StreamOutputChannel;
   chunk: string;
-  generation: number;
   truncatedTail: boolean;
   truncatedTailContinuesLine: boolean;
   precededByDrop: DroppedTail;
@@ -33,7 +30,6 @@ export function* readCronStreamChunk(
 ): Generator<StreamLine> {
   const { channel } = entry;
   if (entry.precededByDrop) {
-    // Never synthesize a line across a gap. A clean drop already ended its line.
     state.partialLines[channel] = "";
     state.discardUntilNewline[channel] = entry.precededByDrop === "midline";
   }
@@ -61,7 +57,6 @@ export function* readCronStreamChunk(
   if (state.discardUntilNewline[channel]) {
     return;
   }
-  // Finish this chunk before applying the next chunk's dropped-gap boundary.
   if (entry.truncatedTail || Buffer.byteLength(text, "utf8") > maxLineBytes) {
     const line = truncateUtf8Prefix(text, maxLineBytes);
     if (line) {
@@ -102,7 +97,6 @@ export function* remainingCronStreamLines(
     if (state.discardUntilNewline[channel] || !text) {
       continue;
     }
-    // A dropped continuation leaves the final line indeterminate in both modes.
     if (
       params.droppedChunkTail[channel] ||
       (!params.includeTruncated && Buffer.byteLength(text, "utf8") > params.maxLineBytes)

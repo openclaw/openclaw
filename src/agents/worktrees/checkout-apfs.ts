@@ -6,11 +6,10 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import type { CloneFileMetadata } from "../../infra/fs-safe-copy-worker-contract.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 
 type IndexEntry = { offset: number; name: string };
 
-// gitformat-index(5): support ordinary v2/v3 indexes, with either object hash.
-// Unsupported representations keep Git's normal refresh path.
 function parseIndex(data: Buffer) {
   const algorithm = (["sha1", "sha256"] as const).find((candidate) => {
     const size = candidate === "sha1" ? 20 : 32;
@@ -70,8 +69,6 @@ function parseIndex(data: Buffer) {
     if (next > end) {
       return undefined;
     }
-    // Tree OIDs are unchanged. Discard optional stat-dependent caches and
-    // extension-offset checksums; mandatory extensions require native Git.
     if (data.toString("ascii", offset, offset + 4) === "TREE") {
       extensions.push(data.subarray(offset, next));
     }
@@ -101,7 +98,6 @@ function matchesSource(data: Buffer, offset: number, stat: CloneFileMetadata): b
   );
 }
 
-/** Translate only clone-proven stat identities; Git still validates the result. */
 export async function copyApfsCloneIndex(
   source: string,
   destination: string,
@@ -132,15 +128,12 @@ export async function copyApfsCloneIndex(
   if (!data || !parsed) {
     return false;
   }
-  // Some Git builds compare timestamps only to whole seconds. Let the clone's
-  // ctime second end BEFORE taking provenance snapshots: later same-size edits
-  // must then change ctime even when their original mtime is restored. Git
-  // metadata preparation already counts toward this deadline. Keep the wait
-  // bounded if the wall clock moves backward; the ctime check below still applies.
   const deadline = (Math.floor(options.cloneCompletedAtMs / 1_000) + 1) * 1_000;
   const remainingMs = Math.min(1_000, deadline - Date.now());
   if (remainingMs > 0) {
-    await setTimeout(remainingMs, undefined, { signal: options.signal });
+    await timeWorktreePreparationPhase("indexCloneWait", () =>
+      setTimeout(remainingMs, undefined, { signal: options.signal }),
+    );
   }
   const bodySize =
     parsed.entriesEnd + parsed.extensions.reduce((size, extension) => size + extension.length, 0);
@@ -154,9 +147,9 @@ export async function copyApfsCloneIndex(
   const sourcePrefix = path.join(source, ".") + path.sep;
   const destinationPrefix = path.join(destination, ".") + path.sep;
   const indexSecond = Number(stamp.mtimeNs / 1_000_000_000n);
-  for (let start = 0; start < parsed.entries.length; start += 256) {
+  for (let start = 0; start < parsed.entries.length; start += 4096) {
     const entries: IndexEntry[] = [];
-    const end = Math.min(start + 256, parsed.entries.length);
+    const end = Math.min(start + 4096, parsed.entries.length);
     for (let index = start; index < end; index++) {
       const entry = parsed.entries[index]!;
       if (
@@ -177,7 +170,9 @@ export async function copyApfsCloneIndex(
     for (const entry of entries) {
       paths.push(sourcePrefix + entry.name, destinationPrefix + entry.name);
     }
-    const metadata = await nativeWorktreeFilesystem.readMetadata(paths, options);
+    const metadata = await timeWorktreePreparationPhase("indexMetadata", () =>
+      nativeWorktreeFilesystem.readMetadata(paths, options),
+    );
     options.signal?.throwIfAborted();
     options.commitGuard();
     for (let index = 0; index < entries.length; index++) {
@@ -203,8 +198,6 @@ export async function copyApfsCloneIndex(
       ) {
         continue;
       }
-      // Keep OIDs, modes, mtime and size. A mismatch or unsupported entry is left
-      // untouched for Git to rehash instead of blessing current filesystem data.
       updated.writeUInt32BE(cloned.ctimeSec >>> 0, offset);
       updated.writeUInt32BE(cloned.ctimeNs, offset + 4);
       updated.writeUInt32BE(cloned.dev, offset + 16);

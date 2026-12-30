@@ -2,8 +2,9 @@
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectTypeScriptFilesFromRoots,
@@ -19,6 +20,7 @@ const acpCoreProtectedSources = [
   path.join(repoRoot, "src", "acp"),
   path.join(repoRoot, "src", "agents", "subagents", "spawn", "acp-spawn.ts"),
   path.join(repoRoot, "src", "auto-reply", "reply", "commands-acp"),
+  path.join(repoRoot, "src", "auto-reply", "reply", "commands-session.ts"),
   path.join(repoRoot, "src", "infra", "outbound", "conversation-id.ts"),
 ];
 
@@ -38,6 +40,14 @@ const systemMarkLiteralGuardSources = [
   path.join(repoRoot, "src", "auto-reply", "reply", "directive-handling.shared.ts"),
   path.join(repoRoot, "src", "channels", "thread-bindings-messages.ts"),
 ];
+
+const topicGrammarSources = [path.join(repoRoot, "src")];
+const topicGrammarExempt = new Set([
+  "src/config/sessions/telegram-general-topic-identity.ts",
+  "src/config/sessions/store-maintenance.ts",
+]);
+const testSupportPathRe =
+  /(^|\/)(test-utils|test-helpers)\/|\.test-(support|setup|helpers)\.ts$|-test-support\.ts$|\.generated\.ts$/;
 
 const channelIds = [
   "discord",
@@ -114,7 +124,10 @@ function collectChannelModuleViolations(sourceFile: ts.SourceFile) {
   visitModuleSpecifiers(
     sourceFile,
     ({ kind, node, specifier, specifierNode }) => {
-      if (channelSegmentRe.test(specifier.replaceAll("\\", "/"))) {
+      const channelPath = specifier
+        .replaceAll("\\", "/")
+        .replace(/(^|\/)infra\/abort-signal\.[cm]?[jt]s$/, "$1");
+      if (channelSegmentRe.test(channelPath)) {
         const verb =
           kind === "export"
             ? "re-exports"
@@ -213,6 +226,27 @@ function stringLiteralBoundaryRule(matches: (text: string) => boolean, reason: s
   };
 }
 
+export function findTopicGrammarViolations(sourceFile: ts.SourceFile) {
+  const violations: BoundaryViolation[] = [];
+  const visit = (node: ts.Node): void => {
+    const literal =
+      ts.isStringLiteralLikeNode(node) ||
+      ts.isRegularExpressionLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node);
+    if (literal && /:topic:/i.test(node.text)) {
+      violations.push({
+        line: toLine(sourceFile, node),
+        reason: "parses or builds channel :topic: grammar; ask the channel plugin",
+      });
+    }
+    node.forEachChild(visit);
+  };
+  visit(sourceFile);
+  return violations;
+}
+
 export const findAcpUserFacingChannelNameViolations = stringLiteralBoundaryRule(
   (text) => userFacingChannelNameRe.test(text),
   "user-facing text references channel name",
@@ -223,7 +257,12 @@ export const findSystemMarkLiteralViolations = stringLiteralBoundaryRule(
   "hardcoded system mark literal",
 );
 
-const boundaryRuleSets = [
+const boundaryRuleSets: Array<{
+  id: string;
+  sources: string[];
+  scan: (sourceFile: ts.SourceFile) => BoundaryViolation[];
+  skip?: (relativeFile: string) => boolean;
+}> = [
   {
     id: "acp-core",
     sources: acpCoreProtectedSources,
@@ -244,18 +283,43 @@ const boundaryRuleSets = [
     sources: systemMarkLiteralGuardSources,
     scan: findSystemMarkLiteralViolations,
   },
+  {
+    id: "core-topic-grammar",
+    sources: topicGrammarSources,
+    scan: findTopicGrammarViolations,
+    skip: (relativeFile: string) =>
+      topicGrammarExempt.has(relativeFile) || testSupportPathRe.test(relativeFile),
+  },
 ];
 
 export async function main() {
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const violations: string[] = [];
   for (const ruleSet of boundaryRuleSets) {
     const files = await collectTypeScriptFilesFromRoots(ruleSet.sources);
     for (const filePath of files) {
-      const relativeFile = path.relative(repoRoot, filePath);
+      const relativeFile = path.relative(repoRoot, filePath).split(path.sep).join("/");
+      if (ruleSet.skip?.(relativeFile)) {
+        continue;
+      }
       const content = await fs.readFile(filePath, "utf8");
-      const sourceFile = parser.parseSourceFile(filePath, content);
-      for (const violation of ruleSet.scan(sourceFile)) {
+      // Escapes can decode into the token in string and template literals.
+      if (
+        ruleSet.id === "core-topic-grammar" &&
+        !/:topic:/i.test(content) &&
+        !content.includes("\\")
+      ) {
+        continue;
+      }
+      using source = (parser.api ??= new API({
+        cwd: repoRoot,
+        tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+      })).createSourceFile(filePath, content);
+      for (const violation of ruleSet.scan(source.sourceFile)) {
         violations.push(`${ruleSet.id} ${relativeFile}:${violation.line}: ${violation.reason}`);
       }
     }

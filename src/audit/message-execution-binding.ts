@@ -3,9 +3,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-/** Exact execution binding for owner-native outbound message lifecycle facts. */
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
@@ -65,7 +66,6 @@ const ensureTerminalBindingSchema = createSqliteSchemaEnsurer(terminalBindingSch
   indexes: ["outbound_message_execution_bindings_execution_event_idx"],
 });
 
-/** Install the terminal binding companion only when an exact producer first uses it. */
 export function ensureTerminalMessageExecutionBindingSchema(
   options: OpenClawStateDatabaseOptions,
 ): void {
@@ -75,15 +75,23 @@ export function ensureTerminalMessageExecutionBindingSchema(
   }
   runOpenClawStateWriteTransaction(
     ({ db }) => {
-      ensureTerminalBindingSchema(db);
+      if (isPostgresSqlConnection(db)) {
+        ensureStatePostgresFragment(db, "outbound_message_execution_bindings");
+      } else {
+        ensureTerminalBindingSchema(db);
+      }
     },
     { ...options, database },
     { operationLabel: "audit.outbound-message.execution-binding.schema.ensure" },
   );
   ensuredTerminalBindingDatabases.add(database.db);
+  stageSqliteTransactionState(database.db, {
+    commit: () => {},
+    rollback: () => ensuredTerminalBindingDatabases.delete(database.db),
+    invalidate: () => ensuredTerminalBindingDatabases.delete(database.db),
+  });
 }
 
-/** Validate queue-loaded token bytes before entering a synchronous write transaction. */
 export function planMessageExecutionBinding(
   token: ExecutionIdentityAdmissionToken | undefined,
   runId: string | undefined,
@@ -98,7 +106,6 @@ export function planMessageExecutionBinding(
   return planned;
 }
 
-/** Confirm the exact retained admission row; run correlation alone never binds a receipt. */
 export function confirmMessageExecutionBinding(
   db: EngineConnection,
   token: ExecutionIdentityAdmissionToken | undefined,

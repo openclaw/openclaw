@@ -1,13 +1,13 @@
+import type { ConfigWriteOptions } from "./io.types.js";
+
 type ConfigWriteAssertion = () => void;
 type AssertionRun = (checked: Set<ConfigWriteAssertion>) => void;
 
-// Provenance only; successful observations belong to one synchronous invocation.
 const composedAssertions = new WeakMap<ConfigWriteAssertion, AssertionRun>();
 
 function runAssertion(assertion: ConfigWriteAssertion, checked: Set<ConfigWriteAssertion>): void {
   const composed = composedAssertions.get(assertion);
   if (composed) {
-    // A retained guard must still expose a refusal latched after an earlier observation.
     composed(checked);
     return;
   }
@@ -17,7 +17,6 @@ function runAssertion(assertion: ConfigWriteAssertion, checked: Set<ConfigWriteA
   }
 }
 
-/** Compose live checks in order, sharing identical leaves only within this call. */
 export function composeConfigWriteAssertions(
   ...assertions: Array<ConfigWriteAssertion | undefined>
 ): ConfigWriteAssertion {
@@ -33,7 +32,41 @@ export function composeConfigWriteAssertions(
   return assertion;
 }
 
-/** Keep a refused operation terminal, even when another composition retained this guard. */
+export function mergeConfigWriteOptions(
+  prepared: ConfigWriteOptions,
+  caller?: ConfigWriteOptions,
+): ConfigWriteOptions {
+  const merged = { ...prepared, ...caller };
+  const capturedGuard = prepared.assertConfigPathForWrite;
+  const callerGuard = caller?.assertConfigPathForWrite;
+  if (capturedGuard && callerGuard && capturedGuard !== callerGuard) {
+    merged.assertConfigPathForWrite = composeConfigWriteAssertions(capturedGuard, callerGuard);
+  } else if (capturedGuard) {
+    merged.assertConfigPathForWrite = capturedGuard;
+  }
+  return merged;
+}
+
+export function bindConfigWriteLockGuard(
+  options: ConfigWriteOptions,
+  sourceGuard: ConfigWriteAssertion | undefined,
+): ConfigWriteOptions {
+  if (!sourceGuard) {
+    return options;
+  }
+  return {
+    ...options,
+    assertConfigPathForWrite: composeConfigWriteAssertions(
+      sourceGuard,
+      options.assertConfigPathForWrite,
+    ),
+    beforeCommit: async () => {
+      await options.beforeCommit?.();
+      sourceGuard();
+    },
+  };
+}
+
 export function createConfigWriteAuthorityGuard(
   ...assertions: Array<ConfigWriteAssertion | undefined>
 ): ConfigWriteAssertion {

@@ -1,3 +1,4 @@
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { hasNonEmptyString as isNonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { IMessageRpcClient } from "../client.js";
 import type { IMessagePayload } from "./types.js";
@@ -100,10 +101,7 @@ function extractAuthoritativeRecoveryProjection(
   if (typeof entry.chat_name === "string") {
     projection.chat_name = entry.chat_name;
   }
-  if (
-    Array.isArray(entry.participants) &&
-    entry.participants.every((participant) => typeof participant === "string")
-  ) {
+  if (isStringArray(entry.participants)) {
     projection.participants = entry.participants;
   }
 
@@ -217,8 +215,6 @@ export async function repairIMessageConversationAnchor(
   const repaired = {
     ...message,
     ...projection,
-    // Exact-GUID history is authoritative for this outgoing-only field: when
-    // history omits it, clear any stale notification value instead of inheriting.
     destination_caller_id: projection.destination_caller_id ?? null,
   };
   runtime?.log?.(

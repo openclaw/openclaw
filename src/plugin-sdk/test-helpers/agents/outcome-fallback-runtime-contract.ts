@@ -1,6 +1,3 @@
-/**
- * Shared contract fixture for agent outcome fallback behavior.
- */
 import type { EmbeddedAgentRunResult } from "../../../agents/embedded-agent-runner/types.js";
 
 export const OUTCOME_FALLBACK_RUNTIME_CONTRACT = {
@@ -33,19 +30,4 @@ export function createContractRunResult(
       ...meta,
     },
   };
-}
-
-export function createContractFallbackConfig() {
-  return {
-    agents: {
-      defaults: {
-        model: {
-          primary: `${OUTCOME_FALLBACK_RUNTIME_CONTRACT.primaryProvider}/${OUTCOME_FALLBACK_RUNTIME_CONTRACT.primaryModel}`,
-          fallbacks: [
-            `${OUTCOME_FALLBACK_RUNTIME_CONTRACT.fallbackProvider}/${OUTCOME_FALLBACK_RUNTIME_CONTRACT.fallbackModel}`,
-          ],
-        },
-      },
-    },
-  } as const;
 }

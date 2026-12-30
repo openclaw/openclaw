@@ -1,4 +1,3 @@
-import { getReplyOperationSessionReader } from "../../../auto-reply/reply/reply-run-registry.state.js";
 import { captureSessionEntryNativeMutationWitness } from "../../../config/sessions/session-entry-read-ordered.js";
 import {
   withSessionEntriesFromStoreInWorker,
@@ -10,6 +9,7 @@ import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-ident
 import type { ProviderModelRouteSource } from "../../../plugin-sdk/provider-model-types.js";
 import { requireActivePluginRegistry } from "../../../plugins/runtime.js";
 import { resolveSessionPinnedHarnessId } from "../../../sessions/agent-harness-session-key.js";
+import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import {
   prepareSessionRowPublicationScope,
@@ -27,22 +27,22 @@ import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  prepareAgentHarnessNativeToolPolicyRestricted,
+  describeAgentHarnessToolPolicyBlock,
+  prepareAgentHarnessNativeToolPolicies,
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
-import type { AgentHarness } from "../../harness/types.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
 import {
   createModelCatalogSnapshotView,
   listModelCatalogObservedRoutes,
 } from "../../model-catalog-view.js";
-import type { ModelCatalogEntry } from "../../model-catalog.types.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
 import type { ModelRef } from "../../model-selection.js";
-import { resolveSelectedOpenAIRuntimeProvider } from "../../openai-routing.js";
+import { resolveNativeOwnedRuntimeModel } from "../../native-owned-model.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -57,13 +57,13 @@ import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";
 import { buildBeforeModelResolveAttachments, resolveHookModelSelection } from "./setup.js";
 
 export type PreparedNativeSessionRuntime = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   assertCurrent: () => Promise<void>;
 } & ({ auth: "native"; modelRef?: ModelRef } | { auth: "host"; modelRef: ModelRef });
 
 async function prepareNativeSessionRuntime(
   runParams: RunEmbeddedAgentInternalParams,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
   admission: Awaited<ReturnType<typeof assertAgentHarnessRunAdmission>>,
   assertCallerCurrent: () => void,
 ): Promise<PreparedNativeSessionRuntime | undefined> {
@@ -117,7 +117,6 @@ async function prepareNativeSessionRuntime(
         }
       };
       assertCurrent();
-      // Native auth must retain live authority for the entire ownership hook.
       const stop = sessionChanges.subscribeFacts((change) => {
         changed ||= sessionChangeAffectsStoredRow(change, {
           ...publication,
@@ -193,7 +192,6 @@ async function prepareNativeSessionRuntime(
       (...source) => publication.prepareSource(...source),
     );
   };
-  // Admission precedes the lane's writer claim; a snapshot without that claim must be reread.
   const expectedWriter = runParams.sessionTarget?.expectedWriterRunId;
   const ownership = await readOwnership(
     expectedWriter === undefined || admission.entry.activeWriterRunId === expectedWriter
@@ -223,7 +221,6 @@ async function prepareNativeSessionRuntime(
             return currentOwnership.modelRef;
           },
         }),
-    // Compare host-prepared auth against its exact tuple; native auth may follow its owner's model.
     assertCurrent: async () => {
       const current = await readOwnership();
       assertOperatorModelAllowed(operatorAuthority, current?.modelRef);
@@ -262,6 +259,8 @@ export async function resolveEmbeddedRunModelSetup(params: {
   const hookSelection =
     runParams.resolvedModelSelection ??
     (await resolveHookModelSelection({
+      assertCurrent: params.assertCurrent,
+      runAuthority: runParams,
       prompt: runParams.prompt,
       awaitSessionDiffBaseline: runParams.awaitSessionDiffBaseline,
       attachments: buildBeforeModelResolveAttachments(runParams.images),
@@ -347,17 +346,16 @@ export async function resolveEmbeddedRunModelSetup(params: {
           agentHarnessId: runParams.agentHarnessId,
           agentHarnessRuntimeOverride: runParams.agentHarnessRuntimeOverride,
         });
-  const nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-    agentHarness,
-    runParams,
-  );
-  if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
+  const nativePermissions = await assertAgentHarnessExecutionEnvironment(agentHarness, runParams);
+  if (agentHarness.executionEnvironment === "host-only" && !nativePermissions.consented) {
+    const toolPolicies = await prepareAgentHarnessNativeToolPolicies(
+      { ...runParams, provider, modelId },
+      agentHarness,
+    );
     assertPluginHarnessConversationToolPolicySupport(
       agentHarness,
-      await prepareAgentHarnessNativeToolPolicyRestricted(
-        { ...runParams, provider, modelId },
-        agentHarness,
-      ),
+      toolPolicies.toolPolicyRestricted,
+      () => describeAgentHarnessToolPolicyBlock(toolPolicies, agentHarness),
     );
   }
   const pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
@@ -375,17 +373,14 @@ export async function resolveEmbeddedRunModelSetup(params: {
 
   let catalog = params.preparedModelRuntime?.modelCatalog;
   let nativeCatalogFailure: { error: unknown } | undefined;
-  const ownsSelectedNativeModel = (entry: ModelCatalogEntry) =>
-    entry.provider === provider && entry.id === modelId && entry.nativeRuntime === agentHarness.id;
-  const hasSelectedNativeModel = () =>
-    catalog?.entries.some(ownsSelectedNativeModel) === true ||
-    catalog?.routeVariants.some(ownsSelectedNativeModel) === true;
+  const resolveNativeModel = () =>
+    resolveNativeOwnedRuntimeModel({ catalog, provider, modelId, runtimeId: agentHarness.id });
   if (
     !nativeSessionRuntime &&
     pluginHarnessOwnsTransport &&
     agentHarness.loadModelCatalog &&
     params.preparedModelRuntime?.loadNativeModelCatalog &&
-    !hasSelectedNativeModel()
+    !resolveNativeModel()
   ) {
     try {
       catalog = await params.preparedModelRuntime.loadNativeModelCatalog({
@@ -399,17 +394,19 @@ export async function resolveEmbeddedRunModelSetup(params: {
     runParams.abortSignal?.throwIfAborted();
     params.assertCurrent();
   }
-  const nativeModelOwned =
-    nativeSessionRuntime !== undefined || (pluginHarnessOwnsTransport && hasSelectedNativeModel());
+  const nativeModel =
+    nativeSessionRuntime !== undefined
+      ? createNativeModelOwnedRuntimeModel({ provider, modelId })
+      : resolveNativeModel();
+  const nativeModelOwned = nativeModel !== undefined;
   const modelConfigProvider = provider;
   let modelResolution;
   let observedRoutes: ProviderModelRouteSource[] | undefined;
-  if (nativeModelOwned) {
+  if (nativeModel) {
     modelResolution = {
-      model: createNativeModelOwnedRuntimeModel({ provider, modelId }),
+      model: nativeModel,
       ...createEmptyAgentDiscoveryStores(),
     };
-    // Native capability rows omit transport; keep the picker routes captured for this turn.
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowedSnapshot = generation
       ? getPreparedModelRuntimeBorrowedSnapshot(generation)
@@ -427,20 +424,10 @@ export async function resolveEmbeddedRunModelSetup(params: {
       });
     observedRoutes = routeVariants ? listModelCatalogObservedRoutes(routeVariants) : undefined;
   } else {
-    const selectedRuntimeProvider = resolveSelectedOpenAIRuntimeProvider({
-      provider,
-      harnessRuntime: agentHarness.id,
-      agentHarnessId: agentHarness.id,
-      authProfileProvider: runParams.authProfileId?.split(":", 1)[0],
-      authProfileId: runParams.authProfileId,
-      config: runParams.config,
-      workspaceDir: params.workspaceDir,
-    });
     const tieredResolution = await resolveTieredModel({
       abortSignal: runParams.abortSignal,
       assertCurrent: params.assertCurrent,
-      provider: selectedRuntimeProvider,
-      ...(selectedRuntimeProvider !== provider ? { fallbackProvider: provider } : {}),
+      provider,
       modelId,
       agentDir: params.agentDir,
       requestedRouteResolution: modelSelectionChangedByHook

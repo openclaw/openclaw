@@ -1,6 +1,3 @@
-// Matrix plugin module implements credentials read behavior. Pure record
-// shapes/normalizers live in credentials-state.ts; this module owns the
-// plugin-state store access.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import {
   createPluginStateKeyedStore,
@@ -35,7 +32,7 @@ function matrixCredentialsStoreOptions(env: NodeJS.ProcessEnv) {
 
 /**
  * Retained only for the released synchronous channel-account compatibility callbacks.
- * @deprecated Use openMatrixCredentialsAsyncStore. Final compatibility day: 2026-12-31.
+ * @deprecated Use openMatrixCredentialsAsyncStore. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function openMatrixCredentialsStore(env: NodeJS.ProcessEnv = process.env) {
   return createPluginStateSyncKeyedStore<MatrixCredentialStateRecord>(
@@ -53,7 +50,6 @@ export function openMatrixCredentialsAsyncStore(env: NodeJS.ProcessEnv = process
 }
 
 export function captureMatrixCredentialsEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  // Resolve selectors before awaiting reads; spreading Windows process.env loses its lookup semantics.
   return {
     ...env,
     OPENCLAW_STATE_DIR:
@@ -74,7 +70,7 @@ export async function loadMatrixCredentialsAsync(
 
 /**
  * Retained only for the released synchronous channel-account compatibility callbacks.
- * @deprecated Use loadMatrixCredentialsAsync. Final compatibility day: 2026-12-31.
+ * @deprecated Use loadMatrixCredentialsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function loadMatrixCredentials(
   env: NodeJS.ProcessEnv = process.env,
@@ -102,8 +98,6 @@ export async function clearMatrixCredentials(
   accountId?: string | null,
 ): Promise<void> {
   const normalizedAccountId = normalizeAccountId(accountId);
-  // Keep a durable revocation marker so doctor cannot resurrect explicitly
-  // cleared credentials from a legacy file left by an interrupted migration.
   await openMatrixCredentialsAsyncStore(env).register(
     matrixCredentialsStoreKey(normalizedAccountId),
     {

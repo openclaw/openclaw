@@ -21,19 +21,6 @@ const paneRouteData = new WeakMap<
   { sessionKey: string; value: SessionChatRouteData }
 >();
 
-export function subscribeChatPageRouteDefaults(
-  gateway: Pick<ApplicationContext["gateway"], "snapshot" | "subscribe">,
-  notify: () => void,
-): () => void {
-  let hello = gateway.snapshot.hello;
-  return gateway.subscribe((snapshot) => {
-    if (snapshot.hello !== hello) {
-      hello = snapshot.hello;
-      notify();
-    }
-  });
-}
-
 export function sameChatPaneRoute(
   context: ApplicationContext,
   before: SessionChatRouteData | undefined,
@@ -64,7 +51,6 @@ export function ownedChatPaneRouteData(
     return data;
   }
   let cached = paneRouteData.get(data);
-  // Route identity owns one-shot draft/focus consumption; keep the projection stable.
   if (cached?.sessionKey !== sessionKey) {
     cached = { sessionKey, value: { ...data, sessionKey } };
     paneRouteData.set(data, cached);
@@ -102,8 +88,6 @@ export function navigateChatPage(
   targetAgentId?: string,
 ): void {
   const agentId = resolveSessionNavigationAgentId(context, targetAgentId ?? data?.agentId);
-  // Adopting a canonical global spelling is not a new conversation. Re-resolving
-  // its face before the roster arrives makes cached alias/global routes alternate.
   const sameSession =
     data &&
     uiConversationMatches(

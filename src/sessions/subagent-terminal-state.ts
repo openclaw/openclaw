@@ -6,7 +6,7 @@ import {
   prepareSessionWatcherStorePaths,
 } from "../config/sessions/session-store-path.js";
 import { recordSessionStateEventAsync } from "./session-state-events.js";
-import type { SessionStateWorkerOperations } from "./session-state-events.worker-contract.js";
+import type { SessionStateEventWrite } from "./session-state-events.worker-contract.js";
 
 type SubagentTerminalStatus = "ok" | "error" | "timeout" | "cancelled";
 
@@ -27,12 +27,11 @@ type SubagentTerminalState = {
   watcherStorePaths?: Readonly<Record<string, string>>;
 };
 
-/** The registry commits this signal with its terminal row, under the same authority. */
 export function prepareSubagentTerminalState(
   params: SubagentTerminalState,
   now = Date.now(),
 ): {
-  input: SessionStateWorkerOperations["sessionState.record"]["input"];
+  input: SessionStateEventWrite;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
 } {
   const watcherSessionKeys = [params.requesterSessionKey];
@@ -58,7 +57,6 @@ export function prepareSubagentTerminalState(
   };
 }
 
-/** ACP terminal projections use the signal owner without a native subagent run row. */
 export async function recordSubagentTerminalState(
   params: SubagentTerminalState,
   assertCurrent: () => void,

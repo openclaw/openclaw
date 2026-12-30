@@ -45,9 +45,15 @@ on:
       - "ui/src/build-info-normalizers.ts"
       - "ui/package.json"
       - "ui/vite.config.ts"
+      - "ui/tsconfig.json"
       - "tsdown.config.ts"
+      - "tsdown.ai.config.ts"
+      - "tsconfig.json"
+      - "tsconfig.packages.json"
       - "!scripts/README.md"
       - "!scripts/AGENTS.md"
+      - "!scripts/test-ios-shell-gateway.mjs"
+      - "!scripts/lib/ci-node-test-plan.mts"
       - "!patches/README.md"
 
 permissions:
@@ -132,7 +138,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '0' }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '1' }}
           persist-credentials: false
 
       - name: Bound Testbox idle lifetime
@@ -216,10 +222,6 @@ jobs:
           NODE_OPTIONS: ${{ github.event_name == 'pull_request' && '--max-old-space-size=8192' || '--max-old-space-size=16384' }}
         run: pnpm build:ci-artifacts
 
-      - name: Build Control UI on cache miss
-        if: steps.dist-cache.outputs.cache-hit != 'true'
-        run: pnpm ui:build
-
       - name: Verify build artifacts
         shell: bash
         run: |
@@ -235,6 +237,33 @@ jobs:
           test -f dist/build-info.json
           test -f dist/control-ui/index.html
 
+      - name: Check built Gateway dispatcher retention
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 8
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PROBE_WORKFLOW: .github/workflows/ci-build-artifacts-testbox.yml
+          PROBE_INPUTS: |
+            scripts/perf/dispatcher-retention-gateway.mjs
+            scripts/perf/dispatcher-retention-measure.mjs
+            scripts/lib/loopback-listen.ts
+            scripts/e2e/lib/stop-process-group.mjs
+        run: |
+          set -euo pipefail
+          base="$(node scripts/lib/merge-head-diff-base.mjs --base "$BASE_SHA" --head HEAD --prefer-first-parent)"
+          mapfile -t inputs < <(printf '%s' "$PROBE_INPUTS")
+          changed="$(git diff --name-only "$base" HEAD -- "$PROBE_WORKFLOW" "${inputs[@]}")"
+          if [[ -n "$changed" ]]; then
+            test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+            echo "Testing merge $(git rev-parse HEAD) of base $base and PR head $PR_HEAD"
+            git diff --quiet HEAD -- "${inputs[@]}"
+            git ls-tree HEAD -- "${inputs[@]}"
+            git ls-tree "$PR_HEAD" -- "${inputs[@]}"
+            exec node test/scripts/fixtures/dispatcher-retention-built.mjs
+          fi
+
       - name: Save dist build cache
         if: steps.setup-node-env.outputs.cache-mode == 'read-write' && steps.dist-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -249,7 +278,7 @@ jobs:
       - name: Prepare Testbox shell
         uses: ./.github/actions/prepare-testbox-shell
         with:
-          base-ref: ${{ github.event.pull_request.base.sha || 'refs/remotes/origin/main' }}
+          base-ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || 'HEAD' }}
 
       - name: Hydrate Testbox provider env helper
         shell: bash

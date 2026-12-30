@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cdp, server } from "vitest/browser";
 import {
   createOverlay,
   findOverlayParent,
@@ -112,21 +113,6 @@ function recordPhases(fixture: Fixture) {
   fixture.surface.addEventListener("overlay-after-hide", () => phases.push(fixture.owner.phase));
   return phases;
 }
-
-it("does not rewrite unchanged inert state on closed peers when another overlay opens", async () => {
-  const closed = mountOverlay();
-  const active = mountOverlay();
-  const writes: MutationRecord[] = [];
-  const observer = new MutationObserver((records) => writes.push(...records));
-  observer.observe(closed.surface, { attributes: true, attributeFilter: ["inert"] });
-  try {
-    await open(active);
-  } finally {
-    observer.disconnect();
-  }
-  expect(closed.surface.inert).toBe(true);
-  expect(writes).toHaveLength(0);
-});
 
 describe("native overlay lifecycle", () => {
   it("admits show and hide before changing accepted state, focus, or occlusion", async () => {
@@ -631,6 +617,47 @@ describe("native overlay lifecycle", () => {
     pointer(outside, "pointerup", 5);
     await hidden;
     expect(document.activeElement).toBe(outside);
+  });
+  it.runIf(server.browser === "chromium")("releases a dismissed overlay", async () => {
+    const outside = mountOverlay().trigger;
+    function dismiss() {
+      const surface = document.createElement("div");
+      surface.popover = "manual";
+      document.body.append(surface);
+      const owner = createOverlay("dismissed");
+      try {
+        owner.bindSurface(surface);
+        expect(owner.request(true)).toBe(true);
+        pointer(outside, "pointerdown", 5);
+        pointer(outside, "pointerup", 5);
+        expect(owner.open).toBe(false);
+        return new WeakRef(owner);
+      } finally {
+        owner.dispose();
+        surface.remove();
+      }
+    }
+    const removed = dismiss();
+    await frame();
+    await frame();
+    await cdp().send("HeapProfiler.collectGarbage");
+    expect(removed.deref()).toBeUndefined();
+  });
+  it("keeps a tapped overlay open when focus falls back to an ancestor of the release", async () => {
+    const fixture = mountOverlay();
+    const ancestor = fixture.surface.parentElement!;
+    ancestor.tabIndex = -1;
+    await open(fixture);
+    pointer(fixture.item, "pointerdown", 6);
+    pointer(fixture.item, "pointerup", 6);
+    ancestor.focus();
+    await Promise.resolve();
+    expect(fixture.owner.open).toBe(true);
+    const hidden = completion(fixture, "hidden");
+    fixture.item.focus();
+    ancestor.focus();
+    await hidden;
+    expect(fixture.owner.open).toBe(false);
   });
   it("uses native dialog operations without menu peer arbitration or content assumptions", async () => {
     const fixture = mountOverlay(

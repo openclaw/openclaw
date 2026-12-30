@@ -1,4 +1,3 @@
-// Meta live tests prove authentication, multimodal Responses turns, and tool replay.
 import { createHash } from "node:crypto";
 import {
   streamSimple,
@@ -11,6 +10,10 @@ import { ensureGlobalUndiciEnvProxyDispatcher } from "openclaw/plugin-sdk/runtim
 import { extractNonEmptyAssistantText, isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
+import {
+  makeTextToolResult,
+  makeUserMessage,
+} from "../test-support/message-fixtures.test-support.js";
 import { buildMetaProvider } from "./provider-catalog.js";
 import { wrapMetaProviderStream } from "./stream.js";
 
@@ -30,19 +33,15 @@ const CONTRIBUTOR_LIVE_MODEL_IDS = [
   "muse-spark-1.3-contributor",
   "muse-spark-1.2-contributor",
 ] as const;
-// Validated 96x96 PNG: white background with a 20x72 green vertical center bar.
 const GREEN_VERTICAL_CENTER_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAABlBMVEUAsUD///8TauZEAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAQklEQVRo3u3ZMQEAAAjDsOHfNAY44SI1EAFNHRcAAABYAzIEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHwHymoEAACXNba4HmGuMYsrAAAAAElFTkSuQmCC";
 const GREEN_VERTICAL_CENTER_DATA_URL = `data:image/png;base64,${GREEN_VERTICAL_CENTER_PNG_BASE64}`;
-// This bounds the live request; it is not an advertised model limit.
 const LIVE_TEST_MAX_OUTPUT_TOKENS = 4_000;
 const LIVE =
   isLiveTestEnabled(["META_LIVE_TEST", "MODEL_API_LIVE_TEST"]) && MODEL_API_KEY.length > 0;
 if (LIVE) {
   ensureGlobalUndiciEnvProxyDispatcher();
 }
-// Contributor prompts and completions may train future Meta models, so sending live
-// test content requires deliberate opt-in even though the fixture is synthetic.
 const CONTRIBUTOR_LIVE = LIVE && process.env.OPENCLAW_LIVE_META_CONTRIBUTOR === "1";
 const describeLive = LIVE ? describe : describe.skip;
 const describeContributorLive = CONTRIBUTOR_LIVE ? describe : describe.skip;
@@ -234,13 +233,7 @@ async function expectLiveTextCompletion(modelId: string): Promise<void> {
   await expectLiveCompletion({
     modelId,
     context: {
-      messages: [
-        {
-          role: "user",
-          content: "Reply with exactly: PATCH_OK",
-          timestamp: Date.now(),
-        },
-      ],
+      messages: [makeUserMessage("Reply with exactly: PATCH_OK", Date.now())],
     },
     expectedText: /PATCH_OK/i,
   });
@@ -250,13 +243,7 @@ async function expectLiveCatalogCapCompletion(modelId: string): Promise<void> {
   await expectLiveCompletion({
     modelId,
     context: {
-      messages: [
-        {
-          role: "user",
-          content: "Reply with exactly: CATALOG_CAP_OK",
-          timestamp: Date.now(),
-        },
-      ],
+      messages: [makeUserMessage("Reply with exactly: CATALOG_CAP_OK", Date.now())],
     },
     expectedText: /CATALOG_CAP_OK/i,
     useZeroMaxTokens: true,
@@ -331,13 +318,7 @@ describeLive("meta plugin live", () => {
         modelId: "muse-wonder-1.0",
         reasoningLevel,
         context: {
-          messages: [
-            {
-              role: "user",
-              content: "Reply with exactly: WONDER_EFFORT_OK",
-              timestamp: Date.now(),
-            },
-          ],
+          messages: [makeUserMessage("Reply with exactly: WONDER_EFFORT_OK", Date.now())],
         },
         expectedText: "WONDER_EFFORT_OK",
       });
@@ -348,12 +329,10 @@ describeLive("meta plugin live", () => {
   it("replays muse-wonder-1.0 encrypted reasoning across a tool-call round trip", async () => {
     const context: Context = {
       messages: [
-        {
-          role: "user",
-          content:
-            "Call get_probe_token exactly once. After the tool returns, reply with only its token. Do not invent the token.",
-          timestamp: Date.now(),
-        },
+        makeUserMessage(
+          "Call get_probe_token exactly once. After the tool returns, reply with only its token. Do not invent the token.",
+          Date.now(),
+        ),
       ],
       tools: [
         {
@@ -373,14 +352,10 @@ describeLive("meta plugin live", () => {
     const call = calls[0]!;
     expect(call.name).toBe("get_probe_token");
     expect(call.arguments).toEqual({});
-    context.messages.push(first.result, {
-      role: "toolResult",
-      toolCallId: call.id,
-      toolName: call.name,
-      content: [{ type: "text", text: "WONDER_REPLAY_OK_47A1" }],
-      isError: false,
-      timestamp: Date.now(),
-    });
+    context.messages.push(
+      first.result,
+      makeTextToolResult(call.id, call.name, "WONDER_REPLAY_OK_47A1", false, Date.now()),
+    );
     const second = await expectLiveCompletion({
       modelId: "muse-wonder-1.0",
       context,

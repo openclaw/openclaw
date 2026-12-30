@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { inspectPathPermissions } from "openclaw/plugin-sdk/file-access-runtime";
+import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
@@ -23,13 +24,11 @@ export type DiscoveredChromeExtension = {
   browser: string;
   userDataDir: string;
   profile: string;
-  /** Source backing file, either Preferences or Secure Preferences. */
   securePreferencesPath: string;
   extensionId: string;
   extensionPath: string;
 };
 export type DiscoveredChromeStoreExtension = Omit<DiscoveredChromeExtension, "extensionPath"> & {
-  /** Chrome's recorded state is not proof of an authenticated relay connection. */
   enabled: boolean;
   awaitingApproval: boolean;
 };
@@ -44,7 +43,6 @@ export async function approvedInstallRealpaths(
   return [...new Set([installedPath, bundledPath])];
 }
 
-/** Chromium crx_file::id_util::GenerateIdForPath for a canonical absolute path. */
 export function generateChromeExtensionIdForPath(
   canonicalPath: string,
   platform: NodeJS.Platform = process.platform,
@@ -73,7 +71,6 @@ function homeDirectory(): string {
   return path.resolve(value);
 }
 
-/** Chromium-derived default user-data and user native-host roots. */
 export function chromeProductRoots(): ChromeProductRoot[] {
   const platform = process.platform;
   const env = process.env;
@@ -90,8 +87,6 @@ export function chromeProductRoots(): ChromeProductRoot[] {
     return [
       root("chrome", "Google Chrome", path.join(appSupport, "Google", "Chrome")),
       root("chrome-for-testing", "Google Chrome for Testing", testingData),
-      // Chromium derives this root from user data; Chrome's public table
-      // currently documents the no-space spelling. Cover both until aligned.
       root(
         "chrome-for-testing",
         "Google Chrome for Testing (documented host root)",
@@ -136,19 +131,6 @@ export function chromeProductRoots(): ChromeProductRoot[] {
 
 export function stableChromeExtensionDir(): string {
   return path.join(path.resolve(resolveStateDir()), "browser", "chrome-extension");
-}
-
-export async function pathInfo(
-  target: string,
-): Promise<Awaited<ReturnType<typeof fs.lstat>> | null> {
-  try {
-    return await fs.lstat(target);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  }
 }
 
 export async function assertOwnedPath(
@@ -204,7 +186,7 @@ export async function ensurePrivateDirectory(target: string): Promise<void> {
 export async function inspectInstalledCopy(
   target: string,
 ): Promise<{ present: boolean; owned: boolean }> {
-  if (!(await pathInfo(target))) {
+  if (!(await lstatIfExists(target, "ENOENT"))) {
     return { present: false, owned: false };
   }
   await assertOwnedPath(target, "directory");
@@ -253,7 +235,6 @@ async function copyRuntimeTree(source: string, target: string): Promise<void> {
   }
 }
 
-/** Copy/update the bundled extension with rollback-safe same-directory renames. */
 export async function installStableChromeExtension(bundledDir: string): Promise<string> {
   const source = await fs.realpath(path.resolve(bundledDir));
   await assertOwnedPath(source, "directory", { allowRootOwner: true });
@@ -306,16 +287,10 @@ async function approvedRealpaths(paths: readonly string[]): Promise<string[]> {
   return [...new Set(resolved.filter((value): value is string => value !== null))];
 }
 
-/** Discover exact Store identity separately from approved unpacked path records. */
 export async function discoverChromeExtensionIds(params: {
   approvedDirs: readonly string[];
   storeExtensionId?: string;
-}): Promise<{
-  discovered: DiscoveredChromeExtension[];
-  storeDiscovered: DiscoveredChromeStoreExtension[];
-  issues: string[];
-  identityMismatches: string[];
-}> {
+}) {
   const platform = process.platform;
   const approved = new Set(
     (await approvedRealpaths(params.approvedDirs)).map((value) => comparablePath(value, platform)),
@@ -325,7 +300,7 @@ export async function discoverChromeExtensionIds(params: {
   const issues: string[] = [];
   const identityMismatches: string[] = [];
   for (const root of chromeProductRoots()) {
-    if (!(await pathInfo(root.userDataDir))) {
+    if (!(await lstatIfExists(root.userDataDir, "ENOENT"))) {
       continue;
     }
     try {
@@ -346,10 +321,9 @@ export async function discoverChromeExtensionIds(params: {
         continue;
       }
       const profileDir = path.join(root.userDataDir, profileEntry.name);
-      // Chromium partitions extension settings by enforcement policy across both stores.
       for (const filename of ["Preferences", "Secure Preferences"]) {
         const preferencesPath = path.join(profileDir, filename);
-        const preferencesInfo = await pathInfo(preferencesPath);
+        const preferencesInfo = await lstatIfExists(preferencesPath, "ENOENT");
         if (!preferencesInfo) {
           continue;
         }
@@ -393,8 +367,6 @@ export async function discoverChromeExtensionIds(params: {
               entry.from_webstore === true &&
               entry.location !== UNPACKED_MANIFEST_LOCATION
             ) {
-              // Current Chrome stores a reason list; older profiles used a bitmask
-              // plus state (ENABLED = 1). External-install approval is bit 13.
               const reasons = entry.disable_reasons;
               const enabled =
                 (entry.state === undefined || entry.state === 1) &&

@@ -1,21 +1,25 @@
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
+import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { SessionEntry } from "./types.js";
-/** Identity is parser-validated; optional owner values retain their exact stored semantics. */
 export type SessionEntryCurrentFacts = {
   sessionId: string;
+  clientCapabilities?: string[];
   createdVia?: unknown;
+  createdActor?: SessionEntry["createdActor"];
   incognito?: SessionEntry["incognito"];
   modelSelectionLocked?: SessionEntry["modelSelectionLocked"];
   pluginOwnerId?: SessionEntry["pluginOwnerId"];
   agentHarnessId?: SessionEntry["agentHarnessId"];
   agentRuntimeOverride?: SessionEntry["agentRuntimeOverride"];
   initializationPending?: SessionEntry["initializationPending"];
+  templateInitialization?: SessionEntry["templateInitialization"];
   execHost?: SessionEntry["execHost"];
   execNode?: SessionEntry["execNode"];
   deviceFolder?: SessionEntry["deviceFolder"];
   sandbox?: SessionEntry["sandbox"];
   sandboxMode?: SessionEntry["sandboxMode"];
   permissionMode?: SessionEntry["permissionMode"];
+  toolOverrides?: SessionEntry["toolOverrides"];
   sessionRoot?: SessionEntry["sessionRoot"];
   authProfileOverride?: SessionEntry["authProfileOverride"];
   authProfileOverrideSource?: SessionEntry["authProfileOverrideSource"];
@@ -26,23 +30,27 @@ export type SessionEntryCurrentFacts = {
   previousSessionId?: unknown;
   archivedAt?: unknown;
   repositoryWorkspaceId?: unknown;
+  goal?: unknown;
   lifecycleRevision?: unknown;
   lifecycleRunId?: unknown;
+  lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
+  $creatorSession?: unknown;
+  forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;
   subagentRole?: unknown;
   subagentControlScope?: unknown;
   inheritedToolPolicyVersion?: unknown;
   inheritedToolPolicySource?: unknown;
+  inheritedToolPolicyScope?: unknown;
+  delegatedOperatorSource?: unknown;
   inheritedToolAllow?: unknown;
   inheritedToolDeny?: unknown;
   delegatedToolPolicy?: unknown;
-  subagentRecovery?: {
-    lastRunId?: unknown;
-    sessionLifecycleRunId?: unknown;
-  };
+  skillLibrarySelections?: unknown;
+  executionPolicy?: unknown;
 };
 
 export type SessionEntryCurrentSource = CapturedSessionEntryReadSource &
@@ -50,16 +58,15 @@ export type SessionEntryCurrentSource = CapturedSessionEntryReadSource &
     databaseIdentity: string;
     sessionKey: string;
     sessionIdLookup?: string;
-    projection?: "capability";
+    projection?: "capability" | "lineage";
+    readCustody?: SessionStoreReadCustody;
   }>;
 
-/** A current-row restriction; the caller's existing admission still supplies authority. */
 export type SessionEntryCurrentCheck = Readonly<{
   source: SessionEntryCurrentSource;
   assertCurrent(facts: SessionEntryCurrentFacts | undefined): void;
 }>;
 
-/** One predicate can depend on several source-bound rows, including absent exact-key probes. */
 export type SessionEntriesCurrentCheck = Readonly<{
   sources: readonly SessionEntryCurrentSource[];
   assertCurrent(entries: readonly (SessionEntryCurrentFacts | undefined)[]): void;

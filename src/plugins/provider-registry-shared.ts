@@ -4,7 +4,6 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 
-/** A full snapshot retains shared-root scope; narrowed views may still use the ambient workspace. */
 export function resolveProviderRuntimeWorkspaceDir(
   params: { workspaceDir?: string; pluginMetadataSnapshot?: PluginMetadataRegistryView },
   ambientWorkspaceDir: string | undefined,
@@ -17,13 +16,11 @@ export function resolveProviderRuntimeWorkspaceDir(
   );
 }
 
-/** Normalizes provider ids used by capability-provider registries. */
 export function normalizeCapabilityProviderId(providerId: string | undefined): string | undefined {
   const normalized = normalizeOptionalLowercaseString(providerId);
   return normalized && !isBlockedObjectKey(normalized) ? normalized : undefined;
 }
 
-// Canonical ids take precedence over aliases; ties retain registry order.
 export function findCapabilityProviderEntry<
   T extends { provider: { id: string; aliases?: readonly string[] } },
 >(entries: readonly T[], providerId: string): T | undefined {
@@ -63,7 +60,6 @@ export function matchesProviderPluginRef(
   );
 }
 
-/** Preserves ordered alias overrides, including aliases of replaced canonical entries. */
 export function buildCapabilityProviderIndex<T extends { id: string; aliases?: readonly string[] }>(
   providers: readonly T[],
   mode: "canonical" | "aliases",
@@ -88,4 +84,18 @@ export function buildCapabilityProviderIndex<T extends { id: string; aliases?: r
   }
 
   return index;
+}
+
+export function createCapabilityProviderLookup<
+  T extends { id: string; aliases?: readonly string[] },
+>(providers: readonly T[]) {
+  const canonical = buildCapabilityProviderIndex(providers, "canonical");
+  const aliases = buildCapabilityProviderIndex(providers, "aliases");
+  return {
+    getProvider: (id: string | undefined) => {
+      const normalized = normalizeCapabilityProviderId(id);
+      return normalized ? aliases.get(normalized) : undefined;
+    },
+    listProviders: () => [...canonical.values()],
+  };
 }

@@ -1,4 +1,3 @@
-// Session-method invocation for the agent-scope suite; context-only fixtures stay runtime-free.
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";

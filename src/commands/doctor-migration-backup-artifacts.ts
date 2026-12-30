@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
+import {
+  readMigrationArtifactIdentity,
+  type MigrationArtifactVerification,
+} from "../infra/session-sqlite-migration-artifact.js";
 import {
   canonicalMigrationFilePath,
   hasSymbolicLinkInDirectoryPath,
@@ -10,16 +13,19 @@ import {
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
+import { UPDATE_RUN_ID_PATTERN } from "../infra/update-displaced-database-receipt.js";
+import { getUpdateRun } from "../infra/update-run-reader.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
-/** Record the producer's verified originals in the existing recovery inventory. */
 export function recordDoctorMigrationBackups(
   env: NodeJS.ProcessEnv,
   backupId: string,
   inventory: readonly { path: string; identity: fs.BigIntStats; archivePath: string }[],
   versionPhase = false,
+  verification?: MigrationArtifactVerification,
 ): void {
   const runId = `startup-migration-${backupId}`;
   const manifestPath = path.join(resolveSessionSqliteMigrationRunsDir(env), `${runId}.json`);
@@ -39,7 +45,7 @@ export function recordDoctorMigrationBackups(
         sourcePath: source,
         archivePath,
         artifact: {
-          identity: readMigrationArtifactIdentity(archivePath),
+          identity: readMigrationArtifactIdentity(archivePath, 1n, undefined, verification),
           classification: "repair-original" as const,
           reason: versionPhase ? "pre-version-migration-backup" : "pre-startup-migration-backup",
           dependencies: [],
@@ -58,6 +64,17 @@ export function recordDoctorMigrationBackups(
       };
     },
   );
+  const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
+  let updateRunId: string | undefined;
+  if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
+    try {
+      const run = getUpdateRun(candidateRunId, { env });
+      updateRunId =
+        run?.status === "running" && run.finishedAtMs === null ? candidateRunId : undefined;
+    } catch {
+      updateRunId = undefined;
+    }
+  }
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
   writeSessionSqliteMigrationManifest({
     manifestPath,
@@ -67,20 +84,16 @@ export function recordDoctorMigrationBackups(
       openClawVersion: VERSION,
       startedAt: new Date().toISOString(),
       targets,
+      ...(updateRunId ? { updateRunId } : {}),
     },
   });
 }
 
-/** Complete a committed version phase, or the full Doctor phase for undeclared migrations. */
-export function completeDoctorMigrationBackups(
+function* listCompletableDoctorMigrationBackups(
   env: NodeJS.ProcessEnv,
   verifiedDatabasePaths: readonly string[],
-  versionPhaseOnly = false,
-): void {
-  const maintenance = getOpenClawDatabaseMaintenanceScope();
-  if (!maintenance?.ownsSchemaMaintenance) {
-    return;
-  }
+  versionPhaseOnly: boolean,
+) {
   const verified = new Set(
     [...verifiedDatabasePaths, resolveOpenClawStateSqlitePath(env)].map(canonicalMigrationFilePath),
   );
@@ -111,6 +124,36 @@ export function completeDoctorMigrationBackups(
     ) {
       continue;
     }
+    yield { manifest, manifestPath };
+  }
+}
+
+export function checkDoctorMigrationBackupsPending(
+  env: NodeJS.ProcessEnv,
+  databasePaths: readonly string[],
+): DoctorMaintenancePending {
+  if (!getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
+    return "none";
+  }
+  return listCompletableDoctorMigrationBackups(env, databasePaths, false).next().done
+    ? "none"
+    : "work";
+}
+
+export function completeDoctorMigrationBackups(
+  env: NodeJS.ProcessEnv,
+  verifiedDatabasePaths: readonly string[],
+  versionPhaseOnly = false,
+): void {
+  const maintenance = getOpenClawDatabaseMaintenanceScope();
+  if (!maintenance?.ownsSchemaMaintenance) {
+    return;
+  }
+  for (const { manifest, manifestPath } of listCompletableDoctorMigrationBackups(
+    env,
+    verifiedDatabasePaths,
+    versionPhaseOnly,
+  )) {
     maintenance.assertAdmission();
     for (const target of manifest.targets) {
       target.validationBeforeArchive = "passed";

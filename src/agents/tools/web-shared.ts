@@ -30,8 +30,6 @@ export function resolveCacheTtlMs(value: unknown, fallbackMinutes: number): numb
 }
 
 export function normalizeCacheKey(value: string): string {
-  // Request paths and query values can be case-sensitive; only surrounding
-  // whitespace is non-semantic when callers compose cache keys.
   return value.trim();
 }
 
@@ -49,7 +47,6 @@ export function readCache<T>(
     cache.delete(key);
     return null;
   }
-  // A caller can shorten reuse without evicting an entry still valid for others.
   return now - entry.insertedAt < ttlMs ? { value: entry.value, cached: true } : null;
 }
 
@@ -118,7 +115,7 @@ function shouldSniffDocumentCharset(contentType: string | null): boolean {
   );
 }
 
-function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
+export function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return "utf-8";
   }
@@ -143,9 +140,11 @@ function sniffCharset(contentType: string | null, bytes: Uint8Array): string | u
 }
 
 function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
-  const head = latin1Decoder.decode(
-    bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)),
-  );
+  const head = latin1Decoder
+    .decode(bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)))
+    .replace(/<!--[\s\S]*?(?:--!?>|$)|<[A-Za-z!?/](?:"[^"]*"|'[^']*'|[^'">])*>/g, (tag) =>
+      tag.startsWith("<!--") ? " " : tag,
+    );
   const xmlEncoding = /<\?xml\s+[^>]*\bencoding\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(head);
   if (xmlEncoding) {
     return normalizeCharset(xmlEncoding[1] ?? xmlEncoding[2]);
@@ -167,10 +166,8 @@ function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
-  const headers = res.headers;
-  const contentType = typeof headers?.get === "function" ? headers.get("content-type") : null;
-  const charset = sniffCharset(contentType, bytes);
+export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
+  const charset = sniffCharset(res.headers.get("content-type"), bytes);
   try {
     return decodeTextPrefix(bytes, { encoding: charset ?? "utf-8", truncated });
   } catch {
@@ -178,18 +175,19 @@ function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false
   }
 }
 
-export async function readResponseText(
+export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<ReadResponseTextResult> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number; interrupted: boolean }> {
   const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
   const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
   const body = res.body;
-  if (maxBytes && body && typeof body === "object" && typeof body.getReader === "function") {
+  if (maxBytes && body) {
     const reader = body.getReader();
     let bytesRead = 0;
     let truncated = false;
+    let interrupted = false;
     const parts: Uint8Array[] = [];
 
     try {
@@ -197,7 +195,6 @@ export async function readResponseText(
         maxBytes,
         read: () => reader.read(),
         onChunk: (chunk) => {
-          // The shared size includes overflow; report only the retained bytes.
           bytesRead += chunk.byteLength;
           parts.push(chunk);
         },
@@ -205,53 +202,41 @@ export async function readResponseText(
       });
       truncated = result.truncated;
     } catch {
-      // Stream errors mean the accumulated bytes are only a partial body.
       truncated = true;
+      interrupted = true;
     } finally {
       if (truncated) {
-        // Some mocked or non-compliant streams never settle cancel(); do not
-        // let cleanup turn a bounded read into a hung fetch.
         void reader.cancel().catch(() => undefined);
       }
       try {
         reader.releaseLock();
-      } catch {
-        // The read/cancel path already produced the best-effort body result;
-        // lock-release failures must not replace that outcome.
-      }
+      } catch {}
     }
 
     const bytes =
       parts.length === 1 && parts[0]?.byteLength === bytesRead
         ? parts[0]
         : Buffer.concat(parts, bytesRead);
-    return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
+    return { bytes, truncated, bytesRead, interrupted };
   }
 
   if (maxBytes) {
-    // Whole-body fallbacks cannot honor a byte cap. Only a native bodyless
-    // response is known complete without reading; other fallbacks fail closed.
-    return { text: "", truncated: !(res instanceof Response && res.body === null), bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0, interrupted: false };
   }
 
-  if (typeof res.arrayBuffer === "function") {
-    try {
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      return {
-        text: decodeResponseBytes(res, bytes),
-        truncated: false,
-        bytesRead: bytes.byteLength,
-      };
-    } catch {
-      // Fall back to text() for lightweight Response-like mocks that do not expose bytes.
-    }
-  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return {
+    bytes,
+    truncated: false,
+    bytesRead: bytes.byteLength,
+    interrupted: false,
+  };
+}
 
-  try {
-    const text = await res.text();
-    const bytes = new TextEncoder().encode(text);
-    return { text, truncated: false, bytesRead: bytes.byteLength };
-  } catch {
-    return { text: "", truncated: false, bytesRead: 0 };
-  }
+export async function readResponseText(
+  res: Response,
+  options?: { maxBytes?: number },
+): Promise<ReadResponseTextResult> {
+  const { bytes, truncated, bytesRead } = await readResponseBytes(res, options);
+  return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
 }

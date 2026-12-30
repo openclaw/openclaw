@@ -1,4 +1,3 @@
-/** Playwright browser session facade. */
 export type {
   BrowserConsoleMessage,
   BrowserNetworkRequest,
@@ -41,6 +40,7 @@ export {
   focusPageByTargetIdViaPlaywright,
   forceDisconnectPlaywrightForTarget,
   getDocumentIdentitiesViaPlaywright,
+  getCurrentHistoryUrlViaPlaywright,
   getObservedBrowserStateViaPlaywright,
   listPagesViaPlaywright,
   refLocator,

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isGitRuntimeStagingName } from "../src/infra/update-runtime-staging.ts";
 import {
   parsePnpmLockfileSections,
   pnpmLockfileDocuments,
@@ -22,7 +23,10 @@ async function hashFiles(paths, base = root) {
     if ((await stat(absolute)).isDirectory()) {
       const entries = await readdir(absolute, { withFileTypes: true });
       for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name, "en"))) {
-        if (!["node_modules", "dist"].includes(entry.name)) {
+        if (
+          !["node_modules", "dist"].includes(entry.name) &&
+          !isGitRuntimeStagingName(entry.name)
+        ) {
           await visit(path.join(relative, entry.name));
         }
       }
@@ -40,8 +44,6 @@ async function hashFiles(paths, base = root) {
   return hash.digest("hex");
 }
 
-// An unrelated workspace dependency must not evict the native renderer. Keep
-// resolved peers, optional dependencies and integrity metadata for its full graph.
 const documents = pnpmLockfileDocuments(await readFile(path.join(root, "pnpm-lock.yaml"), "utf8"));
 const { importerRoots, importerMetadata, packageBlocks, snapshots, snapshotBlocks, globalBlocks } =
   parsePnpmLockfileSections(documents.dependencies);
@@ -101,6 +103,7 @@ const packageManager = JSON.parse(
 const sourceHash = await hashFiles([
   ...Object.keys(selectedImporters).toSorted(),
   "scripts/prepare-apple-mermaid.mjs",
+  "src/infra/update-runtime-staging.ts",
   "scripts/lib/pnpm-lockfile-documents.mjs",
   "scripts/pnpm-runner.mts",
   "scripts/windows-cmd-helpers.mjs",
@@ -129,7 +132,6 @@ if (process.argv.includes("--cache-key")) {
   process.exit(0);
 }
 
-// Restores are hints: missing, stale or damaged assets take the ordinary build path.
 const cached = await readFile(receipt, "utf8")
   .then(JSON.parse)
   .catch(() => null);
@@ -162,7 +164,5 @@ const resources = new URL(
 );
 const destination = new URL("Mermaid/", resources);
 await mkdir(resources, { recursive: true });
-// SwiftPM needs the complete resource directory before project generation.
-// Replace generated assets together so old content-addressed scripts cannot linger.
 await rm(destination, { recursive: true, force: true });
 await cp(source, destination, { recursive: true });

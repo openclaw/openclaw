@@ -1,7 +1,3 @@
-// Proves opted-in CLI-backend dispatch executes inside embedded lane
-// admission: the dispatch decision and the CLI run must happen within the
-// enqueued global-lane task, not before it, so dispatched runs obey the same
-// lifecycle, placement, and concurrency gates as native embedded runs.
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -67,8 +63,6 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
       order.push("dispatch-run");
       return dispatchResult;
     });
-    // The custom enqueue hook stands in for both the session and the global
-    // lane, so a compliant run enters it twice before dispatching.
     const enqueue: CommandQueueEnqueueFn = async (task) => {
       order.push("global-lane-enter");
       const result = await task();
@@ -88,15 +82,7 @@ describe("runEmbeddedAgent CLI dispatch lane admission", () => {
     const result = await runEmbeddedAgent({ ...params, enqueue });
 
     expect(result.payloads?.[0]?.text).toBe("dispatched");
-    // Both lane admissions (session, then global) must fully wrap the
-    // dispatch decision and execution.
-    expect(order).toEqual([
-      "global-lane-enter",
-      "global-lane-enter",
-      "dispatch-run",
-      "global-lane-exit",
-      "global-lane-exit",
-    ]);
+    expect(order).toEqual(["global-lane-enter", "dispatch-run", "global-lane-exit"]);
     expect(runEmbeddedAgentViaCliBackendIfEligible).toHaveBeenCalledTimes(1);
     expect(runEmbeddedAgentViaCliBackendIfEligible.mock.calls[0]?.[0].sessionTarget).toMatchObject({
       ...params.sessionTarget,

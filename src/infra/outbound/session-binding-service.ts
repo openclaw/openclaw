@@ -66,20 +66,18 @@ export { isSessionBindingError } from "./session-binding-errors.js";
 export type SessionBindingService = {
   bind: (input: SessionBindingBindInput) => Promise<SessionBindingRecord>;
   getCapabilities: (params: SessionBindingScope) => SessionBindingCapabilities;
-  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   listBySession: (targetSessionKey: string) => SessionBindingRecord[];
-  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   resolveByConversation: (ref: ConversationRef) => SessionBindingRecord | null;
-  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   touch: (bindingId: string, at?: number, scope?: SessionBindingScope) => void;
   unbind: (input: SessionBindingUnbindInput) => Promise<SessionBindingRecord[]>;
 };
 
-/** Host service with explicit awaited mutations; the legacy structural type stays assignable. */
 export type AsyncSessionBindingService = SessionBindingService & {
   inspectByConversationAsync: typeof inspectSessionBindingByConversationAsync;
   resolveByConversationAsync: (ref: ConversationRef) => Promise<SessionBindingRecord | null>;
-  /** Joins the selected adapter's mutation; legacy adapters may still perform synchronous work. */
   touchAsync: (bindingId: string, at?: number, scope?: SessionBindingScope) => Promise<void>;
 };
 
@@ -128,15 +126,14 @@ type NativeCapableSessionBindingAdapter = (SessionBindingAdapter | SessionBindin
   NativeSessionBindingReads;
 
 type SessionBindingAdapterRegistration = {
-  adapter: SessionBindingAdapter;
-  normalizedAdapter: NativeCapableSessionBindingAdapter;
+  adapter: NativeCapableSessionBindingAdapter;
 };
 
 const ADAPTERS_BY_CHANNEL_ACCOUNT = resolveGlobalMap<string, SessionBindingAdapterRegistration[]>(
   SESSION_BINDING_ADAPTERS_KEY,
 );
 
-/** @deprecated Use registerSessionBindingAdapterV2; final compatibility day: 2026-12-31. */
+/** @deprecated Use registerSessionBindingAdapterV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function registerSessionBindingAdapter(adapter: SessionBindingAdapter): void {
   warnPluginSdkDeprecation({
     family: "conversation-bindings",
@@ -148,19 +145,9 @@ export function registerSessionBindingAdapter(adapter: SessionBindingAdapter): v
 }
 
 function registerAdapter(adapter: SessionBindingAdapter | SessionBindingAdapterV2): void {
-  const normalizedAdapter: NativeCapableSessionBindingAdapter = {
-    ...adapter,
-    ...normalizeConversationRef({
-      channel: adapter.channel,
-      accountId: adapter.accountId,
-      conversationId: "unused",
-    }),
-  };
-  const key = buildChannelAccountKey(normalizedAdapter);
-  // Registrations are stacked so duplicate module graphs can temporarily
-  // coexist and unregister without tearing down the active replacement.
+  const key = buildChannelAccountKey(adapter);
   const registrations = ADAPTERS_BY_CHANNEL_ACCOUNT.get(key) ?? [];
-  registrations.push({ adapter, normalizedAdapter });
+  registrations.push({ adapter });
   ADAPTERS_BY_CHANNEL_ACCOUNT.set(key, registrations);
 }
 
@@ -178,7 +165,6 @@ export function unregisterSessionBindingAdapter(params: {
   if (!registrations?.length) {
     return;
   }
-  // Remove the matching owner so a surviving duplicate graph can stay active.
   const registrationIndex = params.adapter
     ? registrations.findLastIndex((registration) => registration.adapter === params.adapter)
     : registrations.length - 1;
@@ -194,48 +180,47 @@ export function unregisterSessionBindingAdapter(params: {
 function resolveAdapterForChannelAccount(
   params: SessionBindingScope,
 ): NativeCapableSessionBindingAdapter | null {
-  return (
-    ADAPTERS_BY_CHANNEL_ACCOUNT.get(buildChannelAccountKey(params))?.at(-1)?.normalizedAdapter ??
-    null
-  );
+  return ADAPTERS_BY_CHANNEL_ACCOUNT.get(buildChannelAccountKey(params))?.at(-1)?.adapter ?? null;
 }
 
-/** Revalidates the exact registration, including its original adapter's retained callbacks. */
 export function isSessionBindingAdapterCurrent(adapter: SessionBindingAdapter): boolean {
   const registration = ADAPTERS_BY_CHANNEL_ACCOUNT.get(buildChannelAccountKey(adapter))?.at(-1);
-  return registration?.adapter === adapter || registration?.normalizedAdapter === adapter;
+  return registration?.adapter === adapter;
 }
 
-function assertAdapterSelectionCurrent(
+function assertAdapterRegistrationCurrent(
   ref: SessionBindingScope,
   adapter: SessionBindingAdapter | null,
 ) {
   if (adapter && isAsyncAdapter(adapter)) {
     adapter.assertCurrent();
   }
-  if (
-    resolveAdapterForChannelAccount(ref) !== adapter ||
-    (!adapter && requiresRegisteredSessionBindingAdapter(ref))
-  ) {
+  if (resolveAdapterForChannelAccount(ref) !== adapter) {
     throw new SessionBindingError(
       "BINDING_ADAPTER_UNAVAILABLE",
       `Session binding owner changed for ${ref.channel}:${ref.accountId}`,
-      { channel: ref.channel, accountId: ref.accountId },
     );
   }
 }
 
-/**
- * Workers spawned before child-only placement could bind the conversation a user was
- * talking in. Those persisted bindings stay invisible, so the conversation routes to its
- * normal agent; untouched, they expire through their owner's idle/max-age lifecycle.
- */
+function assertAdapterSelectionCurrent(
+  ref: SessionBindingScope,
+  adapter: SessionBindingAdapter | null,
+) {
+  assertAdapterRegistrationCurrent(ref, adapter);
+  if (!adapter && requiresRegisteredSessionBindingAdapter(ref)) {
+    throw new SessionBindingError(
+      "BINDING_ADAPTER_UNAVAILABLE",
+      `Session binding adapter unavailable for ${ref.channel}:${ref.accountId}`,
+    );
+  }
+}
+
 function routableBinding(record: SessionBindingRecord | null): SessionBindingRecord | null {
   if (record?.metadata?.boundBy !== "system") {
     return record;
   }
   const adapter = resolveAdapterForChannelAccount(record.conversation);
-  // The generic current-conversation store never offers child placement.
   const placements = adapter ? resolveAdapterCapabilities(adapter).placements : [];
   return resolveSpawnThreadBindingPlacement(record.conversation.channel, placements) === "child"
     ? record
@@ -250,7 +235,7 @@ function getActiveRegisteredAdapters(
     return adapter ? [adapter] : [];
   }
   return [...ADAPTERS_BY_CHANNEL_ACCOUNT.values()].flatMap(
-    (registrations) => registrations.at(-1)?.normalizedAdapter ?? [],
+    (registrations) => registrations.at(-1)?.adapter ?? [],
   );
 }
 
@@ -260,7 +245,6 @@ function dedupeBindings(records: SessionBindingRecord[]): SessionBindingRecord[]
     if (!record?.bindingId) {
       continue;
     }
-    // Adapter-local ids can coincide across channels/accounts; keep every owner visible.
     byId.set(
       JSON.stringify([buildChannelAccountKey(record.conversation), record.bindingId]),
       record,
@@ -269,7 +253,6 @@ function dedupeBindings(records: SessionBindingRecord[]): SessionBindingRecord[]
   return [...byId.values()];
 }
 
-/** Internal destination enumeration; the shipped synchronous SDK service remains unchanged. */
 export async function listSessionBindingsBySessionsAsync(
   targetSessionKeys: readonly string[],
 ): Promise<Map<string, SessionBindingRecord[]>> {
@@ -306,7 +289,6 @@ export async function listSessionBindingsBySessionsAsync(
     keys.map((key, index) => {
       const results: SessionBindingRecord[] = [];
       for (const adapter of adapters) {
-        // External adapters retain their released synchronous projection contract.
         const entries = prepared.has(adapter)
           ? prepared.get(adapter)![index]!
           : adapter.listBySession(key);
@@ -327,7 +309,7 @@ export async function listSessionBindingsBySessionAsync(
   );
 }
 
-/** @deprecated Use inspectSessionBindingByConversationAsync; final compatibility day: 2026-12-31. */
+/** @deprecated Use inspectSessionBindingByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function inspectSessionBindingByConversation(
   ref: ConversationRef,
 ): SessionBindingInspection {
@@ -340,7 +322,6 @@ export function inspectSessionBindingByConversation(
   return inspectSessionBindingsByConversations([ref])[0]!;
 }
 
-/** One synchronous owner view per phase; no selection survives a wait or a later grant. */
 function inspectSessionBindingsByConversations(
   refs: readonly ConversationRef[],
 ): SessionBindingInspection[] {
@@ -389,11 +370,10 @@ function inspectSessionBindingsByConversations(
   return selections.map((select) => select(records));
 }
 
-/** Prepares worker-backed binding facts without transferring adapter-registry ownership. */
 export function prepareSessionBindingInspections(refs: readonly ConversationRef[]) {
   return prepareSessionBindingSelection(refs, {
     resolveAdapterForChannelAccount,
-    assertAdapterSelectionCurrent,
+    assertAdapterRegistrationCurrent,
     isAsyncAdapter,
     availableBindingInspection,
   });
@@ -409,7 +389,6 @@ function availableBindingInspection(
   );
 }
 
-/** Awaits worker-backed ownership inspection; legacy external adapters retain their sync reader. */
 export async function inspectSessionBindingByConversationAsync(
   ref: ConversationRef,
 ): Promise<ReturnType<typeof inspectSessionBindingByConversation>> {
@@ -445,7 +424,6 @@ export async function inspectSessionBindingByConversationAsync(
   return availableBindingInspection(normalized, binding);
 }
 
-/** Legacy adapters retain their synchronous owner view after asynchronous preparation. */
 async function readLegacyAdapterSelection(
   adapter: SessionBindingAdapter,
   conversations: readonly ConversationRef[],
@@ -460,15 +438,12 @@ async function readLegacyAdapterSelection(
       assertCurrent();
     }
   }
-  // No await may split this view: a higher-priority absence and its fallback
-  // must describe the same current owner state.
   const inspect = adapter.inspectByConversation ?? adapter.resolveByConversation;
   const records = conversations.map((conversation) => inspect.call(adapter, { ...conversation }));
   assertCurrent();
   return records;
 }
 
-/** Internal admission read; public scalar SDK APIs keep their existing contracts. */
 export async function readSessionBindingSelectionCurrent(
   refs: readonly ConversationRef[],
 ): Promise<ReadonlyArray<SessionBindingRecord | null>> {
@@ -507,10 +482,6 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
   bind: async (input) => {
     const assertCurrent = input.assertCurrent;
     const normalizedConversation = normalizeConversationRef(input.conversation);
-    const scope = {
-      channel: normalizedConversation.channel,
-      accountId: normalizedConversation.accountId,
-    };
     const adapter = resolveAdapterForChannelAccount(normalizedConversation);
     const genericCapabilities = adapter
       ? null
@@ -519,7 +490,6 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
       throw new SessionBindingError(
         adapter ? "BINDING_CAPABILITY_UNSUPPORTED" : "BINDING_ADAPTER_UNAVAILABLE",
         `Session binding adapter ${adapter ? "does not support binding" : "unavailable"} for ${normalizedConversation.channel}:${normalizedConversation.accountId}`,
-        scope,
       );
     }
     const placement =
@@ -532,7 +502,6 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
       throw new SessionBindingError(
         "BINDING_CAPABILITY_UNSUPPORTED",
         `Session binding placement "${placement}" is not supported for ${normalizedConversation.channel}:${normalizedConversation.accountId}`,
-        { ...scope, placement },
       );
     }
     const assertBindingCurrent = () => {
@@ -553,7 +522,6 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
       throw new SessionBindingError(
         "BINDING_CREATE_FAILED",
         "Session binding adapter failed to bind target conversation",
-        { ...scope, placement },
       );
     }
     return bound;
@@ -565,7 +533,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
       : (getGenericCurrentConversationBindingCapabilities(params) ??
           resolveAdapterCapabilities(null));
   },
-  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   listBySession: (targetSessionKey) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",
@@ -584,7 +552,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     results.push(...listGenericCurrentConversationBindingsBySession(key));
     return dedupeBindings(results).filter((record) => routableBinding(record));
   },
-  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   resolveByConversation: (ref) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",
@@ -620,7 +588,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     assertAdapterSelectionCurrent(normalized, adapter);
     return routableBinding(binding);
   },
-  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. */
+  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   touch: (bindingId, at, scope) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",
@@ -648,14 +616,12 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     const ownerScope = scope ? { channel: scope.channel, accountId: scope.accountId } : undefined;
     const adapters = getActiveRegisteredAdapters(ownerScope);
     for (const adapter of adapters) {
-      // Earlier adapters may await across retirement; never invoke or replace a stale owner.
       if (!isSessionBindingAdapterCurrent(adapter)) {
         continue;
       }
       if (isAsyncAdapter(adapter) || adapter.touchAsync) {
         await adapter.touchAsync!(normalizedBindingId, at);
       } else {
-        // External adapters keep their synchronous contract during migration.
         adapter.touch?.(normalizedBindingId, at);
       }
     }

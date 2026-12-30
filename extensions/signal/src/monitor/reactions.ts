@@ -1,4 +1,7 @@
+import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import type { SignalReactionNotificationMode } from "openclaw/plugin-sdk/config-contracts";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { isSignalSenderAllowed, type SignalSender } from "../identity.js";
@@ -14,11 +17,8 @@ export function resolveSignalStatusReactionTimestamp(params: {
   timestamp?: number;
   messageId?: string;
 }): number | null {
-  if (typeof params.timestamp === "number") {
-    return Number.isFinite(params.timestamp) && params.timestamp > 0 ? params.timestamp : null;
-  }
-  const parsed = Number(params.messageId);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  const value = typeof params.timestamp === "number" ? params.timestamp : Number(params.messageId);
+  return asPositiveFiniteNumber(value) ?? null;
 }
 
 export function resolveSignalReactionTargets(
@@ -74,7 +74,6 @@ export function shouldEmitSignalReactionNotification(params: {
     const normalizedAccount = accountId ? normalizeE164(accountId) : undefined;
     return targets.some((target) => {
       if (target.kind === "uuid") {
-        // UUID-only reaction payloads omit the phone identity carried by account.
         return [accountId, normalizedAccountUuid].some(
           (candidate) => candidate === target.id || candidate === `uuid:${target.id}`,
         );
@@ -101,4 +100,30 @@ export function buildSignalReactionSystemEventText(params: {
   const base = `Signal reaction added: ${params.emojiLabel} by ${params.actorLabel} msg ${params.messageId}`;
   const withTarget = params.targetLabel ? `${base} from ${params.targetLabel}` : base;
   return params.groupLabel ? `${withTarget} in ${params.groupLabel}` : withTarget;
+}
+
+const SAFE_SIGNAL_FAILURE = /^Signal (?:HTTP|RPC|REST|UNIX RPC) (?:-?\d{1,5}(?=:)|[a-z][\w ()]*$)/;
+
+export function describeSignalReactionFailure(err: unknown): string {
+  const error = err instanceof Error ? err : undefined;
+  return (
+    SAFE_SIGNAL_FAILURE.exec(error?.message ?? "")?.[0] ??
+    extractErrorCode(error) ??
+    extractErrorCode(error?.cause) ??
+    "unknown error"
+  );
+}
+
+export async function finalizeSignalStatusReaction(params: {
+  controller: StatusReactionController;
+  outcome: "done" | "error" | "joined";
+}): Promise<void> {
+  if (params.outcome === "done") {
+    await params.controller.setDone();
+  } else if (params.outcome === "joined") {
+    await params.controller.clear();
+  } else {
+    await params.controller.setError();
+  }
+  await params.controller.restoreInitial();
 }

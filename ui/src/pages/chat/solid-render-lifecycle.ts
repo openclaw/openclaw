@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "@solidjs/signals";
+import { createEffect, createSignal, onCleanup, type Accessor } from "@solidjs/signals";
 import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
 import {
   type AfterCommitEffect,
@@ -17,7 +17,6 @@ type CommitTask = {
   cancel(this: void): void;
 };
 
-/** Create inside the pane's Solid owner. Domain state and frame coalescing stay with their owners. */
 export function createSolidRenderLifecycle<T>(options: {
   host: object;
   presented: () => boolean;
@@ -39,7 +38,7 @@ export function createSolidRenderLifecycle<T>(options: {
     }
     requestedGeneration += 1;
     setRevision(requestedGeneration);
-    if (untrack(options.presented)) {
+    if (committedRequest >= 0) {
       notifyRenderLifecycleForTest(options.host, "invalidate");
     }
   };
@@ -69,7 +68,6 @@ export function createSolidRenderLifecycle<T>(options: {
         try {
           const nextCleanup = effect(complete);
           if (typeof nextCleanup === "function") {
-            // Completion or disposal can happen inside the callback itself.
             if (tasks.has(task) && !disposed) {
               cleanup = nextCleanup;
             } else {
@@ -104,7 +102,7 @@ export function createSolidRenderLifecycle<T>(options: {
 
   const runTasks = () => {
     for (const task of Array.from(tasks)) {
-      if (disposed || !untrack(options.presented)) {
+      if (disposed || !options.presented()) {
         break;
       }
       if (!task.started && task.generation <= committedRequest) {
@@ -122,7 +120,7 @@ export function createSolidRenderLifecycle<T>(options: {
     () => ({ frame: frame(), presented: options.presented() }),
     (next) => {
       if (!next.presented) {
-        // Pending work waits for reveal; already-started foreground work retires.
+        committedRequest = -1;
         for (const task of Array.from(tasks)) {
           if (task.started) {
             task.cancel();

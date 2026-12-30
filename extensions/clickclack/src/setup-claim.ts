@@ -1,4 +1,4 @@
-// ClickClack plugin module claims short-lived setup codes without loading gateway clients.
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import {
   createProviderOperationDeadline,
   readProviderJsonResponse,
@@ -49,10 +49,7 @@ function parseClickClackSetupCodeClaim(value: unknown, expectedClaimUrl?: string
   if (defaultTo !== undefined && typeof defaultTo !== "string") {
     throw new Error("ClickClack setup code claim returned invalid defaults.defaultTo");
   }
-  if (
-    allowFrom !== undefined &&
-    (!Array.isArray(allowFrom) || !allowFrom.every((entry) => typeof entry === "string"))
-  ) {
+  if (allowFrom !== undefined && !isStringArray(allowFrom)) {
     throw new Error("ClickClack setup code claim returned invalid defaults.allowFrom");
   }
   if (agentActivity !== undefined && typeof agentActivity !== "boolean") {
@@ -103,7 +100,6 @@ function parseClickClackSetupCodeClaim(value: unknown, expectedClaimUrl?: string
   };
 }
 
-/** Claims a one-time setup code without sending any existing bot credential. */
 export async function claimClickClackSetupCode(params: {
   claimUrl: string;
   expectedClaimUrl?: string;

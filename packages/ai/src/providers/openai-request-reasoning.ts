@@ -2,7 +2,12 @@ import {
   MODEL_CATALOG_THINKING_LEVELS,
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveOpenAIRequestReasoningEfforts,
+} from "../transports/openai-completions-compat.js";
 import { resolveOpenAIReasoningEffortMap } from "../transports/openai-reasoning-compat.js";
 import type { Api, Model, ModelThinkingLevel, SimpleStreamOptions } from "../types.js";
 import {
@@ -15,7 +20,35 @@ import {
 
 export type OpenAIRequestReasoningEffort = ModelThinkingLevel | "none";
 
-/** Preserve explicit off until the selected route maps it to its native value. */
+// Qwen templates and Together can send both a switch and an effort while
+// enabled. Neither sends a scalar alongside a disabled switch.
+export function resolveOpenAICompletionsSwitchOnly(
+  model: Pick<Model, "provider" | "id" | "reasoning"> & { compat?: unknown; baseUrl?: string },
+  options: { format?: string; thinkingExplicit?: boolean } = {},
+): "always" | "when-off" | undefined {
+  const settings = asOptionalObjectRecord(model.compat);
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  const format = options.format ?? settings?.thinkingFormat;
+  if (format === "qwen" || format === "qwen-chat-template") {
+    return format === "qwen" || options.thinkingExplicit === false || !efforts?.length
+      ? "always"
+      : "when-off";
+  }
+  if (format && format !== "together") {
+    return format === "openrouter" && efforts?.length === 0 ? "always" : undefined;
+  }
+  // Together always sends a boolean, but a proxy can opt into a scalar
+  // alongside it. Use the encoder's endpoint defaults for undeclared fields.
+  const { provider, id, reasoning, baseUrl = "" } = model;
+  const { defaults } = detectOpenAICompletionsCompat({ provider, id, reasoning, baseUrl });
+  const resolved = format ?? defaults.thinkingFormat;
+  if (resolved === "together") {
+    const scalar = settings?.supportsReasoningEffort ?? defaults.supportsReasoningEffort;
+    return scalar && efforts?.length !== 0 ? "when-off" : "always";
+  }
+  return resolved === "openrouter" && efforts?.length === 0 ? "always" : undefined;
+}
+
 export function resolveOpenAISimpleReasoningEffort<TApi extends Api>(
   model: Model<TApi>,
   reasoning: SimpleStreamOptions["reasoning"] | undefined,
@@ -26,11 +59,10 @@ export function resolveOpenAISimpleReasoningEffort<TApi extends Api>(
 export function resolveOpenAIRequestReasoning(
   model: Pick<Model, "id" | "provider" | "api" | "reasoning" | "thinkingLevelMap"> & {
     compat?: unknown;
+    baseUrl?: string;
   },
   reasoning: string | undefined,
-  offDefault: "none" | null = "none",
 ): { effort: string | undefined; thinkingEnabled: boolean | undefined } {
-  // Logical off can map to a minimum effort; native none only uses its own explicit mapping.
   const requested = normalizeOpenAIReasoningEffort(reasoning ?? "off");
   const modelLevel = MODEL_CATALOG_THINKING_LEVELS.find((candidate) => candidate === requested);
   const modelMapped = modelLevel ? model.thinkingLevelMap?.[modelLevel] : undefined;
@@ -40,39 +72,34 @@ export function resolveOpenAIRequestReasoning(
       : (resolveOpenAIReasoningEffortMapping(requested, resolveOpenAIReasoningEffortMap(model)) ??
         modelMapped);
   const intent =
-    mapped !== undefined
-      ? mapped?.trim()
-      : reasoning === undefined || (requested === "off" && offDefault === null)
-        ? undefined
-        : requested;
+    mapped !== undefined ? mapped?.trim() : reasoning === undefined ? undefined : requested;
   const normalizedIntent = normalizeOpenAIReasoningEffort(intent ?? "off");
-  const supported = resolveOpenAIModelReasoningEfforts(model);
+  const disabled = requested === "off" || requested === "none";
+  const supported = resolveOpenAIRequestReasoningEfforts(model, requested);
   const effort =
     !model.reasoning || supported?.length === 0 || intent === undefined
       ? undefined
       : supported === undefined
-        ? mapped !== undefined
-          ? intent
-          : requested === "off"
-            ? "none"
-            : requested
+        ? disabled && mapped === undefined
+          ? undefined
+          : intent
         : resolveOpenAIReasoningEffortForModel({
             model,
             effort: requested,
             fallbackMap: { [requested]: intent },
           });
   return {
-    // Sol and Luna accept none on ChatGPT; other subscription models need route metadata.
     effort:
       effort === "none" &&
       resolveOpenAIThinkingApi(model.api) === "openai-chatgpt-responses" &&
       !supportsOpenAIReasoningEffort(
-        model.id === "gpt-6-sol" || model.id === "gpt-6-luna" ? model : { compat: model.compat },
+        model.id === "gpt-6-sol" || model.id === "gpt-6-luna"
+          ? model
+          : { compat: model.compat, thinkingLevelMap: model.thinkingLevelMap },
         "none",
       )
         ? undefined
         : effort,
-    // Binary thinking is independent of scalar effort support.
     thinkingEnabled:
       intent === undefined
         ? undefined

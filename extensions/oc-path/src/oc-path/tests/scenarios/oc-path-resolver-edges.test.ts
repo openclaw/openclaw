@@ -1,4 +1,3 @@
-// OC Path tests cover oc path resolver edges plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseMd } from "../../parse.js";
 import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
@@ -11,7 +10,7 @@ name: github
 `;
 
 describe("oc-path-resolver-edges", () => {
-  const { ast } = parseMd(SAMPLE);
+  const ast = parseMd(SAMPLE);
 
   it("field that does not match kv.key returns null", () => {
     const m = resolveOcPath(ast, {

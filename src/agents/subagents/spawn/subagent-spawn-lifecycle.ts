@@ -8,7 +8,6 @@ import { recordSubagentSpawned } from "../../../sessions/session-state-events.js
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { SpawnSubagentMode } from "./subagent-spawn.types.js";
 
-/** Record setup now; requester participation is credited only after accepted dispatch. */
 export async function recordSubagentSessionSetup(params: {
   cfg: OpenClawConfig;
   childEntry?: SessionEntry;
@@ -24,14 +23,16 @@ export async function recordSubagentSessionSetup(params: {
       sessionKey: params.childSessionKey,
       agentId: params.targetAgentId,
       entry: params.childEntry,
+      spawned: { runId: params.childRunId, requesterSessionKey: params.requesterSessionKey },
+    });
+  } else {
+    await recordSubagentSpawned({
+      childSessionKey: params.childSessionKey,
+      childRunId: params.childRunId,
+      requesterSessionKey: params.requesterSessionKey,
+      agentId: params.targetAgentId,
     });
   }
-  await recordSubagentSpawned({
-    childSessionKey: params.childSessionKey,
-    childRunId: params.childRunId,
-    requesterSessionKey: params.requesterSessionKey,
-    agentId: params.targetAgentId,
-  });
   return () =>
     recordSessionParticipantBestEffort({
       promptedAt: params.promptedAt,
@@ -71,8 +72,6 @@ export function createSubagentSpawnLifecycleEmitter(params: {
     childSessionKey: params.childSessionKey,
     requesterSessionKey: params.requesterInternalKey,
   });
-  // "spawned"/"started" hooks mean an accepted Gateway run. Direct runs emit
-  // after the shared pipeline; queued collectors emit from the scheduler start.
   return {
     async spawned(hookRunId) {
       if (params.hookRunner?.hasHooks("subagent_progress")) {
@@ -86,9 +85,7 @@ export function createSubagentSpawnLifecycleEmitter(params: {
             },
             hookContext(hookRunId),
           );
-        } catch {
-          // Presentation hooks are best-effort after durable registration.
-        }
+        } catch {}
       }
       if (params.hookRunner?.hasHooks("subagent_spawned")) {
         try {
@@ -110,9 +107,7 @@ export function createSubagentSpawnLifecycleEmitter(params: {
             },
             hookContext(hookRunId),
           );
-        } catch {
-          // Spawn stays accepted if lifecycle presentation fails.
-        }
+        } catch {}
       }
     },
     async failed(hookRunId) {
@@ -135,7 +130,6 @@ export function createSubagentSpawnLifecycleEmitter(params: {
         );
         return true;
       } catch {
-        // Deletion remains responsible for the ended hook if presentation fails.
         return false;
       }
     },

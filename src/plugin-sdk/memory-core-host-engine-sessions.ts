@@ -1,11 +1,10 @@
-/** Private-local SDK subpath for memory session transcript helpers. */
 import { isMainThread } from "node:worker_threads";
 import {
   buildSessionEntry as buildSessionEntryFromHost,
   listSessionTranscriptCorpusEntriesForAgent as listSessionTranscriptCorpusEntriesFromHost,
   readSessionResetRecallCutoff as readSessionResetRecallCutoffFromHost,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
-import { assertBoundIncognitoMemorySyncAccess } from "../../packages/memory-host-sdk/src/host/openclaw-runtime-session.js";
+import { assertBoundIncognitoMemorySyncAccess } from "../../packages/memory-host-sdk/src/host/session-memory-authority.js";
 import {
   listSessionTranscriptArchivesReadOnly,
   listSessionTranscriptInstances,
@@ -21,8 +20,9 @@ import type {
   MemorySessionTarget,
 } from "../config/sessions/session-memory-targets.types.js";
 import { resolveMemorySessionTargetsInWorker } from "../config/sessions/session-transcript-inventory-runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
 export type {
@@ -30,7 +30,30 @@ export type {
   MemorySessionTarget,
 } from "../config/sessions/session-memory-targets.types.js";
 
-/** @deprecated Await loadArchivedSessionsAsync. Final compatibility day: 2026-12-31. */
+export async function loadMemorySearchSessionStore(
+  cfg: OpenClawConfig,
+  options: {
+    agentId?: string;
+    sessionKeys: readonly string[];
+    sessionIds: readonly string[];
+  },
+) {
+  const { agentId, ...transcriptSelection } = options;
+  const { loadCombinedSessionStoreForGatewayCoreAsync } =
+    await import("../config/sessions/combined-store-gateway-read.js");
+  const { store, storePath } = await loadCombinedSessionStoreForGatewayCoreAsync(cfg, {
+    agentId,
+    includeIncognito: false,
+    projection: "list",
+    transcriptSelection,
+  });
+  return {
+    storePath,
+    store: Object.fromEntries(Object.entries(store).filter(([key]) => !isIncognitoSessionKey(key))),
+  };
+}
+
+/** @deprecated Await loadArchivedSessionsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function loadArchivedSessions(
   params: Parameters<typeof listSessionTranscriptArchivesReadOnly>[0],
 ) {
@@ -52,7 +75,6 @@ export {
   extractKeywords,
   isCronRunSessionKey,
   isDreamingNarrativeSessionStoreKey,
-  matchesSessionEntryPrefixHash,
   parseUsageCountedSessionIdFromFileName,
   readTranscriptStatsBatchReadOnlyAsync,
   readTranscriptStatsBatchReadOnlySync,
@@ -60,9 +82,10 @@ export {
   sessionPathForSessionIdentity,
   statSessionEntry,
   statSessionEntrySync,
+  streamSessionEntries,
+  streamSessionEntry,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
 
-// Internal actor sources are not part of the released plugin call signatures.
 export const buildSessionEntry: (
   absPath: string,
   options?: Parameters<typeof buildSessionEntryFromHost>[1],
@@ -77,12 +100,15 @@ export const readSessionResetRecallCutoff: (
 ) => ReturnType<typeof readSessionResetRecallCutoffFromHost> = readSessionResetRecallCutoffFromHost;
 
 export type {
+  SessionEntryPage,
+  SessionEntryStream,
+  SessionEntrySummary,
   SessionFileEntry,
   SessionFileState,
   SessionTranscriptCorpusEntry,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
 
-/** @deprecated Await loadMemorySessionMetadataAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Await loadMemorySessionMetadataAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function loadMemorySessionMetadata(params: {
   agentId: string;
   sessionId: string;
@@ -112,14 +138,12 @@ export function loadMemorySessionMetadata(params: {
   return instance ? projectSessionMetadata(instance) : undefined;
 }
 
-/** Read the selected transcript's recorded source metadata through its owner. */
 export async function loadMemorySessionMetadataAsync(
   params: Parameters<typeof loadMemorySessionMetadata>[0],
 ): Promise<MemorySessionTarget | undefined> {
   return (await loadMemorySessionMetadataBatchAsync({ ...params, sessions: [params] }))[0];
 }
 
-/** One history read resolves the complete ingestion batch. */
 export async function loadMemorySessionMetadataBatchAsync(params: {
   agentId: string;
   storePath?: string;
@@ -149,7 +173,7 @@ export async function loadMemorySessionMetadataBatchAsync(params: {
       )
     : (
         await listSessionTranscriptInstancesInWorker(
-          { ...scope, projection: "list" },
+          { ...scope, projection: "list", includeParticipants: false },
           { includeAllWindows: true, sessionIds },
         )
       ).map((instance) => projectSessionMetadata(instance));
@@ -161,7 +185,7 @@ export async function loadMemorySessionMetadataBatchAsync(params: {
   );
 }
 
-/** @deprecated Await resolveMemorySessionTargetsAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Await resolveMemorySessionTargetsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveMemorySessionTargets(params: MemorySessionSelectors): MemorySessionTarget[] {
   warnPluginSdkDeprecation({
     family: "memory-session-sync-inventory",

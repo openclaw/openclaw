@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 
-// Keep the server sanitizer in the Node lane; the browser never imports this owner.
 import { expect, it, vi } from "vitest";
 import { sanitizeChatHistoryMessages } from "../../../../../src/gateway/chat-display-projection.sanitize.js";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -9,14 +8,34 @@ import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 
 // mock-isolation: Text-only histories must not load media storage into jsdom; fail if used.
-vi.mock("../../../../../src/media/media-reference.js", () => ({
+vi.mock("../../../../../src/media/inbound-media-uri.js", () => ({
   parseInboundMediaUri: () => {
     throw new Error("Unexpected media URI in text-only context history");
   },
+}));
+
+// mock-isolation: Text-only histories must not attempt a local media path rewrite.
+vi.mock("../../../../../src/media/inbound-media-path.js", () => ({
   buildInboundMediaUriFromPath: () => {
     throw new Error("Unexpected media path in text-only context history");
   },
 }));
+
+function historyMessage(usage: Record<string, unknown>, timestamp = 1000) {
+  return { role: "assistant", content: "The report is ready.", timestamp, usage };
+}
+
+function renderHistory(messages: unknown[]) {
+  const sanitized = sanitizeChatHistoryMessages(messages);
+  const group = createMessageGroup(sanitized[0], "assistant", {
+    messages: sanitized.map((message, index) => ({ key: String(index), message })),
+  });
+  const view = mountSolid(() => (
+    <MessageGroup group={group} options={{ showReasoning: false, contextWindow: 200_000 }} />
+  ));
+  flush();
+  return view.container;
+}
 
 it.each([
   { name: "unavailable context", contextUsage: { state: "unavailable" }, expected: null },
@@ -30,35 +49,41 @@ it.each([
     contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
     expected: null,
   },
-  { name: "legacy usage", contextUsage: undefined, expected: "75% ctx" },
+  { name: "usage without a context snapshot", contextUsage: undefined, expected: null },
 ])("renders sanitized $name independently from billing", ({ contextUsage, expected }) => {
-  const [message] = sanitizeChatHistoryMessages([
-    {
-      role: "assistant",
-      content: "The report is ready.",
-      timestamp: 1000,
-      usage: {
-        input: 75_000,
-        output: 100,
-        cacheRead: 75_000,
-        cost: { total: 0.25 },
-        contextUsage,
-      },
-    },
+  const container = renderHistory([
+    historyMessage({
+      input: 75_000,
+      output: 100,
+      cacheRead: 75_000,
+      cacheWrite: 25_000,
+      cost: { total: 0.25 },
+      contextUsage,
+    }),
   ]);
-  const view = mountSolid(() => (
-    <MessageGroup
-      group={createMessageGroup(message, "assistant")}
-      options={{ showReasoning: false, contextWindow: 200_000 }}
-    />
-  ));
-  flush();
-  expect(view.container.querySelector(".msg-meta__ctx")?.textContent ?? null).toBe(expected);
-  expect(view.container.querySelector(".msg-meta__cost")?.textContent).toBe("$0.250");
-  expect(
-    [...view.container.querySelectorAll(".msg-meta__tokens")].map((el) => el.textContent),
-  ).toEqual(["↑75k", "↓100"]);
-  expect(view.container.querySelector(".msg-meta__cache")?.textContent).toBe("R75k");
+  expect(container.querySelector(".msg-meta__ctx")?.textContent ?? null).toBe(expected);
+  expect(container.querySelector(".msg-meta__cost")?.textContent).toBe("$0.250");
+  expect([...container.querySelectorAll(".msg-meta__tokens")].map((el) => el.textContent)).toEqual([
+    "↑75k",
+    "↓100",
+  ]);
+  expect(container.querySelector(".msg-meta__cache")?.textContent).toBe("R75k");
+});
+
+it.each([
+  {
+    name: "rounded-down partial",
+    marker: { total: 0.00499432, status: "partial" },
+    expected: "≥ $0.0049",
+  },
+  { name: "partial", marker: { status: "partial" }, expected: "≥ $0.250" },
+  { name: "complete", marker: { status: "complete" }, expected: "$0.250" },
+  { name: "billed", marker: { totalOrigin: "provider-billed" }, expected: "$0.250" },
+])("renders a sanitized $name cost", ({ marker, expected }) => {
+  const container = renderHistory([
+    historyMessage({ input: 10, output: 1, cost: { total: 0.25, ...marker } }),
+  ]);
+  expect(container.querySelector(".msg-meta__cost")?.textContent).toBe(expected);
 });
 
 it.each([
@@ -67,41 +92,28 @@ it.each([
   { reversed: false, unavailable: true },
   { reversed: true, unavailable: true },
 ])(
-  "prefers context snapshots over legacy billing (reversed: $reversed, unavailable: $unavailable)",
+  "never takes context from billing totals (reversed: $reversed, unavailable: $unavailable)",
   ({ reversed, unavailable }) => {
-    const messages = sanitizeChatHistoryMessages([
-      {
-        role: "assistant",
-        content: "First reply.",
-        timestamp: 1000,
-        usage: { input: 150_000, output: 10 },
-      },
-      {
-        role: "assistant",
-        content: "Final reply.",
-        timestamp: 2000,
-        usage: {
+    const messages = [
+      historyMessage({ input: 150_000, output: 10 }),
+      historyMessage(
+        {
           input: 100_000,
           output: 20,
           contextUsage: unavailable
             ? { state: "unavailable" }
             : { state: "available", promptTokens: 20_000, totalTokens: 20_020 },
         },
-      },
-    ]);
+        2000,
+      ),
+    ];
     if (reversed) {
       messages.reverse();
     }
-    const group = createMessageGroup(messages[0], "assistant", {
-      messages: messages.map((message, index) => ({ key: String(index), message })),
-    });
-    const view = mountSolid(() => (
-      <MessageGroup group={group} options={{ showReasoning: false, contextWindow: 200_000 }} />
-    ));
-    flush();
-    expect(view.container.querySelector(".msg-meta__ctx")?.textContent ?? null).toBe(
+    const container = renderHistory(messages);
+    expect(container.querySelector(".msg-meta__ctx")?.textContent ?? null).toBe(
       unavailable ? null : "10% ctx",
     );
-    expect(view.container.querySelector(".msg-meta__tokens")?.textContent).toBe("↑250k");
+    expect(container.querySelector(".msg-meta__tokens")?.textContent).toBe("↑250k");
   },
 );

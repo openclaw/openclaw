@@ -1,8 +1,6 @@
-import { boundCodeModeError, toCodeModeJsonSafe } from "./code-mode-json.js";
+import { boundCodeModeError, stringifyCodeModeJsonSafe } from "./code-mode-json.js";
 import type { CodeModeConfig, SettledBridgeRequest } from "./code-mode-worker-types.js";
 
-// A fixed control diagnostic is always available, even when payload admission is
-// full. It retains no tool data; its fan-out is bounded by maxPendingToolCalls.
 const INBOX_FULL_JSON = JSON.stringify(
   "Code Mode program-data budget exceeded. Paginate or narrow the tool request, or consume pending replies before requesting more data.",
 );
@@ -11,12 +9,12 @@ const CANCELED_JSON = JSON.stringify("Code Mode tool canceled.");
 
 export type CodeModeReplyLease = {
   settle: (ok: boolean, value: unknown) => void;
+  settleJson: (ok: boolean, json: string) => void;
   take: () => SettledBridgeRequest;
   release: () => void;
   cancel: () => void;
 };
 
-/** Logical encoded-JSON allowance, not a bound on host RSS or guest memory. */
 export class CodeModeProgramDataInbox {
   private readonly maxBytes: number;
   private readonly errorBytes: number;
@@ -36,8 +34,6 @@ export class CodeModeProgramDataInbox {
     let reply: SettledBridgeRequest | undefined;
     let bytes = 0;
     const clearPayload = () => {
-      // Mutate the envelope before dropping it: caller frames may still alias
-      // it, and clearing a pending array alone does not release those strings.
       if (reply) {
         reply.json = "";
       }
@@ -54,7 +50,6 @@ export class CodeModeProgramDataInbox {
       this.closers.delete(close);
     };
     const close = () => {
-      // Transport clones remain owned until consumption or termination.
       if (state !== "delivering") {
         release();
       }
@@ -64,11 +59,12 @@ export class CodeModeProgramDataInbox {
         if (this.closed || state !== "pending") {
           return;
         }
-        const json =
-          JSON.stringify(
-            ok ? toCodeModeJsonSafe(value) : normalizeReplyError(value, this.errorBytes),
-          ) ?? "null";
-        // Normalization may invoke tool-owned toJSON code, including cancellation.
+        lease.settleJson(
+          ok,
+          stringifyCodeModeJsonSafe(ok ? value : normalizeReplyError(value, this.errorBytes)),
+        );
+      },
+      settleJson: (ok, json) => {
         if (this.closed || state !== "pending") {
           return;
         }
@@ -99,8 +95,6 @@ export class CodeModeProgramDataInbox {
           return;
         }
         clearPayload();
-        // A live guest can catch request cancellation. This fixed control reply
-        // retains neither arbitrary abort reasons nor a late tool result.
         reply = { id, ok: false, json: CANCELED_JSON };
         state = "canceled";
       },

@@ -1,8 +1,11 @@
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPluginConfigIssue } from "openclaw/plugin-sdk/extension-shared";
+import {
+  resolvePackageRuntimeProcessEntrypointUrl,
+  resolveRuntimeWorkerArgv,
+} from "openclaw/plugin-sdk/process-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import {
   isRecord,
@@ -19,10 +22,9 @@ import type {
 export { type ResolvedAcpxPluginConfig } from "./config-schema.js";
 
 const MANAGED_MCP_BRIDGES = [
-  ["pluginToolsMcpBridge", "openclaw-plugin-tools", "plugin-tools-serve"],
-  ["openClawToolsMcpBridge", "openclaw-tools", "openclaw-tools-serve"],
+  ["pluginToolsMcpBridge", "openclaw-plugin-tools", "pluginToolsServe"],
+  ["openClawToolsMcpBridge", "openclaw-tools", "openclawToolsServe"],
 ] as const;
-const requireFromHere = createRequire(import.meta.url);
 
 function isAcpxPluginRoot(dir: string): boolean {
   return (
@@ -34,7 +36,6 @@ function isAcpxPluginRoot(dir: string): boolean {
 function resolveNearestAcpxPluginRoot(moduleUrl: string): string {
   let cursor = path.dirname(fileURLToPath(moduleUrl));
   for (let i = 0; i < 3; i += 1) {
-    // Bundled entries live at the plugin root while source files still live under src/.
     if (isAcpxPluginRoot(cursor)) {
       return cursor;
     }
@@ -85,16 +86,11 @@ function resolveAcpxPluginRootFromOpenClawLayout(moduleUrl: string): string | nu
   }
   return null;
 }
-/** Resolve the ACPX plugin root across source, dist, and dist-runtime layouts. */
 export function resolveAcpxPluginRoot(moduleUrl: string = import.meta.url): string {
   const resolvedRoot = resolveNearestAcpxPluginRoot(moduleUrl);
-  // In a live repo checkout, dist/ can be rebuilt out from under the running gateway.
-  // Prefer the stable source plugin root when a built extension is running beside it.
   return (
     resolveWorkspaceAcpxPluginRoot(resolvedRoot) ??
     resolveRepoAcpxPluginRoot(resolvedRoot) ??
-    // Shared dist/dist-runtime chunks can load this module outside the plugin tree.
-    // Scan common OpenClaw layouts before falling back to the nearest path guess.
     resolveAcpxPluginRootFromOpenClawLayout(moduleUrl) ??
     resolvedRoot
   );
@@ -114,7 +110,6 @@ export function resolveOpenClawRoot(currentRoot: string): string {
     }
     return parent;
   }
-  // An externally installed acpx package sits outside the host tree, so locate the host from its launcher.
   return resolveHostPackageRoot(process.argv[1]) ?? path.resolve(currentRoot, "..");
 }
 
@@ -136,9 +131,7 @@ function resolveHostPackageRoot(argv1: string | undefined): string | null {
       if (isRecord(manifest) && manifest.name === "openclaw") {
         return cursor;
       }
-    } catch {
-      // Directories without a readable package.json are not the host root.
-    }
+    } catch {}
     const parent = path.dirname(cursor);
     if (parent === cursor) {
       return null;
@@ -147,31 +140,16 @@ function resolveHostPackageRoot(argv1: string | undefined): string | null {
   }
 }
 
-function resolveTsxImportSpecifier(): string {
-  try {
-    return requireFromHere.resolve("tsx");
-  } catch {
-    return "tsx";
-  }
-}
-
 function resolveManagedToolsMcpServerConfig(
-  entryPoint: "plugin-tools-serve" | "openclaw-tools-serve",
+  entryPoint: "pluginToolsServe" | "openclawToolsServe",
   moduleUrl: string = import.meta.url,
 ): McpServerConfig {
   const pluginRoot = resolveAcpxPluginRoot(moduleUrl);
   const openClawRoot = resolveOpenClawRoot(pluginRoot);
-  const distEntry = path.join(openClawRoot, "dist", "mcp", `${entryPoint}.js`);
-  if (fs.existsSync(distEntry)) {
-    return {
-      command: process.execPath,
-      args: [distEntry],
-    };
-  }
-  const sourceEntry = path.join(openClawRoot, "src", "mcp", `${entryPoint}.ts`);
+  const entry = resolvePackageRuntimeProcessEntrypointUrl(entryPoint, openClawRoot);
   return {
     command: process.execPath,
-    args: ["--import", resolveTsxImportSpecifier(), sourceEntry],
+    args: resolveRuntimeWorkerArgv(entry),
   };
 }
 
@@ -234,9 +212,7 @@ export function resolveAcpxPluginConfig(params: {
   });
   const agents = Object.fromEntries(
     Object.entries(normalized.agents ?? {}).map(([name, entry]) => {
-      const cmd = entry.command.trim();
-      // Only explicit absolute paths bypass parsing; workspace files must not
-      // reinterpret a configured command prefix as a different executable.
+      const cmd = entry.command;
       const command = path.isAbsolute(cmd) && fs.existsSync(cmd) ? [cmd] : splitCommandParts(cmd);
       return [normalizeLowercaseStringOrEmpty(name), [...command, ...(entry.args ?? [])]];
     }),
@@ -252,6 +228,8 @@ export function resolveAcpxPluginConfig(params: {
     pluginToolsMcpBridge,
     openClawToolsMcpBridge,
     timeoutSeconds: normalized.timeoutSeconds,
+    agentProcessEnvAllow: normalized.agentProcessEnvAllow,
+    agentProcessEnvBlock: normalized.agentProcessEnvBlock,
     mcpServers,
     agents,
   };

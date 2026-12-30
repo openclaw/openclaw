@@ -1,19 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
-import { sha256Base64Url } from "../infra/crypto-digest.js";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 import { clearExecutablePathCache } from "../infra/executable-path.js";
 import { prepareRuntimePluginsConfig } from "../plugins/config-state.js";
+import type { PreparedConfigSecrets } from "../secrets/runtime-preflight.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import {
   cloneEnvWithPlatformSemantics,
   resetPublishedConfigRuntimeEnv,
   type PreparedConfigRuntimeEnv,
 } from "./config-env-vars.js";
-import { getScopedConfigSnapshotPreparation } from "./io.snapshot-preparation-scope.js";
-import type {
-  CapturedConfigSnapshotPreparation,
-  ConfigSnapshotPreparation,
-} from "./io.snapshot-preparation.types.js";
 import {
   cloneConfigWithResolutionFacts,
   copyConfigResolutionFacts,
@@ -24,23 +21,30 @@ import {
   captureRuntimeConfigWithSource,
   type CapturedRuntimeConfigRead,
   getRuntimeConfigCapture,
+  recordPublishedRuntimeConfigSource,
 } from "./runtime-config-capture-state.js";
 import { runtimeConfigPublication } from "./runtime-config-publication.js";
-import { configSnapshotsMatch, stableConfigStringify } from "./runtime-config-snapshot-match.js";
+import { configSnapshotsMatch } from "./runtime-config-snapshot-match.js";
 import { runtimeSessionPublicationChangeScope } from "./runtime-session-changes.js";
 import {
   hashRuntimeConfigValue,
-  hashRuntimeConfigPreparation,
   hashModelConfig,
-  matchesRuntimeConfigPublicationFact,
   matchesRuntimeConfigValueFact,
   matchesRuntimeSourceConfigValueFact,
   prepareRuntimeConfigValueFact,
   type RuntimeConfigValueFact,
 } from "./runtime-snapshot-value-fact.js";
+import type { SshDestination } from "./ssh-machine-credentials.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export type RuntimeConfigSnapshotRefreshOptions = {
+  assertPreflightCurrent?: () => void;
+  verifiedSshDestinations?: ReadonlyMap<string, SshDestination>;
+  prepareSecrets?: <T extends PreparedConfigSecrets>(
+    candidate: OpenClawConfig,
+    prepare: () => Promise<T>,
+    acceptedSource?: OpenClawConfig,
+  ) => Promise<T>;
   includeAuthStoreRefs?: boolean;
   requireImmediateApplication?: boolean;
 };
@@ -48,7 +52,6 @@ export type RuntimeConfigSnapshotRefreshOptions = {
 export type RuntimeConfigSnapshotRefreshParams = RuntimeConfigSnapshotRefreshOptions & {
   sourceConfig: OpenClawConfig;
   preflightResult?: unknown;
-  /** Original write authority; refresh owners recheck immediately before activation. */
   assertCurrent?: () => void;
 };
 type MaybePromise<T> = T | Promise<T>;
@@ -109,7 +112,6 @@ export type RuntimeConfigWriteNotification = {
   revision: number;
   fingerprint: string;
   sourceFingerprint: string | null;
-  writtenAtMs: number;
   afterWrite?: ConfigWriteAfterWrite;
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
   preparedCandidate?: RuntimeConfigWritePreparedCandidate;
@@ -128,7 +130,6 @@ export type RuntimeConfigSnapshotMetadata = {
   revision: number;
   fingerprint: string;
   sourceFingerprint: string | null;
-  updatedAtMs: number;
 };
 
 let runtimeConfigSnapshot: OpenClawConfig | null = null;
@@ -140,19 +141,17 @@ let runtimeConfigValueFact: RuntimeConfigValueFact | null = null;
 let runtimeSourceConfigValueFact: RuntimeConfigValueFact | null = null;
 let runtimeConfigAppliedHash: string | null = null;
 let runtimeConfigSnapshotRevision = 0;
-let runtimeConfigSnapshotGeneration = 0;
-let runtimeConfigPreparerGeneration = 0;
 let runtimeConfigSnapshotRefreshHandler: RuntimeConfigSnapshotRefreshHandler | null = null;
 type ManagedRuntimeConfigWritePreflight = (
   sourceConfig: OpenClawConfig,
   refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+  baseSnapshot?: ConfigFileSnapshot,
 ) => MaybePromise<RuntimeConfigWritePreparedCandidate>;
 const managedRuntimeConfigWriteOwners = new Map<
   string,
   Set<{
     id: symbol;
     preflight?: ManagedRuntimeConfigWritePreflight;
-    prepareSnapshot?: ConfigSnapshotPreparation;
   }>
 >();
 const runtimeConfigWriteListeners = new Set<(event: RuntimeConfigWriteNotification) => void>();
@@ -193,31 +192,32 @@ function publishRuntimeConfigSnapshot(
 ): void {
   const configFact = prepareRuntimeConfigValueFact(config, runtimeConfigValueFact);
   const facts = configFact.facts;
-  // A no-op must match the live publication as well as its recorded value. Provenance can
-  // change in place without changing the value hash; either kind of edit needs broad invalidation.
   const previousEditedInPlace =
     runtimeConfigSnapshot !== null &&
     runtimeConfigValueFact !== null &&
-    !matchesRuntimeConfigPublicationFact(runtimeConfigSnapshot, runtimeConfigValueFact);
+    !(
+      matchesRuntimeConfigValueFact(runtimeConfigSnapshot, runtimeConfigValueFact) &&
+      isDeepStrictEqual(
+        serializeConfigResolutionFacts(runtimeConfigSnapshot),
+        runtimeConfigValueFact.facts,
+      )
+    );
   const previousSourceEditedInPlace =
     runtimeConfigSourceSnapshot !== null &&
     runtimeSourceConfigValueFact !== null &&
     !matchesRuntimeSourceConfigValueFact(runtimeConfigSourceSnapshot, runtimeSourceConfigValueFact);
-  // Authored policy can change while resolved runtime values stay identical. Only the
-  // write-version stamp is irrelevant to that policy; compare against captured source bytes.
   const sourceMatchesPublished =
     sourceConfig === undefined
       ? runtimeConfigSourceSnapshot === null
       : runtimeConfigSourceSnapshot !== null &&
         runtimeSourceConfigValueFact !== null &&
         matchesRuntimeSourceConfigValueFact(sourceConfig, runtimeSourceConfigValueFact);
-  // Compare with what the previous publication recorded, since its object may have been edited
-  // in place; withhold only a distinct object matching that record, or a proven no-op.
   const matchesPublished =
-    runtimeConfigSnapshot !== config &&
+    (runtimeConfigSnapshot !== config || isDeeplyFrozenPlainData(config)) &&
     runtimeConfigSnapshotMetadata?.fingerprint === configFact.fingerprint &&
     isDeepStrictEqual(runtimeConfigValueFact?.facts, facts);
   if (
+    (!isDeeplyFrozenPlainData(config) || isDeeplyFrozenPlainData(runtimeConfigSnapshot)) &&
     !previousEditedInPlace &&
     !previousSourceEditedInPlace &&
     sourceMatchesPublished &&
@@ -233,7 +233,6 @@ function publishRuntimeConfigSnapshot(
     revision: ++runtimeConfigSnapshotRevision,
     fingerprint: configFact.fingerprint,
     sourceFingerprint: sourceConfig ? sourceFact.fingerprint : null,
-    updatedAtMs: Date.now(),
   };
   const scope = runtimeSessionPublicationChangeScope({
     previousRuntimeConfig: runtimeConfigSnapshot,
@@ -244,12 +243,16 @@ function publishRuntimeConfigSnapshot(
     sourceUnchanged: sourceMatchesPublished,
     previousEditedInPlace: previousEditedInPlace || previousSourceEditedInPlace,
   });
+  const captured =
+    configFact.value && sourceFact.value
+      ? captureRuntimeConfigWithSource(config, sourceConfig ?? config, config)
+      : null;
   prepareRuntimePluginsConfig(config);
-  runtimeConfigSnapshotGeneration += 1;
   clearExecutablePathCache();
   runtimeConfigSnapshot = config;
-  runtimeConfigCapturedSnapshot = null;
+  runtimeConfigCapturedSnapshot = captured;
   runtimeConfigSourceSnapshot = sourceConfig ?? null;
+  recordPublishedRuntimeConfigSource(config, sourceConfig ?? config);
   runtimeConfigSnapshotMetadata = metadata;
   if (
     runtimeModelConfigCacheKey === null ||
@@ -259,6 +262,7 @@ function publishRuntimeConfigSnapshot(
     runtimeModelConfigCacheKey = hashModelConfig(config, sourceConfig ?? config);
   }
   runtimeConfigPublication.current = { config, revision: metadata };
+  setRuntimeTimeoutDefaults(config.timeouts);
   runtimeConfigValueFact = configFact;
   runtimeSourceConfigValueFact = sourceFact;
   sessionChanges.emit({ all: true, scope });
@@ -273,33 +277,26 @@ export function registerRuntimeConfigSnapshotPreparer(
     ) => Promise<() => void>;
   },
 ): () => void {
-  runtimeConfigPreparerGeneration += 1;
   runtimeConfigSnapshotPreparers.set(prepare, options);
   if (runtimeConfigSnapshot) {
     prepare(runtimeConfigSnapshot);
   }
   return () => {
-    runtimeConfigPreparerGeneration += 1;
     runtimeConfigSnapshotPreparers.delete(prepare);
   };
 }
 
-/** Prepare off the publication path; a superseded candidate must be discarded by its owner. */
 async function prepareRuntimeConfigSnapshot(
   inputConfig: OpenClawConfig,
   context: RuntimeConfigSnapshotPreparationContext = {},
   assertCurrent?: () => void,
   sourceConfig?: OpenClawConfig,
-): Promise<() => boolean> {
+): Promise<() => void> {
   const config = getRuntimeConfigCapture(inputConfig)
     ? cloneConfigWithResolutionFacts(inputConfig)
     : inputConfig;
   const factSource = getConfigResolutionFacts(config) !== null ? config : (sourceConfig ?? config);
   copyConfigResolutionFacts(factSource, config);
-  const generation = runtimeConfigSnapshotGeneration;
-  const preparerGeneration = runtimeConfigPreparerGeneration;
-  const fingerprint = hashRuntimeConfigPreparation(config);
-  const envFingerprint = context.env ? sha256Base64Url(stableConfigStringify(context.env)) : null;
   const prepared = await Promise.allSettled(
     [...runtimeConfigSnapshotPreparers].map(async ([prepare, options]) =>
       options ? options.prepareAsync(config, context) : () => prepare(config),
@@ -312,30 +309,13 @@ async function prepareRuntimeConfigSnapshot(
     }
     contributions.push(result.value);
   }
-  const isCurrent = () => {
-    assertCurrent?.();
-    return (
-      runtimeConfigSnapshotGeneration === generation &&
-      runtimeConfigPreparerGeneration === preparerGeneration &&
-      hashRuntimeConfigPreparation(config) === fingerprint &&
-      (context.env ? sha256Base64Url(stableConfigStringify(context.env)) : null) === envFingerprint
-    );
-  };
-  let consumed = false;
   return () => {
-    if (consumed || !isCurrent()) {
-      return false;
-    }
-    consumed = true;
+    assertCurrent?.();
     for (const contribute of contributions) {
       contribute();
-      // Contributions may reenter config publication or revoke the admitting owner.
-      if (!isCurrent()) {
-        return false;
-      }
     }
+    assertCurrent?.();
     publishRuntimeConfigSnapshot(config, sourceConfig);
-    return true;
   };
 }
 
@@ -344,13 +324,10 @@ export async function setAppliedRuntimeConfigSnapshot(
   sourceConfig: OpenClawConfig,
 ): Promise<void> {
   const publish = await prepareRuntimeConfigSnapshot(config, {}, undefined, sourceConfig);
-  if (!publish()) {
-    throw new Error("Applied runtime config preparation was superseded before publication");
-  }
+  publish();
   runtimeConfigAppliedHash = hashRuntimeConfigValue(sourceConfig);
 }
 
-/** Publish a newer canonical source without changing the active runtime object. */
 export function setRuntimeConfigSourceSnapshotIfCurrent(params: {
   expectedRevision: number;
   sourceConfig: OpenClawConfig;
@@ -364,8 +341,6 @@ export function setRuntimeConfigSourceSnapshotIfCurrent(params: {
   }
   const published = runtimeConfigSnapshot;
   const sourceFacts = serializeConfigResolutionFacts(params.sourceConfig);
-  // Rows read only the runtime object: a newer source changes them only through an in-place
-  // edit since the last publication or through the provenance copied onto it here.
   const valuesUnchanged =
     runtimeConfigValueFact !== null &&
     matchesRuntimeConfigValueFact(published, runtimeConfigValueFact) &&
@@ -376,7 +351,6 @@ export function setRuntimeConfigSourceSnapshotIfCurrent(params: {
 }
 
 export function resetConfigRuntimeState(options: { preserveConfigEnv?: boolean } = {}): void {
-  runtimeConfigSnapshotGeneration += 1;
   clearExecutablePathCache();
   prepareRuntimePluginsConfig(null);
   runtimeConfigSnapshot = null;
@@ -385,6 +359,7 @@ export function resetConfigRuntimeState(options: { preserveConfigEnv?: boolean }
   runtimeConfigSnapshotMetadata = null;
   runtimeModelConfigCacheKey = null;
   runtimeConfigPublication.current = undefined;
+  setRuntimeTimeoutDefaults(undefined);
   runtimeConfigValueFact = null;
   runtimeSourceConfigValueFact = null;
   runtimeConfigAppliedHash = null;
@@ -393,8 +368,6 @@ export function resetConfigRuntimeState(options: { preserveConfigEnv?: boolean }
 }
 
 export function clearRuntimeConfigSnapshot(): void {
-  // Snapshot cleanup leaves process.env intact. Retain its config-owned layer so
-  // the next startup/reload can replace it without treating it as ambient input.
   resetConfigRuntimeState({ preserveConfigEnv: true });
 }
 
@@ -408,7 +381,6 @@ export function getRuntimeConfigSnapshot(options?: { capture?: boolean }): OpenC
   return runtimeConfigSnapshot;
 }
 
-/** Read the config published by runtime preparation without cold-loading storage. */
 export function readRuntimeConfig(): OpenClawConfig {
   const config = getRuntimeConfigSnapshot();
   if (!config) {
@@ -427,7 +399,6 @@ export function getRuntimeConfigSnapshotMetadata(): RuntimeConfigSnapshotMetadat
   return runtimeConfigSnapshotMetadata;
 }
 
-/** Resolved source-config revision accepted by the active Gateway runtime. */
 export function getRuntimeConfigAppliedHash(): string | null {
   return runtimeConfigAppliedHash;
 }
@@ -444,7 +415,6 @@ export function resolveRuntimeConfigCacheKey(config: OpenClawConfig): string {
   return `config:${hashRuntimeConfigValue(config)}`;
 }
 
-/** Model projections ignore display settings, but retain authored values and resolution provenance. */
 export function resolveRuntimeModelConfigCacheKey(config: OpenClawConfig): string {
   if (config === runtimeConfigSnapshot && runtimeModelConfigCacheKey !== null) {
     return runtimeModelConfigCacheKey;
@@ -469,21 +439,31 @@ export function selectApplicableRuntimeConfig(params: {
     return inputConfig;
   }
   const runtimeSourceConfig = params.runtimeSourceConfig ?? null;
-  // A pinned file config is not an activated secrets snapshot. Without its source
-  // contract, replacing an explicit config can discard command-resolved credentials.
   if (runtimeSourceConfig && configSnapshotsMatch(inputConfig, runtimeSourceConfig)) {
     return runtimeConfig;
   }
   return inputConfig;
 }
 
-/** Bind a retained consumer to its current runtime owner while preserving scoped configs. */
+export function selectLiveRuntimeConfig(inputConfig: OpenClawConfig): OpenClawConfig;
+export function selectLiveRuntimeConfig(inputConfig?: OpenClawConfig): OpenClawConfig | undefined;
+export function selectLiveRuntimeConfig(inputConfig?: OpenClawConfig): OpenClawConfig | undefined {
+  return selectApplicableRuntimeConfig({
+    inputConfig,
+    runtimeConfig: runtimeConfigSnapshot,
+    runtimeSourceConfig: runtimeConfigSourceSnapshot,
+  });
+}
+
 export function createRuntimeConfigReader(inputConfig: OpenClawConfig): () => OpenClawConfig {
-  const origin = getRuntimeConfigCapture(inputConfig)?.origin ?? inputConfig;
+  const captured = getRuntimeConfigCapture(inputConfig);
+  const origin = captured?.origin ?? inputConfig;
   const followsRuntimeConfig =
+    captured?.runtimeOwned === true ||
     runtimeConfigSnapshot === origin ||
     (runtimeConfigSourceSnapshot !== null &&
-      configSnapshotsMatch(inputConfig, runtimeConfigSourceSnapshot));
+      configSnapshotsMatch(inputConfig, runtimeConfigSourceSnapshot)) ||
+    (runtimeConfigSnapshot !== null && configSnapshotsMatch(inputConfig, runtimeConfigSnapshot));
   return () => (followsRuntimeConfig ? runtimeConfigSnapshot : null) ?? inputConfig;
 }
 
@@ -506,9 +486,8 @@ export function registerRuntimeConfigWriteListener(
 export function registerManagedRuntimeConfigWriteOwner(
   configPath: string,
   preflight?: ManagedRuntimeConfigWritePreflight,
-  prepareSnapshot?: ConfigSnapshotPreparation,
 ): (() => void) & { ownerId: symbol } {
-  const owner = { id: Symbol("managed-runtime-config-write-owner"), preflight, prepareSnapshot };
+  const owner = { id: Symbol("managed-runtime-config-write-owner"), preflight };
   const owners = managedRuntimeConfigWriteOwners.get(configPath) ?? new Set();
   owners.add(owner);
   managedRuntimeConfigWriteOwners.set(configPath, owners);
@@ -522,43 +501,11 @@ export function registerManagedRuntimeConfigWriteOwner(
   return Object.assign(unregister, { ownerId: owner.id });
 }
 
-/** A read retains one exact host owner; release cannot redirect it to a replacement. */
-export function captureManagedConfigSnapshotPreparation(
-  configPath: string,
-): CapturedConfigSnapshotPreparation | null {
-  const scoped = getScopedConfigSnapshotPreparation(configPath);
-  const owner = [...(managedRuntimeConfigWriteOwners.get(configPath) ?? [])].find(
-    (candidate) => candidate.prepareSnapshot,
-  );
-  const prepare = scoped?.prepare ?? owner?.prepareSnapshot;
-  if (!prepare) {
-    return null;
-  }
-  const isCurrent =
-    scoped?.isCurrent ??
-    (() => Boolean(owner && managedRuntimeConfigWriteOwners.get(configPath)?.has(owner)));
-  const assertCurrent = () => {
-    if (!isCurrent()) {
-      throw new Error("Gateway config snapshot preparation owner has closed");
-    }
-  };
-  const run = async <T>(
-    operation: (prepare: ConfigSnapshotPreparation) => Promise<T>,
-  ): Promise<T> => {
-    assertCurrent();
-    try {
-      return await operation(prepare);
-    } finally {
-      assertCurrent();
-    }
-  };
-  return Object.assign(run, { assertCurrent });
-}
-
 export async function preflightManagedRuntimeConfigWrite(
   configPath: string,
   sourceConfig: OpenClawConfig,
   refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+  baseSnapshot?: ConfigFileSnapshot,
 ): Promise<Map<symbol, RuntimeConfigWritePreparedCandidate>> {
   const owners = managedRuntimeConfigWriteOwners.get(configPath);
   if (!owners) {
@@ -572,7 +519,10 @@ export async function preflightManagedRuntimeConfigWrite(
   const preparedCandidates = new Map<symbol, RuntimeConfigWritePreparedCandidate>();
   for (const owner of owners) {
     if (owner.preflight) {
-      preparedCandidates.set(owner.id, await owner.preflight(sourceConfig, refreshOptions));
+      preparedCandidates.set(
+        owner.id,
+        await owner.preflight(sourceConfig, refreshOptions, baseSnapshot),
+      );
     }
   }
   return preparedCandidates;
@@ -599,7 +549,6 @@ type RuntimeConfigAsyncLoader = (assertCurrent: () => void) => Promise<{
   config: OpenClawConfig;
   runtimeEnv?: PreparedConfigRuntimeEnv;
 }>;
-/** Pin a strict cold load, optionally capturing its source and env before yielding. */
 export function loadPinnedRuntimeConfigAsync(
   loadFresh: RuntimeConfigAsyncLoader,
   options: { assertCurrent?: () => void; capture: true },
@@ -626,20 +575,13 @@ export async function loadPinnedRuntimeConfigAsync(
   if (runtimeConfigSnapshot) {
     return result(runtimeConfigSnapshot);
   }
-  const generation = runtimeConfigSnapshotGeneration;
-  const assertCurrent = () => {
-    options.assertCurrent?.();
-    if (runtimeConfigSnapshotGeneration !== generation) {
-      throw new Error("Runtime config load was superseded before publication");
-    }
-  };
+  const assertCurrent = () => options.assertCurrent?.();
   try {
     const { config, runtimeEnv } = await loadFresh(assertCurrent);
     options.assertCurrent?.();
     if (runtimeConfigSnapshot) {
       return result(runtimeConfigSnapshot);
     }
-    assertCurrent();
     const commit = await prepareRuntimeConfigSnapshot(
       config,
       { env: runtimeEnv?.env },
@@ -649,13 +591,10 @@ export async function loadPinnedRuntimeConfigAsync(
     if (runtimeConfigSnapshot) {
       return result(runtimeConfigSnapshot);
     }
-    assertCurrent();
     const publication = runtimeEnv?.publish();
     try {
       assertCurrent();
-      if (!commit()) {
-        throw new Error("Runtime config preparation was superseded before publication");
-      }
+      commit();
       publication?.commit();
     } catch (error) {
       publication?.();
@@ -715,7 +654,6 @@ export async function finalizeRuntimeSnapshotWrite(
     notifyCommittedWrite();
     return;
   }
-  const generation = runtimeConfigSnapshotGeneration;
   const refreshHandler = getRuntimeConfigSnapshotRefreshHandler();
   if (refreshHandler) {
     let refreshed: boolean;
@@ -727,16 +665,12 @@ export async function finalizeRuntimeSnapshotWrite(
         ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       });
     } catch (error) {
-      // An expired writer must not clear the last-known-good runtime either.
       params.assertCurrent?.();
       try {
         refreshHandler.clearOnRefreshFailure?.();
-      } catch {
-        // Keep the original refresh failure as the surfaced error.
-      }
+      } catch {}
       throw params.createRefreshError(params.formatRefreshError(error), error);
     }
-    // Refresh can yield before returning even when it declines activation.
     params.assertCurrent?.();
     if (refreshed) {
       notifyCommittedWrite();
@@ -744,12 +678,7 @@ export async function finalizeRuntimeSnapshotWrite(
     }
   }
 
-  const assertCurrent = () => {
-    params.assertCurrent?.();
-    if (runtimeConfigSnapshotGeneration !== generation) {
-      throw new Error("Runtime config reload was superseded before publication");
-    }
-  };
+  const assertCurrent = () => params.assertCurrent?.();
   const { config, runtimeEnv } =
     typeof params.freshConfig === "function"
       ? await params.freshConfig(assertCurrent)

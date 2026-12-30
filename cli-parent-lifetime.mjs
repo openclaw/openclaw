@@ -1,6 +1,14 @@
 import { GATEWAY_SHUTDOWN_RESERVE_MS } from "./gateway-shutdown-budget.mjs";
 
 const parentKey = Symbol.for("openclaw.cliRespawnParent");
+export const CLI_RESPAWN_PARENT_ENV = "OPENCLAW_CLI_RESPAWN_PARENT";
+// Compiled executables cannot run a preload. Consume its one-child equivalent
+// before any detached worker can inherit it, and reject a different parent.
+const inheritedParent = process.env[CLI_RESPAWN_PARENT_ENV];
+delete process.env[CLI_RESPAWN_PARENT_ENV];
+if (inheritedParent === String(process.ppid)) {
+  globalThis[parentKey] = { pid: process.ppid };
+}
 // Consume the private preload so later detached workers cannot inherit this contract.
 export const CLI_PARENT_BOUND_PRELOAD = `data:text/javascript,${encodeURIComponent(`
   globalThis[Symbol.for("openclaw.cliRespawnParent")] = { pid: process.ppid };
@@ -32,13 +40,19 @@ export function requestCliParentTermination(
 
 export function watchCliRespawnParent() {
   const parent = globalThis[parentKey];
-  if (!parent || parent.watching || !process.channel) {
+  if (!parent || parent.watching) {
+    return;
+  }
+  // Node clears the channel before emitting disconnect. Late startup must still
+  // terminate, while a Node process that never had IPC has connected === undefined.
+  if (process.connected === false) {
+    requestCliParentTermination();
+    return;
+  }
+  if (!process.channel) {
     return;
   }
   parent.watching = true;
   process.once("disconnect", requestCliParentTermination);
   process.channel.unref();
-  if (!process.connected) {
-    requestCliParentTermination();
-  }
 }

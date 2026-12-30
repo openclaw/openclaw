@@ -1,4 +1,3 @@
-// Telegram tests cover message dispatch dedupe plugin behavior.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +8,7 @@ import {
   type ChannelReplayClaimHandle,
 } from "openclaw/plugin-sdk/persistent-dedupe";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   claimTelegramMessageDispatchReplay,
@@ -42,6 +42,14 @@ function message(params?: { chatId?: number; messageId?: number }): Message {
     date: 1736380800,
     chat: { id: params?.chatId ?? 1234, type: "private" },
   } as Message;
+}
+
+function claimInput(
+  guard: TelegramMessageDispatchReplayGuard,
+  accountId: string,
+  botUserId: number,
+) {
+  return { guard, accountId, botUserId, msg: message() };
 }
 
 function legacyStoredReplayKey(accountId: string, msg: Message): string {
@@ -102,12 +110,16 @@ beforeEach(() => {
   resetPluginStateStoreForTests({ closeDatabase: false });
 });
 
-afterEach(() => {
-  resetPluginStateStoreForTests();
-  if (previousStateDir === undefined) {
-    delete process.env.OPENCLAW_STATE_DIR;
-  } else {
-    process.env.OPENCLAW_STATE_DIR = previousStateDir;
+afterEach(async () => {
+  try {
+    await closeOpenClawStateDatabaseAsync();
+    resetPluginStateStoreForTests();
+  } finally {
+    if (previousStateDir === undefined) {
+      delete process.env.OPENCLAW_STATE_DIR;
+    } else {
+      process.env.OPENCLAW_STATE_DIR = previousStateDir;
+    }
   }
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -117,23 +129,13 @@ afterEach(() => {
 describe("Telegram message dispatch replay guard", () => {
   it("isolates identical message coordinates across bot identities", async () => {
     const writer = createTelegramMessageDispatchReplayGuard();
-    const first = await claimTelegramMessageDispatchReplay({
-      guard: writer,
-      accountId: "default",
-      botUserId: 101,
-      msg: message(),
-    });
+    const first = await claimTelegramMessageDispatchReplay(claimInput(writer, "default", 101));
     if (first.kind !== "claimed") {
       throw new Error("expected first bot claim");
     }
     await first.handle.commit();
 
-    const second = await claimTelegramMessageDispatchReplay({
-      guard: writer,
-      accountId: "default",
-      botUserId: 202,
-      msg: message(),
-    });
+    const second = await claimTelegramMessageDispatchReplay(claimInput(writer, "default", 202));
     expect(second.kind).toBe("claimed");
     if (second.kind === "claimed") {
       await second.handle.commit();
@@ -142,12 +144,7 @@ describe("Telegram message dispatch replay guard", () => {
     const reader = createTelegramMessageDispatchReplayGuard();
     for (const botUserId of [101, 202]) {
       await expect(
-        claimTelegramMessageDispatchReplay({
-          guard: reader,
-          accountId: "default",
-          botUserId,
-          msg: message(),
-        }),
+        claimTelegramMessageDispatchReplay(claimInput(reader, "default", botUserId)),
       ).resolves.toEqual({ kind: "duplicate" });
     }
   });
@@ -161,12 +158,9 @@ describe("Telegram message dispatch replay guard", () => {
     await legacyClaim.handle.commit();
 
     const current = createTelegramMessageDispatchReplayGuard();
-    const currentClaim = await claimTelegramMessageDispatchReplay({
-      guard: current,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const currentClaim = await claimTelegramMessageDispatchReplay(
+      claimInput(current, "default", DEFAULT_BOT_USER_ID),
+    );
     expect(currentClaim.kind).toBe("claimed");
     if (currentClaim.kind === "claimed") {
       currentClaim.handle.release();
@@ -280,18 +274,12 @@ describe("Telegram message dispatch replay guard", () => {
 
   it("uses one persisted namespace across Telegram accounts", async () => {
     const writer = createTelegramMessageDispatchReplayGuard();
-    const first = await claimTelegramMessageDispatchReplay({
-      guard: writer,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
-    const second = await claimTelegramMessageDispatchReplay({
-      guard: writer,
-      accountId: "work",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const first = await claimTelegramMessageDispatchReplay(
+      claimInput(writer, "default", DEFAULT_BOT_USER_ID),
+    );
+    const second = await claimTelegramMessageDispatchReplay(
+      claimInput(writer, "work", DEFAULT_BOT_USER_ID),
+    );
     if (first.kind !== "claimed" || second.kind !== "claimed") {
       throw new Error("expected account claims");
     }
@@ -306,66 +294,46 @@ describe("Telegram message dispatch replay guard", () => {
     await expect(reader.warmup("default")).resolves.toBe(0);
     for (const accountId of ["default", "work"]) {
       await expect(
-        claimTelegramMessageDispatchReplay({
-          guard: reader,
-          accountId,
-          botUserId: DEFAULT_BOT_USER_ID,
-          msg: message(),
-        }),
+        claimTelegramMessageDispatchReplay(claimInput(reader, accountId, DEFAULT_BOT_USER_ID)),
       ).resolves.toMatchObject({ kind: "duplicate" });
     }
   });
 
   it("keeps accounts isolated and releases retryable pre-dispatch claims", async () => {
     const guard = createTelegramMessageDispatchReplayGuard();
-    const first = await claimTelegramMessageDispatchReplay({
-      guard,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const first = await claimTelegramMessageDispatchReplay(
+      claimInput(guard, "default", DEFAULT_BOT_USER_ID),
+    );
     if (first.kind !== "claimed") {
       throw new Error("expected initial claim");
     }
 
-    const work = await claimTelegramMessageDispatchReplay({
-      guard,
-      accountId: "work",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const work = await claimTelegramMessageDispatchReplay(
+      claimInput(guard, "work", DEFAULT_BOT_USER_ID),
+    );
     expect(work.kind).toBe("claimed");
 
     releaseTelegramMessageDispatchReplay({
       claims: [first.handle],
     });
-    const retry = await claimTelegramMessageDispatchReplay({
-      guard,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const retry = await claimTelegramMessageDispatchReplay(
+      claimInput(guard, "default", DEFAULT_BOT_USER_ID),
+    );
     expect(retry.kind).toBe("claimed");
   });
 
   it("lets an in-flight duplicate retry after the first claim is released", async () => {
     const guard = createTelegramMessageDispatchReplayGuard();
-    const first = await claimTelegramMessageDispatchReplay({
-      guard,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const first = await claimTelegramMessageDispatchReplay(
+      claimInput(guard, "default", DEFAULT_BOT_USER_ID),
+    );
     if (first.kind !== "claimed") {
       throw new Error("expected initial claim");
     }
 
-    const duplicate = claimTelegramMessageDispatchReplay({
-      guard,
-      accountId: "default",
-      botUserId: DEFAULT_BOT_USER_ID,
-      msg: message(),
-    });
+    const duplicate = claimTelegramMessageDispatchReplay(
+      claimInput(guard, "default", DEFAULT_BOT_USER_ID),
+    );
     releaseTelegramMessageDispatchReplay({
       claims: [first.handle],
       error: new Error("retry"),

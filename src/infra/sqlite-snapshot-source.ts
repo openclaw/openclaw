@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-// Select an owned snapshot or native reader while retaining snapshot cleanup.
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -12,30 +11,45 @@ import {
   artifactPreservingReads,
   isArtifactPreservingStateRead,
 } from "../state/artifact-preserving-state-reads.js";
-import { openNodeSqliteDatabase } from "./node-sqlite.js";
+import { readCustodiedDrainedSqliteSource } from "../state/openclaw-state-maintenance-context.js";
+import { getDatabaseEngineInput } from "./database-engine/context.js";
+import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sqlite.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import { prepareSqliteSnapshotFromLiveOwner } from "./sqlite-live-snapshot.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import { captureSqlitePrivateSnapshotFamily } from "./sqlite-private-snapshot-fork.js";
 import {
   adoptPreparedLocation,
   removeTempDirectory,
   removeTempDirectoryAsync,
   registerRetainedSnapshotTempDirectory,
   retainSnapshotTempDirectory,
-  SqliteSnapshotCleanupError,
 } from "./sqlite-readonly-location-cleanup.js";
 import type {
   PreparedSqliteReadOnlyLocation,
   AsyncPreparedSqliteReadOnlyLocation,
   RetainedSqliteSnapshotPreparation,
+  SqlitePrivateSnapshotFamily,
 } from "./sqlite-readonly-location.types.js";
+import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import {
-  resolveSqliteInspectionSignal,
   captureSqliteReadOnlyWorkerLaunch,
   createScopedSqliteReadOnlyWorker,
   isSqliteInspectionDeadlineOwnedByCaller,
   runSqliteReadOnlyWorker,
   runSqliteReadOnlyWorkerSync,
+  runSqliteReadOnlyWorkerOnce,
 } from "./sqlite-readonly-worker.js";
+import {
+  bindReusableSqliteSource,
+  captureFamily,
+  captureReusableSqliteSource,
+  createLeasedSqliteSnapshotPreparation,
+  isSqliteSnapshotReuseActive,
+  leaseReusableSqliteSnapshot,
+  publishBoundReusableSqliteSnapshot,
+  publishReusableSqliteSnapshot,
+} from "./sqlite-snapshot-reuse.js";
 import {
   prepareSingleFlightSqliteSnapshot,
   startSingleFlightSqliteSnapshot,
@@ -45,10 +59,115 @@ import {
   createSqliteSnapshotStagingDirectory,
   createSqliteSnapshotStagingDirectorySync,
 } from "./sqlite-snapshot-staging.js";
-import { readDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
+import {
+  readDatabasePathIdentitySync,
+  readDatabaseFileIdentity,
+  type DatabaseFileIdentity,
+  type DatabasePathIdentity,
+} from "./sqlite-worker-identity.js";
 import { isUpdateRehearsalPrivateDatabase } from "./update-rehearsal-paths.js";
 
-/** The inspection scope owns private readers until native close and snapshot disposal settle. */
+type ArtifactReadScope = Exclude<
+  ReturnType<typeof artifactPreservingReads.getStore>,
+  false | undefined
+>;
+
+function findArtifactSnapshot(scope: ArtifactReadScope, sourceIdentity: DatabasePathIdentity) {
+  const snapshot = scope.snapshots.get(sourceIdentity.canonicalPath);
+  if (
+    snapshot &&
+    (snapshot.sourceIdentity.key !== sourceIdentity.key ||
+      snapshot.sourceIdentity.birthtime !== sourceIdentity.birthtime)
+  ) {
+    throw new Error("SQLite database file identity changed during inspection");
+  }
+  return snapshot;
+}
+
+function retainArtifactSnapshot(
+  scope: ArtifactReadScope,
+  prepared: PreparedSqliteReadOnlyLocation,
+  sourceIdentity: DatabasePathIdentity,
+) {
+  const releaseScope = retainSnapshotTempDirectory(
+    prepared.cleanupRoot ?? path.dirname(prepared.location),
+  );
+  scope.privateRoots.add(prepared.cleanupRoot ?? path.dirname(prepared.location));
+  const snapshot = {
+    ...prepared,
+    sourceIdentity,
+    cleanup: () => {
+      releaseScope();
+      return prepared.cleanup();
+    },
+    cleanupAsync: () => {
+      releaseScope();
+      return prepared.cleanupAsync();
+    },
+  };
+  scope.snapshots.set(sourceIdentity.canonicalPath, snapshot);
+  return snapshot;
+}
+
+export function getArtifactPreservingSqliteRead(
+  pathname: string,
+): DatabasePathIdentity | undefined {
+  const scope = artifactPreservingReads.getStore();
+  if (!scope) {
+    return undefined;
+  }
+  const sourceIdentity = readDatabasePathIdentitySync(pathname);
+  const snapshot = findArtifactSnapshot(scope, sourceIdentity);
+  if (!snapshot) {
+    return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
+  }
+  return readDatabasePathIdentitySync(snapshot.location);
+}
+
+export async function prepareArtifactPreservingSqliteRead(
+  pathname: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const scope = artifactPreservingReads.getStore();
+  if (
+    !scope ||
+    getDatabaseEngineInput("agent") ||
+    !isArtifactPreservingStateRead("agent", pathname) ||
+    isUpdateRehearsalPrivateDatabase(pathname, process.env) ||
+    readCustodiedDrainedSqliteSource(pathname)
+  ) {
+    return;
+  }
+  const sourceIdentity = readDatabasePathIdentitySync(pathname);
+  if (findArtifactSnapshot(scope, sourceIdentity)) {
+    return;
+  }
+  const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+    preserveSourceArtifacts: true,
+    signal,
+    reuse: true,
+    expectedSourceIdentity: sourceIdentity,
+  });
+  if (scope.snapshots.has(sourceIdentity.canonicalPath)) {
+    await prepared.cleanupAsync();
+  } else {
+    retainArtifactSnapshot(scope, prepared, sourceIdentity);
+  }
+}
+
+function assertCustodiedSourceUnchanged(pathname: string, before: BigIntStats): void {
+  const after = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  if (
+    !after ||
+    after.ino !== before.ino ||
+    after.size !== before.size ||
+    after.mtimeNs !== before.mtimeNs ||
+    readCustodiedDrainedSqliteSource(pathname) === undefined
+  ) {
+    throw new Error(`SQLite source changed during in-place inspection: ${pathname}`);
+  }
+}
+
 export function openSqliteReadOnlyDatabase(
   pathname: string,
   options: Parameters<typeof openNodeSqliteDatabase>[1] = {},
@@ -57,11 +176,15 @@ export function openSqliteReadOnlyDatabase(
   if (!scope || !isArtifactPreservingStateRead("agent", pathname)) {
     return openNodeSqliteDatabase(pathname, { ...options, readOnly: true });
   }
-  // The published updater already prepared this image. Keep inspection read-only
-  // and scoped, but do not copy the same database again for each canary check.
-  const snapshot = isUpdateRehearsalPrivateDatabase(pathname, process.env)
+  const sourceIdentity = readDatabasePathIdentitySync(pathname);
+  let snapshot = findArtifactSnapshot(scope, sourceIdentity);
+  const drained = snapshot
     ? undefined
-    : prepareSqliteReadOnlyLocationSync(pathname);
+    : readCustodiedDrainedSqliteSource(sourceIdentity.canonicalPath);
+  if (!snapshot && !drained && !isUpdateRehearsalPrivateDatabase(pathname, process.env)) {
+    const prepared = prepareSqliteReadOnlyLocationSync(pathname);
+    snapshot = retainArtifactSnapshot(scope, prepared, sourceIdentity);
+  }
   const release = snapshot
     ? retainSnapshotTempDirectory(snapshot.cleanupRoot ?? path.dirname(snapshot.location))
     : undefined;
@@ -69,33 +192,36 @@ export function openSqliteReadOnlyDatabase(
   const close = () => {
     native.close?.();
     release?.();
-    if (snapshot && !snapshot.cleanup()) {
-      throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
-    }
     scope.readers.delete(close);
   };
   scope.readers.add(close);
-  const db = openNodeSqliteDatabase(snapshot?.location ?? pathname, { ...options, readOnly: true });
+  const location =
+    snapshot?.location ??
+    (drained ? resolveImmutableSqliteFileUri(sourceIdentity.canonicalPath) : pathname);
+  const db = openNodeSqliteDatabase(location, { ...options, readOnly: true });
   const dispose = db.close.bind(db);
   native.close = () => {
     if (db.isOpen) {
       dispose();
+      if (drained) {
+        assertCustodiedSourceUnchanged(sourceIdentity.canonicalPath, drained);
+      }
     }
   };
   db.close = close;
   return db;
 }
 
-// Keep parent launch orchestration out of the native snapshot child's import graph.
 export async function prepareSqliteReadOnlyLocation(
   pathname: string,
   options: {
     preserveSourceArtifacts?: boolean;
     signal?: AbortSignal;
-    /** A dedicated reader pins its transaction without borrowing a live writer's connection. */
     allowLiveOwner?: boolean;
-    /** Throw removal failures with their cause instead of warning; a caller signal implies it. */
     requireCleanup?: boolean;
+    shared?: false;
+    reuse?: true;
+    expectedSourceIdentity?: DatabaseFileIdentity;
   } = {},
 ): Promise<PreparedSqliteReadOnlyLocation> {
   const signal = resolveSqliteInspectionSignal(options.signal);
@@ -109,8 +235,63 @@ export async function prepareSqliteReadOnlyLocation(
         return await owned;
       }
     }
-    // The worker path preserves cleanup failures ahead of cancellation.
-    return prepareWorkerSnapshot(pathname, { ...options, preserveSourceArtifacts }, signal);
+    signal?.throwIfAborted();
+    const reusable = options.reuse === true && preserveSourceArtifacts;
+    const lease = reusable
+      ? leaseReusableSqliteSnapshot(pathname, options.expectedSourceIdentity)
+      : undefined;
+    if (lease) {
+      return lease;
+    }
+    const requireCleanup = options.requireCleanup ?? options.signal !== undefined;
+    const flight = prepareSingleFlightSqliteSnapshot(
+      pathname,
+      `${preserveSourceArtifacts ? "worker-sync" : "worker-async"}:${requireCleanup ? "strict" : "best-effort"}:sync-token${options.expectedSourceIdentity ? `:${JSON.stringify(options.expectedSourceIdentity)}` : ""}`,
+      async (flightSignal, recordCleanupFailure) => {
+        let stagingRoot: string | undefined;
+        const source = reusable ? captureReusableSqliteSource(pathname) : undefined;
+        try {
+          flightSignal.throwIfAborted();
+          stagingRoot = await createSqliteSnapshotStagingDirectory(undefined, false, flightSignal);
+          flightSignal.throwIfAborted();
+          const location = await runSqliteReadOnlyWorker(pathname, {
+            mode: preserveSourceArtifacts ? "sync" : "async",
+            signal: flightSignal,
+            stagingRoot,
+            expectedSourceIdentity: options.expectedSourceIdentity,
+          });
+          flightSignal.throwIfAborted();
+          bindReusableSqliteSource(location, source);
+          const prepared = adoptPreparedLocation(location, stagingRoot, requireCleanup);
+          if (reusable) {
+            prepared.privateFamily = captureFamily(prepared);
+          }
+          return prepared;
+        } catch (error) {
+          if (stagingRoot && !(await removeTempDirectoryAsync(stagingRoot))) {
+            const failure = new SqliteSnapshotCleanupError(
+              `${coerceErrorMessage(error)}; SQLite snapshot cleanup failed: ${stagingRoot}`,
+              { cause: error },
+            );
+            recordCleanupFailure?.(failure);
+            throw failure;
+          }
+          if (error instanceof SqliteSnapshotCleanupError) {
+            recordCleanupFailure(error);
+            throw error;
+          }
+          flightSignal.throwIfAborted();
+          throw error;
+        }
+      },
+      signal,
+      options.shared === false ? { scope: {} } : undefined,
+    );
+    return reusable
+      ? flight.then((prepared) =>
+          publishBoundReusableSqliteSnapshot(pathname, prepared, () => prepared.cleanup()),
+        )
+      : flight;
   } catch (error) {
     signal?.throwIfAborted();
     throw error;
@@ -123,6 +304,7 @@ export function startSqliteReadOnlyLocationAsync(
     preserveSourceArtifacts?: boolean;
     signal?: AbortSignal;
     expectedSourceIdentity?: DatabaseFileIdentity;
+    reuse?: true;
   } = {},
 ): RetainedSqliteSnapshotPreparation {
   const signal = resolveSqliteInspectionSignal(options.signal);
@@ -136,6 +318,13 @@ export function startSqliteReadOnlyLocationAsync(
       : readDatabaseFileIdentity(options.expectedSourceIdentity);
   if (expectedSourceIdentity && !preserveSourceArtifacts) {
     throw new Error("SQLite source identity requires artifact-preserving preparation");
+  }
+  const lease =
+    options.reuse && preserveSourceArtifacts
+      ? leaseReusableSqliteSnapshot(pathname, expectedSourceIdentity)
+      : undefined;
+  if (lease) {
+    return createLeasedSqliteSnapshotPreparation(lease);
   }
   const requireCleanup = options.signal !== undefined;
   const { env, cwd } = captureSqliteReadOnlyWorkerLaunch();
@@ -168,7 +357,11 @@ export function startSqliteReadOnlyLocationAsync(
                 "SQLite snapshot producer returned an allocation without its prepared location",
               );
             }
-            return adoptPreparedLocation(reply.location, reply.directory, requireCleanup);
+            const prepared = adoptPreparedLocation(reply.location, reply.directory, requireCleanup);
+            prepared.privateFamily = preserveSourceArtifacts
+              ? captureSqlitePrivateSnapshotFamily(reply.location, reply.directory)
+              : undefined;
+            return prepared;
           }),
           startClose: () => task.startClose(),
         };
@@ -178,61 +371,61 @@ export function startSqliteReadOnlyLocationAsync(
   );
 }
 
-/** Promise-only reads retain the token in one child, without another worker or broker. */
 export async function prepareSqliteReadOnlyLocationAwaited(
   inputPathname: string,
-  options: { signal: AbortSignal; expectedSourceIdentity: DatabaseFileIdentity },
+  options: {
+    signal: AbortSignal;
+    expectedSourceIdentity: DatabaseFileIdentity;
+    allowLiveOwner?: boolean;
+    reuse?: true;
+  },
 ): Promise<AsyncPreparedSqliteReadOnlyLocation> {
   const signal = resolveSqliteInspectionSignal(options.signal);
   const pathname = path.resolve(inputPathname);
   const expectedSourceIdentity = readDatabaseFileIdentity(options.expectedSourceIdentity);
+  const lease = options.reuse
+    ? leaseReusableSqliteSnapshot(pathname, expectedSourceIdentity)
+    : undefined;
+  if (lease) {
+    return lease;
+  }
+  if (options.reuse && !options.allowLiveOwner && isSqliteSnapshotReuseActive()) {
+    return prepareSqliteReadOnlyLocation(pathname, {
+      preserveSourceArtifacts: true,
+      signal,
+      requireCleanup: true,
+      reuse: true,
+      expectedSourceIdentity,
+    });
+  }
   return prepareSingleFlightSqliteSnapshot(
     pathname,
-    `worker-sync:strict:awaited-token:${JSON.stringify(expectedSourceIdentity)}`,
-    (flightSignal, recordCleanupFailure) =>
-      prepareAwaitedWorkerSnapshot(
-        pathname,
-        { signal: flightSignal, expectedSourceIdentity },
+    `worker-${options.allowLiveOwner ? "metadata" : "sync"}:strict:awaited-token:${JSON.stringify(expectedSourceIdentity)}`,
+    async (flightSignal, recordCleanupFailure) => {
+      const allowLiveOwner = options.allowLiveOwner;
+      return useAwaitedSnapshotWorker(
+        flightSignal,
         recordCleanupFailure,
-      ),
+        async (worker, directory) => {
+          const request = {
+            mode: allowLiveOwner ? ("metadata" as const) : ("sync" as const),
+            stagingRoot: directory,
+            expectedSourceIdentity,
+            signal: flightSignal,
+          };
+          const location = allowLiveOwner
+            ? await runSqliteReadOnlyWorkerOnce(pathname, request)
+            : await worker.run(pathname, request);
+          if (typeof location !== "string") {
+            throw new Error("SQLite snapshot preparation returned an invalid location");
+          }
+          flightSignal.throwIfAborted();
+          return adoptPreparedLocation(location, directory, true);
+        },
+      );
+    },
     signal,
   );
-}
-
-async function prepareAwaitedWorkerSnapshot(
-  pathname: string,
-  options: { signal: AbortSignal; expectedSourceIdentity: DatabaseFileIdentity },
-  recordCleanupFailure: (error: unknown) => void,
-): Promise<PreparedSqliteReadOnlyLocation> {
-  return useAwaitedSnapshotWorker(
-    options.signal,
-    recordCleanupFailure,
-    async (worker, directory) => {
-      const location = await worker.run(pathname, {
-        mode: "sync",
-        stagingRoot: directory,
-        expectedSourceIdentity: readDatabaseFileIdentity(options.expectedSourceIdentity),
-        signal: options.signal,
-      });
-      if (typeof location !== "string") {
-        throw new Error("SQLite snapshot preparation returned an invalid location");
-      }
-      options.signal.throwIfAborted();
-      return adoptPreparedLocation(location, directory, true);
-    },
-    true,
-  );
-}
-
-/** Keep raw source-file access and token retirement in one isolated native session. */
-export function withSqliteSnapshotWorker<T>(
-  signal: AbortSignal,
-  inspect: (
-    worker: ReturnType<typeof createScopedSqliteReadOnlyWorker>,
-    directory: string,
-  ) => Promise<T>,
-): Promise<T> {
-  return useAwaitedSnapshotWorker(signal, undefined, inspect, false);
 }
 
 async function useAwaitedSnapshotWorker<T>(
@@ -242,7 +435,6 @@ async function useAwaitedSnapshotWorker<T>(
     worker: ReturnType<typeof createScopedSqliteReadOnlyWorker>,
     directory: string,
   ) => Promise<T>,
-  retainPrepared: boolean,
 ): Promise<T> {
   signal.throwIfAborted();
   const launch = captureSqliteReadOnlyWorkerLaunch();
@@ -257,7 +449,6 @@ async function useAwaitedSnapshotWorker<T>(
     retirement = completion.operation;
     void (async () => {
       if (directory) {
-        // A failed copy may have retired its child; recovery still runs outside the host.
         const recover = worker.isRetired();
         if (recover) {
           await worker.close();
@@ -291,9 +482,6 @@ async function useAwaitedSnapshotWorker<T>(
     signal.throwIfAborted();
     const value = await inspect(worker, directory);
     signal.throwIfAborted();
-    if (!retainPrepared && !(await removeTempDirectoryAsync(directory))) {
-      throw new SqliteSnapshotCleanupError(`SQLite snapshot cleanup failed: ${directory}`);
-    }
     return value;
   } catch (error) {
     try {
@@ -317,56 +505,51 @@ async function useAwaitedSnapshotWorker<T>(
   }
 }
 
-function prepareWorkerSnapshot(
+export async function forkSqlitePrivateSnapshot(
   pathname: string,
-  options: { preserveSourceArtifacts?: boolean; signal?: AbortSignal; requireCleanup?: boolean },
-  signal: AbortSignal | undefined,
+  family: SqlitePrivateSnapshotFamily,
+  signal: AbortSignal,
+  assertCurrent: () => void,
 ): Promise<PreparedSqliteReadOnlyLocation> {
-  signal?.throwIfAborted();
-  const requireCleanup = options.requireCleanup ?? options.signal !== undefined;
-  return prepareSingleFlightSqliteSnapshot(
-    pathname,
-    `${options.preserveSourceArtifacts ? "worker-sync" : "worker-async"}:${requireCleanup ? "strict" : "best-effort"}:sync-token`,
-    async (flightSignal, recordCleanupFailure) => {
-      let stagingRoot: string | undefined;
-      try {
-        flightSignal.throwIfAborted();
-        stagingRoot = await createSqliteSnapshotStagingDirectory(undefined, false, flightSignal);
-        flightSignal.throwIfAborted();
-        const location = await runSqliteReadOnlyWorker(pathname, {
-          mode: options.preserveSourceArtifacts ? "sync" : "async",
-          signal: flightSignal,
-          stagingRoot,
-        });
-        flightSignal.throwIfAborted();
-        return adoptPreparedLocation(location, stagingRoot, requireCleanup);
-      } catch (error) {
-        if (stagingRoot && !(await removeTempDirectoryAsync(stagingRoot))) {
-          const failure = new SqliteSnapshotCleanupError(
-            `${coerceErrorMessage(error)}; SQLite snapshot cleanup failed: ${stagingRoot}`,
-            { cause: error },
-          );
-          recordCleanupFailure?.(failure);
-          throw failure;
-        }
-        if (error instanceof SqliteSnapshotCleanupError) {
-          recordCleanupFailure(error);
-          throw error;
-        }
-        flightSignal.throwIfAborted();
-        throw error;
-      }
-    },
-    signal,
-  );
+  return useAwaitedSnapshotWorker(signal, undefined, async (worker, directory) => {
+    const location = await worker.run(pathname, {
+      mode: "private-fork",
+      family,
+      stagingRoot: directory,
+      signal,
+    });
+    if (typeof location !== "string") {
+      throw new Error("SQLite private fork returned an invalid location");
+    }
+    signal.throwIfAborted();
+    assertCurrent();
+    return adoptPreparedLocation(location, directory);
+  });
 }
 
 export function prepareSqliteReadOnlyLocationSync(
   pathname: string,
+  expectedSourceIdentity?: DatabaseFileIdentity,
+  options: {
+    reuse?: true;
+  } = {},
 ): PreparedSqliteReadOnlyLocation {
+  const lease = options.reuse
+    ? leaseReusableSqliteSnapshot(pathname, expectedSourceIdentity)
+    : undefined;
+  if (lease) {
+    return lease;
+  }
+  const source = options.reuse ? captureReusableSqliteSource(pathname) : undefined;
   const stagingRoot = createSqliteSnapshotStagingDirectorySync();
   try {
-    return adoptPreparedLocation(runSqliteReadOnlyWorkerSync(pathname, stagingRoot), stagingRoot);
+    const prepared = adoptPreparedLocation(
+      runSqliteReadOnlyWorkerSync(pathname, stagingRoot, "sync", expectedSourceIdentity),
+      stagingRoot,
+    );
+    return source
+      ? publishReusableSqliteSnapshot(pathname, source, prepared, () => prepared.cleanup())
+      : prepared;
   } catch (error) {
     if (!removeTempDirectory(stagingRoot)) {
       throw new SqliteSnapshotCleanupError(
@@ -380,6 +563,8 @@ export function prepareSqliteReadOnlyLocationSync(
 
 async function prepareSqliteSnapshotSource(
   pathname: string,
+  onPrepare?: (phase: "start" | "done", bytes: number) => void,
+  fresh = false,
 ): Promise<PreparedSqliteReadOnlyLocation | undefined> {
   const canonicalPath = fs.realpathSync.native(pathname);
   const journalPath = `${canonicalPath}-journal`;
@@ -396,32 +581,38 @@ async function prepareSqliteSnapshotSource(
   if (!journal.isFile()) {
     throw new Error(`SQLite rollback journal must be a regular file: ${journalPath}`);
   }
-  return await prepareSqliteReadOnlyLocation(canonicalPath);
+  onPrepare?.("start", fs.statSync(canonicalPath).size);
+  return await prepareSqliteReadOnlyLocation(canonicalPath, fresh ? { shared: false } : {});
 }
 
 export async function withSqliteSnapshotSource<T>(
   pathname: string,
   operation: (sourcePath: string) => Promise<T>,
+  onPrepare?: (phase: "start" | "done", bytes: number) => void,
+  beforeRetry?: () => Promise<void>,
 ): Promise<T> {
-  let prepared = await prepareSqliteSnapshotSource(pathname);
+  let prepared = await prepareSqliteSnapshotSource(pathname, onPrepare, beforeRetry !== undefined);
   try {
+    if (prepared) {
+      onPrepare?.("done", fs.statSync(prepared.location).size);
+    }
     return await operation(prepared ? prepared.location : pathname);
   } catch (error) {
     if (prepared) {
       throw error;
     }
-    prepared = await prepareSqliteSnapshotSource(pathname);
+    await beforeRetry?.();
+    prepared = await prepareSqliteSnapshotSource(pathname, onPrepare, beforeRetry !== undefined);
     if (!prepared) {
       throw error;
     }
+    onPrepare?.("done", fs.statSync(prepared.location).size);
     return await operation(prepared.location);
   } finally {
     await prepared?.cleanupAsync();
   }
 }
 
-/** Fresh bytes without opening SQLite or making another durable private copy. */
 export function readSqliteSourceContentVersionSync(pathname: string): string | undefined {
-  // Raw descriptor closes stay in the child so the writer's native SQLite locks remain held.
   return runSqliteReadOnlyWorkerSync(pathname, undefined, "content-version") || undefined;
 }

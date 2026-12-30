@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { vi } from "vitest";
+import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 
 const TEST_GGUF_SHA256 = "b83633aa785344791618f2fddf131b010ea04912a60430760b070bad293f65bd";
 
@@ -10,6 +12,7 @@ export async function withHuggingFaceMetadataFixture(
   endpoint: "manifest" | "file" | "tree",
   run: (params: {
     cacheDir: string;
+    setContents: (contents: string) => void;
     setMetadataAvailable: (available: boolean) => void;
     setPadding: (target: "manifest" | "file" | "tree", padding: string) => void;
     pathInfoBodies: unknown[];
@@ -22,6 +25,7 @@ export async function withHuggingFaceMetadataFixture(
   await fs.writeFile(path.join(cacheDir, "hf_owner_repo_model.gguf"), "GGUF");
   let padding = "x".repeat(1024 * 1024);
   let metadataAvailable = true;
+  let published = { size: 4, lfs: { oid: TEST_GGUF_SHA256 } };
   const pathInfoBodies: unknown[] = [];
   const requestedUrls: string[] = [];
   const server = http.createServer((req, res) => {
@@ -48,7 +52,7 @@ export async function withHuggingFaceMetadataFixture(
         pathInfoBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
         res.end(
           JSON.stringify([
-            { path: "model.gguf", size: 4, lfs: { oid: TEST_GGUF_SHA256 } },
+            { path: "model.gguf", ...published },
             ...(endpoint === "file" ? [padding] : []),
           ]),
         );
@@ -68,24 +72,22 @@ export async function withHuggingFaceMetadataFixture(
     res.end("{}");
   });
   servers.push(server);
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("missing test server address");
-  }
+  const port = await listenOnLoopback(server);
   const realFetch = globalThis.fetch;
   const localFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const upstream = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
     );
-    return await realFetch(`http://127.0.0.1:${address.port}${upstream.pathname}`, init);
+    return await realFetch(`http://127.0.0.1:${port}${upstream.pathname}`, init);
   });
   vi.stubGlobal("fetch", localFetch);
   try {
     await run({
       cacheDir,
+      setContents: (contents) => {
+        const oid = createHash("sha256").update(contents).digest("hex");
+        published = { size: Buffer.byteLength(contents), lfs: { oid } };
+      },
       setMetadataAvailable: (available) => {
         metadataAvailable = available;
       },

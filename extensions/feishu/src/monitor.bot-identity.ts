@@ -1,19 +1,16 @@
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { RuntimeEnv } from "../runtime-api.js";
 import { waitForAbortableDelay } from "./async.js";
 import { fetchBotIdentityForMonitor, type FeishuMonitorBotIdentity } from "./monitor.startup.js";
 import { setFeishuBotIdentityState } from "./monitor.state.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
-// Delays must be >= PROBE_ERROR_TTL_MS (60s) so each retry makes a real network request
-// instead of silently hitting the probe error cache.
 const BOT_IDENTITY_RETRY_DELAYS_MS = [60_000, 120_000, 300_000, 600_000, 900_000];
 
 export function applyBotIdentityState(
   accountId: string,
   identity: FeishuMonitorBotIdentity,
 ): string | undefined {
-  const botOpenId = normalizeOptionalString(identity.botOpenId);
+  const botOpenId = identity.botOpenId;
   setFeishuBotIdentityState(accountId, botOpenId ?? "");
   return botOpenId;
 }
@@ -42,7 +39,7 @@ async function retryBotIdentityProbe(
       abortSignal,
       allowCachedFallback: false,
     });
-    if (normalizeOptionalString(identity.botOpenId) && identity.source === "provider") {
+    if (identity.botOpenId && identity.source === "provider") {
       const resolved = applyBotIdentityState(accountId, identity);
       log(`feishu[${accountId}]: bot open_id recovered via background retry: ${resolved}`);
       return;

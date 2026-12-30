@@ -9,8 +9,6 @@ import { readToolStringParam } from "./common.js";
 
 const POLL_VOTE_ECHO_TTL_MS = 30_000;
 
-// Share route-checked poll votes across runs in the same conversation: the poll
-// and its following comment can arrive at different tool instances.
 const recentPollVoteBySession = new Map<
   string,
   { option: string; route: string; recordedAt: number }
@@ -47,7 +45,6 @@ export function recordPollVote(sessionKey: string, route: string, votedOption: u
     return;
   }
   const recordedAt = Date.now();
-  // Prune on writes, including sessions that never send a follow-up text.
   for (const [key, entry] of recentPollVoteBySession) {
     if (recordedAt - entry.recordedAt >= POLL_VOTE_ECHO_TTL_MS) {
       recentPollVoteBySession.delete(key);
@@ -56,18 +53,10 @@ export function recordPollVote(sessionKey: string, route: string, votedOption: u
   recentPollVoteBySession.set(sessionKey, { option, route, recordedAt });
 }
 
-type NormalizedPollEchoText = {
-  emojiSignature: string;
-  words: string;
-};
-
-// Keep the emoji identity while ignoring where it appears. Messages stores poll
-// options with a trailing emoji, while models commonly restate the same emoji
-// before the label. Retaining the signature avoids collapsing distinct options.
 const POLL_ECHO_EMOJI_SEQUENCE =
   /(?:[0-9#*]\u{FE0F}?\u{20E3}|(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\u{E0020}-\u{E007F}]|\u{FE0E}|\u{FE0F}|\u{200D})+)/gu;
 
-function normalizePollEchoText(text: string): NormalizedPollEchoText {
+function normalizePollEchoText(text: string) {
   let emojiSignature = "";
   const words = text
     .replace(POLL_ECHO_EMOJI_SEQUENCE, (emoji) => {
@@ -92,8 +81,6 @@ function isPollVoteEchoText(option: string, outboundText: string): boolean {
   if (normalizedOption.emojiSignature && normalizedOutbound.emojiSignature) {
     return normalizedOption.emojiSignature === normalizedOutbound.emojiSignature;
   }
-  // A model may add or omit a decorative emoji around a word label. Emoji-only
-  // options still require an exact signature so unrelated symbols never match.
   return Boolean(normalizedOption.words);
 }
 
@@ -138,8 +125,6 @@ export function resolvePollVoteEchoRoute(params: {
       Boolean(value),
     ),
   );
-  // Plugin-declared aliases keep owner-specific target fields out of core.
-  // A route mismatch fails open; provider/account keys prevent cross-send suppression.
   const routeTarget = !target || currentTargets.has(target) ? "<current-source>" : target;
   return `${channel}\0${normalizeAccountId(params.accountId ?? "default")}\0${routeTarget}`;
 }

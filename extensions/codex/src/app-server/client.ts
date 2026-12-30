@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  coerceErrorMessage,
+  materializeErrorStack,
+  toStringifiedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
 import {
@@ -11,6 +15,10 @@ import type {
   CodexCatalogDecodeResult,
   CodexClientRequestAttempt,
 } from "./client-catalog-response.js";
+import {
+  readCodexCatalogDecodeRoute,
+  type CodexCatalogDecodeRoute,
+} from "./client-catalog-route.js";
 import { CodexCatalogWorker, codexCatalogRequestId } from "./client-catalog-worker.js";
 import {
   appendBoundedTail,
@@ -28,8 +36,6 @@ import { parseCodexAppServerMessage } from "./client-message-decoder.js";
 import {
   listenCodexAppServerLines,
   createCodexAppServerMessageWriter,
-  readCodexCatalogDecodeRoute,
-  type CodexCatalogDecodeRoute,
 } from "./client-message-frames.js";
 import {
   CodexAppServerNotifications,
@@ -71,16 +77,10 @@ const CODEX_APP_SERVER_STDERR_TAIL_MAX = 2_000;
 const CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES = 3;
 const CODEX_APP_SERVER_OVERLOAD_RETRY_BASE_MS = 50;
 
-export {
-  getCodexAppServerClientInstanceId,
-  resolveCodexAppServerClientInstanceId,
-} from "./client-diagnostics.js";
-
 type RequestOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-  /** Prepare authority asynchronously, retaining it only through synchronous wire admission. */
   withCurrent?: (write: () => void) => Promise<void>;
   catalogPreview?: true;
   catalogPreviewCache?: CodexCatalogPreviewCache;
@@ -115,21 +115,18 @@ class CodexAppServerIndeterminateTransportError extends Error {
   }
 }
 
-/** True when a local cancellation can leave an app-server request in flight. */
 export function isCodexAppServerIndeterminateRequestCancellationError(
   error: unknown,
 ): error is Error & { code: "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED"; mayHaveWritten: true } {
   return hasRequestWriteState(error, "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED", true);
 }
 
-/** True when local cancellation happened before a request write was attempted. */
 export function isCodexAppServerPrewriteRequestCancellationError(
   error: unknown,
 ): error is Error & { code: "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED"; mayHaveWritten: false } {
   return hasRequestWriteState(error, "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED", false);
 }
 
-/** True when transport failure cannot prove a written request stopped running. */
 export function isCodexAppServerIndeterminateTransportError(error: unknown): error is Error & {
   code: "CODEX_APP_SERVER_REQUEST_TRANSPORT_INDETERMINATE";
   mayHaveWritten: true;
@@ -147,7 +144,6 @@ function hasRequestWriteState(error: unknown, code: string, written: boolean): b
   );
 }
 
-/** Runtime identity returned by the Codex app-server initialize handshake. */
 export type CodexAppServerRuntimeIdentity = ReturnType<typeof buildCodexAppServerRuntimeIdentity>;
 export { isUnsupportedCodexAppServerVersionError } from "./client-initialize.js";
 
@@ -164,6 +160,7 @@ export class CodexAppServerClient {
   );
   private readonly notificationDispatch = new CodexAppServerNotifications();
   private readonly closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  private readonly transportExitHandlers = new Set<(client: CodexAppServerClient) => void>();
   private nextId = 1;
   private initialized = false;
   private modelCatalogRevision = 0;
@@ -195,19 +192,20 @@ export class CodexAppServerClient {
     observeCodexAppServerStderr(child.stderr, (chunk) => {
       const text = this.redactPrivateStderr(chunk);
       this.stderrTail = appendBoundedTail(this.stderrTail, text, CODEX_APP_SERVER_STDERR_TAIL_MAX);
-      return text;
     });
     child.once("error", (error) => this.closeWithError(toStringifiedError(error)));
     child.once("exit", (code, signal) => {
       this.transportExited = true;
       this.closeWithError(
-        child.startupFailure?.error ?? buildCodexAppServerExitError(code, signal, this.stderrTail),
+        child.startupFailure?.error ??
+          child.exitError ??
+          buildCodexAppServerExitError(code, signal, this.stderrTail),
       );
+      for (const handler of this.transportExitHandlers) {
+        handler(this);
+      }
+      this.transportExitHandlers.clear();
     });
-    // Guard against unhandled EPIPE / write-after-close errors on the stdin
-    // stream. When the child process terminates abruptly the pipe can break
-    // before the "exit" event fires, so a pending writeMessage() produces an
-    // asynchronous error on stdin that would otherwise crash the gateway.
     child.stdin.on?.("error", (error) => this.closeWithError(toStringifiedError(error)));
   }
 
@@ -228,8 +226,6 @@ export class CodexAppServerClient {
       await assertCurrent?.();
       return new CodexAppServerClient(createWebSocketTransport(startOptions));
     }
-    // The spawn callback runs synchronously before registration; initialization
-    // stays blocked until registration finishes, without losing startup errors.
     let client!: CodexAppServerClient;
     try {
       await createStdioTransport(startOptions, process.env, assertCurrent, (child) => {
@@ -248,8 +244,6 @@ export class CodexAppServerClient {
           )
         );
       }
-      // Cleanup must not turn a live-child registration refusal into
-      // a retryable exit. Keep the refusal and its bounded, redacted diagnostics.
       const stderr = client?.getStderrDiagnostic();
       throw stderr
         ? new Error(`${coerceErrorMessage(error)}; stderr=${JSON.stringify(stderr)}`, {
@@ -259,7 +253,7 @@ export class CodexAppServerClient {
     }
   }
 
-  static fromTransportForTests(child: CodexAppServerTransport): CodexAppServerClient {
+  static fromTransport(child: CodexAppServerTransport): CodexAppServerClient {
     return new CodexAppServerClient(child);
   }
 
@@ -267,8 +261,6 @@ export class CodexAppServerClient {
     if (this.initialized) {
       return;
     }
-    // The handshake identifies the exact app-server process we will keep using,
-    // which matters when callers override the binary or app-server args.
     const response = await this.request("initialize", buildCodexAppServerInitializeParams()).catch(
       async (error: unknown) => {
         if (this.closed && this.child.startupFailure) {
@@ -285,7 +277,6 @@ export class CodexAppServerClient {
     this.initialized = true;
   }
 
-  /** Outstanding methods across this physical client, including peer turns; never arguments. */
   getPendingRequestMethods(): string[] {
     return [...new Set([...this.pending.values()].map(({ method }) => method))].toSorted();
   }
@@ -298,27 +289,22 @@ export class CodexAppServerClient {
     return this.runtimeIdentity ? { ...this.runtimeIdentity } : undefined;
   }
 
-  /** Returns a bounded, redacted stderr diagnostic from the app-server process. */
   getStderrDiagnostic(): string | undefined {
     return redactCodexAppServerLinePreview(this.stderrTail) || undefined;
   }
 
-  /** Returns the terminal transport error that closed this physical client. */
   getCloseError(): Error | undefined {
     return this.closeError;
   }
 
-  /** Stable generation id for this exact physical client instance. */
   getInstanceId(): string {
     return this.instanceId;
   }
 
-  /** Account/config observations become stale before a mutation can enter the wire. */
   getModelCatalogRevision(): number {
     return this.modelCatalogRevision;
   }
 
-  /** Returns the local transport PID for scoped child-process cleanup, when available. */
   getTransportPid(): number | undefined {
     return this.child.pid;
   }
@@ -378,8 +364,6 @@ export class CodexAppServerClient {
           deadline,
         );
       } catch (error) {
-        // Codex emits -32001 only when ingress rejects a request before enqueue,
-        // so retrying mutating methods cannot duplicate server-side work.
         if (
           !isCodexAppServerOverloadError(error) ||
           retry >= CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES
@@ -455,9 +439,9 @@ export class CodexAppServerClient {
       attempt.catalogProjection = {
         preview: options.catalogPreviewCache,
         remainingRows: options.catalogRows,
+        singleThread: method === "thread/list" && isJsonObject(params) && params.limit === 1,
       };
     }
-    // Stateful ownership assertions remain pre-write checks.
     const result = attempt.wait<T>({
       ...options,
       overloadAttemptOrdinal,
@@ -482,6 +466,10 @@ export class CodexAppServerClient {
     return result;
   }
 
+  get maxFrameBytes() {
+    return this.child.maxFrameBytes;
+  }
+
   notify(method: string, params?: JsonValue): void {
     this.writeMessage({ method, params });
   }
@@ -500,19 +488,17 @@ export class CodexAppServerClient {
     return () => this.closeHandlers.delete(handler);
   }
 
-  /** Registers a handler for physical transport exit and returns its disposer. */
   addTransportExitHandler(handler: (client: CodexAppServerClient) => void): () => void {
     if (this.transportExited) {
       handler(this);
       return () => undefined;
     }
-    const onExit = () => handler(this);
-    this.child.once("exit", onExit);
-    return () => this.child.off?.("exit", onExit);
+    this.transportExitHandlers.add(handler);
+    return () => this.transportExitHandlers.delete(handler);
   }
 
-  close(): void {
-    this.closeWithError(new Error("codex app-server client is closed"));
+  close(options?: { forceKillDelayMs?: number }): void {
+    this.closeWithError(new Error("codex app-server client is closed"), options);
   }
 
   async closeAndWait(options?: {
@@ -521,17 +507,22 @@ export class CodexAppServerClient {
   }): Promise<CodexAppServerCloseResult> {
     this.markClosed(new Error("codex app-server client is closed"));
     const [result] = await Promise.all([
-      closeCodexAppServerTransportAndWait(this.child, options),
+      closeCodexAppServerTransportAndWait(this.child, {
+        ...options,
+        gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,
+      }),
       this.waitForCloseWork(),
     ]);
-    // Codex can discard terminal handles before OS cleanup. Later ancestry
-    // containment cannot discharge a command whose descendants already reparented.
-    return this.nativeExecutionObserved ? { ...result, cleanup: "uncertain" } : result;
+    if (this.nativeExecutionObserved) {
+      return { ...result, cleanup: "uncertain" };
+    }
+    if (result.cleanup === "terminated") {
+      embeddedAgentLog.warn("Codex app-server required forced shutdown; process cleanup confirmed");
+    }
+    return result;
   }
 
-  /** Joins local settlement already started by close without changing transport policy. */
   async waitForCloseWork(): Promise<void> {
-    // Refresh settlement must finish even if catalog cleanup has failed.
     await this.serverRequestsClosed;
     await this.catalogWorkerClosed;
   }
@@ -544,7 +535,6 @@ export class CodexAppServerClient {
     },
   });
 
-  /** Protect private loopback route capabilities before native diagnostics can mention them. */
   protectPrivateTransportSecret(secret: string): void {
     if (!/^[A-Za-z0-9_-]{43}$/.test(secret) || this.privateTransportSecrets.size >= 8) {
       if (!this.privateTransportSecrets.has(secret)) {
@@ -560,7 +550,6 @@ export class CodexAppServerClient {
       text = text.replaceAll(secret, "[REDACTED]");
     }
     let held = 0;
-    // A capability can span arbitrary pipe chunks. Retain only a possible token prefix.
     for (const secret of this.privateTransportSecrets) {
       for (let length = 1; length < secret.length; length++) {
         if (text.endsWith(secret.slice(0, length))) {
@@ -613,7 +602,7 @@ export class CodexAppServerClient {
       return;
     }
     for (const failure of decoded.failures) {
-      logCodexAppServerParseFailure(failure.value, failure.error, failure.fragmentCount);
+      logCodexAppServerParseFailure(failure);
     }
     if (decoded.projectionError) {
       this.pending.get(decoded.projectionError.id)?.reject(decoded.projectionError.error, false);
@@ -646,10 +635,12 @@ export class CodexAppServerClient {
     this.notificationDispatch.dispatch(notification);
   }
 
-  private closeWithError(error: Error): void {
+  private closeWithError(error: Error, options?: { forceKillDelayMs?: number }): void {
     if (this.markClosed(error)) {
       closeCodexAppServerTransport(this.child, {
+        ...options,
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
+        gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,
       });
     }
   }
@@ -660,6 +651,7 @@ export class CodexAppServerClient {
     }
     this.closed = true;
     closeCodexCatalogClientSource(this);
+    materializeErrorStack(error);
     this.closeError = error;
     this.closeMessageReader();
     this.catalogWorkerClosed = this.catalogWorker.close(error);

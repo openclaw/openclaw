@@ -11,8 +11,6 @@ const browserClosures: Promise<unknown>[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirectories) => {
   afterEach(async () => {
     try {
-      // Timeout starts afterEach before body finally settles; retain the browser's stop
-      // marker until Python has reaped every adopted child and closed its pipes.
       await Promise.all(browserClosures.splice(0));
     } finally {
       cleanupDirectories();
@@ -20,9 +18,13 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanupDirectories) => {
   });
 });
 const sessionBus = "unix:path=/run/fixture/bus";
-const wallpaper = Buffer.from("fixture wallpaper");
+const wallpaper = fs.readFileSync(
+  new URL("../assets/openclaw-worker-wallpaper.png", import.meta.url),
+);
+const setupScript = (wallpaperBase64 = wallpaper.toString("base64")) =>
+  createCrabboxWorkerDesktopSetup("cbx_desktop_test", wallpaperBase64, "linux");
 const browserLauncherProof = String.raw`
-import ctypes, json, os, pathlib, shlex, shutil, signal, subprocess, sys
+import ctypes, os, pathlib, shlex, shutil, signal, subprocess, sys
 
 root = pathlib.Path(sys.argv[2])
 home = root / "home"
@@ -62,7 +64,6 @@ signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGINT, interrupted)
 first = subprocess.Popen(["/bin/bash", str(launcher)], env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(ready_writer,))
 os.close(ready_writer)
-result = {}
 try:
     with os.fdopen(readiness) as ready:
         identity = ready.readline()
@@ -73,22 +74,17 @@ try:
     assert len(locks) == 1
     def lock_available():
         return subprocess.run([flock, "-n", str(locks[0]), "true"], timeout=5).returncode == 0
-    result["parentHeldDuringReadiness"] = not lock_available()
-    assert result["parentHeldDuringReadiness"], "Launcher released its lock before readiness"
+    assert not lock_available(), "Launcher released its lock before readiness"
     (root / "ready").touch()
     _, errors = first.communicate()
     assert first.returncode == 0, errors.decode()
     os.kill(browser, 0)
-    result["browserAliveAfterReady"] = True
-    result["releasedAfterReady"] = lock_available()
-    assert result["releasedAfterReady"], "Browser child kept the launch lock after readiness"
+    assert lock_available(), "Browser child kept the launch lock after readiness"
     second = subprocess.run(["/bin/bash", str(launcher)], env=environment, capture_output=True, timeout=5)
     assert second.returncode == 0, second.stderr.decode()
     os.kill(browser, 0)
     assert int((root / "browser.pid").read_text()) == browser
-    result["launches"] = len((root / "launches").read_text().splitlines())
-    assert result["launches"] == 1
-    result["reusedLiveBrowser"] = True
+    assert len((root / "launches").read_text().splitlines()) == 1
 finally:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -98,8 +94,6 @@ finally:
     while True:
         try: os.waitpid(-1, 0)
         except ChildProcessError: break
-    result["childrenJoined"] = True
-    print(json.dumps(result))
 `;
 type RendererState =
   | "healthy"
@@ -112,34 +106,44 @@ type ReloadState = "healthy" | "missing" | "replaced" | "wrong-bus";
 
 function desktopFixture(
   renderer: RendererState,
-  reload: ReloadState = "healthy",
-  launch = true,
-  installedWallpaper: "same" | "changed" | "missing" = "same",
+  {
+    reload = "healthy",
+    launch = true,
+    installedWallpaper = "same",
+    wallpaperBase64,
+  }: {
+    reload?: ReloadState;
+    launch?: boolean;
+    installedWallpaper?: "same" | "changed" | "missing";
+    wallpaperBase64?: string;
+  } = {},
 ) {
   const root = tempDirs.make("crabbox-desktop-setup-");
   const home = path.join(root, "home");
   const bin = path.join(root, "bin");
   const proc = path.join(root, "proc");
-  fs.mkdirSync(home);
-  fs.mkdirSync(bin);
+  for (const directory of [home, bin]) {
+    fs.mkdirSync(directory);
+  }
+  const wallpaperPath = path.join(home, ".local/share/backgrounds/openclaw-worker.png");
   if (installedWallpaper !== "missing") {
-    const backgrounds = path.join(home, ".local/share/backgrounds");
-    fs.mkdirSync(backgrounds, { recursive: true });
+    fs.mkdirSync(path.dirname(wallpaperPath), { recursive: true });
     fs.writeFileSync(
-      path.join(backgrounds, "openclaw-worker.png"),
+      wallpaperPath,
       installedWallpaper === "same" ? wallpaper : "previous wallpaper",
     );
   }
   fs.writeFileSync(path.join(root, "desktop.env"), "CRABBOX_DESKTOP_ENV=xfce\nDISPLAY=:99\n");
   fs.writeFileSync(path.join(root, "events"), "");
-  const processEnvironment = (pid: number, display: string, bus: string) => {
-    fs.mkdirSync(path.join(proc, String(pid)), { recursive: true });
+  const processEnvironment = (pid: number, display = ":99", bus = sessionBus) => {
+    const directory = path.join(proc, String(pid));
+    fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(
-      path.join(proc, String(pid), "environ"),
+      path.join(directory, "environ"),
       `DISPLAY=${display}\0DBUS_SESSION_BUS_ADDRESS=${bus}\0XDG_RUNTIME_DIR=/run/fixture\0`,
     );
   };
-  processEnvironment(100, ":99", sessionBus);
+  processEnvironment(100);
   if (renderer !== "missing" && renderer !== "disappeared") {
     processEnvironment(
       101,
@@ -148,15 +152,13 @@ function desktopFixture(
     );
   }
   if (renderer === "multiple") {
-    processEnvironment(102, ":99", sessionBus);
+    processEnvironment(102);
   }
   const renderers = path.join(root, "renderers");
   fs.writeFileSync(
     renderers,
     renderer === "missing" ? "" : renderer === "multiple" ? "101\n102\n" : "101\n",
   );
-  // OS roots and commands are fixtures; the complete generated Bash and its
-  // binding/reload decisions execute unchanged, including their failure exits.
   const commands: Record<string, string> = {
     getent: 'printf "fixture:x:%s:%s::%s:/bin/bash\\n" "$(id -u)" "$(id -g)" "$FIXTURE_ROOT/home"',
     sudo: 'shift 2; exec "$@"',
@@ -176,7 +178,6 @@ printf 'kill:%s\\n' "$1" >>"$FIXTURE_ROOT/events"
 : >"$FIXTURE_ROOT/renderers"`,
     nohup: `echo launch >>"$FIXTURE_ROOT/events"
 exec "$@"`,
-    // A disabled renderer cannot become ready; only live launches need time to settle.
     sleep: `echo settle >>"$FIXTURE_ROOT/events"
 if [ "$FIXTURE_LAUNCH" = true ]; then /bin/sleep "$@"; fi`,
     "xfconf-query": `if [ "$3" = "-l" ]; then
@@ -207,20 +208,21 @@ printf '%s\\n' "$pid" >"$FIXTURE_ROOT/renderers"`,
       mode: 0o700,
     });
   }
-  const script = createCrabboxWorkerDesktopSetup(
-    "cbx_desktop_test",
-    wallpaper.toString("base64"),
-    "linux",
-  )
+  const systemCommands = "awk base64 cat cmp curl cut flock grep id mkdir mktemp rm sed seq sort";
+  for (const command of systemCommands.split(" ")) {
+    fs.symlinkSync(`/usr/bin/${command}`, path.join(bin, command));
+  }
+  const script = setupScript(wallpaperBase64)
     .replaceAll("/var/lib/crabbox/desktop.env", path.join(root, "desktop.env"))
     .replaceAll("/proc/$process_pid/environ", `${proc}/$process_pid/environ`)
     .replaceAll("/usr/local/bin/", `${bin}/`);
-  const result = spawnSync("/bin/bash", [], {
-    input: script,
+  const scriptPath = path.join(root, "setup.sh");
+  fs.writeFileSync(scriptPath, script);
+  const result = spawnSync("/bin/bash", [scriptPath], {
     encoding: "utf8",
     timeout: 10_000,
     env: {
-      PATH: `${bin}:${process.env.PATH}`,
+      PATH: bin,
       HOME: home,
       FIXTURE_ROOT: root,
       FIXTURE_RELOAD: reload,
@@ -232,10 +234,22 @@ printf '%s\\n' "$pid" >"$FIXTURE_ROOT/renderers"`,
   expect(result.error).toBeUndefined();
   return {
     result,
-    home,
+    wallpaperPath,
     renderers: fs.readFileSync(renderers, "utf8").trim(),
-    events: fs.readFileSync(path.join(root, "events"), "utf8").trim().split("\n"),
+    events: fs.readFileSync(path.join(root, "events"), "utf8").trim().split("\n").filter(Boolean),
   };
+}
+
+function expectRestart({ result, renderers, events }: ReturnType<typeof desktopFixture>) {
+  expect(result.status, result.stderr).toBe(0);
+  expect(renderers).toBe("200");
+  expect(events.slice(0, 2)).toEqual(["kill:-TERM", "kill:-KILL"]);
+  expect(events.filter((event) => event === "launch")).toHaveLength(1);
+}
+
+function expectRetainedRenderer(events: string[]) {
+  expect(events.filter((event) => /^(kill:|launch$|settle$)/u.test(event))).toEqual([]);
+  expect(events.at(-1)).toBe("reload");
 }
 
 describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", () => {
@@ -243,12 +257,7 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
     signal,
   }) => {
     const root = tempDirs.make("crabbox-browser-launch-");
-    const setup = createCrabboxWorkerDesktopSetup(
-      "cbx_browser_test",
-      wallpaper.toString("base64"),
-      "linux",
-    );
-    const launcher = setup.match(
+    const launcher = setupScript().match(
       /<<'WORKER_BROWSER_LAUNCHER_EOF'\n([\s\S]*?)\nWORKER_BROWSER_LAUNCHER_EOF/u,
     )?.[1];
     expect(launcher).toBeDefined();
@@ -256,15 +265,11 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
     fs.writeFileSync(launcherFile, `${launcher}\n`);
     const child = spawn("python3", ["-c", browserLauncherProof, launcherFile, root], {
       env: { PATH: process.env.PATH },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "ignore", "pipe"],
     });
     const closed = once(child, "close");
     browserClosures.push(closed);
-    let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr += chunk;
     });
@@ -272,61 +277,48 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
       const [code] = await withinTest(closed, signal);
       expect(code, stderr).toBe(0);
     } finally {
-      // Python owns the adopted browser; let its finally stop and reap the whole fixture.
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
       }
       await closed;
     }
-    expect(JSON.parse(stdout)).toEqual({
-      parentHeldDuringReadiness: true,
-      browserAliveAfterReady: true,
-      releasedAfterReady: true,
-      launches: 1,
-      reusedLiveBrowser: true,
-      childrenJoined: true,
-    });
   });
 
-  it("retains the bound renderer without termination, launch, or settling on resumed setup", () => {
-    const { result, home, renderers, events } = desktopFixture("healthy");
+  it("resumes without Python and retains the bound renderer", () => {
+    const { result, wallpaperPath, renderers, events } = desktopFixture("healthy");
     expect(result.status, result.stderr).toBe(0);
     expect(renderers).toBe("101");
-    expect(events.filter((event) => /^(kill:|launch$|settle$)/u.test(event))).toEqual([]);
-    expect(events.at(-1)).toBe("reload");
+    expectRetainedRenderer(events);
     expect(events.some((event) => event.endsWith("/last-image"))).toBe(true);
-    expect(
-      fs.readFileSync(path.join(home, ".local/share/backgrounds/openclaw-worker.png")),
-    ).toEqual(wallpaper);
+    expect(fs.readFileSync(wallpaperPath).equals(wallpaper)).toBe(true);
   });
 
   it.each(["changed", "missing"] as const)(
     "restarts a bound renderer when the installed wallpaper is %s",
     (installedWallpaper) => {
-      const { result, home, renderers, events } = desktopFixture(
-        "healthy",
-        "healthy",
-        true,
-        installedWallpaper,
-      );
-      expect(result.status, result.stderr).toBe(0);
-      expect(renderers).toBe("200");
-      expect(events.slice(0, 2)).toEqual(["kill:-TERM", "kill:-KILL"]);
-      expect(events.filter((event) => event === "launch")).toHaveLength(1);
-      expect(
-        fs.readFileSync(path.join(home, ".local/share/backgrounds/openclaw-worker.png")),
-      ).toEqual(wallpaper);
+      const fixture = desktopFixture("healthy", { installedWallpaper });
+      expectRestart(fixture);
+      expect(fs.readFileSync(fixture.wallpaperPath).equals(wallpaper)).toBe(true);
+      expect(fs.statSync(fixture.wallpaperPath).mode & 0o777).toBe(0o644);
     },
   );
+
+  it("keeps the installed wallpaper and renderer when decoding fails", () => {
+    const { result, wallpaperPath, events } = desktopFixture("healthy", {
+      wallpaperBase64: "AQID!",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("base64:");
+    expect(fs.readFileSync(wallpaperPath).equals(wallpaper)).toBe(true);
+    expect(events).toEqual([]);
+  });
 
   it.each<RendererState>(["wrong-bus", "wrong-display", "missing", "multiple", "disappeared"])(
     "re-homes a %s renderer before updating the wallpaper",
     (renderer) => {
-      const { result, renderers, events } = desktopFixture(renderer);
-      expect(result.status, result.stderr).toBe(0);
-      expect(renderers).toBe("200");
-      expect(events.slice(0, 2)).toEqual(["kill:-TERM", "kill:-KILL"]);
-      expect(events.filter((event) => event === "launch")).toHaveLength(1);
+      const fixture = desktopFixture(renderer);
+      expectRestart(fixture);
+      const { events } = fixture;
       expect(events.indexOf("launch")).toBeLessThan(
         events.findIndex((event) => event.startsWith("setting:")),
       );
@@ -335,7 +327,7 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
   );
 
   it("fails before wallpaper publication when a replacement renderer cannot converge", () => {
-    const { result, events } = desktopFixture("missing", "healthy", false);
+    const { result, events } = desktopFixture("missing", { launch: false });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("renderer did not converge on the worker session");
     expect(events.some((event) => event.startsWith("setting:"))).toBe(false);
@@ -345,15 +337,14 @@ describe.skipIf(process.platform !== "linux")("Crabbox desktop renderer setup", 
   it.each<ReloadState>(["missing", "replaced", "wrong-bus"])(
     "rejects a renderer that is %s after reload",
     (reload) => {
-      const { result, events } = desktopFixture("healthy", reload);
+      const { result, events } = desktopFixture("healthy", { reload });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(
         reload === "replaced"
           ? "renderer changed during reload"
           : "renderer lost its worker session during reload",
       );
-      expect(events.filter((event) => /^(kill:|launch$|settle$)/u.test(event))).toEqual([]);
-      expect(events.at(-1)).toBe("reload");
+      expectRetainedRenderer(events);
     },
   );
 });

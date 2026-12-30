@@ -1,12 +1,9 @@
-// Gateway Talk handoff registry.
-// Manages short-lived browser Talk rooms, tokens, events, and turn ownership.
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { recordTalkObservabilityEvent } from "../../talk/observability.js";
 import {
   createTalkSessionController,
   type TalkBrain,
-  type TalkEvent,
   type TalkMode,
   type TalkSessionController,
   type TalkTransport,
@@ -15,7 +12,6 @@ import {
 const DEFAULT_TALK_HANDOFF_TTL_MS = 10 * 60 * 1000;
 const MAX_TALK_HANDOFF_TTL_MS = 60 * 60 * 1000;
 
-/** Inputs captured when a gateway caller creates a managed Talk room. */
 type TalkHandoffCreateParams = {
   sessionKey: string;
   provider?: string;
@@ -27,7 +23,6 @@ type TalkHandoffCreateParams = {
   ttlMs?: number;
 };
 
-/** Private handoff state and its event controller. */
 type TalkHandoffRecord = Omit<TalkHandoffCreateParams, "ttlMs" | "mode" | "transport" | "brain"> & {
   id: string;
   roomId: string;
@@ -40,18 +35,11 @@ type TalkHandoffRecord = Omit<TalkHandoffCreateParams, "ttlMs" | "mode" | "trans
   room: { talk: TalkSessionController };
 };
 
-type TalkHandoffRevokeResult = {
-  revoked: boolean;
-  roomId?: string;
-  events: TalkEvent[];
-};
-
 const handoffs = resolveGlobalMap<string, TalkHandoffRecord>(
   Symbol.for("openclaw.talkHandoffs"),
   "close-and-restart",
 );
 
-/** Creates a short-lived Talk room and returns the only plaintext join token. */
 export function createTalkHandoff(params: TalkHandoffCreateParams) {
   pruneExpiredTalkHandoffs();
   const createdAt = Date.now();
@@ -87,42 +75,30 @@ export function createTalkHandoff(params: TalkHandoffCreateParams) {
     payload: { handoffId: id, roomId },
   });
   handoffs.set(id, record);
-  const { room, ...publicRecord } = record;
+  const { room: _room, ...publicRecord } = record;
   return {
     ...publicRecord,
-    room: {
-      activeClientId: undefined,
-      activeTurnId: room.talk.activeTurnId,
-      recentTalkEvents: [...room.talk.recentEvents],
-    },
     token,
   };
 }
 
-/** Returns a non-expired handoff record for gateway-internal callers. */
 export function getTalkHandoff(id: string): TalkHandoffRecord | undefined {
   pruneExpiredTalkHandoffs();
   return handoffs.get(id);
 }
 
-/** Revokes a handoff and emits the final room-close event if it existed. */
-export function revokeTalkHandoff(id: string): TalkHandoffRevokeResult {
+export function revokeTalkHandoff(id: string): void {
   pruneExpiredTalkHandoffs();
   const record = handoffs.get(id);
   if (!record) {
-    return { revoked: false, events: [] };
+    return;
   }
-  const event = record.room.talk.emit({
+  record.room.talk.emit({
     type: "session.closed",
     payload: { reason: "revoked", handoffId: id, roomId: record.roomId },
     final: true,
   });
   handoffs.delete(id);
-  return {
-    revoked: true,
-    roomId: record.roomId,
-    events: [event],
-  };
 }
 
 function normalizeTtlMs(value: number | undefined): number {

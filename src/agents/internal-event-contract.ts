@@ -1,5 +1,3 @@
-// Internal event discriminants shared by runtime event producers and prompt
-// formatters. Keep values stable because they cross agent runtime boundaries.
 export const AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION = "task_completion" as const;
 
 const AGENT_INTERNAL_EVENT_SOURCES = [
@@ -21,12 +19,10 @@ const GENERATED_MEDIA_COMPLETION_SOURCES = new Set<AgentInternalEventSource>([
 export type AgentInternalEventSource = (typeof AGENT_INTERNAL_EVENT_SOURCES)[number];
 export type AgentInternalEventStatus = (typeof AGENT_INTERNAL_EVENT_STATUSES)[number];
 
-/** Only the producer that substituted placeholder text records absence. */
 export function hasVisibleCompletionResult(event: { noVisibleResult?: boolean }): boolean {
   return event.noVisibleResult !== true;
 }
 
-/** Identify failed child events without loading the delivery runtime. */
 export function hasFailedSubagentNoOutputCompletion(
   events:
     | readonly {
@@ -48,7 +44,6 @@ export function hasFailedSubagentNoOutputCompletion(
   );
 }
 
-/** Identifies completion events that can resume an exact cron run. */
 export function hasGeneratedMediaCompletionEvent(
   events?: readonly { type: string; source: AgentInternalEventSource }[],
 ): boolean {

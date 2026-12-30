@@ -1,15 +1,9 @@
 import { isMainThread } from "node:worker_threads";
 import { resolveDatabasePathKey } from "../../infra/sqlite-worker-identity.js";
 import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import {
-  resolveOpenClawAgentSqlitePath,
-  type OpenClawAgentDatabase,
-} from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveConcreteSessionStorePath } from "./paths.js";
-import { resolveSessionEntrySelection } from "./session-accessor.entry.js";
-import { readSessionKeyBySessionIdInDatabase } from "./session-accessor.sqlite-entry-read.js";
-import { resolveSessionKeyBySessionId } from "./session-accessor.sqlite-entry.js";
 import {
   resolveSqliteTranscriptScope,
   resolveSqliteTranscriptReadScope,
@@ -25,11 +19,9 @@ import type {
 } from "./session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
-import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import { captureSessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 
-/** Binds runtime storage without changing keys that raw ownership checks and read fences validate. */
 export function bindSessionTranscriptStoreScope<
   T extends Pick<SessionTranscriptReadScope, "agentId" | "env" | "sessionKey" | "storePath">,
 >(scope: T, config?: OpenClawConfig): T & { storePath: string } {
@@ -49,7 +41,6 @@ export function bindSessionTranscriptStoreScope<
   };
 }
 
-/** Resolves the canonical storage identity for runtime transcript access. */
 export async function resolveSessionTranscriptRuntimeTarget(
   scope: SessionTranscriptRuntimeScope,
   config?: OpenClawConfig,
@@ -79,16 +70,29 @@ export async function resolveSessionTranscriptRuntimeTarget(
     storePath,
   });
   if (!isMainThread) {
-    return { ...readSessionTranscriptRuntimeTarget(bound, options), storePath };
+    const { readSessionRuntimeTargetWorkerRequest } =
+      await import("./session-runtime-target-read.worker.js");
+    const database = toDatabaseOptions(resolveSqliteTranscriptReadScope(bound));
+    return {
+      ...readSessionRuntimeTargetWorkerRequest({
+        kind: "session-runtime-target",
+        database: {
+          agentId: database.agentId,
+          path: database.path ?? resolveOpenClawAgentSqlitePath(database),
+        },
+        scope: bound,
+        keyFormat: options.keyFormat,
+      }).target,
+      storePath,
+    };
   }
-  const [{ withSessionStoreReaderInWorker }, { projectionLane }] = await Promise.all([
+  const [{ withSessionStoreReaderInWorker }, { sessionStoreLane }] = await Promise.all([
     import("./session-entry-read-runtime.js"),
     import("./session-transcript-worker-resources.js"),
   ]);
   const target = await withSessionStoreReaderInWorker(
     bound,
     async ({ reader, database, logicalAgentId, continuation, assertCurrent }) => {
-      // Entry facts do not prove ownership: cron base/run keys can share a session ID.
       const selected = await reader.readRuntimeTarget({
         scope: {
           agentId: logicalAgentId,
@@ -103,12 +107,11 @@ export async function resolveSessionTranscriptRuntimeTarget(
       assertCurrent();
       return selected;
     },
-    { backing: true, lane: projectionLane, dataOnly: true },
+    { backing: true, lane: sessionStoreLane, dataOnly: true },
   );
   return { ...target, storePath };
 }
 
-/** Resolve only a persisted window's key through the captured storage owner. */
 export async function resolveSessionKeyBySessionIdAsync(
   scope: Pick<SessionTranscriptReadScope, "agentId" | "env" | "sessionId" | "storePath">,
 ): Promise<string | undefined> {
@@ -121,59 +124,6 @@ export async function resolveSessionKeyBySessionIdAsync(
   return (await resolveSessionTranscriptRuntimeTarget(target)).sessionKey || undefined;
 }
 
-/** The admitted reader resolves the window and canonical row in its captured physical store. */
-export function readSessionTranscriptRuntimeTarget(
-  scope: SessionTranscriptRuntimeScope & { agentId: string; storePath: string },
-  options: {
-    keyFormat?: "agent-qualified";
-    databaseAgentId?: string;
-    continuation?: CanonicalSessionReaderContinuation;
-  } = {},
-  database?: Pick<OpenClawAgentDatabase, "db">,
-): Awaited<ReturnType<typeof resolveSessionTranscriptRuntimeTarget>> {
-  const { agentId, storePath } = scope;
-  const persistedSessionKey = database
-    ? readSessionKeyBySessionIdInDatabase(database, scope.sessionId)
-    : resolveSessionKeyBySessionId({
-        agentId: options.databaseAgentId ?? agentId,
-        ...(scope.env ? { env: scope.env } : {}),
-        sessionId: scope.sessionId,
-        storePath,
-      });
-  const selected =
-    persistedSessionKey && !options.keyFormat
-      ? undefined
-      : resolveSessionEntrySelection(
-          {
-            agentId,
-            ...(scope.env ? { env: scope.env } : {}),
-            sessionKey: persistedSessionKey ?? scope.sessionKey,
-            storePath,
-          },
-          {
-            readOnly: true,
-            keyFormat: options.keyFormat,
-            allowCanonicalMove: !persistedSessionKey,
-            databaseAgentId: options.databaseAgentId,
-            continuation: options.continuation,
-          },
-        );
-  const sessionKey = persistedSessionKey ?? selected?.normalizedKey ?? scope.sessionKey;
-  return {
-    agentId,
-    sessionId: scope.sessionId,
-    sessionKey,
-    storePath,
-    ...(options.keyFormat
-      ? {
-          selectedSessionId: selected?.existing?.sessionId ?? null,
-          selectedLifecycleRevision: selected?.existing?.lifecycleRevision ?? null,
-        }
-      : {}),
-  };
-}
-
-/** Resolves the physical agent database that owns one runtime transcript. */
 export function resolveSessionTranscriptDatabasePath(
   target: SessionTranscriptRuntimeTarget,
 ): string {
@@ -185,7 +135,6 @@ export function resolveSessionTranscriptDatabasePath(
   }
   const resolved = resolveSqliteTranscriptScope(target);
   const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
-  // Unbound memory owners use lexical namespaces, not physical filesystem identities.
   return isIncognitoSessionKey(target.sessionKey)
     ? databasePath
     : resolveDatabasePathKey(databasePath);

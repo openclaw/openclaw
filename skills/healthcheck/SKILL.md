@@ -9,7 +9,7 @@ Goal: assess host risk, run read-only checks, then propose staged hardening with
 
 ## Rules
 
-- Ask before state-changing actions.
+- Apply only requested or approved changes.
 - Do not change SSH/firewall/remote access until access path is confirmed.
 - Prefer reversible steps and rollback notes.
 - Never claim OpenClaw manages OS firewall, SSH, or updates.
@@ -33,7 +33,7 @@ Ask only for missing facts. Simple phrasing preferred.
 
 ## Read-only checks
 
-Ask once for permission to run read-only checks. Then run relevant commands.
+Run requested or approved read-only checks. Otherwise ask once.
 
 Common:
 
@@ -77,7 +77,7 @@ Get-BitLockerVolume
 
 ## Risk profile
 
-After context is known, ask desired posture:
+If unclear, ask which posture to use for hardening:
 
 1. Convenience: local/private, minimal prompts.
 2. Balanced: secure defaults, low friction.
@@ -88,7 +88,7 @@ After context is known, ask desired posture:
 - Current posture: one paragraph.
 - Findings: severity + evidence + why it matters.
 - Recommended plan: staged, reversible.
-- Commands: read-only first; write actions only after approval.
+- Commands: read-only first, then authorized changes.
 - Gaps: what could not be checked.
 
 ## Hardening menu
@@ -103,5 +103,3 @@ Offer only relevant items:
 - Verify backups and restore path.
 - Disable password SSH or require keys/MFA where appropriate.
 - Add scheduled `openclaw security audit --deep`.
-
-Confirm exact action before applying.

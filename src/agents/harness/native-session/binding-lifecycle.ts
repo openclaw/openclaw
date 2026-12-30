@@ -16,14 +16,14 @@ import {
   type NativeSessionBindingStateStore,
   type NativeSessionBindingStateStoreV2,
 } from "./binding-leases.js";
-import { createNativeSessionBindingNativeSettlement } from "./binding-native-settlement.js";
+import { createNativeSessionBindingMemorySettlement } from "./binding-memory-settlement.js";
 import {
   bindNativeSessionDeletionParticipant,
   type NativeSessionDeletionParticipant,
 } from "./deletion-participant.js";
 
 /**
- * @deprecated Use createNativeSessionBindingLifecycleV2. Supported through 2026-12-31.
+ * @deprecated Use createNativeSessionBindingLifecycleV2. Supported through 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function createNativeSessionBindingLifecycle<TRecord extends NativeSessionBindingRecord>(
   state: NativeSessionBindingStateStore<TRecord>,
@@ -39,7 +39,6 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
   return createNativeSessionBindingLifecycleOwner({ version: 1, state }, options);
 }
 
-/** Worker-owned binding coordination with an audited native deletion participant. */
 export function createNativeSessionBindingLifecycleV2<TRecord extends NativeSessionBindingRecord>(
   state: NativeSessionBindingStateStoreV2<TRecord>,
   options: NativeSessionBindingLifecycleOptions<TRecord> & {
@@ -64,7 +63,6 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
   let activeMutations = 0;
   let pendingExclusiveOperations = 0;
   let exclusiveTail = Promise.resolve();
-  // The exclusive tail admits only one drain waiter at a time.
   let mutationsDrained: (() => void) | undefined;
 
   const waitForMutations = async (): Promise<void> => {
@@ -80,8 +78,6 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
     if (exclusiveContext.getStore() === true) {
       return await run();
     }
-    // Exclusive native operations require one stable ownership snapshot. Late
-    // callers cannot attach bindings after that operation has begun.
     if (pendingExclusiveOperations > 0) {
       throw new Error(options.errors.mutationBlocked);
     }
@@ -218,11 +214,12 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
         },
       };
       if (source.version === 2) {
-        participant.nativeMutation = createNativeSessionBindingNativeSettlement({
+        participant.memoryMutation = createNativeSessionBindingMemorySettlement({
           plan: participant.binding!,
+          context: workerSource,
           env: store.options.env,
-          assertCurrent: () => participant.assertCurrent(),
-          settle: (outcome) => participant.settle(outcome),
+          readRecord: options.readRecord,
+          participant,
         });
       }
       return bindNativeSessionDeletionParticipant(mutation, participant);
@@ -314,9 +311,6 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
                   ) {
                     return false;
                   }
-                  // Renewal can finish while synchronous deletion awaits admission.
-                  // Compare ownership and payload in this transaction, retaining the
-                  // exact removed row for rollback rather than a pre-wait snapshot.
                   removed = raw;
                   return true;
                 });
@@ -324,8 +318,6 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
                   throw new Error(options.errors.deletionChanged);
                 }
                 deleted = removed;
-                // The host commits synchronously after removal; heartbeat
-                // renewal must not recreate a row during artifact publication.
                 owner.phase = "deleted";
               },
               rollback() {
@@ -372,7 +364,6 @@ type NativeSessionBindingLifecycleOptions<TRecord extends NativeSessionBindingRe
   NativeSessionBindingLeaseConfig<TRecord>,
   "errors"
 > & {
-  /** Only bundled, audited codecs qualify for the worker storage participant. */
   workerCodec?: PluginStateNativeBindingCodec;
   errors: NativeSessionBindingLeaseConfig<TRecord>["errors"] & {
     mutationBlocked: string;

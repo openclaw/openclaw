@@ -2,8 +2,9 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { constants, createZstdDecompress } from "node:zlib";
 import { root as openSafeFilesystemRoot } from "openclaw/plugin-sdk/file-access-runtime";
-import { isJsonObject, type CodexThread, type JsonObject } from "./app-server/protocol.js";
+import { isJsonObject, type JsonObject } from "./app-server/protocol.js";
 import type { CodexCatalogPageDiagnostics } from "./session-catalog-diagnostics.js";
+import type { CodexCatalogNativeThread } from "./session-catalog-types.js";
 
 const MAX_SESSION_META_BYTES = 1024 * 1024;
 const SESSION_META_READ_CHUNK_BYTES = 64 * 1024;
@@ -22,13 +23,22 @@ function cacheProvenance(key: string, value: boolean): void {
   }
 }
 
-/** Undefined means the metadata line is not durable enough to cache yet. */
 export async function readCodexSessionMeta(
   sessionsRoot: string,
   rolloutPath: string,
   threadId: string,
   options: { canonicalSource?: boolean } = {},
 ): Promise<JsonObject | null | undefined> {
+  const record = await readCodexSessionMetaRecord(sessionsRoot, rolloutPath, threadId, options);
+  return record ? record.metadata : record;
+}
+
+export async function readCodexSessionMetaRecord(
+  sessionsRoot: string,
+  rolloutPath: string,
+  threadId: string,
+  options: { canonicalSource?: boolean } = {},
+): Promise<{ metadata: JsonObject; bytes: number } | null | undefined> {
   const deadline = options.canonicalSource
     ? performance.now() + SESSION_META_DEADLINE_MS
     : Infinity;
@@ -127,7 +137,7 @@ export async function readCodexSessionMeta(
         return null;
       }
       const payload = parsed.payload;
-      return payload.id === threadId ? payload : null;
+      return payload.id === threadId ? { metadata: payload, bytes: bytesReadTotal } : null;
     } catch {
       return undefined;
     } finally {
@@ -137,11 +147,10 @@ export async function readCodexSessionMeta(
   return undefined;
 }
 
-/** Passive local listing uses native creation provenance, with rollout fallback for older records. */
 export async function isOpenClawManagedCodexThread(
-  thread: CodexThread,
+  thread: CodexCatalogNativeThread,
   localSessionsRoot: string | undefined,
-  diagnostics?: CodexCatalogPageDiagnostics,
+  diagnostics?: CodexCatalogPageDiagnostics | null,
 ): Promise<boolean> {
   const started = diagnostics ? performance.now() : 0;
   if (diagnostics) {
@@ -168,9 +177,6 @@ export async function isOpenClawManagedCodexThread(
     }
     const metadata = await readCodexSessionMeta(localSessionsRoot, rolloutPath, thread.id);
     const managed = metadata === undefined ? undefined : metadata?.originator === "openclaw";
-    // A missing or still-being-written rollout must not become a permanent false
-    // negative. Newly created sessions are additionally covered by the durable
-    // ownership store, while a completed metadata line can be cached safely.
     if (managed !== undefined) {
       cacheProvenance(cacheKey, managed);
     }

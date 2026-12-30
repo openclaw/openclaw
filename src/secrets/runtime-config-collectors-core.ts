@@ -1,16 +1,19 @@
-/** Collects core config secret refs during runtime preparation. */
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
+import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
 import {
   resolveConfiguredTalkRealtimeProviderId,
   resolveConfiguredTalkSpeechProviderId,
 } from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import type {
+  GitHubToolIdentityConfig,
+  MediaUnderstandingModelConfig,
+} from "../config/types.tools.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import {
   resolveConfiguredMediaEntryCapabilities,
@@ -36,6 +39,7 @@ import {
   type ResolverContext,
   type SecretDefaults,
 } from "./runtime-shared.js";
+import { runtimeSshMachineSecretOwnerId } from "./runtime-ssh-machine-secret-owner.js";
 import { isRecord } from "./shared.js";
 
 type ProviderLike = {
@@ -52,6 +56,32 @@ type ConfigCollectorParams = {
   defaults: SecretDefaults | undefined;
   context: ResolverContext;
 };
+
+function collectGitHubAppAssignments(params: ConfigCollectorParams): void {
+  const collect = createConfigSecretInputCollector(params);
+  const collectIdentity = (identity: GitHubToolIdentityConfig | undefined, prefix: string) => {
+    if (identity?.kind !== "app-installation") {
+      return;
+    }
+    collect(identity.app, "privateKey", `${prefix}.app.privateKey`, {
+      owner: {
+        ownerKind: "capability",
+        ownerId: prefix,
+        requiredForGateway: false,
+        disposition: "isolate",
+        contract: identity,
+      },
+    });
+  };
+  collectIdentity(params.config.tools?.github, "tools.github");
+  for (const { entry, source } of listAgentEntriesWithSource(params.config)) {
+    const prefix =
+      source.kind === "entries"
+        ? `${appendConfigPathSegment("agents.entries", source.key)}.tools.github`
+        : `agents.list[${source.index}].tools.github`;
+    collectIdentity(entry.tools?.github, prefix);
+  }
+}
 
 function collectModelOrSkillAssignments(params: {
   entries: Record<string, ProviderLike>;
@@ -70,7 +100,6 @@ function collectModelOrSkillAssignments(params: {
       inactiveReason: isModel ? "provider is disabled." : "skill entry is disabled.",
       owner: {
         ownerKind: isModel ? "provider" : "capability",
-        // Skill identity is also consumed by prompt filtering and env injection.
         ownerId: isModel ? (normalizeOptionalLowercaseString(id) ?? id) : `skill:${id}`,
         requiredForGateway: false,
         disposition: "isolate",
@@ -292,6 +321,25 @@ function collectGatewayAssignments(params: ConfigCollectorParams): void {
       },
     });
   }
+  const machines =
+    isRecord(gateway.nodes) && isRecord(gateway.nodes.ssh) ? gateway.nodes.ssh : undefined;
+  for (const [name, machine] of Object.entries(machines ?? {})) {
+    if (!isRecord(machine)) {
+      continue;
+    }
+    for (const key of SSH_MACHINE_CREDENTIALS) {
+      collect(machine, key, `${appendConfigPathSegment("gateway.nodes.ssh", name)}.${key}`, {
+        owner: {
+          ownerKind: "capability",
+          ownerId: runtimeSshMachineSecretOwnerId(name),
+          requiredForGateway: false,
+          disposition: "isolate",
+          isolateAnyFailure: true,
+          contract: machine,
+        },
+      });
+    }
+  }
 }
 
 function collectProviderRequestAssignments(params: {
@@ -344,8 +392,6 @@ function collectMediaRequestAssignments(params: ConfigCollectorParams): void {
       }
       const entry = rawModel as MediaUnderstandingModelConfig;
       const configuredCapabilities = resolveConfiguredMediaEntryCapabilities(entry);
-      // Shared models are active only for enabled capabilities; explicit tags also
-      // keep provider metadata loading lazy when the config already has the answer.
       const capabilities =
         configuredCapabilities ??
         resolveEffectiveMediaEntryCapabilities({
@@ -446,7 +492,6 @@ function collectCronAssignments(params: ConfigCollectorParams): void {
   });
 }
 
-/** Collects SecretRef assignments from core non-plugin config surfaces. */
 export function collectCoreConfigAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;
@@ -493,6 +538,7 @@ export function collectCoreConfigAssignments(params: {
   }
 
   collectAgentMemorySearchAssignments(params);
+  collectGitHubAppAssignments(params);
   collectTalkAssignments(params);
   collectGatewayAssignments(params);
   collectAgentSandboxAssignments(params);

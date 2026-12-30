@@ -3,8 +3,8 @@ import {
   presenceViewerLastActivity,
   type PresenceViewer,
 } from "./presence-users.ts";
+import { listen } from "./reactive/listener.ts";
 
-/** Refreshes presentation at interaction expiry, without network polling. */
 export function createPresenceActivityLifecycle(
   viewers: () => readonly PresenceViewer[],
   refresh: () => void,
@@ -12,12 +12,12 @@ export function createPresenceActivityLifecycle(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let deadline: number | undefined;
   let connected = false;
+  let stopVisibility: (() => void) | undefined;
   const clear = () => {
     clearTimeout(timer);
     timer = undefined;
     deadline = undefined;
   };
-  // Call before rendering: an expiry during render must still have a scheduled wakeup.
   const sync = () => {
     const now = Date.now();
     const deadlines =
@@ -54,12 +54,12 @@ export function createPresenceActivityLifecycle(
     sync,
     connect() {
       connected = true;
-      document.addEventListener("visibilitychange", visibilityChanged);
+      stopVisibility = listen(document, "visibilitychange", visibilityChanged);
       tick();
     },
     disconnect() {
       connected = false;
-      document.removeEventListener("visibilitychange", visibilityChanged);
+      stopVisibility?.();
       clear();
     },
   };

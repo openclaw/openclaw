@@ -1,18 +1,23 @@
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  acquireSessionActorStorage,
-  runWithSessionActorStorage,
-} from "../../config/sessions/session-actor-storage-binding.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   resolveChatSendSessionKey,
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
+import { respondError } from "./response.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+
+export type ChatSendStorage = {
+  release(): void;
+  retain(): void;
+  trackTitle: (work: Promise<unknown>) => void;
+};
 
 export async function runChatSendWithStorage(
   handlerOptions: GatewayRequestHandlerOptions,
-  run: (storage?: { release(): void; retain(): void }) => Promise<void>,
+  run: (storage?: ChatSendStorage) => Promise<void>,
 ): Promise<void> {
   const rawKey = handlerOptions.params.sessionKey;
   if (typeof rawKey !== "string" || !isIncognitoSessionKey(rawKey)) {
@@ -30,6 +35,7 @@ export async function runChatSendWithStorage(
   }
   let active = true;
   let retained = false;
+  let title: Promise<unknown> | undefined;
   const assertCurrent = () => {
     if (!active) {
       throw new Error("Chat session storage admission ended");
@@ -46,17 +52,14 @@ export async function runChatSendWithStorage(
     },
   );
   if (!binding) {
-    handlerOptions.respond(
-      false,
-      undefined,
-      errorShape(
-        ErrorCodes.INVALID_REQUEST,
-        `Incognito session "${resolveChatSendSessionKey(cfg, rawKey, requested.agentId)}" was not found.`,
-      ),
+    respondError(
+      handlerOptions.respond,
+      ErrorCodes.INVALID_REQUEST,
+      `Incognito session "${resolveChatSendSessionKey(cfg, rawKey, requested.agentId)}" was not found.`,
     );
     return;
   }
-  const release = () => {
+  const close = () => {
     if (!active) {
       return;
     }
@@ -67,6 +70,13 @@ export async function runChatSendWithStorage(
       );
     });
   };
+  const release = () => {
+    if (title) {
+      void title.then(close, close);
+    } else {
+      close();
+    }
+  };
   try {
     await runWithSessionActorStorage(binding, () =>
       run({
@@ -74,10 +84,12 @@ export async function runChatSendWithStorage(
         retain() {
           retained = true;
         },
+        trackTitle(work) {
+          title = work;
+        },
       }),
     );
   } finally {
-    // The existing chat admission retains the binding across ACK and collected work.
     if (!retained) {
       release();
     }

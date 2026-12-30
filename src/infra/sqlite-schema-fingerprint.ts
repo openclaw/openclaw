@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SqliteSchemaCatalog } from "./sqlite-schema-catalog-types.js";
 import { normalizeSchemaSql } from "./sqlite-schema-sql.js";
 
@@ -13,7 +13,6 @@ export type GeneratedSqliteFingerprint = SqliteSchemaSelection & {
   readonly fingerprint: string;
 };
 
-/** Hash native facts, retaining expression text rather than interpreting SQL expressions. */
 export function fingerprintSqliteSchemaCatalog(
   catalog: SqliteSchemaCatalog,
   selection?: SqliteSchemaSelection,
@@ -57,7 +56,6 @@ export function fingerprintSqliteSchemaCatalog(
           }))
           .toSorted((left, right) => left.id - right.id || left.seq - right.seq),
         indexes: table.indexes
-          // Extra ordinary indexes are compatible; extra uniqueness is not.
           .filter((index) => !indexNames || index.unique === 1 || indexNames.has(index.name))
           .map((index) => ({
             name: index.name,
@@ -90,7 +88,7 @@ export function fingerprintSqliteSchemaCatalog(
       }))
       .toSorted(byName),
   };
-  return createHash("sha256").update(JSON.stringify(facts)).digest("hex");
+  return sha256Hex(JSON.stringify(facts));
 }
 
 function byName(left: { name: string }, right: { name: string }): number {

@@ -1,6 +1,7 @@
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { shouldIgnoreBoundThreadWebhookMessage } from "./message-handler.preflight-helpers.js";
 import * as preflightRuntime from "./message-handler.preflight.js";
-import * as processRuntime from "./message-handler.process.js";
+import { processDiscordMessage } from "./message-handler.process.js";
 
 installDiscordIngressTestRuntime();
 import { ComponentType, MessageReferenceType } from "discord-api-types/v10";
@@ -63,16 +64,15 @@ import {
 } from "./message-handler.preflight.test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/media-runtime", { spy: true });
+vi.mock("./message-handler.process.js", { spy: true });
 let preflightDiscordMessage: typeof import("./message-handler.preflight.js").preflightDiscordMessage;
-let shouldIgnoreBoundThreadWebhookMessage: typeof import("./message-handler.preflight.js").shouldIgnoreBoundThreadWebhookMessage;
 let defaultThreadBindings: import("./thread-bindings.js").ThreadBindingManager;
 let createNoopThreadBindingManager: typeof import("./thread-bindings.js").createNoopThreadBindingManager;
 let createThreadBindingManager: typeof import("./thread-bindings.js").createThreadBindingManager;
 let createDiscordMessageDispatcher: typeof import("./message-dispatcher.js").createDiscordMessageDispatcher;
 
 beforeAll(async () => {
-  ({ preflightDiscordMessage, shouldIgnoreBoundThreadWebhookMessage } =
-    await import("./message-handler.preflight.js"));
+  ({ preflightDiscordMessage } = await import("./message-handler.preflight.js"));
   ({ createThreadBindingManager, createNoopThreadBindingManager } =
     await import("./thread-bindings.js"));
   ({ createDiscordMessageDispatcher } = await import("./message-dispatcher.js"));
@@ -107,6 +107,15 @@ function createPreflightArgs(
 
 const ALICE = { id: "user-1", bot: false, username: "alice" };
 const HUMAN = { id: "user-1", bot: false, username: "Alice" };
+function makeMessage(
+  id: string,
+  channelId: string,
+  content: string,
+  overrides: Partial<Parameters<typeof createDiscordMessage>[0]> = {},
+) {
+  return createDiscordMessage({ id, channelId, content, author: HUMAN, ...overrides });
+}
+
 const RELAY = { id: "relay-bot-1", bot: true, username: "Relay" };
 
 const MENTION_CFG = {
@@ -231,14 +240,8 @@ describe("preflightDiscordMessage", () => {
     transcribeFirstAudioMock.mockReset();
     resolveDiscordDmCommandAccessMock.mockReset();
     resolveDiscordDmCommandAccessMock.mockResolvedValue({
-      senderAccess: {
-        allowed: true,
-        decision: "allow",
-        reasonCode: "dm_policy_allowlisted",
-      },
-      commandAccess: {
-        authorized: true,
-      },
+      senderAccess: { allowed: true, decision: "allow", reasonCode: "dm_policy_allowlisted" },
+      commandAccess: { authorized: true },
     });
     handleDiscordDmCommandDecisionMock.mockReset();
     handleDiscordDmCommandDecisionMock.mockResolvedValue(undefined);
@@ -246,10 +249,7 @@ describe("preflightDiscordMessage", () => {
 
   it("admits embed-only messages when their text appears after a textless first embed", async () => {
     const channelId = "dm-channel-multiple-embeds";
-    const message = createDiscordMessage({
-      id: "m-multiple-embeds",
-      channelId,
-      content: "",
+    const message = makeMessage("m-multiple-embeds", channelId, "", {
       author: ALICE,
       embeds: [
         { image: { url: "https://cdn.discordapp.com/image.png" } },
@@ -258,10 +258,7 @@ describe("preflightDiscordMessage", () => {
       ],
     });
 
-    const result = await runDmPreflight({
-      channelId,
-      message,
-    });
+    const result = await runDmPreflight({ channelId, message });
 
     const preflight = expectPreflightResult(result);
     expect(preflight.baseText).toBe("Alert\nDetails\nFollow-up");
@@ -275,17 +272,14 @@ describe("preflightDiscordMessage", () => {
     });
     const threadId = "thread-system-1";
     const parentId = "channel-parent-1";
-    const message = createDiscordMessage({
-      id: "m-system-1",
-      channelId: threadId,
-      content:
-        "⚙️ codex-acp session active (idle expiry in 24h). Messages here go directly to this session.",
-      author: {
-        id: "relay-bot-1",
-        bot: true,
-        username: "OpenClaw",
+    const message = makeMessage(
+      "m-system-1",
+      threadId,
+      "⚙️ codex-acp session active (idle expiry in 24h). Messages here go directly to this session.",
+      {
+        author: { id: "relay-bot-1", bot: true, username: "OpenClaw" },
       },
-    });
+    );
 
     const result = await runThreadBoundPreflight({
       threadBindings: defaultThreadBindings,
@@ -293,9 +287,7 @@ describe("preflightDiscordMessage", () => {
       parentId,
       message,
       threadBinding,
-      discordConfig: {
-        allowBots: true,
-      },
+      discordConfig: { allowBots: true },
     });
 
     expect(result).toBeNull();
@@ -319,16 +311,10 @@ describe("preflightDiscordMessage", () => {
 
     const result = await runDmPreflight({
       channelId: "dm-channel-1",
-      message: createDiscordMessage({
-        id: "m-dm-1",
-        channelId: "dm-channel-1",
-        content: "who are you",
+      message: makeMessage("m-dm-1", "dm-channel-1", "who are you", {
         author: ALICE,
       }),
-      discordConfig: {
-        allowBots: true,
-        dmPolicy: "open",
-      },
+      discordConfig: { allowBots: true, dmPolicy: "open" },
     });
 
     const preflight = expectPreflightResult(result);
@@ -352,10 +338,7 @@ describe("preflightDiscordMessage", () => {
     const result = await runGuildPreflight({
       channelId,
       guildId: "guild-stale-route",
-      message: createDiscordMessage({
-        id: "stale-route",
-        channelId,
-        content: "which agent is this?",
+      message: makeMessage("stale-route", channelId, "which agent is this?", {
         author: ALICE,
       }),
       cfg: {
@@ -396,20 +379,18 @@ describe("preflightDiscordMessage", () => {
       }),
     });
 
-    expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
-    expect(transcribeFirstAudioMock).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(transcribeFirstAudioMock.mock.calls.flat()).toMatchObject([
+      {
         ctx: {
-          media: [
-            { url: "https://cdn.discordapp.com/attachments/voice.ogg", contentType: "audio/ogg" },
-          ],
+          media: [{ url: VOICE_ATTACHMENT.url, contentType: "audio/ogg" }],
+          ChatType: "direct",
+          SessionKey: result?.route.sessionKey,
         },
-      }),
-    );
+      },
+    ]);
     const preflight = expectPreflightResult(result);
     expect(preflight.isDirectMessage).toBe(true);
     expect(preflight.preflightAudioTranscript).toBe("hello openclaw from dm audio");
-    // CDN URLs can expire while queued; preflight must already own the local media.
     expect(saveRemoteMediaMock).toHaveBeenCalledTimes(1);
     expect(preflight.preparedMedia).toEqual([
       {
@@ -432,12 +413,14 @@ describe("preflightDiscordMessage", () => {
         },
       },
       channelId: "dm-channel-unresolved-1",
-      message: createDiscordMessage({
-        id: "m-dm-unresolved-1",
-        channelId: "dm-channel-unresolved-1",
-        content: "hello from a degraded dm",
-        author: ALICE,
-      }),
+      message: makeMessage(
+        "m-dm-unresolved-1",
+        "dm-channel-unresolved-1",
+        "hello from a degraded dm",
+        {
+          author: ALICE,
+        },
+      ),
     });
 
     const preflight = expectPreflightResult(result);
@@ -457,20 +440,14 @@ describe("preflightDiscordMessage", () => {
       ...DEFAULT_PREFLIGHT_CFG,
       channels: { defaults: { botLoopProtection: { maxEventsPerWindow: 1, cooldownSeconds: 60 } } },
     };
-    const message = createDiscordMessage({
-      id: "m-loop-1",
-      channelId,
-      content: "chatter <@openclaw-bot>",
+    const message = makeMessage("m-loop-1", channelId, "chatter <@openclaw-bot>", {
       mentionedUsers: [{ id: "openclaw-bot" }],
       author: { id: senderBotId, bot: true, username: "Relay" },
       timestamp: messageTimestamp,
     });
     const result = await runGuildPreflight({
       cfg,
-      discordConfig: {
-        allowBots: true,
-        pluralkit: { enabled: true },
-      },
+      discordConfig: { allowBots: true, pluralkit: { enabled: true } },
       channelId,
       guildId,
       message,
@@ -479,10 +456,7 @@ describe("preflightDiscordMessage", () => {
     expect(result).not.toBeNull();
     expect(fetchPluralKitMessageInfoMock).not.toHaveBeenCalled();
 
-    const repeatedMessage = createDiscordMessage({
-      id: "m-loop-2",
-      channelId,
-      content: "more chatter <@openclaw-bot>",
+    const repeatedMessage = makeMessage("m-loop-2", channelId, "more chatter <@openclaw-bot>", {
       mentionedUsers: [{ id: "openclaw-bot" }],
       attachments: [
         {
@@ -502,10 +476,7 @@ describe("preflightDiscordMessage", () => {
         channelId,
         guildId,
         message: repeatedMessage,
-        discordConfig: {
-          allowBots: true,
-          pluralkit: { enabled: true },
-        },
+        discordConfig: { allowBots: true, pluralkit: { enabled: true } },
       }),
     ).toBeNull();
     expect(saveRemoteMediaMock).not.toHaveBeenCalled();
@@ -544,10 +515,7 @@ describe("preflightDiscordMessage", () => {
       });
       const threadId = "thread-bot-regular-1";
       const parentId = "channel-parent-regular-1";
-      const message = createDiscordMessage({
-        id: "m-bot-regular-1",
-        channelId: threadId,
-        content: "here is tool output chunk",
+      const message = makeMessage("m-bot-regular-1", threadId, "here is tool output chunk", {
         author: RELAY,
       });
 
@@ -557,9 +525,7 @@ describe("preflightDiscordMessage", () => {
         parentId,
         message,
         threadBinding,
-        discordConfig: {
-          allowBots,
-        },
+        discordConfig: { allowBots },
         registerBindingAdapter: true,
       });
 
@@ -581,10 +547,7 @@ describe("preflightDiscordMessage", () => {
     });
     const threadId = "thread-webhook-hydrated-1";
     const parentId = "channel-parent-webhook-hydrated-1";
-    const message = createDiscordMessage({
-      id: "1001",
-      channelId: threadId,
-      content: "",
+    const message = makeMessage("1001", threadId, "", {
       author: RELAY,
     });
     const restGet = vi.fn(async () => ({
@@ -597,23 +560,14 @@ describe("preflightDiscordMessage", () => {
       mentions: [],
       mention_roles: [],
       mention_everyone: false,
-      author: {
-        id: "relay-bot-1",
-        username: "Relay",
-        bot: true,
-      },
+      author: { id: "relay-bot-1", username: "Relay", bot: true },
     }));
     const client = Object.assign(createThreadClient({ threadId, parentId }), {
-      rest: {
-        get: restGet,
-      },
+      rest: { get: restGet },
     }) as unknown as DiscordClient;
 
     const result = await runGuildPreflight({
-      discordConfig: {
-        allowBots: true,
-        pluralkit: { enabled: true },
-      },
+      discordConfig: { allowBots: true, pluralkit: { enabled: true } },
       client,
       channelId: threadId,
       guildId: "guild-1",
@@ -640,21 +594,12 @@ describe("preflightDiscordMessage", () => {
     const result = await runGuildPreflight({
       channelId: "c1",
       guildId: "g1",
-      message: createDiscordMessage({
-        id: "proxy-456",
-        channelId: "c1",
-        content: "<@openclaw-bot> hello",
+      message: makeMessage("proxy-456", "c1", "<@openclaw-bot> hello", {
         webhookId: "pluralkit-webhook-1",
-        author: {
-          id: "webhook-author",
-          bot: true,
-          username: "PluralKit",
-        },
+        author: { id: "webhook-author", bot: true, username: "PluralKit" },
         mentionedUsers: [{ id: "openclaw-bot" }],
       }),
-      discordConfig: {
-        pluralkit: { enabled: true },
-      },
+      discordConfig: { pluralkit: { enabled: true } },
       abortSignal: abortController.signal,
     });
 
@@ -684,29 +629,16 @@ describe("preflightDiscordMessage", () => {
         decision: "pairing",
         reasonCode: "dm_policy_pairing_required",
       },
-      commandAccess: {
-        authorized: false,
-      },
+      commandAccess: { authorized: false },
     });
 
     const result = await runDmPreflight({
       channelId: "dm-channel-pk-1",
-      message: createDiscordMessage({
-        id: "proxy-dm-1",
-        channelId: "dm-channel-pk-1",
-        content: "hello",
+      message: makeMessage("proxy-dm-1", "dm-channel-pk-1", "hello", {
         webhookId: "pluralkit-webhook-1",
-        author: {
-          id: "webhook-author",
-          bot: true,
-          username: "PluralKit",
-        },
+        author: { id: "webhook-author", bot: true, username: "PluralKit" },
       }),
-      discordConfig: {
-        allowBots: true,
-        dmPolicy: "pairing",
-        pluralkit: { enabled: true },
-      },
+      discordConfig: { allowBots: true, dmPolicy: "pairing", pluralkit: { enabled: true } },
     });
 
     expect(result).toBeNull();
@@ -722,13 +654,7 @@ describe("preflightDiscordMessage", () => {
       }),
     );
     expect(handleDiscordDmCommandDecisionMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sender: {
-          id: "pk:pk-member-1",
-          tag: "Echo",
-          name: "Echo",
-        },
-      }),
+      expect.objectContaining({ sender: { id: "pk:pk-member-1", tag: "Echo", name: "Echo" } }),
     );
   });
 
@@ -842,10 +768,7 @@ describe("preflightDiscordMessage", () => {
         throw new Error("Guild icon unavailable");
       };
       if (hydrate) {
-        const payload = createDiscordMessage({
-          id: "m-batch-1",
-          channelId,
-          content: hydrate.content,
+        const payload = makeMessage("m-batch-1", channelId, hydrate.content, {
           author: { id: "relay-bot", bot: true, username: "Relay" },
           mentionedUsers: hydrate.native ? [{ id: botId, username: "OpenClaw" }] : [],
           type: MessageType.Reply,
@@ -855,10 +778,7 @@ describe("preflightDiscordMessage", () => {
           .mockResolvedValue({ ...payload.rawData });
         onTestFinished(() => fetchMessage.mockRestore());
       }
-      const parent = createDiscordMessage({
-        id: "m-batch-parent",
-        channelId,
-        content: "handoff",
+      const parent = makeMessage("m-batch-parent", channelId, "handoff", {
         author: { id: botId, bot: true },
       });
       const events = contents.map((content, index) => {
@@ -882,9 +802,7 @@ describe("preflightDiscordMessage", () => {
           return result;
         });
       onTestFinished(() => preflightSpy.mockRestore());
-      const processSpy = vi
-        .spyOn(processRuntime, "processDiscordMessage")
-        .mockImplementation(async () => {});
+      const processSpy = vi.mocked(processDiscordMessage).mockImplementation(async () => {});
       onTestFinished(() => processSpy.mockRestore());
       const dispatcher = createDiscordMessageDispatcher({
         ...createPreflightArgs({
@@ -929,10 +847,7 @@ describe("preflightDiscordMessage", () => {
       transcribeFirstAudioMock.mockResolvedValue(transcript);
       const channelId = "channel-bot-audio-mention";
       const guildId = "guild-bot-audio-mention";
-      const message = createDiscordMessage({
-        id: "m-bot-audio-mention",
-        channelId,
-        content: "",
+      const message = makeMessage("m-bot-audio-mention", channelId, "", {
         type: MessageType.Reply,
         mentionedUsers: [{ id: "openclaw-bot" }],
         referencedMessage: createDiscordMessage({
@@ -956,12 +871,13 @@ describe("preflightDiscordMessage", () => {
 
       if (accepted) {
         const preflight = expectPreflightResult(result);
-        expect(preflight.wasMentioned).toBe(true);
+        expect(preflight.effectiveWasMentioned).toBe(true);
         expect(preflight.preflightAudioTranscript).toBe(transcript);
       } else {
         expect(result).toBeNull();
       }
       expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);
+      expect(transcribeFirstAudioMock.mock.calls[0]?.[0].ctx.ChatType).toBe("channel");
     },
   );
 
@@ -982,11 +898,7 @@ describe("preflightDiscordMessage", () => {
       mentions: true,
       accepted: true,
     },
-    {
-      name: "authoritative absence",
-      content: "hi <@123456789012345678>",
-      accepted: false,
-    },
+    { name: "authoritative absence", content: "hi <@123456789012345678>", accepted: false },
     {
       name: "raw nickname mention fallback",
       content: "hi <@!123456789012345678>",
@@ -1036,12 +948,7 @@ describe("preflightDiscordMessage", () => {
   it("routes ordinary guild text control commands through authorization instead of dropping them", async () => {
     const channelId = "channel-text-control-command";
     const guildId = "guild-text-control-command";
-    const message = createDiscordMessage({
-      id: "m-text-control-command",
-      channelId,
-      content: "/steer keep digging",
-      author: HUMAN,
-    });
+    const message = makeMessage("m-text-control-command", channelId, "/steer keep digging");
 
     const result = await runGuildPreflight({
       channelId,
@@ -1061,12 +968,8 @@ describe("preflightDiscordMessage", () => {
   it("still drops Discord native command echo messages", async () => {
     const channelId = "channel-native-command-echo";
     const guildId = "guild-native-command-echo";
-    const message = createDiscordMessage({
-      id: "m-native-command-echo",
-      channelId,
-      content: "/steer keep digging",
+    const message = makeMessage("m-native-command-echo", channelId, "/steer keep digging", {
       type: MessageType.ChatInputCommand,
-      author: HUMAN,
     });
 
     const result = await runGuildPreflight({
@@ -1083,23 +986,17 @@ describe("preflightDiscordMessage", () => {
   it("does not mask mention gating when bot id is missing but mention patterns can detect", async () => {
     const channelId = "channel-missing-bot-id-mention-gate";
     const guildId = "guild-missing-bot-id-mention-gate";
-    const message = createDiscordMessage({
-      id: "m-missing-bot-id-mention-gate",
+    const message = makeMessage(
+      "m-missing-bot-id-mention-gate",
       channelId,
-      content: "general update without the configured mention",
-      author: HUMAN,
-    });
+      "general update without the configured mention",
+    );
 
     const result = await preflightDiscordMessage({
       ...createPreflightArgs({
         cfg: MENTION_CFG,
         discordConfig: {},
-        data: createGuildEvent({
-          channelId,
-          guildId,
-          author: message.author,
-          message,
-        }),
+        data: createGuildEvent({ channelId, guildId, author: message.author, message }),
         client: createGuildTextClient(channelId),
       }),
       botUserId: undefined,
@@ -1129,7 +1026,7 @@ describe("preflightDiscordMessage", () => {
 
     const preflight = expectPreflightResult(result);
     expect(preflight.shouldRequireMention).toBe(true);
-    expect(preflight.wasMentioned).toBe(true);
+    expect(preflight.effectiveWasMentioned).toBe(true);
   });
 
   it.each([
@@ -1140,12 +1037,14 @@ describe("preflightDiscordMessage", () => {
     async ({ threadAgents, peerId, mentionedAgentIds }) => {
       const threadId = "thread-1";
       const parentId = "parent-1";
-      const message = createDiscordMessage({
-        id: "group-thread-admission",
-        channelId: threadId,
-        content: "@Analyst @Writer please review",
-        author: { id: "user-1", bot: false, username: "Pat" },
-      });
+      const message = makeMessage(
+        "group-thread-admission",
+        threadId,
+        "@Analyst @Writer please review",
+        {
+          author: { id: "user-1", bot: false, username: "Pat" },
+        },
+      );
       const result = await runGuildPreflight({
         cfg: {
           ...DEFAULT_PREFLIGHT_CFG,
@@ -1172,24 +1071,16 @@ describe("preflightDiscordMessage", () => {
       expect(preflight.groupThread?.peerId).toBe(peerId);
       expect(preflight.groupThread?.mentionedAgentIds).toEqual(mentionedAgentIds);
       expect(preflight.messageChannelId).toBe(threadId);
-      expect(preflight.wasMentioned).toBe(true);
+      expect(preflight.effectiveWasMentioned).toBe(true);
     },
   );
 
   it("uses fetched thread metadata during mention preflight", async () => {
     const threadId = "thread-partial-owner";
     const parentId = "parent-partial-owner";
-    const message = createDiscordMessage({
-      id: "m-thread-partial-owner",
-      channelId: threadId,
-      content: "thread hello",
-      author: HUMAN,
-    });
+    const message = makeMessage("m-thread-partial-owner", threadId, "thread hello");
     const result = await runGuildPreflight({
-      client: createThreadClient({
-        threadId,
-        parentId,
-      }),
+      client: createThreadClient({ threadId, parentId }),
       channelId: threadId,
       guildId: "guild-1",
       message,
@@ -1256,7 +1147,7 @@ describe("preflightDiscordMessage", () => {
       } else {
         expect(expectPreflightResult(result).message.id).toBe(message.id);
         if (mentioned) {
-          expect(expectPreflightResult(result).wasMentioned).toBe(true);
+          expect(expectPreflightResult(result).effectiveWasMentioned).toBe(true);
         }
       }
     },
@@ -1281,11 +1172,7 @@ describe("preflightDiscordMessage", () => {
           contentType: "image/png",
         });
       }
-      const message = createDiscordMessage({
-        id: "history",
-        channelId,
-        content: "",
-        author: HUMAN,
+      const message = makeMessage("history", channelId, "", {
         attachments:
           kind === "document"
             ? [
@@ -1317,7 +1204,6 @@ describe("preflightDiscordMessage", () => {
       expect(result).toBeNull();
       const entries = guildHistories.get(channelId);
       expect(entries).toHaveLength(1);
-      // Image attachments consume the media cap before the trailing sticker.
       expect(entries[0]).toMatchObject({ sender: "Alice", messageId: "history" });
       if (kind !== "image") {
         expect(entries[0].body).toBe(body);
@@ -1342,32 +1228,23 @@ describe("preflightDiscordMessage", () => {
     const channelId = "channel-everyone-1";
     const guildId = "guild-everyone-1";
     const client = createGuildTextClient(channelId);
-    const message = createDiscordMessage({
-      id: "m-everyone-1",
-      channelId,
-      content: "@everyone heads up",
+    const message = makeMessage("m-everyone-1", channelId, "@everyone heads up", {
       mentionedEveryone: true,
       author: RELAY,
     });
 
     const result = await runGuildPreflight({
-      discordConfig: {
-        allowBots: true,
-      },
+      discordConfig: { allowBots: true },
       client,
       channelId,
       guildId,
       message,
-      guildEntries: {
-        [guildId]: {
-          requireMention: false,
-        },
-      },
+      guildEntries: { [guildId]: { requireMention: false } },
     });
 
     const preflight = expectPreflightResult(result);
     expect(preflight.hasAnyMention).toBe(false);
-    expect(preflight.wasMentioned).toBe(false);
+    expect(preflight.effectiveWasMentioned).toBe(false);
   });
 
   it("does not transcribe guild audio from unauthorized members", async () => {
@@ -1375,16 +1252,9 @@ describe("preflightDiscordMessage", () => {
     const guildId = "guild-audio-unauthorized-1";
     const client = createGuildTextClient(channelId);
 
-    const message = createDiscordMessage({
-      id: "m-audio-unauthorized-1",
-      channelId,
-      content: "",
+    const message = makeMessage("m-audio-unauthorized-1", channelId, "", {
       attachments: [VOICE_ATTACHMENT],
-      author: {
-        id: "user-2",
-        bot: false,
-        username: "Mallory",
-      },
+      author: { id: "user-2", bot: false, username: "Mallory" },
     });
 
     const result = await runGuildPreflight({
@@ -1395,19 +1265,33 @@ describe("preflightDiscordMessage", () => {
       message,
       guildEntries: {
         [guildId]: {
-          channels: {
-            [channelId]: {
-              enabled: true,
-              requireMention: true,
-              users: ["user-1"],
-            },
-          },
+          channels: { [channelId]: { enabled: true, requireMention: true, users: ["user-1"] } },
         },
       },
     });
 
     expect(transcribeFirstAudioMock).not.toHaveBeenCalled();
     expect(result).toBeNull();
+  });
+
+  it.each([
+    ["hey openclaw", true],
+    ["hello everyone", false],
+  ] as const)("defers guild audio echo during mention preflight (%s)", async (transcript, ok) => {
+    transcribeFirstAudioMock.mockResolvedValue(transcript);
+    const cfg = { ...MENTION_CFG, tools: { media: { audio: { echoTranscript: true } } } };
+    const res = await runGuildPreflight({
+      cfg,
+      channelId: "ch-audio-echo",
+      guildId: "g-audio-echo",
+      message: makeMessage("m-echo", "ch-audio-echo", "", { attachments: [VOICE_ATTACHMENT] }),
+      guildEntries: allowedChannel("g-audio-echo", "ch-audio-echo", true),
+    });
+    expect([
+      transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+      cfg.tools.media.audio.echoTranscript,
+      res?.preflightAudioTranscript ?? null,
+    ]).toEqual([false, true, ok ? transcript : null]);
   });
 });
 
@@ -1454,25 +1338,20 @@ describe("shouldIgnoreBoundThreadWebhookMessage", () => {
         sourceId: "wh-1",
       }),
     ).toBe(true);
-    expect(
-      shouldIgnoreBoundThreadWebhookMessage({
-        threadId: "thread-1",
-        webhookId: "wh-1",
-      }),
-    ).toBe(false);
+    expect(shouldIgnoreBoundThreadWebhookMessage({ threadId: "thread-1", webhookId: "wh-1" })).toBe(
+      false,
+    );
 
     const guildHistories = new Map();
-    const message = createDiscordMessage({
-      id: "m-unbound-webhook-echo-1",
-      channelId: "thread-1",
-      content: "outbound webhook echo without a mention",
-      webhookId: "wh-1",
-      author: {
-        id: "relay-bot-1",
-        bot: true,
-        username: "OpenClaw",
+    const message = makeMessage(
+      "m-unbound-webhook-echo-1",
+      "thread-1",
+      "outbound webhook echo without a mention",
+      {
+        webhookId: "wh-1",
+        author: { id: "relay-bot-1", bot: true, username: "OpenClaw" },
       },
-    });
+    );
     const result = await runGuildPreflight({
       discordConfig: { allowBots: true },
       client: createThreadClient({ threadId: "thread-1", parentId: "parent-1" }),
@@ -1483,14 +1362,7 @@ describe("shouldIgnoreBoundThreadWebhookMessage", () => {
       guildHistories,
       historyLimit: 4,
       guildEntries: {
-        "guild-1": {
-          channels: {
-            "parent-1": {
-              enabled: true,
-              requireMention: true,
-            },
-          },
-        },
+        "guild-1": { channels: { "parent-1": { enabled: true, requireMention: true } } },
       },
     });
 
@@ -1498,4 +1370,3 @@ describe("shouldIgnoreBoundThreadWebhookMessage", () => {
     expect(guildHistories.get("thread-1")).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

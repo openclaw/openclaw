@@ -13,7 +13,6 @@ import {
   type DeliveryQueueStateContext,
 } from "./delivery-queue-state-context.js";
 
-/** Inspect exact seeded rows, including corruption and terminal test fixtures. */
 export function loadDeliveryQueueEntry(
   queueName: string,
   id: string,
@@ -29,7 +28,6 @@ export function loadDeliveryQueueEntry(
   );
 }
 
-/** Inspect seeded/native custody without waiting behind the writer a test holds. */
 export function getDeliveryQueueEntryStatus(queueName: string, id: string, stateDir?: string) {
   return getDeliveryQueueEntryOwnersInDatabase(
     openOpenClawStateDatabase({ env: resolveDeliveryQueueStateEnv(stateDir) }),
@@ -38,13 +36,9 @@ export function getDeliveryQueueEntryStatus(queueName: string, id: string, state
   ).get(queueName)?.status;
 }
 
-/** Seed exact queue rows, including legacy and terminal states outside live admission. */
-export function seedDeliveryQueueEntry(
-  params: UpsertDeliveryQueueEntryParams,
-  context?: DeliveryQueueStateContext,
-): boolean {
+export function seedDeliveryQueueEntry(params: UpsertDeliveryQueueEntryParams): boolean {
   return upsertDeliveryQueueEntryInDatabase(
     params,
-    openOpenClawStateDatabase({ env: resolveDeliveryQueueStateEnv(params.stateDir, context) }),
+    openOpenClawStateDatabase({ env: resolveDeliveryQueueStateEnv(params.stateDir) }),
   );
 }

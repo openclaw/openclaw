@@ -4,7 +4,7 @@ import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-ke
 import { resolveChannelAllowFrom } from "../account-resolution.js";
 import { writeChannelSection } from "./config-helpers.js";
 import { resolveChannelSetupExecutionAdapter } from "./setup-contract.js";
-import { configureChannelAccessWithAllowlist } from "./setup-group-access-configure.js";
+import { promptChannelAccessConfig } from "./setup-group-access.js";
 import {
   moveSingleAccountChannelSectionToDefaultAccount,
   readChannelConfigSection,
@@ -41,8 +41,6 @@ function createWizardAccountScope(params: {
 }): { cfg: OpenClawConfig; restore: (cfg: OpenClawConfig) => OpenClawConfig } {
   const accountId = normalizeAccountId(params.accountId);
   const initialChannel = readChannelConfigSection(params.cfg, params.channelKey) ?? {};
-  // An existing accounts map — even empty — makes legacy plugins write account-scoped
-  // while root credentials linger; only a truly absent map may skip promotion.
   if (accountId === DEFAULT_ACCOUNT_ID && initialChannel.accounts === undefined) {
     return { cfg: params.cfg, restore: (cfg) => cfg };
   }
@@ -55,12 +53,8 @@ function createWizardAccountScope(params: {
   const channel = readChannelConfigSection(cfg, params.channelKey) ?? {};
   const previousDefaultAccount = channel.defaultAccount;
 
-  // Some shipped plugins ignore accountId and resolve through defaultAccount.
-  // Scope their callbacks to this wizard run, then restore the operator's default.
   const scopedCfg = writeChannelSection(cfg, params.channelKey, {
     ...channel,
-    // Legacy callbacks use this map to choose account-scoped writes even
-    // when there were no root values to promote into a default account.
     accounts: channel.accounts ?? {},
     defaultAccount: accountId,
   });
@@ -109,7 +103,6 @@ function resolveTextInputKeepMessage(
   currentValue: string,
 ): string {
   if (input.sensitive === true) {
-    // Never pass a configured secret to plugin-owned presentation code.
     return typeof input.keepPrompt === "string"
       ? input.keepPrompt
       : `${input.message} already configured. Keep it?`;
@@ -159,9 +152,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         : resolveAccountIdForConfigure({ ...accountSelection, label: plugin.meta.label }));
 
       const channel = readChannelConfigSection(cfg, plugin.id) ?? {};
-      // Wizards that explicitly own account selection may use defaultAccount as a
-      // top-level routing label. Only inject temporary scope when generic selection
-      // owns the account or an accounts map proves that scoped storage is in use.
       const shouldScopeAccount =
         wizard.resolveShouldPromptAccountIds === undefined ||
         resolvedShouldPromptAccountIds ||
@@ -178,11 +168,11 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         : { cfg, restore: (currentCfg: OpenClawConfig) => currentCfg };
       let next = accountScope.cfg;
       const accountContext = (currentCfg = next) => ({ cfg: currentCfg, accountId });
-      const collectCredentialValues = (currentCfg = next): ChannelSetupWizardCredentialValues => {
+      const collectCredentialValues = (): ChannelSetupWizardCredentialValues => {
         const values: ChannelSetupWizardCredentialValues = {};
         for (const credential of wizard.credentials) {
           const resolvedValue = normalizeOptionalString(
-            credential.inspect(accountContext(currentCfg)).resolvedValue,
+            credential.inspect(accountContext()).resolvedValue,
           );
           if (resolvedValue) {
             values[credential.inputKey] = resolvedValue;
@@ -213,8 +203,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
           delete credentialValues[key];
         }
       };
-      // Channel-owned contracts own config writes; released legacy adapters remain
-      // supported through the single setup execution compatibility boundary.
       const applyInput = (setupInput: ChannelSetupInput, currentCfg = next) => {
         const setup = resolveChannelSetupExecutionAdapter(plugin);
         if (!setup?.applyAccountConfig) {
@@ -255,8 +243,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         }
       };
 
-      // The env shortcut is all-or-nothing. Once accepted, skip credential
-      // prompts so the user does not overwrite env-backed setup accidentally.
       if (wizard.envShortcut?.isAvailable(accountContext())) {
         const useEnvShortcut = await prompter.confirm({
           message: wizard.envShortcut.prompt,
@@ -273,8 +259,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         await showNote(wizard.introNote);
       }
 
-      // Prepare/finalize hooks may derive helper values from credentials.
-      // Keep credentialValues current so later optional steps can reuse them.
       if (wizard.prepare) {
         applyHookResult(await wizard.prepare(hookContext()));
       }
@@ -294,8 +278,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
               })
             : true;
           if (!shouldPrompt) {
-            // A skipped credential can still expose a resolved value for later
-            // text inputs, allowlist resolution, or finalize hooks.
             setCredentialValue(credential.inputKey, resolvedCredentialValue);
             continue;
           }
@@ -381,8 +363,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
             if (currentValue) {
               credentialValues[textInput.inputKey] = currentValue;
               if (textInput.applyCurrentValue) {
-                // Some inputs are derived from existing config but still need
-                // normalization written back before dependent steps run.
                 await applyValue(currentValue);
               }
             }
@@ -441,8 +421,7 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         if (access.helpLines && access.helpLines.length > 0) {
           await prompter.note(access.helpLines.join("\n"), access.helpTitle ?? access.label);
         }
-        next = await configureChannelAccessWithAllowlist({
-          cfg: next,
+        const accessConfig = await promptChannelAccessConfig({
           prompter,
           label: access.label,
           currentPolicy: access.currentPolicy(accountContext()),
@@ -450,27 +429,29 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
           placeholder: access.placeholder,
           updatePrompt: access.updatePrompt(accountContext()),
           skipAllowlistEntries: access.skipAllowlistEntries,
-          setPolicy: (currentCfg, policy) =>
-            access.setPolicy({ ...accountContext(currentCfg), policy }),
-          resolveAllowlist: access.resolveAllowlist
-            ? async ({ cfg: currentCfg, entries }) =>
-                await access.resolveAllowlist!({
-                  ...stepContext(currentCfg),
-                  entries,
-                  prompter,
-                })
-            : undefined,
-          applyAllowlist: access.applyAllowlist
-            ? ({ cfg: currentCfg, resolved }) =>
-                access.applyAllowlist!({ ...accountContext(currentCfg), resolved })
-            : undefined,
         });
+        if (accessConfig) {
+          if (
+            accessConfig.policy !== "allowlist" ||
+            access.skipAllowlistEntries ||
+            !access.resolveAllowlist ||
+            !access.applyAllowlist
+          ) {
+            next = access.setPolicy({ ...accountContext(), policy: accessConfig.policy });
+          } else {
+            const resolved = await access.resolveAllowlist({
+              ...stepContext(),
+              entries: accessConfig.entries,
+              prompter,
+            });
+            next = access.setPolicy({ ...accountContext(), policy: "allowlist" });
+            next = access.applyAllowlist({ ...accountContext(), resolved });
+          }
+        }
       }
 
       if (forceAllowFrom && wizard.allowFrom) {
         const allowFrom = wizard.allowFrom;
-        // Allowlist resolution often needs the freshly entered credential, not
-        // only the persisted config, because setup may not have been written yet.
         const credentialInputKey =
           allowFrom.credentialInputKey ??
           wizard.credentials.find((credential) =>

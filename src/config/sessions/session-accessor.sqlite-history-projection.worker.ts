@@ -17,14 +17,16 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { transcriptEventResetNavigationSql } from "./transcript-payload.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
 type CachedHistoryProjection = {
   generation: string;
   state: CurrentTranscriptProjection["state"];
   history: VisibleHistoryProjection;
 };
+
+const MAX_WORKER_HISTORY_PROJECTIONS = 512;
 
 const historyProjections = createSqliteQueryCache((database) => {
   const sessions = new Map<string, CachedHistoryProjection>();
@@ -43,7 +45,6 @@ function appendHistoryBoundaries(
   }
 }
 
-/** Replay only new navigation through the projection owner's ordinary-append classifier. */
 function extendVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
   cached: CachedHistoryProjection,
@@ -72,18 +73,18 @@ function extendVisibleHistoryProjection(
       )
       .select((eb) => [
         "event.seq",
-        "event.navigation_valid",
+        transcriptPredicateSql(database.db, "navigation_valid", "event").as("navigation_valid"),
         "active.message_position",
         "identity.event_id",
         transcriptEventResetNavigationSql(database.db, "event").as("event_json"),
         isVisibleHistoryNonMessageEventSql(
           eb.ref("identity.event_type"),
-          eb.ref("event.navigation_display"),
-          eb.ref("event.navigation_custom_type"),
-          eb.ref("event.navigation_valid"),
+          transcriptPredicateSql(database.db, "navigation_display", "event"),
+          transcriptPredicateSql(database.db, "navigation_custom_type", "event"),
+          transcriptPredicateSql(database.db, "navigation_valid", "event"),
         ).as("visible"),
         /* kysely-allow-raw: retain the original byte cap without loading new message bodies. */
-        sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+        sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
       ])
       .where("event.session_id", "=", projection.resolved.sessionId)
       .where("event.seq", ">", cached.state.indexedSeq)
@@ -95,7 +96,6 @@ function extendVisibleHistoryProjection(
   const messageOffset = history.total - history.boundaries.length - cursor.activeMessageCount;
   const appended: VisibleHistoryBoundary[] = [];
   for (const row of rows) {
-    // Exceptional legacy navigation retains the full reader's existing behavior.
     if (row.navigation_valid === 0) {
       return undefined;
     }
@@ -103,8 +103,6 @@ function extendVisibleHistoryProjection(
     if (!isRecord(event) || event.type === "reset") {
       return undefined;
     }
-    // Reset navigation always includes a role envelope; the active owner records
-    // whether the original event actually occupied a message slot.
     if (row.message_position === null) {
       delete event.message;
     }
@@ -130,14 +128,11 @@ function extendVisibleHistoryProjection(
       });
     }
   }
-  // Readers consume projections synchronously. Keep the committed prefix in place;
-  // copying it here would make every ordinary append proportional to session size.
   appendHistoryBoundaries(history, appended);
   history.total += cursor.activeMessageCount - cached.state.activeMessageCount + appended.length;
   return history;
 }
 
-/** The admitted history worker retains committed metadata across read snapshots. */
 export function resolveWorkerVisibleHistoryProjection(
   projection: CurrentTranscriptProjection,
 ): VisibleHistoryProjection {
@@ -149,11 +144,13 @@ export function resolveWorkerVisibleHistoryProjection(
     return buildVisibleHistoryProjection(projection);
   }
   const sessions = historyProjections(projection.database.db);
-  const key = projection.resolved.sessionId;
+  const key = JSON.stringify([projection.resolved.agentId, projection.resolved.sessionId]);
   const cached = sessions.get(key);
   let history: VisibleHistoryProjection | undefined;
   if (cached?.generation === projection.generation) {
     if (cached.state.indexedSeq === projection.state.indexedSeq) {
+      sessions.delete(key);
+      sessions.set(key, cached);
       return cached.history;
     }
     if (cached.state.indexedSeq < projection.state.indexedSeq) {
@@ -167,6 +164,6 @@ export function resolveWorkerVisibleHistoryProjection(
     state: { ...projection.state },
     history,
   });
-  pruneMapToMaxSize(sessions, 16);
+  pruneMapToMaxSize(sessions, MAX_WORKER_HISTORY_PROJECTIONS);
   return history;
 }

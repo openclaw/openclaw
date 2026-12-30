@@ -12,12 +12,10 @@ type Dispose = () => void;
 type SourceContract<S, T> = {
   read(source: S): T;
   subscribe(source: S, notify: () => void): Dispose;
-  /** Mutable snapshots invalidate by notification, never by object identity. */
   equality: "revision" | ((previous: T, next: T) => boolean);
 };
 
 export type SourceProjection<S, T> = {
-  readonly equality: SourceContract<S, T>["equality"];
   readonly read: () => T;
   readonly revision: () => number;
   subscribe(this: void, listener: () => void): Dispose;
@@ -25,7 +23,6 @@ export type SourceProjection<S, T> = {
   dispose(this: void): void;
 };
 
-/** Capability owners publish mutable state through the same subscription contract. */
 export function projectOwner<S extends { subscribe(notify: () => void): Dispose }, T>(
   source: S,
   read: (source: S) => T,
@@ -38,13 +35,30 @@ export function projectOwner<S extends { subscribe(notify: () => void): Dispose 
   });
 }
 
-/** A read-through view of an owner. This never becomes an authoritative store. */
+export function projectMutableSource<S, T>(source: S, read: (source: S) => T) {
+  let notify = () => {};
+  return {
+    ...projectSource(source, {
+      read,
+      subscribe: (_source, listener) => {
+        notify = listener;
+        return () => {
+          notify = () => {};
+        };
+      },
+      equality: "revision",
+    }),
+    publish: () => notify(),
+  };
+}
+
 export function projectSource<S, T>(
   initialSource: S,
   contract: SourceContract<S, T>,
 ): SourceProjection<S, T> {
   let source = initialSource;
-  let value = untrack(() => contract.read(source));
+  const readSnapshot = () => untrack(() => contract.read(source));
+  let value = readSnapshot();
   let lastRead = value;
   let disposed = false;
   let observed = false;
@@ -74,9 +88,8 @@ export function projectSource<S, T>(
       return;
     }
     connected = true;
-    // Owners remove their listeners synchronously; detached callbacks are not replayed.
     disconnect = contract.subscribe(source, () => {
-      const next = untrack(() => contract.read(source));
+      const next = readSnapshot();
       const changed = contract.equality === "revision" || !contract.equality(value, next);
       value = next;
       lastRead = next;
@@ -84,11 +97,9 @@ export function projectSource<S, T>(
         publish();
       }
     });
-    value = untrack(() => contract.read(source));
+    value = readSnapshot();
     lastRead = value;
   };
-  // A lazy, dependency-free memo gives probes a temporary lifetime and tracked
-  // readers a shared lifetime. It never reruns merely because the owner publishes.
   const observation = createMemo(
     () => {
       observed = true;
@@ -98,7 +109,7 @@ export function projectSource<S, T>(
           release();
         }
       });
-      untrack(connect);
+      connect();
       return true;
     },
     { lazy: true },
@@ -114,7 +125,7 @@ export function projectSource<S, T>(
     if (disposed) {
       return;
     }
-    setRevision(untrack(revision));
+    setRevision(revision());
     disposed = true;
     listeners.clear();
     release();
@@ -123,11 +134,10 @@ export function projectSource<S, T>(
     onCleanup(dispose);
   }
   return {
-    equality: contract.equality,
     read() {
       observe();
       if (!disposed) {
-        lastRead = untrack(() => contract.read(source));
+        lastRead = readSnapshot();
       }
       return lastRead;
     },
@@ -136,7 +146,6 @@ export function projectSource<S, T>(
       if (disposed) {
         return () => {};
       }
-      // Each subscription has its own identity, including duplicate callbacks.
       const entry = () => listener();
       listeners.add(entry);
       connect();
@@ -153,7 +162,7 @@ export function projectSource<S, T>(
       }
       release();
       source = next;
-      value = untrack(() => contract.read(source));
+      value = readSnapshot();
       lastRead = value;
       if (observed || listeners.size > 0) {
         connect();

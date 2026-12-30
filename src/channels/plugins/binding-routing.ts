@@ -37,7 +37,6 @@ export type ConfiguredBindingRouteResult = {
 };
 
 export type RuntimeConversationBindingRouteResult = {
-  /** False only when the authoritative channel-owned binding store is temporarily unavailable. */
   bindingOwnerAvailable?: boolean;
   bindingRecord: SessionBindingRecord | null;
   route: ResolvedAgentRoute;
@@ -103,8 +102,6 @@ export function resolveConfiguredBindingRoute(
     boundSessionKey,
     bindingResolution.statefulTarget.agentId,
   );
-  // Configured bindings own the session key, so recompute last-route policy against that target
-  // before downstream delivery records the route.
   return {
     bindingResolution,
     boundSessionKey,
@@ -147,7 +144,6 @@ function selectRuntimeConversationBindingRoute(
   return { selection, routeSelection };
 }
 
-/** Projects prepared ownership facts without reading or changing binding storage. */
 export function inspectRuntimeConversationBindingRoute(
   params: RuntimeConversationBindingRouteInput & {
     inspection: ReturnType<typeof inspectSessionBindingByConversation>;
@@ -222,11 +218,6 @@ export function inspectRuntimeConversationBindingRoute(
   };
 }
 
-/**
- * Resolves runtime routing after the binding owner settles its activity mutation.
- * Route callbacks may await a parent conversation before selecting a fallback.
- * Legacy adapters may still perform synchronous persistence during migration.
- */
 export async function resolveRuntimeConversationBindingRouteAsync(
   params: RuntimeConversationBindingRouteInput<ResolvedAgentRoute | Promise<ResolvedAgentRoute>> & {
     touchBinding?: boolean;
@@ -251,11 +242,10 @@ export async function resolveRuntimeConversationBindingRouteAsync(
       result.bindingRecord.conversation,
     );
   }
-  // A concurrent rebind may leave one activity stamp on its successor; delivery checks live ownership.
   return result;
 }
 
-/** @deprecated Use resolveRuntimeConversationBindingRouteAsync; final compatibility day: 2026-12-31. */
+/** @deprecated Use resolveRuntimeConversationBindingRouteAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveRuntimeConversationBindingRoute(
   params: RuntimeConversationBindingRouteInput & {
     touchBinding?: boolean;
@@ -286,30 +276,17 @@ export async function ensureConfiguredBindingRouteReady(params: {
   cfg: OpenClawConfig;
   bindingResolution: ConfiguredBindingResolution | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
-  const readyPromise = ensureConfiguredBindingTargetReady(params);
-  const timeoutToken = Symbol("configured-binding-route-ready-timeout");
-  const result = await raceWithTimeout(
-    readyPromise,
+  return await raceWithTimeout(
+    ensureConfiguredBindingTargetReady(params),
     CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS,
-    (): typeof timeoutToken => timeoutToken,
+    (): { ok: false; error: string } => {
+      logVerbose(
+        `configured binding route ready check timed out after ${
+          CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS / 1_000
+        }s`,
+      );
+      return { ok: false, error: "Configured binding route ready check timed out" };
+    },
     { ref: false },
   );
-  if (result !== timeoutToken) {
-    return result;
-  }
-  // Let late driver work finish for diagnostics, but return a bounded failure to the caller.
-  logVerbose(
-    `configured binding route ready check timed out after ${
-      CONFIGURED_BINDING_ROUTE_READY_TIMEOUT_MS / 1_000
-    }s`,
-  );
-  readyPromise.then(
-    (lateResult) =>
-      logVerbose(
-        `configured binding route ready check settled after timeout (ok=${lateResult.ok})`,
-      ),
-    (err: unknown) =>
-      logVerbose(`configured binding route ready check rejected after timeout: ${String(err)}`),
-  );
-  return { ok: false, error: "Configured binding route ready check timed out" };
 }

@@ -1,9 +1,11 @@
-// Telegram plugin module implements bot.media harness behavior.
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
 import {
   createPluginStateKeyedStoreForTests,
+  createPluginStateKeyedStoreV2ForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
@@ -13,8 +15,14 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { finalizeInboundContext, resetInboundDedupe } from "openclaw/plugin-sdk/reply-runtime";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import {
+  getSessionEntryAsync,
+  readAmbientTranscriptWatermarkAsync,
+  resolveAmbientTranscriptWatermarkKey,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawStateDatabaseAsync,
@@ -22,7 +30,6 @@ import {
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, afterEach, beforeEach, vi, type Mock } from "vitest";
 import { telegramDirectDeliveryDepsForTest } from "./bot-delivery-deps.test-support.js";
-import * as telegramSessionRuntime from "./bot-message-context.session.runtime.js";
 import type { TelegramBotFixtureMocks } from "./bot-module-mocks.test-support.js";
 import { runTelegramChannelInboundEventWithHarness } from "./bot.test-helpers.js";
 import { setTelegramRuntime } from "./runtime.js";
@@ -156,6 +163,8 @@ function installTopicNameRuntimeForTest(): void {
           "telegram",
           options,
         )) as TelegramRuntime["state"]["openKeyedStore"],
+      openKeyedStoreV2: <T>(options: Parameters<TelegramRuntime["state"]["openKeyedStoreV2"]>[0]) =>
+        createPluginStateKeyedStoreV2ForTests<T>("telegram", options, { assertCurrent() {} }),
     },
     channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
   } as TelegramRuntime);
@@ -217,7 +226,12 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
 
 export const telegramBotDepsForTest: TelegramBotFixtureMocks = {
   ...telegramDirectDeliveryDepsForTest,
-  ...telegramSessionRuntime,
+  readAmbientTranscriptWatermarkAsync,
+  resolveAmbientTranscriptWatermarkKey,
+  recordInboundSession,
+  resolveInboundLastRouteSessionKey,
+  resolvePinnedMainDmOwnerFromAllowlist,
+  buildChannelInboundEventContext,
   getSessionEntryAsync,
   readSessionUpdatedAtAsync: async () => undefined,
   getRuntimeConfig: defaultRuntimeConfig,
@@ -248,7 +262,6 @@ export const telegramBotDepsForTest: TelegramBotFixtureMocks = {
 
 vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-outbound")>()),
-  // This harness proves the direct-delivery fallback, not durable owner admission.
   deliverStructuredInboundReplyWithMessageSendContext: async () => ({
     status: "unsupported",
     reason: "missing_outbound_handler",
@@ -309,8 +322,6 @@ vi.mock("./sent-message-cache.js", async (importOriginal) => ({
 
 beforeEach(() => {
   clearRuntimeConfigSnapshot();
-  // Gateway starts the bot after registering this hook; direct harness construction must
-  // preserve that boundary so topic routing does not bootstrap bundled plugins mid-turn.
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -319,6 +330,7 @@ beforeEach(() => {
         plugin: {
           id: "telegram",
           meta: { aliases: [] },
+          capabilities: { chatTypes: ["direct", "group", "channel", "thread"] },
           messaging: { resolveSessionConversation: resolveTelegramSessionConversation },
         },
       },
@@ -340,7 +352,6 @@ afterEach(async () => {
   const caseRoot = mediaHarnessStoreRoot;
   mediaHarnessStoreRoot = undefined;
   resetPluginRuntimeStateForTest();
-  // Album timing is wall-clock sensitive; retire this case's Workers before the next case.
   if (caseRoot) {
     await closeOpenClawAgentDatabasesAsync(caseRoot);
   }
@@ -401,21 +412,9 @@ vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./bot-handlers.agent.runtime.js", () => ({
+vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
   resolveAgentDir: vi.fn(() => "/tmp/agent"),
-  resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace"),
-  resolveDefaultModelForAgent: vi.fn(() => ({
-    provider: "openai",
-    model: "gpt-test",
-  })),
-}));
-
-vi.mock("./bot-message-dispatch.agent.runtime.js", () => ({
-  findModelInCatalog: vi.fn(() => undefined),
-  loadPreparedModelCatalog: vi.fn(async () => []),
-  modelSupportsVision: vi.fn(() => false),
-  resolveAgentDir: vi.fn(() => "/tmp/agent"),
-  resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace"),
   resolveDefaultModelForAgent: vi.fn(() => ({
     provider: "openai",
     model: "gpt-test",

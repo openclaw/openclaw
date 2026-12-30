@@ -25,6 +25,10 @@ import type {
 } from "../plugins/session-catalog-upstream.types.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
+import {
+  sessionUpstreamPresenceKey,
+  sessionUpstreamPresencePublication,
+} from "./session-upstream-links-publication.js";
 
 type SessionUpstreamLinkRow = Selectable<OpenClawStateKyselyDatabase["session_upstream_links"]>;
 
@@ -86,9 +90,6 @@ export const emptyWatchedSessionUpstreamLinksAdmission: SqliteDatabaseAdmissionK
 export function listWatchedSessionUpstreamLinksInDatabase(
   db: EngineConnection,
 ): SessionUpstreamLink[] {
-  // Watch cursors own demand. Their key-only lookup relies on one owning agent per
-  // adopted session key, not one agent per native thread. Agent-qualified keys
-  // keep separate adoptions of the same thread distinct.
   const rows = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<
@@ -124,7 +125,6 @@ function getSessionUpstreamKysely(db: EngineConnection) {
   return getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "session_upstream_links">>(db);
 }
 
-// Retain one exact result, including absence, only at the connection owner's admitted revision.
 const upstreamLinkQuery = createSqliteQueryCache((db: EngineConnection) => {
   type Key = { sessionKey: string; agentId: string };
   let retained:
@@ -196,10 +196,6 @@ export function upsertSessionUpstreamLinkInDatabase(
           ifAbsent
             ? conflict.columns(["session_key", "agent_id"]).doNothing()
             : conflict.columns(["session_key", "agent_id"]).doUpdateSet((eb) => {
-                // Same-source refresh preserves scan progress; any identity change
-                // (thread/host/kind or the physical ref: Claude filePath, Codex
-                // connection fingerprint) must rebase the cursor to the new baseline
-                // or the old source's marker would misread the new upstream.
                 const sourceChanged = eb.or([
                   eb("session_upstream_links.thread_id", "!=", eb.ref("excluded.thread_id")),
                   eb("session_upstream_links.host_id", "!=", eb.ref("excluded.host_id")),
@@ -240,6 +236,9 @@ export function upsertSessionUpstreamLinkInDatabase(
     ).numAffectedRows === 1n;
   if (changed) {
     publishSqliteDatabaseAdmission(db, emptyWatchedSessionUpstreamLinksAdmission, undefined);
+    sessionUpstreamPresencePublication.stagePostimages(db, [
+      [sessionUpstreamPresenceKey(input.sessionKey, input.agentId), true],
+    ]);
   }
   return changed;
 }
@@ -266,6 +265,9 @@ export function deleteSessionUpstreamLinkInDatabase(
       .where("session_key", "=", sessionKey)
       .where("agent_id", "=", agentId),
   );
+  sessionUpstreamPresencePublication.stageDeletions(db, [
+    sessionUpstreamPresenceKey(sessionKey, agentId),
+  ]);
   return "deleted";
 }
 

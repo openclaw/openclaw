@@ -5,7 +5,7 @@ import {
   buildEmbeddedForegroundPromptContext,
   isHostScopedAgentToolActive,
   resolveAgentDir,
-  resolveSandboxContext as defaultResolveSandboxContext,
+  resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { readNonEmptyString, readResolvedAttemptPath, resolveModelRef } from "./attempt-config.js";
@@ -15,21 +15,40 @@ import type {
   CopilotAttemptParams,
 } from "./attempt-types.js";
 import { assertCopilotAttemptHostCapabilities } from "./attempt-types.js";
-import { createCopilotToolBridge } from "./tool-bridge.js";
+import { resolveCopilotReasoningEffort } from "./model-selection.js";
+
+function prepareOrdinaryAttempt(input: AttemptParamsLike) {
+  assertCopilotAttemptHostCapabilities(input);
+  const reasoningEffort = resolveCopilotReasoningEffort(input.thinkLevel);
+  if (
+    input.reasoningEffort !== undefined ||
+    !reasoningEffort ||
+    input.model?.thinkingLevelMap?.[reasoningEffort] === null
+  ) {
+    return input;
+  }
+  const compat = input.model?.compat;
+  const supports =
+    compat && "supportsReasoningEffort" in compat ? compat.supportsReasoningEffort : undefined;
+  const efforts =
+    compat && "supportedReasoningEfforts" in compat ? compat.supportedReasoningEfforts : undefined;
+  return supports !== false && (efforts?.includes(reasoningEffort) ?? supports)
+    ? { ...input, reasoningEffort }
+    : input;
+}
+
 export function prepareCopilotAttemptContext(
   params: CopilotAttemptParams,
   deps: CopilotAttemptDeps,
 ) {
   const settledToolFinalization = deps.operation === "settled-tool-finalization";
-  if (!settledToolFinalization) {
-    assertCopilotAttemptHostCapabilities(params);
-  }
   const { hostCapabilities: _hostCapabilities, ...capabilityFreeParams } = params;
   const input = (
     settledToolFinalization
       ? {
           ...capabilityFreeParams,
           disableTools: true,
+          userTurnTranscriptRecorder: undefined,
           images: [],
           imageOrder: [],
           extraSystemPrompt: undefined,
@@ -46,16 +65,14 @@ export function prepareCopilotAttemptContext(
           onToolStreamBoundary: undefined,
           operation: "settled-tool-finalization",
         }
-      : params
+      : prepareOrdinaryAttempt(params)
   ) as AttemptParamsLike;
-  const createToolBridge = deps.createToolBridge ?? createCopilotToolBridge;
-  const hostSystemAgentActive =
-    deps.isHostScopedToolActive?.("openclaw") ?? isHostScopedAgentToolActive("openclaw");
+  const hostSystemAgentActive = isHostScopedAgentToolActive("openclaw");
   const ringZeroSystemAgentRun =
     hostSystemAgentActive &&
     input.toolsAllow?.length === 1 &&
     input.toolsAllow[0]?.trim().toLowerCase() === "openclaw";
-  const messages = Array.isArray(input.messages) ? [...input.messages] : [];
+  const messages = [...(input.messages ?? [])];
   const modelRef = resolveModelRef(input);
   const resolvedWorkspaceForSandbox =
     readResolvedAttemptPath(input.workspaceDir) ?? readResolvedAttemptPath(input.cwd);
@@ -103,7 +120,6 @@ export function prepareCopilotAttemptContext(
   return {
     settledToolFinalization,
     input,
-    createToolBridge,
     ringZeroSystemAgentRun,
     messages,
     modelRef,
@@ -115,16 +131,14 @@ export function prepareCopilotAttemptContext(
   };
 }
 export async function resolveCopilotAttemptSandbox(params: {
-  deps: CopilotAttemptDeps;
   input: AttemptParamsLike;
   resolvedWorkspaceForSandbox: string;
   sandboxSessionKey: string | undefined;
 }): Promise<{ sandbox: SandboxContext | null; effectiveWorkspaceDir: string }> {
-  const resolveSandbox = params.deps.resolveSandboxContextOverride ?? defaultResolveSandboxContext;
   const sandbox =
     params.input.sandbox !== undefined
       ? params.input.sandbox
-      : await resolveSandbox({
+      : await resolveSandboxContext({
           config: params.input.config,
           agentId: params.input.sandboxAgentId,
           sessionKey: params.sandboxSessionKey,

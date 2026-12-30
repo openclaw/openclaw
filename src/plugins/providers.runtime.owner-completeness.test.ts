@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -11,6 +11,10 @@ import {
   makePluginLoaderTempDir,
   writePlugin,
 } from "./loader.test-fixtures.js";
+import {
+  createPluginGenerationMetrics,
+  withPluginGenerationMetrics,
+} from "./plugin-generation-metrics.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import {
   resolveLoadedProviderPluginsForHooks,
@@ -18,7 +22,7 @@ import {
   resolveProviderRuntimePluginHandle,
 } from "./provider-hook-runtime.js";
 import { findProviderRuntimeRegistrationInRegistry } from "./provider-registry-selection.js";
-import { resolvePluginProvidersCore } from "./providers.runtime.js";
+import { resolvePluginProvidersCore, withPluginProviders } from "./providers.runtime.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { setActivePluginRegistry } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
@@ -120,6 +124,115 @@ afterEach(clearPluginLoaderCache);
 afterAll(cleanupPluginLoaderFixturesForTest);
 
 describe("provider selection registration coverage", () => {
+  it.each(["sync", "async"] as const)(
+    "resolves a provider through the %s lookup without preparing other enabled plugins",
+    async (route) => {
+      const { snapshot, helperSource, query } = fixture("setup");
+      const root = path.dirname(helperSource);
+      const dependency = path.join(root, "node_modules", "helper-dependency");
+      mkdirSync(dependency, { recursive: true });
+      writeFileSync(
+        path.join(root, "package.json"),
+        '{"name":"helper-owner","dependencies":{"helper-dependency":"1"}}',
+      );
+      writeFileSync(path.join(dependency, "package.json"), '{"name":"helper-dependency"}');
+      const params = {
+        config: {
+          plugins: {
+            entries: {
+              ...query.config.plugins.entries,
+              "helper-owner": { enabled: true, config: {} },
+            },
+          },
+        },
+        env: {},
+        pluginMetadataSnapshot: snapshot,
+        providerRefs: ["other-provider"],
+      };
+      const metrics = createPluginGenerationMetrics();
+      const selected = await withPluginGenerationMetrics(metrics, async () =>
+        route === "sync"
+          ? labels(resolvePluginProvidersCore(params))
+          : withPluginProviders({ ...params, mode: "runtime" }, async (providers) =>
+              labels(providers),
+            ),
+      );
+      expect(selected).toEqual(["Other"]);
+      expect(metrics.dependencyFiles).toBe(0);
+    },
+  );
+
+  it.each(["active", "request", "unowned request", "disabled", "replaced"] as const)(
+    "uses a %s runtime alias owner only as an independent inspection hint",
+    async (state) => {
+      const proof = fixture("cli");
+      writeFileSync(
+        proof.otherSource,
+        'let calls=0; module.exports={id:"other-owner",register(api){api.registerProvider({id:"other-provider",label:"Other",auth:[],hookAliases:["runtime-alias"],normalizeModelId:()=>String(++calls)});}};',
+      );
+      const loaded = proof.load("full", ["other-owner"]);
+      const callback = loaded.providers[0]!.provider.normalizeModelId!;
+      expect(callback({ provider: "runtime-alias", modelId: "before" })).toBe("1");
+      setActivePluginRegistry(
+        state.includes("request") ? createEmptyPluginRegistry() : loaded,
+        "runtime-alias-owner",
+      );
+      const replacement = path.join(path.dirname(proof.otherSource), "replacement.cjs");
+      writeFileSync(replacement, 'throw new Error("replacement must not be selected");');
+      const inspect = () =>
+        withPluginProviders(
+          {
+            ...proof.query,
+            mode: "runtime",
+            applyAutoEnable: false,
+            providerRefs: ["runtime-alias"],
+            onlyPluginIds: undefined,
+            ...(state === "disabled"
+              ? {
+                  config: {
+                    plugins: {
+                      ...proof.query.config.plugins,
+                      entries: { "other-owner": { enabled: false } },
+                    },
+                  },
+                }
+              : {}),
+            ...(state === "replaced"
+              ? {
+                  pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+                    plugins: proof.snapshot.plugins.map((plugin) =>
+                      plugin.id === "other-owner" ? { ...plugin, source: replacement } : plugin,
+                    ),
+                  }),
+                }
+              : {}),
+          },
+          async (providers) =>
+            providers.map((provider) => ({
+              id: provider.id,
+              call: provider.normalizeModelId?.({ provider: "runtime-alias", modelId: "after" }),
+            })),
+        );
+      const selected = await (state.includes("request")
+        ? withPluginRuntimeRegistryScope(
+            state === "request"
+              ? loaded
+              : {
+                  ...createEmptyPluginRegistry(),
+                  plugins: loaded.plugins,
+                  providers: loaded.providers,
+                },
+            inspect,
+          )
+        : inspect());
+      expect(selected).toEqual(
+        state === "active" || state === "request" ? [{ id: "other-provider", call: "1" }] : [],
+      );
+      expect(callback({ provider: "runtime-alias", modelId: "after" })).toBe("2");
+      expect(proof.registrations()).toBe("");
+    },
+  );
+
   it("activates the Bedrock API owner for a custom provider without loading other owners", () => {
     const manifest = JSON.parse(
       readFileSync(
@@ -329,8 +442,6 @@ describe("provider selection registration coverage", () => {
       );
       expect(proof.registrations()).toBe(missingHelper ? "" : "registered");
       expect(labels(resolveProviderPluginsForHooks(query))).toEqual(blockedAlias ? [] : ["Other"]);
-      // Disabling A creates a new policy/scope key; the helper completes once in
-      // that new registry, in addition to its original warm registration.
       const expectedRegistrations =
         scope === "disabled alias owner" ? "registeredregistered" : "registered";
       expect(proof.registrations()).toBe(expectedRegistrations);

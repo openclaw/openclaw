@@ -1,6 +1,3 @@
-/**
- * Runtime SDK subpath for secret input normalization and configured secret resolution.
- */
 import { coerceSecretRef, isLegacySecretRefWithoutProvider } from "../config/types.secrets.js";
 import {
   resolveCanonicalConfiguredSecretInputString,
@@ -29,7 +26,6 @@ function configuredSdkInput(
     : params.value;
 }
 
-/** Keep the shipped unknown-valued SDK input contract outside canonical config readers. */
 export function resolveConfiguredSecretInputString(
   params: Parameters<typeof resolveCanonicalConfiguredSecretInputString>[0],
 ): ReturnType<typeof resolveCanonicalConfiguredSecretInputString> {
@@ -57,10 +53,8 @@ export function resolveRequiredConfiguredSecretRefInputString(
   });
 }
 
-/** Reject use of a manifest-owned plugin capability whose startup secret is unavailable. */
 export function assertPluginCapabilitySecretAvailable(ownerId: string): void {
   assertSecretOwnerAvailable("capability", ownerId);
 }
 
-/** Prepared-only capability credentials; no request-time file/exec/vault or ambient fallback. */
 export { getPreparedPluginSecretInput } from "../secrets/prepared-plugin-input.js";

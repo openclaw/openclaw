@@ -5,7 +5,6 @@ import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
   SKILL_LIBRARY_MAX_FILE_BYTES,
-  validateSkillsLibraryUploadParams,
   type SkillsLibraryUploadParams,
   type SkillsLibraryUploadResult,
   type SkillsLibraryImportParams,
@@ -16,6 +15,7 @@ import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db
 import { installSkillFromClawHub } from "../lifecycle/clawhub.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import {
+  decodeSkillLibraryFile,
   prepareSkillLibraryBundle,
   readSkillLibraryTree,
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
@@ -40,7 +40,7 @@ async function publishDirectory(
     {
       slug,
       expectedRevision: null,
-      content: Buffer.from(markdown.content, "base64").toString("utf8"),
+      content: decodeSkillLibraryFile(markdown).toString("utf8"),
       files: files.filter(
         (file) => file !== markdown && !/^\.(?:clawhub|clawdhub)\//u.test(file.path),
       ),
@@ -50,7 +50,6 @@ async function publishDirectory(
   );
 }
 
-/** Imports through the existing source policy/verification flow into private temporary artifacts. */
 export async function importSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryImportParams,
@@ -81,15 +80,11 @@ export async function importSkillLibrary(
   );
 }
 
-/** Upload bytes never enter the admin upload store; every stage resolves the durable profile anew. */
 export async function uploadSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryUploadParams,
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<SkillsLibraryUploadResult> {
-  if (!validateSkillsLibraryUploadParams(params)) {
-    throw new SkillLibraryError("INVALID_BUNDLE", "Invalid library upload parameters.");
-  }
   const access = captureSkillLibraryAccess(authority, options);
   if (params.action !== "commit") {
     return access.write("skillLibrary.upload", { params });
@@ -127,7 +122,6 @@ export async function uploadSkillLibrary(
           maxArchiveBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxExtractedBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxEntryBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-          // Packed roots may have one wrapper directory outside the library tree.
           maxEntries: SKILL_LIBRARY_MAX_TREE_ENTRIES + 1,
           maxEntryPathComponents: SKILL_LIBRARY_MAX_PATH_COMPONENTS + 1,
         },

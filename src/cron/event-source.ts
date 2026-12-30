@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 import { wrapExternalContent } from "../security/external-content.js";
 import type { CronJob, CronPayload } from "./types.js";
 
-/** Generic envelope budget, independent of a source adapter's smaller wire limit. */
 export const MAX_CRON_EVENT_PAYLOAD_BYTES = 1_048_576;
 export const MAX_CRON_EVENT_METADATA_BYTES = 65_536;
 
-/** Immutable payload stored in the existing durable ingress queue. */
 export type CronEventInput = {
   jobId: string;
   sourceIdentity: string;
@@ -15,11 +13,9 @@ export type CronEventInput = {
   payload: unknown;
 };
 
-/** The token must refer to a claim in the same admitted shared-state database. */
 type CronEventClaim = { queueName: string; id: string; token: string };
 export type CronEventRunOptions = Omit<CronEventInput, "jobId"> & {
   claim: CronEventClaim;
-  /** Captured plugin service/source authority, checked at transaction and commit. */
   commitGuard: () => void;
 };
 export type CronEventRunResult =
@@ -57,7 +53,6 @@ export function cronEventRunId(event: CronEventAdmission): string {
   );
 }
 
-/** Event data cannot replace trusted instructions or change the creator's tool policy. */
 export function cronEventPayload(job: CronJob, input: CronEventInput): CronPayload {
   if (job.payload.kind !== "agentTurn") {
     throw new Error("event schedules require an agentTurn payload");

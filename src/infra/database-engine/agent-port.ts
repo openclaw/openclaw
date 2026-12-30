@@ -6,27 +6,28 @@ import type { DatabasePortProvider } from "./port-descriptor.js";
 export const agentPortProvider: DatabasePortProvider = {
   id: "agent",
   minimumPostgresVersion: 16,
-  async loadDescriptor() {
+  async loadDescriptor(_owner, version) {
     const { loadAgentPortDescriptor } = await import("./agent-port-descriptor.js");
-    return loadAgentPortDescriptor();
+    return loadAgentPortDescriptor(version);
   },
   matchesSqlite: (tables) =>
     ["schema_meta", "session_nodes", "transcript_events"].every((table) => tables.has(table)),
   resolveRoots: resolveAgentPortRoots,
 };
 
-/** Include retained registrations even when their agent is no longer configured. */
 export async function resolveAgentPortRoots(
   context: Pick<Parameters<DatabasePortProvider["resolveRoots"]>[0], "config" | "stateDir" | "env">,
   registeredDatabases?: readonly OpenClawRegisteredAgentDatabase[],
 ): Promise<string[]> {
   const [
+    { listAgentIds },
     { resolveSharedMainAuthAgentDir },
     { resolveConfiguredAgentDatabaseTargets },
     { listDefaultAgentDatabasePaths },
     { inspectOpenClawRegisteredAgentDatabases },
     { resolveDatabaseEngineSelection },
   ] = await Promise.all([
+    import("../../agents/agent-roster.js"),
     import("../../agents/auth-profiles/shared-main-dir.js"),
     import("../../config/sessions/targets.js"),
     import("../../state/agent-database-path-discovery.js"),
@@ -48,6 +49,7 @@ export async function resolveAgentPortRoots(
       ...resolveConfiguredAgentDatabaseTargets(context.config, {
         env,
         registeredDatabases: registered,
+        nativeAgentIds: new Set(listAgentIds(context.config)),
       }).map((entry) => entry.path),
       ...registered.map((entry) => entry.path),
     ]),

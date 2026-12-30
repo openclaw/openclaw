@@ -1,4 +1,3 @@
-// Matrix plugin module owns Doctor repair of account-scoped SQLite databases.
 import path from "node:path";
 import type { OpenClawStateDatabaseSchemaMigration } from "openclaw/plugin-sdk/doctor-repair-runtime";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
@@ -39,7 +38,6 @@ export const matrixAccountStateSchemaMigration: PluginDoctorStateMigration = {
   async detectLegacyState(params) {
     const preview: string[] = [];
     for (const storageRootDir of await collectMatrixAccountStateRoots(params.stateDir)) {
-      // Empty-state startup scans must not load the schema repair runtime.
       const { detectOpenClawStateDatabaseSchemaMigrations } =
         await import("openclaw/plugin-sdk/doctor-repair-runtime");
       const env = resolveMatrixSqliteStateEnv({ env: params.env, stateDir: storageRootDir });

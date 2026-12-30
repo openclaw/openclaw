@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -32,7 +31,6 @@ const batch = resolveGlobalSingleton<{ current: SqliteCommittedPublication[] | u
   () => ({ current: undefined }),
 );
 
-/** Compose the domains of one committed operation before any public observer runs. */
 export function batchStateDomainPublications(operation: () => void): void {
   if (batch.current) {
     operation();
@@ -48,7 +46,6 @@ export function batchStateDomainPublications(operation: () => void): void {
   }
 }
 
-/** Shared staging mechanics only; domain owners retain projections and authority. */
 export function createStateDomainPublication<T>(codec: {
   domain: string;
   sourceIdentity?(this: void, db: EngineConnection): string | symbol;
@@ -73,7 +70,6 @@ export function createStateDomainPublication<T>(codec: {
   };
 }
 
-/** Domains with compound keys keep their key policy outside the shared receipt lifecycle. */
 export function createKeyedStateDomainPublication<T>(codec: {
   domain: string;
   sourceIdentity?(this: void, db: EngineConnection): string | symbol;
@@ -86,16 +82,17 @@ export function createKeyedStateDomainPublication<T>(codec: {
 }) {
   type Receipt = SqliteCommitReceipt<T>;
   type Facts = Map<string, SqliteCommittedFact<T>>;
-  const state = resolveGlobalSingleton(
-    Symbol.for(`openclaw.stateDomainPublication.${codec.domain}`),
-    () => ({
-      sources: new WeakMap<EngineConnection, SqliteCommitSource>(),
-      capture: new AsyncLocalStorage<{ db: EngineConnection; facts: Facts }>(),
-      facts: new Set<(change: StateDomainChange<T>) => void>(),
-      observers: new Set<(change: StateDomainChange<T>) => void>(),
-      installingFacts: 0,
-    }),
-  );
+  type Capture = { db: EngineConnection; facts: Facts };
+  const state = resolveGlobalSingleton<{
+    sources: WeakMap<EngineConnection, SqliteCommitSource>;
+    capture?: Capture;
+    facts: Set<(change: StateDomainChange<T>) => void>;
+    installingFacts: number;
+  }>(Symbol.for(`openclaw.stateDomainPublication.${codec.domain}`), () => ({
+    sources: new WeakMap<EngineConnection, SqliteCommitSource>(),
+    facts: new Set<(change: StateDomainChange<T>) => void>(),
+    installingFacts: 0,
+  }));
   const sourceFor = (db: EngineConnection) => {
     const anchor = sqlPublicationAnchor(db);
     let source = state.sources.get(anchor);
@@ -144,7 +141,7 @@ export function createKeyedStateDomainPublication<T>(codec: {
         change = { kind: "unknown", identity: receipt.source.identity };
         install(change);
       },
-      notify: () => notifyListeners(state.observers, change),
+      notify() {},
     };
   };
   const stage = (db: EngineConnection, facts: Facts) => {
@@ -154,7 +151,7 @@ export function createKeyedStateDomainPublication<T>(codec: {
     if (!facts.size) {
       return;
     }
-    const capture = state.capture.getStore();
+    const capture = state.capture;
     if (capture && sqlPublicationAnchor(capture.db) === sqlPublicationAnchor(db)) {
       const previous = new Map([...facts.keys()].map((key) => [key, capture.facts.get(key)]));
       if (
@@ -209,18 +206,19 @@ export function createKeyedStateDomainPublication<T>(codec: {
       stage(db, new Map(keys.map((key) => [key, { kind: "absent" }])));
     },
     capture<Result>(db: EngineConnection, operation: () => Result) {
-      const parent = state.capture.getStore();
-      return state.capture.run(
+      const parent = state.capture;
+      const capture: Capture =
         parent && sqlPublicationAnchor(parent.db) === sqlPublicationAnchor(db)
           ? parent
-          : { db, facts: new Map() },
-        () => {
-          const result = operation();
-          return { result, receipt: receiptFor(db, state.capture.getStore()!.facts) };
-        },
-      );
+          : { db, facts: new Map() };
+      state.capture = capture;
+      try {
+        const result = operation();
+        return { result, receipt: receiptFor(db, capture.facts) };
+      } finally {
+        state.capture = parent;
+      }
     },
-    /** Leave space for sibling domains and the operation's existing settlement metadata. */
     bound(receipt: Receipt): Receipt | { kind: "unknown"; identity: string | symbol } {
       return serialize(receipt).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES / 4
         ? receipt
@@ -228,8 +226,6 @@ export function createKeyedStateDomainPublication<T>(codec: {
     },
     subscribeFacts: (listener: (change: StateDomainChange<T>) => void) =>
       registerListener(state.facts, listener),
-    subscribe: (listener: (change: StateDomainChange<T>) => void) =>
-      registerListener(state.observers, listener),
     begin(
       owner: { identity: string | symbol; assertCurrent(): void; publishPending?: boolean },
       isFact = codec.isFact,
@@ -260,9 +256,7 @@ export function createKeyedStateDomainPublication<T>(codec: {
         unsubscribe();
         try {
           install({ kind: "settled", identity: owner.identity, operationId });
-        } catch {
-          // The writer never started; preserve the original observer failure.
-        }
+        } catch {}
         throw error;
       }
       return {
@@ -316,7 +310,6 @@ export function createKeyedStateDomainPublication<T>(codec: {
             installing = false;
           }
         },
-        /** A confirmed rollback preserves prior facts; a missing accepted receipt does not. */
         finish(confirmed: boolean, rolledBack = false) {
           if (finished) {
             return;

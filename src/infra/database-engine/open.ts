@@ -6,10 +6,11 @@ import {
   invalidateLocalSqliteSchemaAdmissions,
   publishSqliteDatabaseAdmission,
   publishSqliteDatabaseSchemaChange,
-  type SqliteDatabaseAdmissionKey,
+  type SqliteDatabaseFactKey,
 } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
+import { beginUpdatePostgresMigration } from "../update-doctor-migration-context.js";
 import { databaseEngineAdapters } from "./adapters.js";
 import type { AdmittedStore, EngineConnection, StoreSchema } from "./contract.js";
 import { observeConnection } from "./observation.js";
@@ -18,6 +19,7 @@ import {
   admitPostgresCapabilities,
   postgresSchemaMetadataSql,
   getAdmittedPostgresSchema,
+  postgresStoreNamespace,
 } from "./postgres-schema.js";
 import { admitPostgresSearch } from "./postgres-search-schema.js";
 import type { DatabaseEngineInput } from "./types.js";
@@ -25,33 +27,8 @@ import type { DatabaseEngineInput } from "./types.js";
 type EngineAdmission =
   | { engine: "sqlite" }
   | { engine: "postgres"; storeId: string; namespace: string; version: number };
-const admissionKey: SqliteDatabaseAdmissionKey<EngineAdmission> = {
+const admissionKey: SqliteDatabaseFactKey<EngineAdmission> = {
   name: "database.engine",
-  read: (value) => {
-    if (!value || typeof value !== "object" || !("engine" in value)) {
-      return undefined;
-    }
-    if (value.engine === "sqlite") {
-      return { engine: "sqlite" };
-    }
-    if (
-      value.engine === "postgres" &&
-      "storeId" in value &&
-      typeof value.storeId === "string" &&
-      "namespace" in value &&
-      typeof value.namespace === "string" &&
-      "version" in value &&
-      typeof value.version === "number"
-    ) {
-      return {
-        engine: "postgres",
-        storeId: value.storeId,
-        namespace: value.namespace,
-        version: value.version,
-      };
-    }
-    return undefined;
-  },
 };
 
 export function readEngineAnchor(
@@ -88,7 +65,6 @@ function refusePostgresAnchor(db: DatabaseSync, schema: StoreSchema): void {
   }
 }
 
-/** Reuses the physical SQLite admission exchange across worker handles and idle reopen. */
 export function openEngineStore(ref: {
   anchor: DatabaseSync;
   schema: StoreSchema;
@@ -97,9 +73,12 @@ export function openEngineStore(ref: {
   prepareAnchor: () => void;
   inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
   existingOnly?: boolean;
-  /** Inspection admits the declared source schema without running its migration. */
+  reusePostgresConnection?: boolean;
   existingVersion?: boolean;
+  onFreshAnchor?: (anchor: DatabaseSync) => void;
   admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
+  beforeMigrate?: AdmittedStore["beforeMigrate"];
+  assertMigrationCurrent?: () => void;
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
 }): EngineConnection {
   const { anchor } = ref;
@@ -118,7 +97,9 @@ export function openEngineStore(ref: {
     }
     ref.prepareAnchor();
     databaseEngineAdapters.sqlite.schema.bootstrap({ ...ref, input: ref.input }, anchor);
-    publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
+    if (!known || !getSqliteDatabaseAdmission(anchor, admissionKey, { existingOnly: true })) {
+      publishSqliteDatabaseAdmission(anchor, admissionKey, { engine: "sqlite" });
+    }
     return databaseEngineAdapters.sqlite.openConnection({ ...ref, input: ref.input });
   }
   if (known?.engine === "sqlite") {
@@ -126,59 +107,66 @@ export function openEngineStore(ref: {
       `Existing SQLite ${schema.id} data cannot switch engines; stop the Gateway and use openclaw database port for a supported store family before changing ${familySetting(schema)}.`,
     );
   }
-  ref.prepareAnchor();
+  const readOnly = ref.input?.readOnly === true;
+  if (!readOnly) {
+    ref.prepareAnchor();
+  }
+  const readOrCreateAnchor = () => {
+    const inspection = ref.inspectSqlite();
+    if (inspection.hasExistingData) {
+      throw new Error(
+        `Existing SQLite ${schema.id} data cannot switch engines; stop the Gateway and use openclaw database port for a supported store family before changing ${familySetting(schema)}.`,
+      );
+    }
+    if (!inspection.hasEngineAnchor && (ref.existingOnly || readOnly)) {
+      throw new Error(
+        "Missing PostgreSQL anchor; restore the matching PostgreSQL schema and anchor.",
+      );
+    }
+    if (!inspection.hasEngineAnchor) {
+      anchor.exec(
+        "CREATE TABLE IF NOT EXISTS openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL CHECK (engine = 'postgres'), schema TEXT NOT NULL)",
+      );
+    }
+    const rows = readEngineAnchor(anchor, "identity", true) ?? [];
+    if (rows.length > 1 || (inspection.hasEngineAnchor && rows.length === 0)) {
+      throw new Error(
+        "Invalid engine anchor: expected exactly one identity. Restore a matching backup.",
+      );
+    }
+    const row = rows[0];
+    if (row) {
+      if (
+        typeof row.store_id !== "string" ||
+        row.engine !== "postgres" ||
+        typeof row.schema !== "string"
+      ) {
+        throw new Error("Invalid PostgreSQL anchor identity. Restore a matching backup.");
+      }
+      return { storeId: row.store_id, namespace: row.schema };
+    }
+    const storeId = randomUUID();
+    const namespace = postgresStoreNamespace(ref.input!.schemaPrefix, schema.id, storeId);
+    anchor
+      .prepare(
+        "INSERT INTO openclaw_engine_anchor (store_id, engine, schema) VALUES (?, 'postgres', ?)",
+      )
+      .run(storeId, namespace);
+    ref.onFreshAnchor?.(anchor);
+    return { storeId, namespace };
+  };
   const identity =
     known?.engine === "postgres"
       ? known
-      : runSqliteImmediateTransactionSync(anchor, () => {
-          const inspection = ref.inspectSqlite();
-          if (inspection.hasExistingData) {
-            throw new Error(
-              `Existing SQLite ${schema.id} data cannot switch engines; stop the Gateway and use openclaw database port for a supported store family before changing ${familySetting(schema)}.`,
-            );
-          }
-          if (!inspection.hasEngineAnchor && ref.existingOnly) {
-            throw new Error(
-              "Missing PostgreSQL anchor; restore the matching PostgreSQL schema and anchor.",
-            );
-          }
-          if (!inspection.hasEngineAnchor) {
-            anchor.exec(
-              "CREATE TABLE IF NOT EXISTS openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL CHECK (engine = 'postgres'), schema TEXT NOT NULL)",
-            );
-          }
-          const rows = readEngineAnchor(anchor, "identity", true) ?? [];
-          if (rows.length > 1 || (inspection.hasEngineAnchor && rows.length === 0)) {
-            throw new Error(
-              "Invalid engine anchor: expected exactly one identity. Restore a matching backup.",
-            );
-          }
-          const row = rows[0];
-          if (row) {
-            if (
-              typeof row.store_id !== "string" ||
-              row.engine !== "postgres" ||
-              typeof row.schema !== "string"
-            ) {
-              throw new Error("Invalid PostgreSQL anchor identity. Restore a matching backup.");
-            }
-            return { storeId: row.store_id, namespace: row.schema };
-          }
-          const storeId = randomUUID();
-          const namespace = `${ref.input!.schemaPrefix}_${schema.id}_${storeId.replaceAll("-", "").slice(0, 16)}`;
-          anchor
-            .prepare(
-              "INSERT INTO openclaw_engine_anchor (store_id, engine, schema) VALUES (?, 'postgres', ?)",
-            )
-            .run(storeId, namespace);
-          return { storeId, namespace };
-        });
+      : ref.existingOnly || readOnly
+        ? readOrCreateAnchor()
+        : runSqliteImmediateTransactionSync(anchor, readOrCreateAnchor);
   const store: AdmittedStore = { ...ref, input: ref.input, ...identity };
   const adapter = databaseEngineAdapters.postgres;
   const db = adapter.openConnection(store);
-  const admit = (fresh: boolean) => {
+  db.traceStore = schema.id;
+  const admit = (fresh: boolean) =>
     admitPostgresPhysicalFacts({
-      anchor,
       db,
       namespace: identity.namespace,
       storeId: identity.storeId,
@@ -186,17 +174,32 @@ export function openEngineStore(ref: {
       version: schema.version,
       schema,
       recordSchema: fresh,
+      preserveSchemaSeal: ref.existingVersion,
+      requireSealedSchema: readOnly,
     });
-    ref.admitPostgres?.(db, fresh);
-  };
+  let admittedVersion = schema.version;
   try {
     const publishSearch = schema.search
-      ? admitPostgresSearch(db, schema.search, identity.namespace)
+      ? admitPostgresSearch(
+          db,
+          schema.search,
+          identity.namespace,
+          ref.existingVersion ? 1 : schema.postgresVectorSearchVersion,
+        )
       : undefined;
-    if (!known || (known.engine === "postgres" && known.version !== schema.version)) {
+    if (readOnly) {
+      db.runTransaction(
+        () => {
+          admittedVersion = admit(false).version;
+          ref.admitPostgres?.(db, false);
+        },
+        undefined,
+        true,
+      );
+    } else if (!known || (known.engine === "postgres" && known.version < schema.version)) {
       admitPostgresCapabilities(db);
-      // Bootstrap borrows opening custody; ordinary writes still require domain admission.
-      // Existing-only forbids creation; an unsealed port still needs writable schema admission.
+      let migration: ReturnType<typeof beginUpdatePostgresMigration>;
+      let assertMigrationCurrent: (() => void) | undefined;
       db.runTransaction(
         () => {
           const fresh = !db
@@ -230,7 +233,7 @@ export function openEngineStore(ref: {
                 `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
               );
             }
-            if (meta.version !== schema.version) {
+            if (Number(meta.version) < schema.version) {
               if (ref.existingVersion) {
                 const source = schema.postgresMigrations?.find(
                   (step) => step.version === Number(meta.version) + 1,
@@ -238,8 +241,18 @@ export function openEngineStore(ref: {
                 if (!source) {
                   throw new Error("Missing PostgreSQL source schema for inspection");
                 }
-                schema = { ...schema, ...source, version: Number(meta.version) };
+                schema = {
+                  ...schema,
+                  ...source,
+                  postgresVectorDecoderVersion: source.postgresVectorDecoderVersion,
+                  postgresVectorSearchVersion: source.postgresVectorSearchVersion,
+                  postgresTextSearchVersion: source.postgresTextSearchVersion,
+                  version: Number(meta.version),
+                };
               } else {
+                assertMigrationCurrent = ref.assertMigrationCurrent;
+                assertMigrationCurrent?.();
+                migration = beginUpdatePostgresMigration(db, assertMigrationCurrent);
                 invalidateLocalSqliteSchemaAdmissions(db);
                 stageSqliteTransactionState(db, {
                   stage: () => {},
@@ -247,29 +260,48 @@ export function openEngineStore(ref: {
                   commit: () => publishSqliteDatabaseSchemaChange(db),
                   invalidate: () => publishSqliteDatabaseSchemaChange(db),
                 });
-                adapter.schema.migrate(store, Number(meta.version), db);
+                const migrate = () => adapter.schema.migrate(store, Number(meta.version), db);
+                if (migration) {
+                  migration.run(migrate);
+                } else {
+                  migrate();
+                }
               }
             }
           }
-          admit(!meta);
+          admittedVersion = admit(!meta).version;
+          ref.admitPostgres?.(db, !meta);
         },
-        undefined,
+        {
+          maintenance: true,
+          withCommit(commit) {
+            assertMigrationCurrent?.();
+            migration?.beforeCommit();
+            commit();
+          },
+        },
         false,
       );
+      migration?.committed();
     } else {
-      admit(false);
+      admittedVersion = admit(false).version;
+      ref.admitPostgres?.(db, false);
     }
-    if (!known || (known.engine === "postgres" && known.version !== schema.version)) {
+    if (!known || (known.engine === "postgres" && known.version < schema.version)) {
       publishSqliteDatabaseAdmission(anchor, admissionKey, {
         engine: "postgres",
         ...identity,
-        version: schema.version,
+        version: admittedVersion,
       });
     }
-    // Publish against the committed schema revision, after bootstrap/migration settles.
     publishSearch?.();
     for (const extension of Object.values(getAdmittedPostgresSchema(db)?.searchExtensions ?? {})) {
-      admitPostgresSearch(db, extension, identity.namespace)?.();
+      admitPostgresSearch(
+        db,
+        extension,
+        identity.namespace,
+        schema.postgresVectorSearchVersion,
+      )?.();
     }
     return db;
   } catch (error) {

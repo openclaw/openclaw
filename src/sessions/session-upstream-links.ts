@@ -1,4 +1,3 @@
-/** Best-effort shared-state registry for adopted upstream sessions. */
 import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -12,6 +11,7 @@ import {
   executeOpenClawStateWorker,
   runOpenClawStateWorkerOperation,
 } from "../state/openclaw-state-worker-store.js";
+import { withSessionUpstreamPublication } from "./session-upstream-links-publication.js";
 import {
   emptyWatchedSessionUpstreamLinksAdmission,
   upsertSessionUpstreamLinkInDatabase,
@@ -25,7 +25,7 @@ export type { SessionUpstreamLink } from "./session-upstream-links.kernel.js";
 
 const log = createSubsystemLogger("sessions/upstream-links");
 
-/** @deprecated Await upsertSessionUpstreamLinkAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Await upsertSessionUpstreamLinkAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function upsertSessionUpstreamLink(
   input: SessionUpstreamLinkInput,
   options: OpenClawStateDatabaseOptions & {
@@ -55,7 +55,7 @@ export function upsertSessionUpstreamLink(
   }
 }
 
-/** @deprecated Await deleteSessionUpstreamLinkAsync. Final compatibility day: 2026-12-31. */
+/** @deprecated Await deleteSessionUpstreamLinkAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function deleteSessionUpstreamLink(
   sessionKey: string,
   agentId: string,
@@ -76,7 +76,6 @@ export function deleteSessionUpstreamLink(
       return deleteSessionUpstreamLinkInDatabase(db, sessionKey, agentId, options.expected);
     }, options);
   } catch (error) {
-    // Exact creation compensation must report an unverified cleanup, not claim success.
     if (options.expected) {
       throw error;
     }
@@ -101,7 +100,6 @@ export async function upsertSessionUpstreamLinkAsync(
   return upsertSessionUpstreamLinkWithCurrentSource(input, options);
 }
 
-/** Internal initializer adapter; source authority is never part of the public SDK arguments. */
 export async function upsertSessionUpstreamLinkWithCurrentSource(
   input: SessionUpstreamLinkInput,
   options: NonNullable<Parameters<typeof upsertSessionUpstreamLinkAsync>[1]>,
@@ -128,9 +126,10 @@ export async function upsertSessionUpstreamLinkWithCurrentSource(
     };
     return await runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
       assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
-        context.admission.databasePath,
-      ]),
+      createAdmission: withSessionUpstreamPublication(
+        createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
+        context,
+      ),
     });
   } catch (error) {
     if (options.ifAbsent) {
@@ -161,9 +160,10 @@ export async function deleteSessionUpstreamLinkAsync(
       (scope) => scope.execute({ type: "sessionUpstream.delete", input }),
       {
         assertCurrent,
-        createAdmission: createSqliteWorkerWriteAdmission(assertCurrent, [
-          context.admission.databasePath,
-        ]),
+        createAdmission: withSessionUpstreamPublication(
+          createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
+          context,
+        ),
       },
     );
   } catch (error) {
@@ -194,9 +194,6 @@ export async function listWatchedSessionUpstreamLinks(
       type: "sessionUpstream.listWatched",
       input: undefined,
     });
-    // Fail closed on the single-agent-per-key invariant: the key-only cursor lookup
-    // cannot disambiguate multiple agents sharing the exact same adopted key.
-    // Drop every link for that key rather than probe an arbitrary agent's upstream.
     const keyCounts = new Map<string, number>();
     for (const link of links) {
       keyCounts.set(link.sessionKey, (keyCounts.get(link.sessionKey) ?? 0) + 1);

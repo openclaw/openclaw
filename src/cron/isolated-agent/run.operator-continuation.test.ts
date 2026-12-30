@@ -1,0 +1,759 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, vi } from "vitest";
+import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
+import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
+import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { captureGatewayAuthPolicy } from "../../gateway/auth-policy.js";
+import * as publicationIdentity from "../../gateway/github-publication-availability.js";
+import * as publicationTransport from "../../gateway/github-publication-git-transport.js";
+import { createGitHubPublicationCoordinator } from "../../gateway/github-publication.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { cronHandlers } from "../../gateway/server-methods/cron.js";
+import {
+  admission,
+  cron as creatorCron,
+  createCronFixture,
+  SESSION,
+  SESSION_ID,
+  stateDir,
+} from "../../gateway/server-methods/requester-cron-authority.test-support.js";
+import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
+import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
+import { readSignedInRequester } from "../execution-context-registry.js";
+import type { CronEvent } from "../service.js";
+import { resolveCronRequesterExecutionRevision } from "../service/jobs-tool-policy.js";
+import { onTimer } from "../service/timer.test-support.js";
+import {
+  installOperatorRunFixture,
+  withCreatorAutomations,
+} from "./run.authority-fixture.test-support.js";
+import { prepareAuthorityConfig } from "./run.authority.test-support.js";
+import {
+  createOperatorContinuationService,
+  prepareContinuationRoleConfig,
+  publication,
+  publicationCommandResult,
+} from "./run.operator-continuation.test-support.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
+
+const sessionRunner = vi.hoisted(() => ({
+  runEmbedded: vi.fn<typeof import("../../agents/embedded-agent-runner/run.js").runEmbeddedAgent>(),
+}));
+// mock-isolation: Only model execution is synthetic; scheduled admission and publication stay real.
+vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
+  runEmbeddedAgent: sessionRunner.runEmbedded,
+}));
+
+const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
+await Promise.all([
+  import("../../auto-reply/dispatch.js"),
+  import("../../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
+const accessor = await installOperatorRunFixture("scheduled-operator@example.test", () => {
+  sessionRunner.runEmbedded
+    .mockReset()
+    .mockImplementation((params) => runEmbeddedAgentMock(params));
+});
+
+it.each([
+  "operator",
+  "write-scoped operator",
+  "cron-scoped operator",
+  "self removal",
+  "self removal then role revoked during merge",
+  "self removal then session replaced during merge",
+  "paused force run",
+  "restart",
+  "guest",
+  "legacy attribution",
+  "foreign target",
+  "member foreign target",
+  "current tool deny",
+  "role revoked",
+  "role definition edited",
+  "role revoked during merge",
+  "session edited",
+  "session replaced",
+  "queued owner payload edit",
+  "queued manager rename",
+  "recurring trigger reload",
+] as const)("scheduled continuation preserves the %s boundary", async (scenario) => {
+  const roleRevoked = scenario === "role revoked";
+  const restarting = scenario === "restart";
+  const ownerEdit = scenario === "queued owner payload edit";
+  const managerRename = scenario === "queued manager rename";
+  const queuedEdit = ownerEdit || managerRename;
+  const recurring = scenario === "recurring trigger reload";
+  const memberForeign = scenario === "member foreign target";
+  const foreignTarget = scenario === "foreign target" || memberForeign;
+  const selfRemoving = scenario.startsWith("self removal");
+  const roleRevokedDuringMerge =
+    scenario === "role revoked during merge" ||
+    scenario === "self removal then role revoked during merge";
+  const roleDefinitionEdited = scenario === "role definition edited";
+  const rolePolicySource = roleRevoked || roleRevokedDuringMerge || roleDefinitionEdited;
+  const scopedOperator =
+    scenario === "write-scoped operator" || scenario === "cron-scoped operator";
+  const config = await prepareAuthorityConfig({
+    tools: { allow: [AUTOMATIONS_TOOL_NAME, "github_publish"] },
+    ...(recurring ? { cron: { triggers: { enabled: true } } } : {}),
+  });
+  prepareContinuationRoleConfig(config, rolePolicySource || memberForeign);
+  const fixture = createCronFixture(undefined, config);
+  const { context } = fixture;
+  const resolveGatewayContext = () => context;
+  context.resolveGatewayContext = resolveGatewayContext;
+  const profile = ensureProfileForEmail("scheduled-operator@example.test");
+  if (rolePolicySource || memberForeign) {
+    await setCanonicalUserProfileRole(profile.id, "writer");
+  }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+  const client = createOperatorClient({
+    profileId: profile.id,
+    scopes:
+      scenario === "guest"
+        ? ["operator.sessions.write"]
+        : scenario === "write-scoped operator"
+          ? ["operator.write"]
+          : scenario === "cron-scoped operator"
+            ? ["operator.sessions.write", "operator.cron"]
+            : ["operator.admin"],
+  });
+  client.connect.client.id = "openclaw-control-ui";
+  client.connect.client.mode = "webchat";
+  client.internal = {
+    authenticatedOperator: true,
+    ...(client.connect.scopes?.includes("operator.admin") ? { controlUiAdmin: true } : {}),
+  };
+  client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+  context.getRuntimeConfig = () => config;
+  const target = {
+    agentId: "main",
+    sessionKey: SESSION,
+    sessionId: SESSION_ID,
+    storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+  };
+  const entry: InternalSessionEntry = {
+    sessionId: SESSION_ID,
+    updatedAt: 1,
+    lifecycleRevision: "original-lifecycle",
+    parentSessionKey: "agent:main:main",
+    spawnDepth: 0,
+    createdActor: { type: "human", source: "profile", id: profile.id },
+    status: "done",
+    abortedLastRun: false,
+  };
+  await accessor.replaceSessionEntry(target, entry);
+  const captureAuthority = async () =>
+    expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client,
+        context,
+        sourceAuthority: null,
+      }),
+      "fresh authenticated operator source",
+    );
+  const original = scenario === "legacy attribution" ? undefined : await captureAuthority();
+  const foreignKey = "agent:main:dashboard:foreign-continuation";
+  if (foreignTarget) {
+    replaceSessionEntrySync(
+      { sessionKey: foreignKey },
+      {
+        sessionId: "foreign-session",
+        lifecycleRevision: "foreign",
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: "foreign-profile" },
+      },
+    );
+  }
+  const targetKey = foreignTarget ? foreignKey : SESSION;
+  const clock = createGatewaySchedulerClock(Date.now());
+  const projectRoot = path.join(stateDir, "registered-project");
+  if (scopedOperator) {
+    execFileSync("git", ["init", "--quiet", projectRoot]);
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.test"];
+    execFileSync("git", [...identity, "commit", "--quiet", "--allow-empty", "-m", "Initial"], {
+      cwd: projectRoot,
+    });
+  }
+  const project = scopedOperator ? await registerProjectRegistry({ path: projectRoot }) : undefined;
+  const toolDefaults = {
+    config,
+    agentId: "main",
+    sessionKey: SESSION,
+    sessionId: SESSION_ID,
+    workspaceDir: stateDir,
+    githubPublicationAvailable: true,
+  };
+  const gatewayToolDefaults = {
+    agentId: "main",
+    sessionKey: SESSION,
+    sessionId: SESSION_ID,
+    agentHarnessId: "openclaw",
+  } as const;
+  const creatorReady = createDeferredCore();
+  const updateCreator = createDeferredCore();
+  const creatorUpdated = createDeferredCore();
+  const releaseCreator = createDeferredCore();
+  let creation: Promise<unknown> | undefined;
+  const managerUpdate = async (patch: Record<string, unknown>) => {
+    const stored = expectDefined((await fixture.read())[0], "manager target");
+    const respond = vi.fn();
+    await expectDefined(
+      cronHandlers["cron.update"],
+      "cron update handler",
+    )({
+      req: { type: "req", id: "manager-update", method: "cron.update" },
+      params: { jobId: stored.id, patch },
+      client: createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] }),
+      context,
+      isWebchatConnect: () => false,
+      respond,
+    });
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+  };
+  try {
+    const createRun = () =>
+      withCreatorAutomations(
+        {
+          config,
+          context,
+          runId: "operator-creates-continuation",
+          admitted: original ? admission("operator-creates-continuation", client) : undefined,
+          operatorAuthority: original?.authority,
+          senderIsOwner: !scopedOperator,
+          githubPublicationAvailable: true,
+          beforeCreate: () => expectDefined(getGatewayToolCallerIdentity(), "creator caller"),
+        },
+        async (automations) => {
+          await automations.execute("schedule-continuation", {
+            action: "add",
+            job: {
+              name: "Finish authorized landing",
+              enabled: scenario !== "paused force run",
+              schedule:
+                recurring || roleRevoked || roleRevokedDuringMerge
+                  ? { kind: "every", everyMs: 180_000 }
+                  : {
+                      kind: "at",
+                      at: new Date(clock.clock.now() + 60_000).toISOString(),
+                    },
+              ...(recurring
+                ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
+                : {}),
+              sessionTarget: "session:" + targetKey,
+              payload: {
+                kind: "agentTurn",
+                message: "Inspect and land the reviewed PR",
+                toolsAllow:
+                  ownerEdit || selfRemoving
+                    ? ["github_publish", AUTOMATIONS_TOOL_NAME]
+                    : ["github_publish"],
+              },
+              delivery: { mode: "none" },
+              deleteAfterRun: false,
+            },
+          });
+          if (queuedEdit) {
+            const created = expectDefined((await fixture.read())[0], "created continuation");
+            creatorReady.resolve();
+            await updateCreator.promise;
+            if (!managerRename) {
+              await automations.execute("refresh-continuation", {
+                action: "update",
+                jobId: created.id,
+                job: {
+                  name: "Refreshed authorized landing",
+                  payload: {
+                    kind: "agentTurn",
+                    message: "Land the refreshed reviewed PR",
+                  },
+                },
+              });
+            }
+            creatorUpdated.resolve();
+            await releaseCreator.promise;
+          }
+        },
+      );
+    const create = () => (queuedEdit ? withSessionTurn(target, () => createRun()) : createRun());
+    if (original) {
+      creation = withPluginRuntimeGatewayRequestScope(
+        {
+          client,
+          context,
+          isWebchatConnect: () => false,
+        },
+        create,
+      );
+      if (scenario === "guest") {
+        await expect(creation).rejects.toThrow("missing scope: operator.admin");
+        expect(await fixture.read()).toEqual([]);
+        return;
+      }
+      if (queuedEdit) {
+        await Promise.race([creatorReady.promise, creation]);
+      } else {
+        await creation;
+      }
+    } else {
+      await create();
+    }
+  } finally {
+    if (!queuedEdit) {
+      original?.release();
+      fixture.context.cron.stop();
+      await creatorCron.waitForIdle();
+    }
+  }
+  const job = expectDefined((await fixture.read())[0], "durably stored continuation");
+  if (original) {
+    expect(job.ownerProfileId ?? job.createdActor?.id).toBe(profile.id);
+    expect(job.scopeLimit).toEqual(scopedOperator ? client.connect.scopes : undefined);
+  }
+  if (scenario === "current tool deny") {
+    config.tools = { ...config.tools, deny: ["github_publish"] };
+    setRuntimeConfigSnapshot(config);
+  } else if (roleRevoked) {
+    await setCanonicalUserProfileRole(profile.id, "blocked");
+  } else if (memberForeign) {
+    config.gateway!.roles!.definitions.member = {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "none" },
+    };
+    setRuntimeConfigSnapshot(config);
+    await setCanonicalUserProfileRole(profile.id, "member");
+  } else if (roleDefinitionEdited) {
+    config.gateway!.roles!.definitions.writer!.agents = ["main"];
+    setRuntimeConfigSnapshot(config);
+  } else if (scenario === "session edited" || scenario === "session replaced") {
+    await accessor.replaceSessionEntry(target, {
+      ...entry,
+      sessionId: "replacement-session",
+      ...(scenario === "session replaced" ? { lifecycleRevision: "replacement" } : {}),
+    });
+  }
+
+  const coordinator = createGitHubPublicationCoordinator({
+    placements: createWorkerSessionPlacementStore(),
+    getCommittedRuntimeConfig: () => config,
+  });
+  context.githubPublicationService = coordinator;
+  const sharedPublication = vi
+    .spyOn(coordinator, "latestShared")
+    .mockResolvedValue({ result: publication, confirmation: null });
+  vi.spyOn(publicationIdentity, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue({
+    source: "agent-override",
+    account: { accountId: 42, login: "roboclaw-bot", avatarUrl: null },
+    env: {},
+  });
+  vi.spyOn(publicationIdentity, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
+  let merged = false;
+  let reads = 0;
+  const writes: unknown[] = [];
+  vi.spyOn(publicationTransport, "runPublicationCommand").mockImplementation(
+    async (argv, options) => {
+      options?.beforeRun?.();
+      if (selfRemoving) {
+        expect(context.cron.getJob(job.id)).toBeUndefined();
+      }
+      if (argv.includes("PUT") && argv.includes("repos/fixture/repository/pulls/7/merge")) {
+        writes.push(JSON.parse(String(options?.input)));
+        merged = true;
+      } else {
+        expect(argv).toContain("GET");
+        expect(argv).toContain("repos/fixture/repository/pulls/7");
+        reads++;
+        if (reads === 2) {
+          if (
+            scenario === "role revoked during merge" ||
+            scenario === "self removal then role revoked during merge"
+          ) {
+            await setCanonicalUserProfileRole(profile.id, "blocked");
+          } else if (scenario === "self removal then session replaced during merge") {
+            await accessor.replaceSessionEntry(target, {
+              ...expectDefined(accessor.loadSessionEntry(target), "active session"),
+              sessionId: "replacement-session",
+              lifecycleRevision: "replacement",
+            });
+          }
+        }
+      }
+      return publicationCommandResult(merged);
+    },
+  );
+  const restartEntered = createDeferredCore();
+  const restartContinue = createDeferredCore();
+  let entered = 0;
+  let offered: unknown;
+  const results: unknown[] = [];
+  let rejected: string | undefined;
+  let nextCheckDefinition: string | undefined;
+  runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
+    entered++;
+    if (ownerEdit || recurring || managerRename) {
+      expect(params.prompt).toContain(
+        ownerEdit
+          ? "Land the refreshed reviewed PR"
+          : recurring
+            ? "CI passed"
+            : "Manager-authored instructions",
+      );
+    }
+    const admitted = await expectDefined(params.preparedRunAdmission, "scheduled admission").admit(
+      "gateway",
+      params.runId,
+    );
+    const lifecycleGeneration = getAgentEventLifecycleGeneration();
+    await params.onExecutionStarted?.({ lifecycleGeneration });
+    params.onExecutionPhase?.({ phase: "model_call_started" });
+    await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
+    if (restarting && entered === 1) {
+      expect(params.toolsAllow).toEqual(["github_publish"]);
+      const recorder = expectDefined(params.userTurnTranscriptRecorder, "cron transcript owner");
+      expect(await recorder.persistApproved()).toBeDefined();
+      restartEntered.resolve();
+      await restartContinue.promise;
+      throw createAgentRunRestartAbortError();
+    }
+    return withPreparedEmbeddedGatewayTools(
+      {
+        ...gatewayToolDefaults,
+        admittedRunContext: admitted,
+        sessionKey: targetKey,
+        sessionId: params.sessionId,
+      },
+      async () => {
+        expectDefined(getGatewayToolCallerIdentity(), "scheduled caller");
+        const tools = applyEmbeddedToolGrant(
+          await createOpenClawCodingToolsAsync({
+            ...toolDefaults,
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+            config: params.config,
+            sessionKey: targetKey,
+            sessionId: params.sessionId,
+            runId: params.runId,
+            operationalRunInstance: admitted.operationalRunInstance,
+            workspaceDir: params.workspaceDir,
+            cwd: params.cwd,
+            abortSignal: params.abortSignal,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
+            scheduledToolPolicy: params.scheduledToolPolicy,
+            trigger: params.trigger,
+            jobId: params.jobId,
+          }),
+          params.toolsAllow,
+          { toolMeta: getPluginToolMeta },
+        );
+        if (ownerEdit) {
+          nextCheckDefinition = resolveCronRequesterExecutionRevision(
+            expectDefined(context.cron.getJob(job.id), "before next_check"),
+          );
+          await expectDefined(
+            tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
+            "continuation automations",
+          ).execute("next-check", { action: "next_check", in: "3m" });
+          expect(
+            resolveCronRequesterExecutionRevision(
+              expectDefined(context.cron.getJob(job.id), "after next_check"),
+            ),
+          ).toBe(nextCheckDefinition);
+        }
+        const access = readSignedInRequester(admitted)?.requesterAccess;
+        if (scenario === "legacy attribution" || foreignTarget) {
+          expect(access).toBeUndefined();
+        } else {
+          expect(access?.profileId).toBe(profile.id);
+        }
+        if (scopedOperator) {
+          expect(access?.scopes).toEqual(client.connect.scopes);
+          const projectTools = await createOpenClawCodingToolsAsync({
+            ...toolDefaults,
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+            config: { ...config, tools: { allow: ["session_project"] } },
+            sessionKey: targetKey,
+            sessionId: params.sessionId,
+            runId: params.runId,
+            operationalRunInstance: admitted.operationalRunInstance,
+            senderIsOwner: false,
+            sessionProjectMoveEligible: true,
+            trigger: params.trigger,
+            jobId: params.jobId,
+          });
+          const listed = await expectDefined(
+            projectTools.find((tool) => tool.name === "session_project"),
+            "limited run's project tool",
+          ).execute("projects", { action: "list" });
+          expect(listed.details).toEqual({
+            projects:
+              scenario === "write-scoped operator"
+                ? [expect.objectContaining({ id: expectDefined(project, "project").id })]
+                : [],
+          });
+        }
+        if (selfRemoving) {
+          const automations = expectDefined(
+            tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
+            "scheduled self-cleanup tool",
+          );
+          await automations.execute("self-cleanup", { action: "remove", jobId: job.id });
+          expect(params.abortSignal?.aborted).toBe(false);
+          expect(context.cron.getJob(job.id)).toBeUndefined();
+        }
+        const publish = tools.find((tool) => tool.name === "github_publish");
+        offered = publish?.parameters;
+        if (publish) {
+          expect(JSON.stringify(offered)).toContain('"inspect"');
+          expect(JSON.stringify(offered)).toContain("merge");
+          for (const args of [
+            { action: "inspect" },
+            {
+              action: "merge",
+              requestId: publication.requestId,
+              expectedHeadCommit: publication.headCommit,
+              mergeMethod: "merge",
+            },
+          ]) {
+            try {
+              results.push(await publish.execute(`scheduled-${args.action}`, args));
+            } catch (error) {
+              rejected = String(error);
+            }
+          }
+        }
+        return { payloads: [{ text: "Continuation complete" }], meta: { agentMeta: {} } };
+      },
+    );
+  });
+  const finished = createDeferredCore();
+  let finishedEvent: CronEvent | undefined;
+  const { cron: execution, state: schedulerState } = createOperatorContinuationService({
+    config,
+    stateDir,
+    clock: clock.clock,
+    resolveGatewayContext,
+    runIsolated: runCronIsolatedAgentTurn,
+    onEvent: (event) => {
+      if (event.action === "finished" && event.jobId === job.id) {
+        finishedEvent = event;
+        finished.resolve();
+      }
+    },
+    ...(recurring
+      ? {
+          evaluateCronTrigger: async () => ({
+            kind: "evaluated" as const,
+            fire: true,
+            message: "CI passed",
+          }),
+        }
+      : {}),
+  });
+  context.cron = execution;
+  try {
+    await execution.start();
+    const reloaded = expectDefined(execution.getJob(job.id), "reloaded scheduled job");
+    if (scenario === "paused force run") {
+      expect(reloaded.enabled).toBe(false);
+      await execution.run(job.id, "force");
+    } else {
+      clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "scheduled timer"));
+      const tick = onTimer(schedulerState);
+      if (queuedEdit) {
+        await vi.waitFor(() => {
+          expect(execution.getJob(job.id)?.state.queuedAtMs).toEqual(expect.any(Number));
+        });
+        expect(execution.getJob(job.id)?.state.runningReceiptId).toBeUndefined();
+        expect(entered).toBe(0);
+        if (managerRename) {
+          await managerUpdate({ name: "Manager-authored instructions" });
+        }
+        updateCreator.resolve();
+        await Promise.race([creatorUpdated.promise, expectDefined(creation, "creator turn")]);
+        expect(entered).toBe(0);
+        releaseCreator.resolve();
+        await creation;
+        original?.release();
+        await creatorCron.waitForIdle();
+      }
+      if (restarting) {
+        await Promise.race([
+          restartEntered.promise,
+          tick.then(() => {
+            throw new Error(
+              `Continuation failed before restart: ${execution.getJob(job.id)?.state.lastError}`,
+            );
+          }),
+        ]);
+        restartContinue.resolve();
+      }
+      await tick;
+    }
+    await finished.promise;
+    await execution.waitForIdle();
+    if (selfRemoving) {
+      expect(execution.getJob(job.id)).toBeUndefined();
+      expect(entered).toBe(1);
+      if (scenario === "self removal then session replaced during merge") {
+        expect(finishedEvent).toMatchObject({ status: "error" });
+        expect(reads).toBe(2);
+        expect(results).toHaveLength(1);
+        expect(rejected).toMatch(/abort|authority|source|session/i);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+        return;
+      }
+      expect(finishedEvent, finishedEvent?.error).toMatchObject({
+        status: "ok",
+        completionStatus: "succeeded",
+        summary: "Continuation complete",
+      });
+      expect(rejected).toBeUndefined();
+      expect(merged).toBe(true);
+      expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+      const completed = expectDefined(accessor.loadSessionEntry(target), "completed session");
+      expect(completed.status).not.toBe("killed");
+      return;
+    }
+    const state = expectDefined(execution.getJob(job.id), "finished scheduled job").state;
+    if (memberForeign) {
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(merged).toBe(false);
+      return;
+    }
+    if (queuedEdit || recurring) {
+      expect(state.autoDisabled).toBeUndefined();
+    }
+    if (ownerEdit) {
+      expect(state.nextRunAtMs).toBe(clock.clock.now() + 180_000);
+      expect(
+        resolveCronRequesterExecutionRevision(
+          expectDefined(execution.getJob(job.id), "settled next_check"),
+        ),
+      ).toBe(nextCheckDefinition);
+    }
+    if (restarting) {
+      expect(state.lastRunStatus, state.lastError).toBe("error");
+      expect(execution.getJob(job.id)?.enabled).toBe(true);
+      expect(state.nextRunAtMs).toEqual(expect.any(Number));
+      expect(entered).toBe(1);
+      expect(writes).toEqual([]);
+      execution.stop();
+      await execution.waitForIdle();
+      await execution.start();
+      clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "restart retry"));
+      await onTimer(schedulerState);
+      await execution.waitForIdle();
+      expect(entered).toBe(2);
+      expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+      expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      execution.stop();
+      await execution.waitForIdle();
+      await execution.start();
+      await onTimer(schedulerState);
+      await execution.waitForIdle();
+      expect(entered).toBe(2);
+      return;
+    }
+    if (roleRevoked) {
+      expect(entered).toBe(0);
+      expect(state.lastRunStatus, state.lastError).toBe("error");
+      expect(state.lastError).toEqual(expect.any(String));
+      if (roleRevoked) {
+        expect(execution.getJob(job.id)?.enabled).toBe(true);
+        expect(state.consecutiveErrors).toBe(1);
+        await setCanonicalUserProfileRole(profile.id, "writer");
+        clock.setTime(expectDefined(state.nextRunAtMs, "retry after role returns"));
+        await onTimer(schedulerState);
+        await execution.waitForIdle();
+        expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      }
+    } else {
+      expect(state.lastRunStatus, state.lastError).toBe("ok");
+      expect(entered).toBe(1);
+      if (scenario === "current tool deny") {
+        expect(offered).toBeUndefined();
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+        expect(writes).toEqual([]);
+      } else if (scenario === "cron-scoped operator") {
+        expect(rejected).toContain("missing scope: operator.write");
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+      } else if (scenario === "legacy attribution" || scenario === "foreign target") {
+        expect(reads).toBe(1);
+        expect(results).toHaveLength(1);
+        expect(rejected).toMatch(/did not run the merge action/);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+      } else {
+        expect(rejected).toBeUndefined();
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+          { details: { state: "merged", mergeCommit: "b".repeat(40) } },
+        ]);
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(sharedPublication).toHaveBeenCalled();
+        if (scenario === "paused force run") {
+          expect(execution.getJob(job.id)).toMatchObject({
+            enabled: false,
+            schedule: job.schedule,
+          });
+        }
+      }
+      if (scenario === "role revoked during merge") {
+        clock.setTime(expectDefined(state.nextRunAtMs, "next occurrence after admitted merge"));
+        await onTimer(schedulerState);
+        await execution.waitForIdle();
+        expect(entered).toBe(1);
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(execution.getJob(job.id)).toMatchObject({
+          enabled: true,
+          state: { lastRunStatus: "error", consecutiveErrors: 1, lastError: expect.any(String) },
+        });
+        expect(finishedEvent).toMatchObject({ status: "error" });
+      }
+    }
+  } finally {
+    updateCreator.resolve();
+    releaseCreator.resolve();
+    await creation?.catch(() => {});
+    original?.release();
+    restartContinue.resolve();
+    execution.stop();
+    await execution.waitForIdle();
+  }
+});

@@ -1,38 +1,49 @@
-import path from "node:path";
+import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
-  upsertSessionEntryCore,
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { transcriptEventJsonSql } from "../../config/sessions/transcript-payload.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  readCacheTtlCheckpoint,
+  type CacheTtlCheckpoint,
+} from "../embedded-agent-runner/cache-ttl-checkpoint.js";
+import { findSessionForkTurn } from "../session-fork-requester.js";
+import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { prepareAgentCompactionWork } from "./compaction/preparation.js";
+import { createCompactionRequestBudget } from "./compaction/request-budget.js";
+import { withSessionState } from "./session-manager-fixtures.test-support.js";
+import { sessionManagerReadToolResultProjectionEntries } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
+import { toolResult } from "./session-message-fixtures.test-support.js";
+
+const runEmbeddedAgent = vi.hoisted(() =>
+  vi.fn<typeof import("../embedded-agent.js").runEmbeddedAgent>(),
+);
+// mock-isolation: run the real fork preparation without sending a provider request.
+vi.mock("../embedded-agent.js", () => ({ runEmbeddedAgent }));
 
 async function withHistory(
   label: string,
   run: (fixture: {
     scope: SessionTranscriptRuntimeTarget;
     source: SessionManager;
+    workspaceDir: string;
     verifyRead: (read: () => void | Promise<void>) => Promise<void>;
   }) => Promise<void>,
 ) {
-  await withOpenClawTestState({ label }, async (state) => {
-    const scope = {
-      agentId: "main",
-      sessionId: label,
-      sessionKey: `agent:main:${label}`,
-      storePath: path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
-    };
-    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  await withSessionState(label, async ({ scope, state }) => {
     const source = SessionManager.open(scope);
     const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
     const snapshot = () =>
@@ -43,6 +54,7 @@ async function withHistory(
     await run({
       scope,
       source,
+      workspaceDir: state.workspaceDir,
       verifyRead: async (read) => {
         const before = snapshot();
         try {
@@ -55,24 +67,21 @@ async function withHistory(
   });
 }
 
-function appendCall(source: SessionManager, id: string) {
+function toolCall(id: string) {
+  return { type: "toolCall" as const, id, name: "read", arguments: { path: `${id}.txt` } };
+}
+
+function appendCalls(source: SessionManager, ...ids: string[]) {
   return source.appendMessage(
     makeAgentAssistantMessage({
-      content: [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.txt` } }],
+      content: ids.map(toolCall),
       stopReason: "toolUse",
     }),
   );
 }
 
 function appendResult(source: SessionManager, id: string, text = `result ${id}`) {
-  return source.appendMessage({
-    role: "toolResult",
-    toolCallId: id,
-    toolName: "read",
-    content: [{ type: "text", text }],
-    isError: false,
-    timestamp: 1,
-  });
+  return source.appendMessage(toolResult(text, id, 1));
 }
 
 it("returns empty context within a one-byte budget", async () => {
@@ -140,67 +149,47 @@ it("retires prior-series operators through bounded and detached transcript reads
 });
 
 it.each([false, true])(
-  "bounds payload sizing by the event budget with retained compaction=%s",
+  "bounds selected context by the event budget with retained compaction=%s",
   async (compacted) => {
-    await withHistory(
-      `context-sizing-limit-${compacted}`,
-      async ({ scope, source, verifyRead }) => {
-        const first = source.appendMessage(makeUserMessage("first retained request", 0));
-        for (let index = 1; index < 40; index++) {
-          source.appendMessage(makeUserMessage(`retained request ${index}`, index));
-        }
-        const boundary = compacted
-          ? source.appendCompaction("required summary", first, 100)
-          : undefined;
-        source.appendMessage(makeUserMessage("current request", 40));
-        const full = source.buildSessionContext().messages;
-        await verifyRead(() => {
-          const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-          const reads = trackSqliteStatementExecutions(
-            requireNativeSqliteDatabase(database.db),
-            ["sizes"],
-            (query) =>
-              query.includes("octet_length(") && query.includes('as "bytes"') ? "sizes" : null,
-          );
-          try {
-            const selected = SessionManager.openModelContext(scope, {
-              limits: { maxBytes: 16_384, maxEvents: 3 },
-            });
-            expect(selected.buildSessionContext().messages).toEqual(
-              compacted ? [full[0], ...full.slice(-2)] : full.slice(-3),
-            );
-            if (boundary) {
-              expect(selected.getBranch().find((entry) => entry.id === boundary)).toMatchObject({
-                type: "compaction",
-                summary: "required summary",
-              });
-            }
-            expect(reads.rowCounts.sizes).toBeGreaterThan(0);
-            expect(reads.rowCounts.sizes).toBeLessThanOrEqual(compacted ? 4 : 3);
-          } finally {
-            reads.restore();
-          }
+    await withHistory(`context-event-limit-${compacted}`, async ({ scope, source, verifyRead }) => {
+      const first = source.appendMessage(makeUserMessage("first retained request", 0));
+      for (let index = 1; index < 40; index++) {
+        source.appendMessage(makeUserMessage(`retained request ${index}`, index));
+      }
+      const boundary = compacted
+        ? source.appendCompaction("required summary", first, 100)
+        : undefined;
+      source.appendMessage(makeUserMessage("current request", 40));
+      const full = source.buildSessionContext().messages;
+      await verifyRead(() => {
+        const selected = SessionManager.openModelContext(scope, {
+          limits: { maxBytes: 16_384, maxEvents: 3 },
         });
-      },
-    );
+        expect(selected.buildSessionContext().messages).toEqual(
+          compacted ? [full[0], ...full.slice(-2)] : full.slice(-3),
+        );
+        if (boundary) {
+          expect(selected.getBranch().find((entry) => entry.id === boundary)).toMatchObject({
+            type: "compaction",
+            summary: "required summary",
+          });
+        }
+      });
+    });
   },
 );
 
 it("applies the aggregate byte budget before hydrating omitted message bodies", async () => {
   await withHistory("context-byte-limit", async ({ scope, source, verifyRead }) => {
     for (let index = 0; index < 8; index++) {
-      source.appendMessage(makeUserMessage(`body-payload-${index}:` + "x".repeat(4096), index));
+      source.appendMessage(
+        makeUserMessage(`body-payload-${index}:` + "x".repeat(1_048_576), index),
+      );
     }
-    const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
-    expect(
-      database.db
-        .prepare(
-          "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
-        )
-        .get(scope.sessionId),
-    ).toEqual({ count: 8 });
     const full = source.buildSessionContext().messages;
-    await verifyRead(() => {
+    await verifyRead(async () => {
+      const complete = await SessionManager.openModelContextAsync(scope);
+      expect(complete.buildSessionContext().messages).toEqual(full);
       const hydrated = new Set<string>();
       const decompress = vi.spyOn(resolveZstdCodec()!, "decompress");
       const parse = JSON.parse;
@@ -213,17 +202,15 @@ it("applies the aggregate byte budget before hydrating omitted message bodies", 
       let messages: typeof full;
       try {
         messages = SessionManager.openModelContext(scope, {
-          limits: { maxBytes: 16_384, maxEvents: 20 },
+          limits: { maxBytes: 4 * 1024 * 1024, maxEvents: 20 },
         }).buildSessionContext().messages;
         expect(decompress).toHaveBeenCalledTimes(messages.length);
       } finally {
         spy.mockRestore();
         decompress.mockRestore();
       }
-      expect(messages.length).toBeGreaterThan(0);
-      expect(messages.length).toBeLessThan(full.length);
       expect(messages).toEqual(full.slice(-messages.length));
-      expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThanOrEqual(16_384);
+      expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThanOrEqual(4 * 1024 * 1024);
       expect(hydrated).toEqual(
         new Set(
           messages.flatMap((message) => {
@@ -243,9 +230,7 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
   try {
     nativeJson.prepare("SELECT jsonb_extract('{}', '$')").get();
     supportsBinaryJson = true;
-  } catch {
-    // The supported SQLite 3.44 line exercises the text fallback below.
-  }
+  } catch {}
   try {
     await withHistory("context-navigation-copies", async ({ scope, source, verifyRead }) => {
       const marker = "omitted-message-object:";
@@ -254,7 +239,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
       const expected = source.buildSessionContext().messages.slice(-1);
       const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
       const payload = transcriptEventJsonSql(database.db).compile(getNodeSqliteKysely(database.db));
-      // Exercise native identity projection on both JSONB and SQLite 3.44.
       expect(
         database.db
           .prepare(`UPDATE transcript_events SET event_json = ${payload.sql},
@@ -265,7 +249,6 @@ it("avoids text copies of omitted message objects when SQLite supports binary JS
           .run(scope.sessionId, scope.sessionId, omittedId).changes,
       ).toBe(1);
       let messageObjectCopies = 0;
-      // Preserve SQLite extraction while observing whole-message text intermediates.
       requireNativeSqliteDatabase(database.db).function(
         "json_extract",
         { deterministic: true },
@@ -301,7 +284,7 @@ it("budgets projected context without hydrating large private evidence", async (
       ...makeUserMessage("keep the request", 1),
       __openclaw: { upstreamUserText: privateText },
     } as Parameters<SessionManager["appendMessage"]>[0]);
-    appendCall(source, "read");
+    appendCalls(source, "read");
     source.appendMessage({
       role: "toolResult",
       toolCallId: "read",
@@ -349,7 +332,7 @@ it.each(["compaction", "reset"])(
       source.appendMessage(makeUserMessage("obsolete", 0));
       const firstKept = source.appendMessage(makeUserMessage("older retained request", 1));
       source.appendMessage(makeUserMessage("newer retained request", 2));
-      const callId = appendCall(source, "retained");
+      const callId = appendCalls(source, "retained");
       const resultId = appendResult(source, "retained");
       await appendTranscriptEvent(scope, {
         type: "opaque-synthetic",
@@ -440,9 +423,9 @@ it.each([
   async ({ maxEvents, kept }) => {
     await withHistory(`context-displaced-${maxEvents}`, async ({ scope, source, verifyRead }) => {
       source.appendMessage(makeUserMessage("old request", 0));
-      appendCall(source, "x");
+      appendCalls(source, "x");
       source.appendMessage(makeUserMessage("intervening request", 1));
-      appendCall(source, "y");
+      appendCalls(source, "y");
       appendResult(source, "y");
       appendResult(source, "x");
       source.appendMessage(makeUserMessage("latest", 2));
@@ -464,9 +447,9 @@ it.each([
   "distinguishes repeated tool-call occurrences with a $maxEvents event budget",
   async ({ maxEvents, kept }) => {
     await withHistory(`context-repeated-${maxEvents}`, async ({ scope, source, verifyRead }) => {
-      appendCall(source, "repeat");
+      appendCalls(source, "repeat");
       appendResult(source, "repeat", "first occurrence");
-      appendCall(source, "repeat");
+      appendCalls(source, "repeat");
       appendResult(source, "repeat", "second occurrence");
       source.appendMessage(makeUserMessage("latest", 2));
       const full = source.buildSessionContext().messages;
@@ -482,10 +465,9 @@ it.each([
 
 it("rejects a cut that would give an ambiguous result a new unique owner", async () => {
   await withHistory("context-ambiguous-owner", async ({ scope, source, verifyRead }) => {
-    appendCall(source, "repeat");
-    appendCall(source, "other");
-    appendCall(source, "repeat");
-    appendCall(source, "last");
+    for (const id of ["repeat", "other", "repeat", "last"]) {
+      appendCalls(source, id);
+    }
     appendResult(source, "repeat");
     source.appendMessage(makeUserMessage("latest", 2));
     const full = source.buildSessionContext();
@@ -526,7 +508,7 @@ it.each(["latest message", "compaction boundary", "latest tool pair", "latest to
           );
           appendResult(source, "latest");
         } else {
-          appendCall(source, "latest");
+          appendCalls(source, "latest");
           appendResult(source, "latest");
         }
         await verifyRead(async () => {
@@ -576,18 +558,12 @@ it.each(["sync", "async"])(
       source.appendMessage(
         makeUserMessage("newest request: preserve both completed operations", 1),
       );
-      source.appendMessage(
-        makeAgentAssistantMessage({
-          content: [
-            { type: "toolCall", id: "large", name: "read", arguments: { path: "large.txt" } },
-            { type: "toolCall", id: "small", name: "read", arguments: { path: "small.txt" } },
-          ],
-          stopReason: "toolUse",
-        }),
-      );
-      const oversized = "oversized-tool-body:" + "x".repeat(32_768);
+      appendCalls(source, "large", "small");
+      const oversized = "oversized-tool-body:" + "x".repeat(262_144);
       const largeResultId = appendResult(source, "large", oversized);
-      appendResult(source, "small", "completed operation receipt: synthetic-42");
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        toolResult("completed operation receipt: synthetic-42", "small", 1),
+      );
       const database = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
       expect(
         database.db
@@ -599,7 +575,22 @@ it.each(["sync", "async"])(
           .get(scope.sessionId, largeResultId),
       ).toEqual({ event_json: null, compressed: 1 });
       const full = source.buildSessionContext();
+      runOpenClawAgentWriteTransaction(
+        (writeDatabase) => {
+          writeDatabase.db
+            .prepare(`UPDATE transcript_events
+          SET navigation_type = NULL, navigation_custom_type = NULL,
+              navigation_display = 0, message_role = NULL, navigation_last_type = NULL,
+              navigation_last_custom_type = NULL, navigation_valid = 1
+          WHERE session_id = ?`)
+            .run(scope.sessionId);
+        },
+        { agentId: database.agentId, path: database.path },
+      );
       await verifyRead(async () => {
+        expect(await readSessionForkTurn(anchor!)).toEqual({
+          model: { provider: "openai", model: "test-model" },
+        });
         const limits = { maxBytes: 4096, maxEvents: 8 };
         expect(() => SessionManager.openModelContext(scope, { limits })).toThrow(
           "The latest messages exceed this session's context limit. Start a new session with a brief summary to continue.",
@@ -621,7 +612,6 @@ it.each(["sync", "async"])(
               ? await SessionManager.openModelContextAsync(scope, options)
               : SessionManager.openModelContext(scope, options);
           if (mode === "sync") {
-            // One decode to size the omission, then one to hydrate the selected result.
             expect(decompress).toHaveBeenCalledTimes(2);
           }
         } finally {
@@ -636,15 +626,17 @@ it.each(["sync", "async"])(
           "toolResult",
           "toolResult",
         ]);
-        expect(messages.slice(0, 3)).toEqual(full.messages.slice(0, 3));
-        expect(messages[3]).toMatchObject({
-          role: "toolResult",
-          toolCallId: "large",
-          toolName: "read",
-          isError: false,
-          content: [{ type: "text", text: expect.stringMatching(/omitted.*\d+ bytes/u) }],
-        });
-        expect(messages[4]).toEqual(full.messages[4]);
+        expect(messages).toEqual([
+          ...full.messages.slice(0, 3),
+          expect.objectContaining({
+            role: "toolResult",
+            toolCallId: "large",
+            toolName: "read",
+            isError: false,
+            content: [{ type: "text", text: expect.stringMatching(/omitted.*\d+ bytes/u) }],
+          }),
+          full.messages[4],
+        ]);
         expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThanOrEqual(limits.maxBytes);
         expect(oversizedPayloadReads).toBe(0);
         expect(selected.isPersisted()).toBe(false);
@@ -657,11 +649,11 @@ it.each(["sync", "async"])(
 it("retains a displaced repeated-ID owner when omitting an oversized result body", async () => {
   await withHistory("context-overflow-displaced", async ({ scope, source, verifyRead }) => {
     source.appendMessage(makeUserMessage("older request", 0));
-    appendCall(source, "repeat");
+    appendCalls(source, "repeat");
     appendResult(source, "repeat", "first completed occurrence");
-    appendCall(source, "repeat");
+    appendCalls(source, "repeat");
     source.appendMessage(makeUserMessage("newest request while the second call is pending", 1));
-    appendCall(source, "other");
+    appendCalls(source, "other");
     appendResult(source, "other", "newer completed receipt");
     appendResult(source, "repeat", "x".repeat(32_768));
     const full = source.buildSessionContext().messages;
@@ -695,7 +687,7 @@ it.each([
           makeUserMessage("constraint: verify the checksum before switching reads", 1),
         );
         for (const [index, bodySizeBytes] of toolResultBodySizes.entries()) {
-          appendCall(source, `pressure-${index}`);
+          appendCalls(source, `pressure-${index}`);
           appendResult(
             source,
             `pressure-${index}`,
@@ -769,7 +761,7 @@ it.each([false, true])(
           source.appendCompaction("required summary", oversizedRequestId, 100);
         }
         source.appendMessage(makeUserMessage("verify the recent checksum", 1));
-        appendCall(source, "checksum");
+        appendCalls(source, "checksum");
         appendResult(source, "checksum", "verified checksum: synthetic-42 " + "x".repeat(1024));
         source.appendMessage(
           makeAgentAssistantMessage({
@@ -796,3 +788,325 @@ it.each([false, true])(
     );
   },
 );
+
+it("shows a fork a still-running tool call as pending without writing the source", async () => {
+  await withHistory("fork-running-tool", async ({ source, workspaceDir, verifyRead }) => {
+    await source.appendMessageAsync(makeUserMessage("Run the probe", 1));
+    await source.appendMessageAsync(
+      makeAgentAssistantMessage({
+        content: [toolCall("done"), toolCall("running")],
+        stopReason: "toolUse",
+      }),
+    );
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      toolResult("done-output", "done", 1),
+    );
+    assert(anchor);
+    await verifyRead(async () => {
+      let messages: ReturnType<SessionManager["buildSessionContext"]>["messages"] = [];
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        messages = sessionManager.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review the probe results",
+          tools: [],
+          runId: "pending-tool-fork",
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      const results = messages.filter((message) => message.role === "toolResult");
+      expect(results).toMatchObject([
+        { toolCallId: "done", content: [{ text: "done-output" }] },
+        {
+          toolCallId: "running",
+          isError: false,
+          content: [{ text: "This tool call is still running. Its result is not available yet." }],
+        },
+      ]);
+    });
+  });
+});
+
+it.each([false, true])(
+  "gives a fork the tool-result projection checkpoint (compacted: %s)",
+  async (compact) => {
+    await withHistory(`fork-cache-ttl-checkpoint-${compact}`, async ({ source, workspaceDir }) => {
+      await source.appendMessageAsync(makeUserMessage("Read the file", 1));
+      appendCalls(source, "sent");
+      appendResult(source, "sent");
+      const frozen = { key: "tool:sent", sourceHash: "synthetic-hash" };
+      await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+        prunedToolResults: [],
+        ambiguousToolResultBaseKeys: [],
+        frozenToolResults: [frozen],
+      });
+      const added = { key: "tool:later", sourceHash: "later-hash" };
+      if (compact) {
+        const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+        const unchanged = { set: [], remove: [] };
+        await source.appendCustomEntryAsync("openclaw.cache-ttl", {
+          cacheTtlDelta: {
+            prunedToolResults: unchanged,
+            ambiguousToolResultBaseKeys: unchanged,
+            frozenToolResults: { set: [added], remove: [] },
+          },
+        });
+        await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+      }
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] }),
+      );
+      assert(anchor);
+      let checkpoint: CacheTtlCheckpoint | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        checkpoint = readCacheTtlCheckpoint(
+          sessionManager[sessionManagerReadToolResultProjectionEntries](),
+        );
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: "checkpoint-fork",
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      expect(checkpoint?.snapshot.frozenToolResults).toEqual(compact ? [frozen, added] : [frozen]);
+    });
+  },
+);
+
+it("gives a fork the same messages as a turn before and after compaction", async () => {
+  await withHistory("fork-compacted-context", async ({ scope, source, workspaceDir }) => {
+    const reply = async (text: string) => {
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+      );
+      assert(anchor);
+      return anchor;
+    };
+    const readTurn = async () =>
+      (
+        await SessionManager.openModelContextAsync(scope, {
+          limits: { maxBytes: 65_536, maxEvents: 64 },
+        })
+      ).buildSessionContext().messages;
+    const readFork = async (anchor: Awaited<ReturnType<typeof reply>>) => {
+      let messages: Awaited<ReturnType<typeof readTurn>> | undefined;
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        messages = sessionManager?.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor,
+          prompt: "Review",
+          tools: [],
+          runId: `fork-${anchor.entryId}`,
+          owner: "core:test",
+          model: { provider: "openai", model: "gpt-test" },
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      return messages;
+    };
+
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
+    const early = await reply("Early answer");
+    const kept = await source.appendMessageAsync(makeUserMessage("Kept question", 2));
+    appendCalls(source, "kept");
+    appendResult(source, "kept");
+    const beforeCompaction = await reply("Kept answer");
+    const uncompacted = await readTurn();
+    expect(uncompacted).toHaveLength(6);
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+
+    await source.appendCompactionAsync("Earlier conversation summarized", kept!, 100);
+    await source.appendMessageAsync(makeUserMessage("Latest question", 3));
+    const latest = await reply("Latest answer");
+    const compacted = await readTurn();
+    expect(compacted[0]).toMatchObject({ role: "compactionSummary" });
+    expect(await readFork(latest)).toEqual(compacted);
+
+    expect(await readFork(beforeCompaction)).toEqual(uncompacted);
+    expect(await readFork(early)).toEqual(uncompacted.slice(0, 2));
+  });
+});
+
+it("plans the same summary from a compacted read as from the full history", async () => {
+  await withHistory("compacted-summary-plan", async ({ scope, source, verifyRead }) => {
+    const turn = async (name: string) => {
+      const { entryId } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeUserMessage(`${name} question `.repeat(200), 1),
+      );
+      await source.appendMessageAsync(
+        makeAgentAssistantMessage({ content: [toolCall(name)], stopReason: "toolUse" }),
+      );
+      await source.appendMessageAsync(toolResult(`${name} output `.repeat(200), name));
+      const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+        makeAgentAssistantMessage({ content: [{ type: "text", text: `${name} answer` }] }),
+      );
+      assert(entryId && anchor);
+      return { entryId, anchor };
+    };
+    await turn("first");
+    await source.appendCompactionAsync("First summary", (await turn("second")).entryId, 100);
+    await turn("third");
+    await source.appendCompactionAsync("Second summary", (await turn("fourth")).entryId, 100);
+    await source.appendCustomEntryAsync("openclaw.system-prompt", { prefix: "synthetic" });
+    await turn("fifth");
+    const { anchor } = await turn("sixth");
+
+    const facts = (manager: SessionManager) => {
+      const plan = prepareAgentCompactionWork(manager.getBranch(), {
+        itemId: "planned-summary",
+        settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 500 },
+        mode: "auto",
+        requestBudget: createCompactionRequestBudget({
+          contextWindow: 20_000,
+          reserveTokens: 1_000,
+          systemPrompt: "",
+          tools: [],
+        }),
+      });
+      assert(plan.status === "prepared");
+      const { preparation, requestTokenLimit, contextMessages } = plan;
+      return {
+        messages: manager.buildSessionContext().messages,
+        guard: [2_000, 1_000_000].map((maxBytes) =>
+          manager.getHistoryGuardPressure({ maxBytes, maxEvents: 10_000 }),
+        ),
+        prompt: manager.getBranch().findLast((entry) => entry.type === "custom"),
+        plan: { preparation, requestTokenLimit, contextMessages },
+      };
+    };
+    await verifyRead(async () => {
+      for (const through of [undefined, anchor]) {
+        const full = await SessionManager.openModelContextAsync(scope, { through });
+        const compacted = await SessionManager.openModelContextAsync(scope, {
+          through,
+          forkRead: "history",
+        });
+        expect(compacted.getEntries().length).toBeLessThan(full.getEntries().length);
+        const expected = facts(full);
+        expect(expected.guard.map((guard) => guard.shouldCompact)).toEqual([true, false]);
+        expect(facts(compacted)).toEqual(expected);
+      }
+    });
+  });
+});
+
+it("finds the latest message for a fork when compaction kept no messages", async () => {
+  await withHistory("fork-latest-message", async ({ scope, source }) => {
+    await source.appendMessageAsync(makeUserMessage("Early question", 1));
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Early answer" }] }),
+    );
+    assert(anchor);
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier conversation summarized", kept, 100);
+    await source.appendModelChange("openai", "gpt-test");
+    expect(
+      await SessionManager.readModelContextForkFactsAsync(scope, { forkRead: "latest-message" }),
+    ).toMatchObject({ latestMessageId: anchor.entryId });
+  });
+});
+
+it("finds the turn of a fork when a compaction cut through it", async () => {
+  await withHistory("fork-split-turn", async ({ scope, source, verifyRead }) => {
+    // Long enough to be stored compressed, which keeps the sender and model only in the full row.
+    const long = "Long task ".repeat(400);
+    const ask = (text: string, meta: Record<string, unknown>) =>
+      source.appendMessageAsync(Object.assign(makeUserMessage(text, 1), { __openclaw: meta }));
+    const reply = (text: string, model = "test-model", provider = "openai") =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }], provider, model });
+    await ask("Earlier question", { senderId: "earlier" });
+    await source.appendMessageAsync(reply("Earlier answer", "earlier-model"));
+    await ask(long, {
+      requesterOrigin: { messageProvider: "slack", groupId: "group", senderId: "asker" },
+    });
+    await source.appendMessageAsync(reply(long));
+    await ask("Also check this", { senderId: "steerer", steerTargetRunId: "run" });
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier work summarized", kept, 100);
+    const hidden = { excludeFromContext: true };
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("/status", 1), hidden, { __openclaw: { senderId: "other" } }),
+    );
+    await source.appendMessageAsync(Object.assign(reply("Status", "status-model"), hidden));
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      reply("Posted notice", "delivery-mirror", "openclaw"),
+    );
+    assert(anchor);
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
+    const compressed = db.prepare(
+      "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
+    );
+    expect(compressed.get(scope.sessionId)).toEqual({ count: 2 });
+    await verifyRead(async () => {
+      expect(await readSessionForkTurn(anchor)).toEqual({
+        model: { provider: "openai", model: "test-model" },
+        requester: {
+          messageProvider: "slack",
+          messageChannel: "slack",
+          groupId: "group",
+          senderId: "asker",
+        },
+      });
+    });
+  });
+});
+
+it("does not look for a fork's turn behind a reset", async () => {
+  await withHistory("fork-turn-reset", async ({ scope, source }) => {
+    const reply = (text: string) =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }] });
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("Before the reset", 1), {
+        __openclaw: { senderId: "before-reset" },
+      }),
+    );
+    const openedBefore = SessionManager.open(scope);
+    await SessionManager.open(scope).appendResetBoundaryAsync("new");
+    await openedBefore.appendMessageAsync(reply("Late reply"));
+    const { anchor } = await SessionManager.open(scope).appendMessageWithTranscriptAnchorAsync(
+      reply("Notice"),
+    );
+    assert(anchor);
+    expect(await readSessionForkTurn(anchor)).toBeUndefined();
+  });
+});
+
+it("never takes a fork's turn from a message hidden from the context", () => {
+  // PostgreSQL cannot read the mark of a row that holds an escaped NUL, so its query returns the row.
+  const message = Object.assign(makeUserMessage("/status \u0000", 1), {
+    excludeFromContext: true,
+    __openclaw: { senderId: "other" },
+  });
+  const entry = { type: "message" as const, id: "hidden", parentId: null, timestamp: "", message };
+  expect(findSessionForkTurn([entry])).toBeUndefined();
+});

@@ -1,4 +1,4 @@
-import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
+import type { WorkerProvider, WorkerRetentionPolicy } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildCrabboxAllocationArgs,
   type resolveCrabboxProvisionProfile,
@@ -10,17 +10,15 @@ import {
   parseForkedCheckpoint,
 } from "./crabbox-worker-warm-image-checkpoint.js";
 import type { CrabboxWarmImagePolicy } from "./crabbox-worker-warm-image-policy.js";
+import type { WarmAllocationRecord, WarmStartStatus } from "./crabbox-worker-warm-image-records.js";
 import {
-  assertCrabboxWarmImageMigrationReady,
   isCrabboxCaptureRefusalRetained,
   withCrabboxWarmImageGeneration,
-  type CrabboxState,
-  type WarmAllocationRecord,
-  type WarmStartStatus,
   type openCrabboxWarmImageStore,
 } from "./crabbox-worker-warm-image-store.js";
 
 export type AllocationContext = CheckpointContext & {
+  retention?: WorkerRetentionPolicy;
   id: string;
   provider: string;
   reportStartStatus?: (status: WarmStartStatus) => void;
@@ -45,24 +43,33 @@ type Store = ReturnType<typeof openCrabboxWarmImageStore>;
 type AllocationOwner = NonNullable<Awaited<ReturnType<Store["lookupLease"]>>>;
 
 export function createCrabboxWarmImageAllocation({
-  state,
+  assertMigrationReady,
   lookupLease,
   selectAllocation,
   openStore,
+  verifyCheckpoint,
   policy,
   assertCurrent,
 }: {
-  state: CrabboxState;
+  assertMigrationReady: () => Promise<void>;
   lookupLease: Store["lookupLease"];
   selectAllocation: (
     context: AllocationContext,
     profile: AllocationContext["profile"] & { class: string },
   ) => Promise<AllocationOwner>;
   openStore: () => Store;
+  verifyCheckpoint: (
+    context: AllocationContext,
+    key: string,
+    checkpointId: string,
+    retireHeld?: boolean,
+  ) => Promise<unknown>;
   policy: CrabboxWarmImagePolicy;
   assertCurrent: (context: CheckpointContext) => void;
 }) {
-  return async (context: AllocationContext): Promise<WarmAllocationRecord["choice"]> => {
+  return async (
+    context: AllocationContext,
+  ): Promise<WarmAllocationRecord["choice"] & { warmupPolicyNotice?: string }> => {
     assertCurrent(context);
     let startStatus: WarmStartStatus = {
       mode: "cold",
@@ -87,7 +94,7 @@ export function createCrabboxWarmImageAllocation({
       }
     }
     if (context.profile.warmImage) {
-      await assertCrabboxWarmImageMigrationReady(state);
+      await assertMigrationReady();
       const owner = await selectAllocation(context, context.profile);
       const record = await openStore().lookup(owner.key);
       startStatus =
@@ -106,7 +113,7 @@ export function createCrabboxWarmImageAllocation({
                   ? "preparing"
                   : "provisioning",
             };
-      context.reportStartStatus?.(startStatus);
+      context.reportStartStatus?.({ ...startStatus, startupPhase: "allocating" });
       if (owner.choice.kind === "checkpoint") {
         const checkpointId = owner.choice.checkpointId;
         parseForkedCheckpoint(
@@ -121,7 +128,10 @@ export function createCrabboxWarmImageAllocation({
               "--json",
             ],
             context.timeoutMs(),
-          ),
+          ).catch(async (error: unknown) => {
+            await verifyCheckpoint(context, owner.key, checkpointId, true);
+            throw error;
+          }),
           { checkpointId, leaseId: context.id, provider: context.provider, slug: context.slug },
         );
         await openStore().update(owner.key, (current) => {
@@ -139,11 +149,11 @@ export function createCrabboxWarmImageAllocation({
       }
     }
     if (!context.profile.warmImage) {
-      context.reportStartStatus?.(startStatus);
+      context.reportStartStatus?.({ ...startStatus, startupPhase: "allocating" });
     }
     assertCurrent(context);
-    await runProvisionWarmup(context);
-    return { kind: "cold" };
+    const warmupPolicyNotice = await runProvisionWarmup(context);
+    return { kind: "cold", warmupPolicyNotice };
   };
 }
 
@@ -154,17 +164,23 @@ export function createCrabboxWarmImageStartContext(
   prepareProject: boolean,
 ) {
   let status: WarmStartStatus | undefined;
+  const report = (next: WarmStartStatus) => {
+    status = next;
+    options?.reportStartStatus?.(next);
+  };
   return {
     binary,
     provider,
     prepareProject,
-    reportStartStatus: (next: WarmStartStatus) => {
-      status = next;
-      options?.reportStartStatus?.(next);
+    reportStartStatus: report,
+    reportStartupPhase: (startupPhase: WarmStartStatus["startupPhase"]) => {
+      if (status) {
+        report({ ...status, startupPhase });
+      }
     },
     onCaptureStart: () => {
       if (status) {
-        options?.reportStartStatus?.({ ...status, phase: "saving" });
+        options?.reportStartStatus?.({ ...status, phase: "saving", startupPhase: "saving" });
       }
     },
     onCaptureEnd: () => {

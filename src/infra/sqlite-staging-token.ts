@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql, type RawBuilder } from "kysely";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { hasErrnoCode } from "./errors.js";
+import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
+import { readSqliteDatabaseAdmissionIdentity } from "./sqlite-database-admission-record.js";
+import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admission-wait.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { withSqliteNativeOpen } from "./sqlite-error-diagnostics.js";
+import { assertDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
 export const SQLITE_STAGING_TOKEN_FILES = [
   "owner.sqlite",
@@ -24,17 +27,42 @@ export class SqliteStagingRetiredError extends Error {
   }
 }
 
-/** Native transactions fence private staging admission and committed retirement. */
 export function acquireSqliteStagingToken(
   directory: string,
   mode: "create" | "read" | "reclaim",
-  options: { allowMissing?: boolean } = {},
+  options: {
+    allowMissing?: boolean;
+    expectedIdentity?: DatabaseFileIdentity;
+    exclusiveCreate?: boolean;
+  } = {},
+): SqliteStagingToken {
+  const settle = withSqliteDatabaseAdmissionSettlement;
+  const acquire = () => acquireStagingToken(directory, mode, options);
+  const token = mode === "create" ? acquire() : settle(acquire);
+  const settled: SqliteStagingToken = Object.assign(
+    (retiring?: boolean) => settle(() => token(retiring)),
+    {
+      beginRetirement: () => {
+        settle(() => token.beginRetirement());
+        return settled;
+      },
+    },
+  );
+  return settled;
+}
+
+function acquireStagingToken(
+  directory: string,
+  mode: "create" | "read" | "reclaim",
+  options: {
+    allowMissing?: boolean;
+    expectedIdentity?: DatabaseFileIdentity;
+    exclusiveCreate?: boolean;
+  },
 ): SqliteStagingToken {
   const location = path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]);
   const readIdentity = (pathname: string, kind: "directory" | "file") => {
     const stat = fs.lstatSync(pathname, { bigint: true });
-    // Windows may report zero identities under contention. Read-compatible
-    // identity matching is insufficient authority for destructive retirement.
     if (
       !(kind === "directory" ? stat.isDirectory() : stat.isFile()) ||
       (process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n))
@@ -44,34 +72,52 @@ export function acquireSqliteStagingToken(
     return stat;
   };
   const directoryIdentity = readIdentity(directory, "directory");
-  // Check sidecars before SQLite may recover or remove a private journal.
-  const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
-    fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
-  );
-  const existing = family[0];
-  if (
-    family.some(
-      (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
-    ) ||
-    (!existing && mode !== "create" && !options.allowMissing)
-  ) {
+  const readExistingToken = () => {
+    const family = SQLITE_STAGING_TOKEN_FILES.map((file) =>
+      fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
+    );
+    if (
+      family.some(
+        (file) => file && (!file.isFile() || (process.getuid && file.uid !== process.getuid())),
+      )
+    ) {
+      throw new Error("SQLite snapshot token ownership is unknown");
+    }
+    return family[0];
+  };
+  let existing = readExistingToken();
+  if (!existing && mode !== "create" && !options.allowMissing) {
     throw new Error("SQLite snapshot token ownership is unknown");
   }
   if (mode === "create" && !existing) {
-    // Snapshot, plugin capture, and backup owners create before publishing their private directory.
-    fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    try {
+      fs.writeFileSync(location, "", { flag: "wx", mode: 0o644 });
+    } catch (error) {
+      if (!hasErrnoCode(error, "EEXIST")) {
+        throw error;
+      }
+      existing = readExistingToken();
+    }
   }
   const tokenExists = existing !== undefined || mode === "create";
-  // Legacy readers may supply a parent without a token; fresh owners never recreate a removed inode.
   const existingIdentity = tokenExists ? readIdentity(location, "file") : undefined;
+  if (options.expectedIdentity) {
+    if (!existingIdentity) {
+      throw new Error("SQLite staging ownership is unknown");
+    }
+    assertDatabaseFileIdentity(existingIdentity, options.expectedIdentity);
+  }
   const db = withSqliteNativeOpen(() =>
-    openNodeSqliteDatabase(tokenExists ? resolveExistingSqliteFileUri(location) : location),
+    openNodeSqliteDatabase(
+      tokenExists ? resolveExistingSqliteFileUri(location) : location,
+      { timeout: 0 },
+      existingIdentity && readSqliteDatabaseAdmissionIdentity(existingIdentity),
+    ),
   );
   let tokenIdentity: fs.BigIntStats;
-  const kysely = getNodeSqliteKysely(db);
-  const execute = (statement: RawBuilder<unknown>) =>
-    executeSqliteQueryTakeFirstSync(db, { compile: () => statement.compile(kysely) });
-  let exclusive = mode === "reclaim";
+  const read = (sql: string) =>
+    executeWithCachedStatement(db, sql, [], (statement) => statement.get());
+  let exclusive = mode === "reclaim" || (mode === "create" && options.exclusiveCreate === true);
   let retired = false;
   const assertIdentity = () => {
     const currentDirectory = readIdentity(directory, "directory");
@@ -86,17 +132,13 @@ export function acquireSqliteStagingToken(
       throw new Error("SQLite staging ownership changed before retirement");
     }
   };
-  const readVersion = () => {
-    const row = execute(sql`PRAGMA user_version`);
-    return isRecord(row) ? row.user_version : undefined;
-  };
   const beginRetirement = (): SqliteStagingToken => {
     assertIdentity();
     if (!db.isTransaction || !exclusive) {
       if (db.isTransaction) {
-        execute(sql`ROLLBACK`);
+        db.exec("ROLLBACK");
       }
-      execute(sql`BEGIN EXCLUSIVE`);
+      db.exec("BEGIN EXCLUSIVE");
       exclusive = true;
     }
     return token;
@@ -106,18 +148,14 @@ export function acquireSqliteStagingToken(
       return;
     }
     if (retiring) {
-      // Windows handles omit FILE_SHARE_DELETE: commit retirement while fenced,
-      // then close for removal. Late workers reject the committed marker.
       beginRetirement();
       if (!retired) {
-        execute(sql`PRAGMA user_version=1`);
+        db.exec("PRAGMA user_version=1");
       }
-      execute(sql`COMMIT`);
+      db.exec("COMMIT");
       retired = true;
     } else if (db.isTransaction) {
-      // Bun can retain statements after close_v2; end the transaction now so
-      // a released worker cannot keep its parent's retirement commit locked.
-      execute(sql`ROLLBACK`);
+      db.exec("ROLLBACK");
     }
     db.close();
     if (retiring) {
@@ -127,24 +165,25 @@ export function acquireSqliteStagingToken(
   const token = Object.assign(release, { beginRetirement });
   try {
     tokenIdentity = existingIdentity ?? readIdentity(location, "file");
-    execute(sql`PRAGMA busy_timeout=0`);
-    if (mode === "create") {
-      execute(sql`BEGIN IMMEDIATE`);
-    } else if (mode === "reclaim") {
-      execute(sql`BEGIN EXCLUSIVE`);
+    if (exclusive) {
+      db.exec("BEGIN EXCLUSIVE");
+    } else if (mode === "create") {
+      db.exec("BEGIN IMMEDIATE");
     } else {
-      execute(sql`BEGIN`);
-      execute(sql`SELECT rootpage FROM sqlite_schema LIMIT 1`);
+      db.exec("BEGIN");
     }
-    const journalMode = execute(sql`PRAGMA journal_mode`);
-    if (!isRecord(journalMode) || journalMode.journal_mode !== "delete") {
-      throw new Error("SQLite snapshot token journal mode is unknown");
+    if (mode !== "create" || existing || exclusive) {
+      const journalMode = read("PRAGMA journal_mode");
+      if (!isRecord(journalMode) || journalMode.journal_mode !== "delete") {
+        throw new Error("SQLite snapshot token journal mode is unknown");
+      }
+      const header = read("PRAGMA user_version");
+      const version = isRecord(header) ? header.user_version : undefined;
+      if (version !== 0 && (mode !== "reclaim" || version !== 1)) {
+        throw new SqliteStagingRetiredError();
+      }
+      retired = version === 1;
     }
-    const version = readVersion();
-    if (version !== 0 && (mode !== "reclaim" || version !== 1)) {
-      throw new SqliteStagingRetiredError();
-    }
-    retired = version === 1;
     assertIdentity();
     return token;
   } catch (error) {

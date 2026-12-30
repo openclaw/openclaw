@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { expect, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getGatewaySuspendStatus,
   prepareGatewaySuspend,
@@ -16,7 +17,11 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import {
+  createReloadChannel,
+  expectChannelSignals,
+  observeSettlement,
+} from "./server-plugin-reload.active-call.test-support.js";
 import {
   createRecoveryChannelManager,
   type RecoveryFixtureFactory,
@@ -26,17 +31,13 @@ export async function verifyReversibleFenceRecovery(
   createRecoveryFixture: RecoveryFixtureFactory,
   fence: "suspension" | "restart signal",
 ) {
-  const stopEntered = createDeferredCore();
-  const releaseStop = createDeferredCore();
+  const stopGate = createEnteredGate();
   const candidateCleanup = createDeferredCore();
   const recoveryWork = vi.fn(async () => "recovered");
   const channelIds = { first: "suspend-first", sibling: "suspend-sibling" } as const;
   const signals = { first: [] as AbortSignal[], sibling: [] as AbortSignal[] };
   const fixture = await createRecoveryFixture({
-    initialStop: async () => {
-      stopEntered.resolve();
-      await releaseStop.promise;
-    },
+    initialStop: stopGate.wait,
     recoveryStart: async () => {
       await enqueueCommandInLane("plugin-reload-recovery", recoveryWork);
     },
@@ -45,17 +46,9 @@ export async function verifyReversibleFenceRecovery(
     },
     register: (api, owner) => {
       api.registerChannel({
-        plugin: {
-          ...createChannelTestPluginBase({ id: channelIds[owner] }),
-          gateway: {
-            startAccount: async ({ abortSignal }) => {
-              signals[owner].push(abortSignal);
-              await new Promise<void>((resolve) => {
-                abortSignal.addEventListener("abort", () => resolve(), { once: true });
-              });
-            },
-          },
-        },
+        plugin: createReloadChannel(channelIds[owner], (_account, signal) => {
+          signals[owner].push(signal);
+        }),
       });
     },
   });
@@ -64,8 +57,7 @@ export async function verifyReversibleFenceRecovery(
   const instance = getPluginInstance(fixture.previousRegistry.plugins[0]!);
   assert(instance);
   let releaseFence: (() => void) | undefined;
-  let reloading: Promise<unknown> | undefined;
-  let reloadSettled = false;
+  let reloading: ReturnType<typeof observeSettlement> | undefined;
   try {
     await manager.startChannel(channelIds.first);
     await manager.startChannel(channelIds.sibling);
@@ -73,15 +65,14 @@ export async function verifyReversibleFenceRecovery(
       expect(signals.first).toHaveLength(1);
       expect(signals.sibling).toHaveLength(1);
     });
-    reloading = runWithGatewayIndependentRootWorkAdmission(() => fixture.reload(), "plugins.reload")
-      .catch((error: unknown) => error)
-      .then((result) => {
-        reloadSettled = true;
-        return result;
-      });
+    reloading = observeSettlement(
+      runWithGatewayIndependentRootWorkAdmission(() => fixture.reload(), "plugins.reload").catch(
+        (error: unknown) => error,
+      ),
+    );
     await Promise.race([
-      stopEntered.promise,
-      reloading.then((error) => {
+      stopGate.entered,
+      reloading.promise.then((error) => {
         throw error;
       }),
     ]);
@@ -94,7 +85,7 @@ export async function verifyReversibleFenceRecovery(
         pauseScheduling,
         resumeScheduling,
       });
-      assert(prepared.status === "draining");
+      assert(prepared.status === "ready");
       expect(prepared.activeCount).toBeGreaterThan(0);
       expect(pauseScheduling).toHaveBeenCalledOnce();
       releaseFence = () => {
@@ -113,18 +104,18 @@ export async function verifyReversibleFenceRecovery(
       };
     }
     expect(isGatewayWorkAdmissionClosed()).toBe(true);
-    releaseStop.resolve();
+    stopGate.release();
     if (fence === "restart signal") {
       await candidateCleanup.promise;
-      // Let candidate teardown settle while signal delivery still owns its fence.
-      // Recovery's command work must wait for that owner to reopen admission.
       await setImmediate();
-      expect(reloadSettled).toBe(false);
+      expect(reloading.settled).toBe(false);
       expect(recoveryWork).not.toHaveBeenCalled();
       releaseFence();
       releaseFence = undefined;
     }
-    expect(await reloading).toMatchObject({ details: { phase: "activate", committed: false } });
+    expect(await reloading.promise).toMatchObject({
+      details: { phase: "activate", committed: false },
+    });
     if (releaseFence) {
       expect(isGatewayWorkAdmissionClosed()).toBe(true);
       releaseFence();
@@ -143,17 +134,15 @@ export async function verifyReversibleFenceRecovery(
     assert(restored);
     expect(restored.run(() => "restored")).toBe("restored");
     await vi.waitFor(() => expect(signals.first).toHaveLength(2));
-    expect(signals.first[0]?.aborted).toBe(true);
-    expect(signals.first[1]?.aborted).toBe(false);
-    expect(signals.sibling).toHaveLength(1);
-    expect(signals.sibling[0]?.aborted).toBe(false);
+    expectChannelSignals(signals.first, [true, false]);
+    expectChannelSignals(signals.sibling, [false]);
   } finally {
-    releaseStop.resolve();
+    stopGate.release();
     if (fence === "restart signal") {
       releaseFence?.();
       releaseFence = undefined;
     }
-    await reloading;
+    await reloading?.promise;
     releaseFence?.();
     resetGatewaySuspendCoordinatorForLifecycleRestart();
     await manager.stopChannel(channelIds.first);
@@ -162,25 +151,21 @@ export async function verifyReversibleFenceRecovery(
 }
 
 export async function verifyOneWayDrainRecovery(createRecoveryFixture: RecoveryFixtureFactory) {
-  const cleanupEntered = createDeferredCore();
-  const cleanupReleased = createDeferredCore();
+  const cleanupGate = createEnteredGate();
   const fixture = await createRecoveryFixture({
     candidateStart: markGatewayRestartDraining,
-    candidateStop: async () => {
-      cleanupEntered.resolve();
-      await cleanupReleased.promise;
-    },
+    candidateStop: cleanupGate.wait,
   });
   const reloading = fixture.reload().catch((error: unknown) => error);
   try {
     await Promise.race([
-      cleanupEntered.promise,
+      cleanupGate.entered,
       reloading.then((error) => {
         throw error;
       }),
     ]);
     const shuttingDown = fixture.owner.currentServices()!.stop();
-    cleanupReleased.resolve();
+    cleanupGate.release();
     const failure = await reloading;
     await shuttingDown;
     expect(failure).toMatchObject({ details: { phase: "activate", committed: false } });
@@ -189,7 +174,7 @@ export async function verifyOneWayDrainRecovery(createRecoveryFixture: RecoveryF
     expect(fixture.siblingStop).toHaveBeenCalledOnce();
     expect(fixture.candidateStop).toHaveBeenCalledOnce();
   } finally {
-    cleanupReleased.resolve();
+    cleanupGate.release();
     await reloading;
   }
 }

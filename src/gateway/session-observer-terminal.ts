@@ -12,7 +12,6 @@ import {
 import type { createSessionObserverWork } from "./session-observer-work.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 
-/** Retire same-run live health even when terminal observation cannot run the model. */
 export function createSessionObserverTerminalPublisher(params: {
   dormantRuns: Map<string, DormantSessionObserverRun>;
   readSession: (
@@ -20,7 +19,6 @@ export function createSessionObserverTerminalPublisher(params: {
     agentId: string,
   ) => SessionEntry | undefined | Promise<SessionEntry | undefined>;
   persistDigest: NonNullable<SessionObserverDeps["persistDigest"]>;
-  now: () => number;
   work: Pick<ReturnType<typeof createSessionObserverWork>, "withCurrent" | "closing" | "resetting">;
   runStillCurrent: (runId: string, sessionKey: string, agentId: string) => () => boolean;
   broadcast: (digest: SessionObserverDigest, agentId: string) => void;
@@ -50,10 +48,8 @@ export function createSessionObserverTerminalPublisher(params: {
       const digest = await synthesizeSessionObserverTerminalDigest({
         source,
         dormant,
-        // Synthesis only prepares a write; its transaction revalidates the row before commit.
         readSession: reader ? () => reader.withRead((session) => session) : params.readSession,
         persistDigest: (input) => params.persistDigest({ ...input, ...(reader ? { reader } : {}) }),
-        now: params.now,
         stillCurrent,
       });
       if (!digest) {

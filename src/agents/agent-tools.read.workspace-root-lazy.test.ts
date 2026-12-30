@@ -1,7 +1,9 @@
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const rootSpy = vi.hoisted(() => vi.fn());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 type WorkspaceFileOps = {
   writeFile: (absolutePath: string, content: string) => Promise<void>;
@@ -11,9 +13,9 @@ const captured = vi.hoisted(() => ({
   edit: undefined as WorkspaceFileOps | undefined,
 }));
 
-vi.mock("../infra/fs-safe.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/fs-safe.js")>();
-  return { ...actual, root: rootSpy };
+vi.mock("./workspace-state-guard.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./workspace-state-guard.js")>();
+  return { ...actual, captureWorkspaceFilesystemEvidence: rootSpy };
 });
 
 vi.mock("./sessions/tools/index.js", async (importOriginal) => {
@@ -48,9 +50,10 @@ function requireOps(ops: WorkspaceFileOps | undefined, label: string): Workspace
 }
 
 describe("workspace-scoped coding tools resolve their fs root lazily", () => {
-  it("does not orphan a rejecting fs-safe root when a write/edit targets a missing root", async () => {
-    rootSpy.mockReset().mockRejectedValue(new Error("root dir not found"));
-    const missingWorkspace = "/openclaw-nonexistent-workspace-zzz/does/not/exist";
+  it("reports root preparation failures only when write or edit runs", async () => {
+    const failure = new Error("cannot inspect workspace root");
+    rootSpy.mockReset().mockRejectedValue(failure);
+    const missingWorkspace = path.join(tempDirs.make("openclaw-root-lazy-"), "workspace");
     const missingFile = path.join(missingWorkspace, "out.txt");
 
     createHostWorkspaceWriteTool(missingWorkspace, { workspaceOnly: true });
@@ -59,8 +62,8 @@ describe("workspace-scoped coding tools resolve their fs root lazily", () => {
     const editOps = requireOps(captured.edit, "edit");
 
     expect(rootSpy).not.toHaveBeenCalled();
-    await expect(writeOps.writeFile(missingFile, "x")).rejects.toThrow("root dir not found");
-    await expect(editOps.writeFile(missingFile, "x")).rejects.toThrow("root dir not found");
+    await expect(writeOps.writeFile(missingFile, "x")).rejects.toBe(failure);
+    await expect(editOps.writeFile(missingFile, "x")).rejects.toBe(failure);
     expect(rootSpy).toHaveBeenCalledTimes(2);
   });
 });

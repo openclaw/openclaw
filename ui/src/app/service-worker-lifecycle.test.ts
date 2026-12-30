@@ -1,4 +1,3 @@
-// Service-worker activation and notification lifecycle contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +133,7 @@ describe("Control UI service worker notification scope", () => {
   const stale = `${nestedScope}chat?session=7`;
   const sibling = "https://control.example/openclaw-other/chat";
   const approval = "approve/exec%3A1#gatewayUrl=wss%3A%2F%2Fgateway.example";
+  const question = "ask/question%3A1#gatewayUrl=wss%3A%2F%2Fgateway.example";
   const scenarios: NotificationClickScenario[] = [
     scenario("preserves root query-state", rootScope, [rootScope + currentQuery]),
     scenario("preserves nested child query-state", nestedScope, [
@@ -152,6 +152,36 @@ describe("Control UI service worker notification scope", () => {
       target: approval,
       openedUrl: nestedScope + approval,
     }),
+    ...[
+      { name: "opens question document beside unrelated chat tab", doc: question },
+      { name: "opens approval document beside unrelated chat tab", doc: approval },
+    ].map(({ name, doc }) =>
+      scenario(name, nestedScope, [latest], {
+        target: doc,
+        focusedClientIndex: -1,
+        openedUrl: nestedScope + doc,
+      }),
+    ),
+    scenario(
+      "reuses matching question document tab",
+      nestedScope,
+      [latest, nestedScope + question],
+      {
+        target: question,
+        focusedClientIndex: 1,
+        navigatedUrl: nestedScope + question,
+      },
+    ),
+    scenario(
+      "reuses same-path question document with stale query",
+      nestedScope,
+      [latest, `${nestedScope}ask/question%3A1?gatewayUrl=wss%3A%2F%2Fold.example`],
+      {
+        target: question,
+        focusedClientIndex: 1,
+        navigatedUrl: nestedScope + question,
+      },
+    ),
     ...[
       { name: "exact target over unrelated tab", urls: [settings, latest] },
       { name: "exact target over stale fragment", urls: [current + "#previous", latest] },
@@ -297,7 +327,25 @@ describe("Control UI service worker notification scope", () => {
     },
   );
 
-  it("preserves a quiet shared tag for approval terminal replacements", async () => {
+  it.each([false, true])(
+    "recovers from a closed notification window with another client: %s",
+    async (another) => {
+      const worker = createNotificationServiceWorker(nestedScope, [
+        nestedScope + "chat",
+        ...(another ? [nestedScope + "settings"] : []),
+      ]);
+      worker.windowClients[0]!.focus.mockRejectedValueOnce(new Error("Window closed"));
+      await worker.dispatchNotificationClick({ url: nestedScope, explicitUrl: false });
+      if (another) {
+        expect(worker.windowClients[1]!.focus).toHaveBeenCalledOnce();
+        expect(worker.clients.openWindow).not.toHaveBeenCalled();
+      } else {
+        expect(worker.clients.openWindow).toHaveBeenCalledWith(nestedScope);
+      }
+    },
+  );
+
+  it("requests sound while preserving quiet same-tag approval replacements", async () => {
     const worker = createNotificationServiceWorker(nestedScope, []);
     const tag = "openclaw-approval-exec:replacement";
 
@@ -314,8 +362,8 @@ describe("Control UI service worker notification scope", () => {
       renotify: false,
     });
 
-    expect(requested.options).toMatchObject({ tag, renotify: false });
-    expect(terminal.options).toMatchObject({ tag, renotify: false });
+    expect(requested.options).toMatchObject({ tag, renotify: false, silent: false });
+    expect(terminal.options).toMatchObject({ tag, renotify: false, silent: false });
   });
 });
 
@@ -342,6 +390,7 @@ type ServiceWorkerPushPayload = {
   renotify?: boolean;
   tag?: string;
   url?: string;
+  icon?: string;
 };
 
 type ServiceWorkerNotificationOptions = {
@@ -470,3 +519,17 @@ function createNotificationServiceWorker(
     },
   };
 }
+
+describe("notification avatars", () => {
+  it.each([
+    ["data:image/png;base64,iVBORw0KGgo=", true],
+    ["https://example.test/avatar.png", false],
+    ["data:image/svg+xml,<svg/>", false],
+    [`data:image/png;base64,${"A".repeat(2_400)}`, false],
+  ])("accepts only bounded inline raster icons (%s)", async (icon, accepted) => {
+    const worker = createNotificationServiceWorker("https://gateway.example.test/control/", []);
+    const notification = await worker.dispatchPush({ title: "Agent finished", body: "Done", icon });
+    expect(notification.options.icon).toBe(accepted ? icon : "./apple-touch-icon.png");
+    expect(notification.options.badge).toBe("./favicon-32.png");
+  });
+});

@@ -1,4 +1,3 @@
-/** Auto-reply status/help message builders for commands, status, and tool inventory output. */
 import { describeToolForVerbose } from "../agents/tool-description-summary.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy-shared.js";
 import type {
@@ -25,7 +24,6 @@ function formatCompactToolEntry(tool: EffectiveToolInventoryEntry): string {
   return owner ? `${id} (${owner})` : id;
 }
 
-/** Formats the effective tool inventory shown by /tools. */
 export function buildToolsMessage(
   result: EffectiveToolInventoryResult,
   options?: { verbose?: boolean },

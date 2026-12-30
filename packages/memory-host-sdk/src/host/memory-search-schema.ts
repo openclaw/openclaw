@@ -1,6 +1,5 @@
 import type { SearchSchema } from "./openclaw-runtime-sqlite.js";
 
-/** Memory owns source selection; the engine owns derived text and vector storage. */
 export function memoryTextSearchSchema(tokenizer: "unicode61" | "trigram"): SearchSchema {
   const mode = tokenizer === "trigram" ? { mode: "trigram" as const } : {};
   return {
@@ -19,7 +18,6 @@ export function memoryTextSearchSchema(tokenizer: "unicode61" | "trigram"): Sear
   };
 }
 
-/** Register separately after the embedding provider returns its actual dimensions. */
 export function memoryVectorSearchSchema(dimensions: number): SearchSchema {
   return {
     vector: {
@@ -45,3 +43,14 @@ export function memoryVectorSearchSchema(dimensions: number): SearchSchema {
     },
   };
 }
+
+export const memoryStandingIntentSearchSchema: SearchSchema = {
+  text: {
+    intents: {
+      table: "standing_intents",
+      alias: "intent",
+      fields: ["trigger_keywords"],
+      postgres: { identity: "intent_key" },
+    },
+  },
+};

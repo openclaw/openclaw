@@ -19,6 +19,11 @@ export function withSessionSkillResources<T>(
 ): Promise<T> {
   return resources.run(context, run);
 }
+
+export function withoutSessionSkillResources<T>(run: () => Promise<T>): Promise<T> {
+  return resources.exit(run);
+}
+
 export function resolveSessionSkillResourceSnapshot(
   source?: SkillSnapshot,
 ): SkillSnapshot | undefined {
@@ -36,4 +41,13 @@ export function resolveSessionSkillResourceMounts(): ResourceContext["mounts"] |
   const context = resources.getStore();
   context?.assertCurrent();
   return context?.mounts;
+}
+
+export function resolveSessionSkillResourceCatalog(mounts?: ResourceContext["mounts"]) {
+  const context = resources.getStore();
+  if (!context || mounts !== context.mounts) {
+    return undefined;
+  }
+  context.assertCurrent();
+  return context;
 }

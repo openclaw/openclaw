@@ -23,7 +23,6 @@ type ProfileCache = {
 };
 
 const PERMISSION_RANK = { push: 1, maintain: 2, admin: 3 };
-// Enterprise-managed accounts append an underscore and enterprise shortcode.
 const LOGIN_PATTERN = /^[a-z\d][a-z\d_-]*$/i;
 
 function xHandle(value: unknown): string | undefined {
@@ -74,10 +73,7 @@ function retryDeadline(response: Response): number | undefined {
   return deadlines.length ? Math.max(...deadlines) : undefined;
 }
 
-export function createXGitHubReader(options: {
-  token: string;
-  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
-}) {
+export function createXGitHubReader(options: { token: string }) {
   const profiles = new Map<string, ProfileCache>();
   let retryAt = 0;
 
@@ -116,7 +112,7 @@ export function createXGitHubReader(options: {
     let response: Response;
     try {
       requestSignal.throwIfAborted();
-      response = await fetchXService("api.github.com", path, init, options.fetch);
+      response = await fetchXService("api.github.com", path, init);
     } catch {
       throw new XGitHubError(
         "GitHub request failed or was cancelled; the last verified set is unchanged.",

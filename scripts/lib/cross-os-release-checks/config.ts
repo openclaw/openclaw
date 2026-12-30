@@ -162,7 +162,7 @@ const providerConfig = {
     extensionId: "minimax",
     secretEnv: "MINIMAX_API_KEY",
     authChoice: "minimax-global-api",
-    model: "minimax/MiniMax-M2.7",
+    model: "minimax/MiniMax-M3",
     requiredCompanionPackages: [],
   },
 } satisfies Record<ProviderId, ProviderConfig>;
@@ -185,7 +185,6 @@ const RELEASE_SMOKE_PLUGIN_ALLOWLIST_BASE = [
   "talk-voice",
 ];
 
-// Yield between awaited commands so failed setup does not inspect later configuration.
 export function* buildReleaseModelConfigCommands(providerMeta: ProviderConfig) {
   yield ["models", "set", providerMeta.model];
   if (typeof providerMeta.baseUrl === "string" || typeof providerMeta.timeoutSeconds === "number") {
@@ -231,9 +230,7 @@ export const CROSS_OS_GATEWAY_STATUS_COMMAND_TIMEOUT_MS =
   CROSS_OS_GATEWAY_STATUS_RPC_TIMEOUT_MS + 45_000;
 export const CROSS_OS_GATEWAY_READY_TIMEOUT_MS = 3 * 60_000;
 export const CROSS_OS_WINDOWS_GATEWAY_READY_TIMEOUT_MS = 5 * 60_000;
-export function managedGatewayRestartCommandTimeoutMs(platform = process.platform) {
-  // The CLI performs its own restart health loop. Keep the outer release
-  // harness alive long enough to receive that result plus service-manager overhead.
+export function managedGatewayStartupCommandTimeoutMs(platform = process.platform) {
   return gatewayReadyDeadlineMs(platform) + 60_000;
 }
 const CROSS_OS_RELEASE_SMOKE_TOOLS_PROFILE = "minimal";
@@ -368,19 +365,19 @@ export function resolveRunnerMatrix(params: {
     {
       os_id: "ubuntu",
       display_name: "Linux",
-      runner: pick(params.ubuntuRunner, params.varUbuntuRunner, "blacksmith-8vcpu-ubuntu-2404"),
+      runner: pick(params.ubuntuRunner, params.varUbuntuRunner, "blacksmith-2vcpu-ubuntu-2404"),
       artifact_name: "linux",
     },
     {
       os_id: "windows",
       display_name: "Windows",
-      runner: pick(params.windowsRunner, params.varWindowsRunner, "blacksmith-32vcpu-windows-2025"),
+      runner: pick(params.windowsRunner, params.varWindowsRunner, "windows-2025"),
       artifact_name: "windows",
     },
     {
       os_id: "macos",
       display_name: "macOS",
-      runner: pick(params.macosRunner, params.varMacosRunner, "blacksmith-6vcpu-macos-15"),
+      runner: pick(params.macosRunner, params.varMacosRunner, "xcode-27"),
       artifact_name: "macos",
     },
   ];
@@ -388,13 +385,10 @@ export function resolveRunnerMatrix(params: {
     suites
       .filter((suite) => suiteFilter.matches(runner.os_id, suite))
       .flatMap((suite) => {
-        // Windows packaged-fresh retains the validated version before the
-        // Node 24.19 libuv fs-event crash on Windows Server 2025 RUNNER~1 paths.
-        const node24Version =
-          runner.os_id === "windows" && suite === "packaged-fresh" ? "24.16.0" : "24.21.0";
+        const node24Version = "24.24.0";
         const nodeVersions =
           suite === "packaged-fresh" || suite === "packaged-upgrade"
-            ? [node24Version, "26.1.0"]
+            ? [node24Version, "26.15.1"]
             : [node24Version];
         return nodeVersions.map((nodeVersion) =>
           Object.assign({}, runner, {
@@ -506,15 +500,15 @@ function usesExtendedStableRegistryRoute(
 
 function buildPackagedUpgradeUpdateEnv(
   env: NodeJS.ProcessEnv,
+  candidateUrl: string,
   baselineVersion?: string,
   candidateVersion?: string,
 ) {
   const updateEnv = buildRealUpdateEnv(env);
-  if (usesExtendedStableRegistryRoute(baselineVersion, candidateVersion)) {
+  if (!usesExtendedStableRegistryRoute(baselineVersion, candidateVersion)) {
+    updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = candidateUrl;
+  } else {
     updateEnv.OPENCLAW_UPDATE_PACKAGE_SPEC = "openclaw";
-    // The shipped updater requires the bare package name to admit the loopback
-    // registry. Select its candidate tag only for the update process so a
-    // baseline specified as openclaw@latest still installs the published tag.
     updateEnv.NPM_CONFIG_TAG = "extended-stable";
   }
   return updateEnv;
@@ -591,13 +585,10 @@ export function resolvePackagedUpgradeTimeouts(
   if (platform !== "win32") {
     return { stepTimeoutSeconds: 1200, wrapperTimeoutMs: 20 * 60_000 };
   }
-  // Allow 50% registry/runner variance per install, bounded to 10–20 minutes.
-  // The updater installs and rehearses; give both steps their full budget plus
-  // two minutes for shutdown/reporting (wrapper floor 22m, ceiling 42m).
   const measuredSeconds = Number.isFinite(baselineInstallDurationMs)
     ? Math.ceil((baselineInstallDurationMs * 1.5) / 1000)
     : 0;
-  const stepTimeoutSeconds = Math.min(20 * 60, Math.max(10 * 60, measuredSeconds));
+  const stepTimeoutSeconds = Math.min(30 * 60, Math.max(20 * 60, measuredSeconds));
   return { stepTimeoutSeconds, wrapperTimeoutMs: (2 * stepTimeoutSeconds + 120) * 1000 };
 }
 
@@ -628,7 +619,12 @@ export function buildPackagedUpgradeUpdateCommand(params: {
   baselineVersion: string;
 }) {
   return {
-    env: buildPackagedUpgradeUpdateEnv(params.env, params.baselineVersion, params.candidateVersion),
+    env: buildPackagedUpgradeUpdateEnv(
+      params.env,
+      params.candidateUrl,
+      params.baselineVersion,
+      params.candidateVersion,
+    ),
     args: buildPackagedUpgradeUpdateArgs(
       params.candidateUrl,
       params.timeoutSeconds,
@@ -662,7 +658,7 @@ export function isRecoverableWindowsPackagedUpgradeTimeoutError(
   if (platform !== "win32") {
     return false;
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
   return (
     /\bCommand timed out:/u.test(message) &&
     /[/\\]openclaw\.mjs update(?: --tag http:\/\/127\.0\.0\.1:\d+\/openclaw[^/\s]*\.tgz)? --yes --json(?: --no-restart)? --timeout \d+/u.test(
@@ -682,7 +678,6 @@ export function isRecoverableWindowsPackagedUpgradeUnsettledExit(
   return (
     platform === "win32" &&
     result.exitCode === 13 &&
-    // The shipped defect exits before emitting any JSON or switching the install.
     result.stdout.trim() === "" &&
     /\bWarning: Detected unsettled top-level await\b/u.test(result.stderr) &&
     compareReleaseVersions(baselineVersion, "2026.9.7") === -1 &&

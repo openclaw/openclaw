@@ -1,20 +1,19 @@
 import type { QuestionRecord } from "@openclaw/gateway-client/browser";
-import {
-  asSafeIntegerInRange,
-  resolveTimerTimeoutMs,
-} from "@openclaw/normalization-core/number-coercion";
+import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeNullableString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import type {
   QuestionAnswers,
+  QuestionRequestedEvent,
   QuestionResolvedEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { GatewayRequestError, type GatewayEventFrame } from "../api/gateway.ts";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import type { GatewayEventFrame } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
   invalidateQuestionList,
-  publishQuestionClientResolution,
   registerQuestionClientOwner,
   requestQuestionGateway,
   unregisterQuestionClientOwner,
@@ -22,28 +21,16 @@ import {
   type QuestionClientResolutionOwner,
 } from "./question-prompt-client.ts";
 import { parseQuestion } from "./question-prompt-parse.ts";
-import {
-  clearSecretQuestionDrafts,
-  parseQuestionSubmissionResult,
-  prepareQuestionSecretStoreSubmission,
-} from "./question-prompt-secret-store.ts";
+import { clearSecretQuestionDrafts } from "./question-prompt-secret-store.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 export type QuestionDraft = {
   selected: Set<string>;
   freeText: string;
 };
 
-type QuestionPromptStatus = QuestionRecord["status"] | "unavailable";
-
-export type QuestionPrompt = Pick<
-  QuestionRecord,
-  "id" | "questions" | "createdAtMs" | "expiresAtMs"
-> & {
-  agentId?: string;
-  sessionKey?: string;
-  runId?: string;
-  status: QuestionPromptStatus;
-  answers?: QuestionAnswers;
+export type QuestionPrompt = Omit<QuestionRecord, "status"> & {
+  status: QuestionRecord["status"] | "unavailable";
   submittedAnswers?: QuestionAnswers;
   answeredElsewhere: boolean;
   localResolutionConfirmed: boolean;
@@ -55,38 +42,19 @@ export type QuestionPrompt = Pick<
   revision: number;
 };
 
-type QuestionPromptState = QuestionClientResolutionOwner & {
+export type QuestionPromptState = QuestionClientResolutionOwner & {
   ownerClient: QuestionClient | null;
   prompts: Map<string, QuestionPrompt>;
+  readonly snapshot: QuestionPrompt[];
   unmatchedResolutions: Map<string, QuestionResolvedEvent>;
   revision: number;
   expiryTimer: ReturnType<typeof globalThis.setTimeout> | null;
   refreshRetryTimer: ReturnType<typeof globalThis.setTimeout> | null;
   onChange: () => void;
+  subscribe: (listener: () => void) => () => void;
 };
 
 const REFRESH_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
-
-function readTimestamp(value: unknown): number | null {
-  return asSafeIntegerInRange(value, { min: 0 }) ?? null;
-}
-
-function parseQuestionAnswers(value: unknown): QuestionAnswers | null {
-  if (!isRecord(value) || !isRecord(value.answers)) {
-    return null;
-  }
-  const answers: QuestionAnswers["answers"] = {};
-  for (const [questionId, answerValue] of Object.entries(value.answers)) {
-    if (!/^[a-z][a-z0-9_]*$/.test(questionId) || !Array.isArray(answerValue)) {
-      return null;
-    }
-    if (!answerValue.every((answer) => typeof answer === "string")) {
-      return null;
-    }
-    answers[questionId] = [...answerValue];
-  }
-  return { answers };
-}
 
 function questionAnswersEqual(
   left: QuestionAnswers | undefined,
@@ -110,88 +78,44 @@ function questionAnswersEqual(
   );
 }
 
-function parseQuestionRecord(payload: unknown): QuestionRecord | null {
-  if (!isRecord(payload)) {
-    return null;
-  }
-  const id = readNonEmptyString(payload.id);
-  const createdAtMs = readTimestamp(payload.createdAtMs);
-  const expiresAtMs = readTimestamp(payload.expiresAtMs);
-  if (!id || createdAtMs === null || expiresAtMs === null || !Array.isArray(payload.questions)) {
-    return null;
-  }
-  if (payload.questions.length < 1 || payload.questions.length > 3) {
-    return null;
-  }
+function parseQuestionRecord(payload: QuestionRecord): QuestionRecord | null {
   const questions = payload.questions.map(parseQuestion);
   if (!questions.every((question) => question !== null)) {
     return null;
   }
-  const questionIds = new Set(questions.map((question) => question.questionId));
-  if (questionIds.size !== questions.length) {
-    return null;
-  }
-  const agentId = payload.agentId === undefined ? undefined : readNonEmptyString(payload.agentId);
-  const sessionKey =
-    payload.sessionKey === undefined ? undefined : readNonEmptyString(payload.sessionKey);
-  const runId = payload.runId === undefined ? undefined : readNonEmptyString(payload.runId);
-  if (
-    (payload.agentId !== undefined && !agentId) ||
-    (payload.sessionKey !== undefined && !sessionKey) ||
-    (payload.runId !== undefined && !runId)
-  ) {
-    return null;
-  }
-  const base = {
-    id,
+  return {
+    ...payload,
+    id: payload.id.trim(),
     questions,
-    ...(agentId ? { agentId } : {}),
-    ...(sessionKey ? { sessionKey } : {}),
-    ...(runId ? { runId } : {}),
-    createdAtMs,
-    expiresAtMs,
+    ...(payload.agentId ? { agentId: payload.agentId.trim() } : {}),
+    ...(payload.sessionKey ? { sessionKey: payload.sessionKey.trim() } : {}),
+    ...(payload.runId ? { runId: payload.runId.trim() } : {}),
   };
-  if (payload.status === "pending") {
-    return { ...base, status: "pending" };
-  }
-  const resolved = parseQuestionResolvedEvent(payload);
-  return resolved ? { ...base, ...resolved } : null;
 }
 
-function parseQuestionRequestedEvent(payload: unknown): QuestionRecord | null {
-  const record = parseQuestionRecord(payload);
-  return record?.status === "pending" ? record : null;
-}
-
-function parseQuestionResolvedEvent(payload: unknown): QuestionResolvedEvent | null {
-  if (!isRecord(payload)) {
-    return null;
-  }
-  const id = readNonEmptyString(payload.id);
-  if (!id) {
-    return null;
-  }
-  if (payload.status === "answered") {
-    const answers = parseQuestionAnswers(payload.answers);
-    return answers ? { id, status: "answered", answers } : null;
-  }
-  if (payload.status === "cancelled" || payload.status === "expired") {
-    return { id, status: payload.status };
-  }
-  return null;
-}
-
-export function createQuestionPromptState(onChange: () => void): QuestionPromptState {
+export function createQuestionPromptState(onChange: () => void = () => {}): QuestionPromptState {
+  const listeners = createChangeListeners();
+  let snapshot: QuestionPrompt[] = [];
   const state: QuestionPromptState = {
     client: null,
     ownerClient: null,
     clientGeneration: 0,
     prompts: new Map(),
+    get snapshot() {
+      return snapshot;
+    },
     unmatchedResolutions: new Map(),
     revision: 0,
     expiryTimer: null,
     refreshRetryTimer: null,
-    onChange,
+    onChange: () => {
+      snapshot = [...state.prompts.values()].toSorted(
+        (left, right) => left.createdAtMs - right.createdAtMs || left.id.localeCompare(right.id),
+      );
+      onChange();
+      listeners.publish();
+    },
+    subscribe: listeners.subscribe,
     onQuestionResolution: (resolution) => recordQuestionResolution(state, resolution),
   };
   return state;
@@ -288,6 +212,7 @@ function applyQuestionResolution(
   resolved: QuestionResolvedEvent,
 ): void {
   prompt.status = resolved.status;
+  prompt.resolvedBy = resolved.resolvedBy;
   clearSecretQuestionDrafts(prompt.questions, prompt.drafts);
   prompt.answers = resolved.status === "answered" ? resolved.answers : undefined;
   const matchesSubmittedAnswer =
@@ -318,9 +243,6 @@ function recordQuestionResolution(
     applyQuestionResolution(state, prompt, resolved);
     scheduleExpiry(state);
   } else {
-    // Broadcasts and same-client results own one fact. Gateway list/resolve are
-    // synchronous; WebSocket FIFO delivers it before any later empty list response,
-    // so existing hydration consumes this tombstone without a parallel recovery.
     state.unmatchedResolutions.set(resolved.id, resolved);
     state.revision += 1;
   }
@@ -332,8 +254,9 @@ export function handleQuestionPromptEvent(
   event: Pick<GatewayEventFrame, "event" | "payload">,
 ): boolean {
   if (event.event === "question.requested") {
-    const record = parseQuestionRequestedEvent(event.payload);
-    if (!record) {
+    // SAFETY: This named Gateway event carries its validated canonical question record.
+    const record = parseQuestionRecord(event.payload as QuestionRequestedEvent);
+    if (!record || record.status !== "pending") {
       return false;
     }
     if (state.client) {
@@ -351,20 +274,10 @@ export function handleQuestionPromptEvent(
   if (event.event !== "question.resolved") {
     return false;
   }
-  const resolved = parseQuestionResolvedEvent(event.payload);
-  if (!resolved) {
-    return false;
-  }
-  recordQuestionResolution(state, resolved);
+  // SAFETY: This named Gateway event carries the manager's canonical terminal outcome.
+  const resolved = event.payload as QuestionResolvedEvent;
+  recordQuestionResolution(state, { ...resolved, id: resolved.id.trim() });
   return true;
-}
-
-function parseQuestionListResult(value: unknown): QuestionRecord[] | null {
-  if (!isRecord(value) || !Array.isArray(value.questions)) {
-    return null;
-  }
-  const questions = value.questions.map(parseQuestionRequestedEvent);
-  return questions.every((question) => question !== null) ? questions : null;
 }
 
 export function isQuestionNotFoundError(error: unknown): boolean {
@@ -376,8 +289,6 @@ export function isQuestionNotFoundError(error: unknown): boolean {
 }
 
 function markRecoveryUnavailable(state: QuestionPromptState, prompt: QuestionPrompt): void {
-  // QUESTION_NOT_FOUND means the gateway tombstone aged out. It proves the prompt is
-  // no longer actionable, but not whether it was answered, cancelled, or expired.
   prompt.status = "unavailable";
   clearSecretQuestionDrafts(prompt.questions, prompt.drafts);
   prompt.answers = undefined;
@@ -396,8 +307,8 @@ async function refreshPendingQuestions(
 ): Promise<boolean> {
   const startedAtRevision = state.revision;
   const listResult = await requestQuestionGateway(client, "question.list", {});
-  const records = parseQuestionListResult(listResult);
-  if (!records) {
+  const records = listResult.questions.map(parseQuestionRecord);
+  if (!records.every((record) => record !== null)) {
     invalidateQuestionList(client);
     return false;
   }
@@ -465,20 +376,16 @@ async function refreshPendingQuestions(
           markRecoveryUnavailable(state, current);
           scheduleExpiry(state);
         }
-        // An aged-out tombstone cannot hydrate an unmatched resolution;
-        // retaining it would retry an already-final reconnect forever.
         state.unmatchedResolutions.delete(candidate.id);
         state.onChange();
         return true;
       }
-      const record = isRecord(result.value) ? parseQuestionRecord(result.value.question) : null;
+      const record = parseQuestionRecord(result.value.question);
       if (!record) {
         return false;
       }
       storeQuestionRecord(state, candidate.id, record, current);
       scheduleExpiry(state);
-      // Publish each settled recovery immediately; a hung sibling must never
-      // withhold an already-authoritative answer until its own deadline.
       state.onChange();
       return true;
     }),
@@ -515,7 +422,19 @@ export function refreshPendingQuestionsWithRetry(
       void run();
     }, delayMs);
   };
-  void run();
+  const dispatch =
+    state.prompts.size === 0 &&
+    state.unmatchedResolutions.size === 0 &&
+    pendingReconnectDispatch(client);
+  if (dispatch) {
+    void dispatch.ready.then((resume) => {
+      if (resume) {
+        void run();
+      }
+    });
+  } else {
+    void run();
+  }
 }
 
 export function setQuestionPromptClient(
@@ -552,8 +471,6 @@ export function setQuestionPromptClient(
   }
 
   if (client) {
-    // Disposal cancels expiry; same-owner remount must reschedule it
-    // before async hydration so an expired question cannot strand the surface.
     scheduleExpiry(state);
   }
   let changed = false;
@@ -561,8 +478,6 @@ export function setQuestionPromptClient(
     if (!prompt.submitting) {
       continue;
     }
-    // The transport owns this submission. Reconnect must release its spinner
-    // without discarding answers needed for authoritative recovery.
     prompt.submitting = false;
     prompt.revision = ++state.revision;
     changed = true;
@@ -579,8 +494,6 @@ export function disposeQuestionPromptState(state: QuestionPromptState): void {
   clearQuestionPromptTimer(state, "expiryTimer");
   clearQuestionPromptTimer(state, "refreshRetryTimer");
   state.clientGeneration += 1;
-  // Retained records belong to the previous client: remount on it may recover
-  // them, while a different Gateway must still recognize and purge its state.
   state.client = null;
 }
 
@@ -602,36 +515,14 @@ async function resolveQuestionPrompt(
     return;
   }
   prompt.submitting = true;
-  const submission = prepareQuestionSecretStoreSubmission(
-    id,
-    prompt.questions,
-    resolution,
-    prompt.secretStoreAllowedHostsDraft,
-  );
-  prompt.submittedAnswers = submission.submittedAnswers;
   prompt.error = null;
   prompt.revision = ++state.revision;
   state.onChange();
   try {
-    const result = await requestQuestionGateway(
-      client,
-      "question.resolve",
-      submission.requestParams,
-      prompt.expiresAtMs,
+    const { sendQuestionResolution } = await retryControlUiImport(
+      () => import("./question-prompt-submission.ts"),
     );
-    const resolved = parseQuestionSubmissionResult(result, parseQuestionAnswers);
-    if (!resolved || resolved.status !== (submission.submittedAnswers ? "answered" : "cancelled")) {
-      throw new Error("invalid question.resolve response");
-    }
-    if (state.client === client && state.clientGeneration === clientGeneration) {
-      const current = state.prompts.get(id);
-      if (current) {
-        current.localResolutionConfirmed = true;
-      }
-    }
-    // The committed RPC result owns every same-client projection even when
-    // fanout fails or its submitting pane unmounts before the response.
-    publishQuestionClientResolution(client, { ...resolved, id });
+    await sendQuestionResolution(state, client, clientGeneration, id, prompt, resolution);
   } catch (error) {
     if (state.client !== client || state.clientGeneration !== clientGeneration) {
       return;
@@ -664,7 +555,5 @@ export async function cancelQuestionPrompt(state: QuestionPromptState, id: strin
 }
 
 export function listQuestionPrompts(state: QuestionPromptState): QuestionPrompt[] {
-  return [...state.prompts.values()].toSorted(
-    (left, right) => left.createdAtMs - right.createdAtMs || left.id.localeCompare(right.id),
-  );
+  return state.snapshot;
 }

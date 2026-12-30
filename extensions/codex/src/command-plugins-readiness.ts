@@ -39,7 +39,6 @@ type CodexHostedAppsSupport =
   | "unknown";
 
 export type CodexPluginReadiness = {
-  configKey: string;
   commandId: string;
   openClawEnabled: boolean;
   agentId: string;
@@ -55,7 +54,6 @@ export type CodexPluginReadiness = {
   diagnostic?: string;
 };
 
-/** Runtime support is not account-wide permission to browse, connect or invoke apps. */
 export async function readCodexHostedAppsSupport(
   context: Pick<CodexPluginCommandContext, "request" | "threadId">,
   account: CodexPluginReadiness["account"],
@@ -119,15 +117,12 @@ export function codexPluginAppPageLinks(readiness: CodexPluginReadiness): v2.App
     return [];
   }
   const metadata = new Map(readiness.metadata.value.apps.map((app) => [app.id, app]));
-  // app/read omits unknown or unauthorized IDs. plugin/read can manufacture a URL
-  // without metadata, so its URL must not substitute for this authorization evidence.
   return (readiness.detail?.apps ?? []).flatMap((app) => {
     const authorized = metadata.get(app.id);
     return authorized ? [{ ...app, name: authorized.name, installUrl: authorized.installUrl }] : [];
   });
 }
 
-/** Reads existing snapshots only. Neither metadata nor installation proves a live connection. */
 export async function readCodexPluginReadiness(params: {
   context: CodexPluginCommandContext;
   current: CodexPluginsConfigBlock;
@@ -142,7 +137,6 @@ export async function readCodexPluginReadiness(params: {
     );
   }
   const result: CodexPluginReadiness = {
-    configKey,
     commandId: `${identity.pluginName}@${identity.marketplaceName}`,
     openClawEnabled: current.enabled === true && entry.enabled !== false,
     agentId: context.agentId,
@@ -239,13 +233,10 @@ export async function readCodexPluginReadiness(params: {
     return result;
   }
   result.detail = detail.value.plugin;
-  // Installed inventory may be cached. Use the validated detail response's newer
-  // policy so a restriction cannot be hidden behind an earlier AVAILABLE record.
   result.summary = detail.value.plugin.summary;
   const appIds = Array.from(new Set(result.detail.apps.map((app) => app.id))).toSorted();
   if (appIds.length > 0) {
     result.hostedSupport = await readCodexHostedAppsSupport(context, result.account);
-    // app/read's documented 100-id limit applies independently of presentation pages.
     const [runtime, metadata] = await Promise.all([
       readEvidence(() =>
         context.request<v2.AppsInstalledResponse>("app/installed", {
@@ -397,7 +388,6 @@ async function readEvidence<T>(read: () => Promise<T>): Promise<Evidence<T>> {
   try {
     return { status: "known", value: await read() };
   } catch (error) {
-    // Do not forward provider error bodies, URLs, or account identifiers to chat.
     return {
       status: "unavailable",
       reason:

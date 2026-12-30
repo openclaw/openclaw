@@ -1,234 +1,357 @@
-import type { TurnAdoptionLifecycle } from "../../get-reply-options.types.js";
-import { FollowupRunDeferredError, type FollowupRun } from "./types.js";
+import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
+import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
+import {
+  assertProfileSignInRemains,
+  type OperatorAdmissionContext,
+} from "../../../gateway/operator-admission.js";
+import { OperatorRefusalError } from "../../../gateway/operator-refusal.js";
+import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+  restoreTalkConsultOperator,
+} from "../../../gateway/operator-run-recovery.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+  SessionAccessRefusedError,
+} from "../../../infra/operator-authority-error.js";
+import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
+import { defaultRuntime } from "../../../runtime.js";
+import { isExecCompletionInputProvenance } from "../../../sessions/input-provenance.js";
+import { completeSessionControllerSourceLifecycle } from "../../../sessions/session-controller.mailbox-source.js";
+import {
+  retireSessionControllerInput,
+  submitSessionControllerInput,
+} from "../../../sessions/session-controller.mailbox.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
+import type { FollowupQueueDisposition } from "../../get-reply-options.types.js";
+import { replyCallbackCustody } from "../reply-callback-custody.js";
+import type { ReplyOperationRunState } from "../reply-operation-run-state.js";
+import {
+  startFollowupRunPreAdoptionHeartbeatWithCustody,
+  updateFollowupRetryHeartbeatsWithCustody,
+} from "./pre-adoption-heartbeat.js";
+import type { FollowupRun } from "./types.js";
 
-type LifecycleState = {
-  enqueued?: boolean;
-  admitted?: boolean;
-  admitting?: Promise<void>;
-  cancellationRetired?: boolean;
-  completed?: boolean;
-  stopHeartbeat?: () => void;
-};
+type FollowupLifecycleSource = Pick<
+  FollowupRun,
+  "operatorAuthority" | "turnAdoptionLifecycle" | "userTurnTranscriptRecorder" | "controllerClaim"
+> & { controllerInput: NonNullable<FollowupRun["controllerInput"]> };
 
-const lifecycleStates = new WeakMap<TurnAdoptionLifecycle, LifecycleState>();
-
-function getLifecycleState(lifecycle: TurnAdoptionLifecycle): LifecycleState {
-  let state = lifecycleStates.get(lifecycle);
-  if (!state) {
-    state = {};
-    lifecycleStates.set(lifecycle, state);
+function custody(run: FollowupRun | FollowupLifecycleSource) {
+  if (run.controllerClaim) {
+    return run.controllerClaim.custody;
   }
-  return state;
+  const input =
+    "run" in run
+      ? (run.controllerInput ??
+        submitSessionControllerInput(run.run.sessionKey ?? run.run.sessionId, run, {
+          mode: "followup",
+        }))
+      : run.controllerInput;
+  return input.custody;
 }
 
-type FollowupLifecycleRun = Pick<
-  FollowupRun,
-  "steerPending" | "turnAdoptionLifecycle" | "operatorAuthority"
->;
+const abandonedDeliveryCorrelations = new WeakMap<ReturnType<typeof custody>, () => void>();
 
-function stopFollowupRunPreAdoptionHeartbeat(lifecycle: TurnAdoptionLifecycle | undefined): void {
-  if (lifecycle) {
-    lifecycleStates.get(lifecycle)?.stopHeartbeat?.();
+function retainQueuedDeliveryCorrelations(
+  run: FollowupRun,
+  state: ReturnType<typeof custody>,
+): void {
+  if (!run.deliveryCorrelations?.length) {
+    return;
   }
+  const abandon: Array<() => void> = [];
+  run.deliveryCorrelations = run.deliveryCorrelations.map((correlation) => {
+    let pending = true;
+    abandon.push(() => {
+      if (!pending) {
+        return;
+      }
+      pending = false;
+      try {
+        const end = correlation.begin();
+        if (typeof end === "function") {
+          end({ visibleReplySent: false, failed: true });
+        }
+      } catch (error) {
+        defaultRuntime.error?.(
+          `followup queue: delivery correlation cleanup failed: ${String(error)}`,
+        );
+      }
+    });
+    return {
+      ...correlation,
+      begin: () => {
+        pending = false;
+        const end = correlation.begin();
+        if (typeof end !== "function") {
+          return end;
+        }
+        return (settlement: Parameters<typeof end>[0]) => {
+          pending = settlement === undefined;
+          end(settlement);
+        };
+      },
+    };
+  });
+  abandonedDeliveryCorrelations.set(state, () => {
+    for (const notify of abandon) {
+      notify();
+    }
+  });
+  const disposeSource = state.disposeSource;
+  state.disposeSource = () => {
+    const notify = abandonedDeliveryCorrelations.get(state);
+    abandonedDeliveryCorrelations.delete(state);
+    try {
+      disposeSource?.();
+    } finally {
+      if (!state.adopted) {
+        notify?.();
+      }
+    }
+  };
 }
 
 export function updateFollowupRetryHeartbeats(
   error: unknown,
   sources: readonly FollowupRun[],
 ): void {
-  // Preparation failures stop renewal; a later capacity wait restores source liveness.
-  for (const source of sources) {
-    if (error instanceof FollowupRunDeferredError) {
-      startFollowupRunPreAdoptionHeartbeat(source.turnAdoptionLifecycle);
-    } else {
-      stopFollowupRunPreAdoptionHeartbeat(source.turnAdoptionLifecycle);
-    }
-  }
+  updateFollowupRetryHeartbeatsWithCustody(error, sources, custody);
 }
 
 export function startFollowupRunPreAdoptionHeartbeat(
-  lifecycle: TurnAdoptionLifecycle | undefined,
+  run: FollowupRun,
   abortSignal?: AbortSignal,
 ): (() => void) | undefined {
-  if (!lifecycle) {
-    return undefined;
-  }
-  const intervalMs = lifecycle.deferredHeartbeatIntervalMs;
-  const heartbeat = lifecycle.onDeferredHeartbeat;
-  const state = getLifecycleState(lifecycle);
-  if (
-    !heartbeat ||
-    intervalMs === undefined ||
-    !Number.isFinite(intervalMs) ||
-    intervalMs <= 0 ||
-    lifecycle.abortSignal?.aborted ||
-    abortSignal?.aborted ||
-    state.admitted ||
-    state.completed
-  ) {
-    return undefined;
-  }
-  stopFollowupRunPreAdoptionHeartbeat(lifecycle);
-  const pulse = () => {
-    try {
-      heartbeat();
-    } catch {
-      // Leave recovery to the ingress watchdog when its liveness callback fails.
-      stopFollowupRunPreAdoptionHeartbeat(lifecycle);
-    }
-  };
-  const timer = setInterval(pulse, intervalMs).unref();
-  const stop = () => {
-    clearInterval(timer);
-    lifecycle.abortSignal?.removeEventListener("abort", stop);
-    abortSignal?.removeEventListener("abort", stop);
-    if (state.stopHeartbeat === stop) {
-      state.stopHeartbeat = undefined;
-    }
-  };
-  state.stopHeartbeat = stop;
-  lifecycle.abortSignal?.addEventListener("abort", stop, { once: true });
-  abortSignal?.addEventListener("abort", stop, { once: true });
-  pulse();
-  return stop;
+  return startFollowupRunPreAdoptionHeartbeatWithCustody(run, () => custody(run), abortSignal);
 }
 
-export function markFollowupRunEnqueued(run: FollowupLifecycleRun): boolean {
+export function markFollowupRunEnqueued(run: FollowupRun): boolean {
+  const state = custody(run);
   const authority = run.operatorAuthority;
   authority?.signal?.throwIfAborted();
-  authority?.assertCurrent();
-  // Delivery recovery has a fresh queue lifetime after its parent turn settles.
-  const lifecycle =
-    run.turnAdoptionLifecycle ??
-    (authority
-      ? (run.turnAdoptionLifecycle = { admission: "cancel-only", onAdopted: () => {} })
-      : undefined);
-  if (lifecycle && !getLifecycleState(lifecycle).enqueued) {
-    if (lifecycle.onDeferred?.() === false) {
-      return false;
-    }
-    let releaseAuthority: (() => void) | undefined;
+  if (!state.enqueued) {
+    state.enqueued = true;
     try {
-      releaseAuthority = authority?.retain?.();
+      state.releaseCallbacks = run[replyCallbackCustody]?.retain();
+      if (run.turnAdoptionLifecycle?.onDeferred?.() === false) {
+        state.releaseCallbacks?.();
+        state.releaseCallbacks = undefined;
+        state.enqueued = false;
+        return false;
+      }
+      state.releaseAuthority = authority?.retain?.();
     } catch (error) {
+      state.enqueued = false;
       completeFollowupRunLifecycle(run);
       throw error;
     }
-    if (releaseAuthority) {
-      const release = releaseAuthority;
-      const onSettled = lifecycle.onSettled;
-      lifecycle.onSettled = () => {
-        try {
-          onSettled?.();
-        } finally {
-          release();
-        }
-      };
+    const automation = run.run.scheduledAutomation;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, undefined);
     }
-    getLifecycleState(lifecycle).enqueued = true;
-    startFollowupRunPreAdoptionHeartbeat(lifecycle);
+    retainQueuedDeliveryCorrelations(run, state);
+    startFollowupRunPreAdoptionHeartbeat(run);
   }
   return true;
 }
-
-export function retireFollowupRunCancellation(run: FollowupLifecycleRun): void {
-  const lifecycle = run.turnAdoptionLifecycle;
-  if (!lifecycle) {
-    return;
-  }
-  const state = getLifecycleState(lifecycle);
+export function retireFollowupRunCancellation(run: FollowupRun): void {
+  const state = custody(run);
   if (state.cancellationRetired) {
     return;
   }
   state.cancellationRetired = true;
-  lifecycle.onCancellationRetired?.();
+  run.turnAdoptionLifecycle?.onCancellationRetired?.();
 }
+const MAX_ACCESS_CHECK_RETRIES = 10;
 
-export async function admitFollowupRunLifecycle(run: FollowupLifecycleRun): Promise<void> {
-  run.operatorAuthority?.assertCurrent();
-  const lifecycle = run.turnAdoptionLifecycle;
-  if (!lifecycle) {
+export async function prepareFollowupRunOperatorAuthority(
+  run: FollowupRun,
+  context: OperatorAdmissionContext,
+): Promise<void> {
+  const state = run.controllerClaim?.custody ?? run.controllerInput?.custody;
+  const { inputProvenance } = run.run;
+  const recoveredWrite =
+    inputProvenance?.sourceTool === "restart" &&
+    run.run.internalEventExecution?.requiredQueuedStartScope === "operator.write";
+  if (!state || state.adopted || !run.operatorAuthority) {
     return;
   }
-  const state = getLifecycleState(lifecycle);
-  if (state.admitted) {
-    return;
-  }
-  if (state.admitting) {
-    await state.admitting;
+  const restoresSource =
+    state.enqueued || run.controllerInput?.injectionWithdrawn || recoveredWrite;
+  const { roleOnly, authPolicy } = run.operatorAuthority;
+  const checksSignIn = roleOnly
+    ? inputProvenance?.kind === "internal_system" &&
+      inputProvenance.sourceTool !== "cron" &&
+      inputProvenance.sourceTool !== "task"
+    : !restoresSource &&
+      isExecCompletionInputProvenance(inputProvenance) &&
+      authPolicy?.verifiedIdentity &&
+      !authPolicy.delegation;
+  if (!restoresSource && !checksSignIn) {
     return;
   }
   if (state.completed) {
-    throw new Error("followup run lifecycle completed before admission");
+    throw new Error("Input completed before source adoption");
   }
+  let undecided = false;
+  try {
+    if (checksSignIn) {
+      await assertProfileSignInRemains(run.operatorAuthority.profileId, context);
+    }
+    if (!restoresSource) {
+      return;
+    }
+    const automation = run.run.scheduledAutomation;
+    const scheduled =
+      automation ||
+      (isExecCompletionInputProvenance(inputProvenance) &&
+        run.operatorAuthority.originStartGrant === "operator.cron");
+    const restore = scheduled
+      ? restoreScheduledAutomationOperator
+      : inputProvenance?.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+        ? restoreTalkConsultOperator
+        : restoreGatewayQueuedOperatorRecovery;
+    const { agentId, sessionKey } = run.run;
+    const { channelOwner, channelRecoverySource } = run.operatorAuthority;
+    const session =
+      sessionKey &&
+      restore === restoreGatewayQueuedOperatorRecovery &&
+      ((inputProvenance?.kind ?? "external_user") === "external_user" ||
+        isExecCompletionInputProvenance(inputProvenance)) &&
+      !(channelOwner || channelRecoverySource)
+        ? { agentId, sessionKey }
+        : undefined;
+    const restored = await restore({
+      context,
+      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
+      agentId: run.run.agentId,
+      session,
+      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
+      liveAuthority: run.operatorAuthority,
+      assertCurrent: () => {
+        if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        if (state.completed) {
+          throw new Error("Input completed before source adoption");
+        }
+      },
+    }).catch((error: unknown) => {
+      if (
+        !session ||
+        state.completed ||
+        error instanceof SessionAccessRefusedError ||
+        error instanceof OperatorRefusalError
+      ) {
+        throw error;
+      }
+      const retries = state.accessCheckRetries ?? 0;
+      undecided =
+        !isExecCompletionInputProvenance(inputProvenance) && retries < MAX_ACCESS_CHECK_RETRIES;
+      state.accessCheckRetries = undecided ? retries + 1 : 0;
+      throw undecided ? error : new GatewayOperatorAccessUnavailableError();
+    });
+    const release = state.releaseAuthority;
+    run.operatorAuthority = restored.authority;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, restored.authority.profileId);
+    }
+    state.releaseAuthority = restored.release;
+    release?.();
+    state.failure = undefined;
+  } catch (error) {
+    state.failure = error;
+    run.run.internalEventExecution?.onFailed?.(error);
+    const input = run.controllerInput;
+    if (
+      input &&
+      !undecided &&
+      !isOperatorAuthorityUnavailable(error) &&
+      !(error instanceof GatewayDispatchUnavailableError && error.retryable)
+    ) {
+      const recorder = run.userTurnTranscriptRecorder;
+      try {
+        recorder?.markBlocked();
+        recorder?.finishPendingInput?.("cancelled", "policy-refused");
+        await recorder?.waitForPendingInputSettlement?.();
+      } finally {
+        retireSessionControllerInput(input);
+      }
+    }
+    throw error;
+  }
+}
 
+export async function admitFollowupRunLifecycle(
+  run: FollowupRun | FollowupLifecycleSource,
+): Promise<void> {
+  const state = custody(run);
+  if (state.adopted) {
+    return;
+  }
+  if (state.adopting) {
+    return await state.adopting;
+  }
+  if (state.completed) {
+    throw new Error("Input completed before source adoption");
+  }
   const admission = Promise.resolve().then(async () => {
-    await lifecycle.onAdopted();
-    run.operatorAuthority?.assertCurrent();
-    state.admitted = true;
-    stopFollowupRunPreAdoptionHeartbeat(lifecycle);
+    await run.turnAdoptionLifecycle?.onAdopted();
+    state.adopted = true;
+    state.failure = undefined;
+    state.stopHeartbeat?.();
   });
-
-  state.admitting = admission;
+  state.adopting = admission;
   try {
     await admission;
+  } catch (error) {
+    const signal = run.controllerInput?.claim?.operation?.abortSignal;
+    if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
+      state.failure = error;
+    }
+    throw error;
   } finally {
-    state.admitting = undefined;
+    state.adopting = undefined;
   }
 }
 
 export function completeFollowupRunLifecycle(
-  run: FollowupLifecycleRun,
-  disposition?: "consumed",
+  run: FollowupRun | FollowupLifecycleSource,
+  disposition?: "consumed" | { kind: "dropped"; reason: FollowupQueueDisposition },
 ): void {
-  try {
-    run.steerPending?.settle(false);
-  } finally {
-    // A failed steer notification must not strand already-detached lifecycle custody.
-    const lifecycle = run.turnAdoptionLifecycle;
-    if (lifecycle) {
-      const state = getLifecycleState(lifecycle);
-      if (!state.completed) {
-        state.completed = true;
-        stopFollowupRunPreAdoptionHeartbeat(lifecycle);
-        const finish = () => {
-          // Async onAbandoned work must contain its own rejections; core guarantees a
-          // non-rejecting promise. onSettled must still run after a synchronous throw.
-          try {
-            if (disposition !== "consumed" && !state.admitted) {
-              lifecycle.onAbandoned?.();
-            }
-          } finally {
-            lifecycle.onSettled?.();
-          }
-        };
-
-        if (!state.admitting) {
-          finish();
-        } else {
-          // Completion closes future admission immediately, but the callback waits for
-          // the in-flight admission attempt so adoption and abandonment cannot race.
-          void state.admitting.then(finish, finish).catch(() => {
-            // Detached settlement callbacks cannot reject back into a completed queue item.
-          });
-        }
-      }
-    }
+  const state = custody(run);
+  if (!state.completed && disposition === "consumed") {
+    abandonedDeliveryCorrelations.delete(state);
   }
+  completeSessionControllerSourceLifecycle(run, state, disposition);
 }
 
-export function completeFollowupRuns(
-  items: Iterable<FollowupLifecycleRun>,
-  onError?: (error: unknown) => void,
-): void {
-  for (const item of items) {
-    try {
-      completeFollowupRunLifecycle(item);
-    } catch (error) {
-      if (!onError) {
-        throw error;
-      }
-      onError(error);
+export async function refuseCollaborativeSteering(
+  run: FollowupRun | FollowupLifecycleSource,
+  state: ReplyOperationRunState | undefined,
+  consumeParked?: () => void,
+): Promise<void> {
+  if (state) {
+    state.admission = { status: "skipped", reason: "collaborative-steering-disabled" };
+  }
+  const recorder = run.userTurnTranscriptRecorder;
+  recorder?.markBlocked();
+  try {
+    if (state?.settleCollaborativeSteeringRefusal) {
+      state.collaborativeSteeringRefusalNotice ??= await state.settleCollaborativeSteeringRefusal();
+    }
+    recorder?.finishPendingInput?.("cancelled", "policy-refused");
+    await recorder?.waitForPendingInputSettlement?.();
+    await admitFollowupRunLifecycle(run);
+  } finally {
+    if (consumeParked) {
+      consumeParked();
+    } else {
+      completeFollowupRunLifecycle(run, "consumed");
     }
   }
 }

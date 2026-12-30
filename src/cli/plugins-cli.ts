@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { createLazyRuntimeMethodBinder } from "../shared/lazy-runtime.js";
@@ -15,28 +15,23 @@ export type PluginMarketplaceListOptions = {
   json?: boolean;
 };
 
-export type PluginMarketplaceEntriesOptions = {
+export type PluginMarketplaceEntriesOptions = PluginMarketplaceListOptions & {
   feedProfile?: string;
   feedUrl?: string;
-  json?: boolean;
   offline?: boolean;
 };
 
-export type PluginMarketplaceRefreshOptions = {
+export type PluginMarketplaceRefreshOptions = PluginMarketplaceListOptions & {
   expectedSha256?: string;
   feedProfile?: string;
   feedUrl?: string;
-  json?: boolean;
 };
 
-export type PluginRegistryOptions = {
-  json?: boolean;
+export type PluginRegistryOptions = PluginMarketplaceListOptions & {
   refresh?: boolean;
 };
 
-export type PluginDoctorOptions = {
-  json?: boolean;
-};
+export type PluginDoctorOptions = PluginMarketplaceListOptions;
 
 const pluginAction = createLazyRuntimeMethodBinder(() => import("./plugins-cli.runtime.js"));
 const authoringAction = createLazyRuntimeMethodBinder(
@@ -81,7 +76,10 @@ export function registerPluginsCli(program: Command) {
     .description("Inspect plugin details")
     .argument("[id]", "Plugin id")
     .option("--all", "Inspect all plugins")
-    .option("--runtime", "Load plugin runtime for hooks/tools/diagnostics")
+    .option(
+      "--runtime",
+      "Load plugin runtime in this CLI process; include running Gateway status when available",
+    )
     .option("--json", "Print JSON")
     .action(async (id: string | undefined, opts: PluginInspectOptions) => {
       const { runPluginsInspectCommand } = await import("./plugins-inspect-command.js");
@@ -116,7 +114,11 @@ export function registerPluginsCli(program: Command) {
     .description("Reload one or more plugins in the running Gateway")
     .argument("<ids...>", "Plugin ids")
     .option("--accept-capabilities", "Accept changed declared capabilities", false)
-    .option("--wait", "Wait for admitted work without a deadline; Ctrl-C cancels the wait", false)
+    .option(
+      "--wait",
+      "Wait up to 10 minutes for admitted work; blocks new agent runs; Ctrl-C cancels",
+      false,
+    )
     .option("--json", "Print the applied runtime generation", false)
     .action(async (ids: string[], opts: PluginsReloadOptions) => {
       const { runPluginsReloadCommand } = await import("./plugins-reload-command.js");
@@ -139,13 +141,14 @@ export function registerPluginsCli(program: Command) {
   plugins
     .command("install")
     .description(
-      "Install a plugin or hook pack (path, archive, npm spec, git repo, clawhub:package, or marketplace entry)",
+      "Install a plugin or hook pack (ClawHub by default; npm:, git:, path, archive, or marketplace)",
     )
     .argument(
       "<path-or-spec-or-plugin>",
-      "Path (.ts/.js/.zip/.tgz/.tar.gz), npm package spec, or marketplace plugin name",
+      "ClawHub package (optional @version/tag), npm:package, path/archive, or marketplace plugin name",
     )
     .option("-l, --link", "Link a local path instead of copying", false)
+    .option("--bundled", "Install the copy included with OpenClaw")
     .option(
       "--force",
       "Confirm non-ClawHub sources and overwrite an existing plugin or hook pack",
@@ -222,6 +225,16 @@ export function registerPluginsCli(program: Command) {
     .action(authoringAction((runtime) => runtime.runPluginsValidateCommand));
 
   plugins
+    .command("lint")
+    .description("Inspect runtime compatibility without executing plugin code")
+    .option("--root <path>", "Plugin package root")
+    .option("--json", "Print JSON")
+    .action(async (opts: import("./plugins-runtime-lint-command.js").PluginsRuntimeLintOptions) => {
+      const { runPluginsRuntimeLintCommand } = await import("./plugins-runtime-lint-command.js");
+      await runPluginsRuntimeLintCommand(opts);
+    });
+
+  plugins
     .command("pack")
     .description("Bundle a built plugin into an exact artifact for activation approval")
     .option("--root <path>", "Plugin package root")
@@ -236,7 +249,12 @@ export function registerPluginsCli(program: Command) {
     .command("init")
     .description("Create a plugin project")
     .argument("<id>", "Plugin id")
-    .option("--directory <path>", "Output directory")
+    .option("--directory <path>", "Output directory", (value) => {
+      if (value === "") {
+        throw new InvalidArgumentError("Output directory must not be empty.");
+      }
+      return value;
+    })
     .option("--name <name>", "Display name")
     .option("--type <type>", "Scaffold type (tool, provider, or feature)", "tool")
     .option("--force", "Overwrite an existing output directory", false)

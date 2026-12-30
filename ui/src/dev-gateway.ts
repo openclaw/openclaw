@@ -1,6 +1,5 @@
 import { isRemoteControlUiIngress } from "./app/remote-ingress.ts";
 
-/** Logical Gateway identity stays separate from its development-server transport. */
 export type ControlUiDevGateway = {
   gatewayUrl: string;
   proxyPath: string;
@@ -8,6 +7,7 @@ export type ControlUiDevGateway = {
 
 declare global {
   var OPENCLAW_UI_DEV_GATEWAY: ControlUiDevGateway | undefined;
+  var OPENCLAW_UI_DEV_SERVER: boolean | undefined;
 }
 
 export function configuredUiDevGateway(): ControlUiDevGateway | undefined {
@@ -49,7 +49,6 @@ export function hasSameOriginGatewayTransport(url: string): boolean {
   }
 }
 
-/** Translate only resources belonging to the configured Gateway, once. */
 export function uiDevGatewayResourceUrl(value: string): string {
   const configured = configuredUiDevGateway();
   if (!configured || value.startsWith(`${configured.proxyPath}/`)) {

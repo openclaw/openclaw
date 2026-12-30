@@ -1,5 +1,6 @@
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import type { TelegramRuntime } from "./runtime.types.js";
 import { persistBindingMutation } from "./thread-bindings-persistence.js";
 import { resolveBindingKey } from "./thread-bindings-session.js";
 import { sanitizeStoredBinding } from "./thread-bindings-store.js";
@@ -17,10 +18,6 @@ type TelegramThreadBindingsState = {
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
 };
 
-/**
- * Keep Telegram thread binding state shared across bundled chunks so routing,
- * binding lookups, and binding mutations all observe the same live registry.
- */
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");
 let threadBindingsState: TelegramThreadBindingsState | undefined;
 
@@ -60,6 +57,7 @@ export function listBindingsForAccount(accountId: string): TelegramThreadBinding
 
 export function captureBindingMutation(
   manager: TelegramThreadBindingManager,
+  runtime: TelegramRuntime,
   conversationId: string,
 ) {
   const state = getThreadBindingsState();
@@ -90,7 +88,6 @@ export function captureBindingMutation(
     publish(record: TelegramThreadBindingRecord | null, committed: boolean) {
       try {
         if (!isCurrent()) {
-          // A native compatibility mutation can follow COMMIT before its Promise continuation.
           if (!committed) {
             assertCurrent();
           }
@@ -113,6 +110,7 @@ export function captureBindingMutation(
       this.prepare(next);
       const committed = await persistBindingMutation({
         ...options,
+        runtime,
         accountId: manager.accountId,
         persist: manager.shouldPersistMutations(),
         binding,

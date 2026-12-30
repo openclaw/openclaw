@@ -8,13 +8,13 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "./sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "./sqlite-worker-operation-settlement.js";
 
 export type ExecApprovalsPublicationValue = {
   file: Omit<ExecApprovalsFile, "socket">;
   change: "policy" | "usage";
 };
 
-/** Socket credentials are transport state, never part of an authority publication. */
 export const execApprovalsPublication = createStateDomainPublication<ExecApprovalsPublicationValue>(
   {
     domain: "exec-approvals",
@@ -48,7 +48,6 @@ export function withExecApprovalsPublication(
         publication = execApprovalsPublication.begin({
           identity: context.admission.identity.key,
           assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
-          // Usage cannot revoke execution; durable grants still change delayed approvals.
           publishPending:
             !authorizationBatch ||
             authorizationBatch.some(
@@ -61,15 +60,10 @@ export function withExecApprovalsPublication(
     observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
       publication?.committed(isRecord(facts) ? facts.execFacts : undefined);
     });
-    const finish = admission.finish.bind(admission);
-    admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        const confirmed = admission.settlement?.kind === "completed";
-        publication?.finish(confirmed, confirmed && !admission.committed && !commitAdmitted);
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      const confirmed = admission.settlement?.kind === "completed";
+      publication?.finish(confirmed, confirmed && !admission.committed && !commitAdmitted);
+    });
     return retained;
   };
 }

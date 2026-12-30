@@ -15,11 +15,9 @@ export type AgentCommandDeliveryStatus = {
   requested: true;
   attempted: boolean;
   status: "sent" | "suppressed" | "partial_failed" | "failed";
-  /** `partial` means at least one payload was sent before a later payload failed. */
   succeeded: true | false | "partial";
   error?: true;
   errorMessage?: string;
-  /** Free-form lowercase_snake reason from durable delivery or preflight validation. */
   reason?: string;
   resultCount?: number;
   sentBeforeError?: true;
@@ -60,9 +58,7 @@ export function buildDeliveryResult(params: {
 }): AgentCommandDeliveryResult {
   const successfulCronAdds = params.result.successfulCronAdds;
   const hasSuccessfulCronAdds =
-    typeof successfulCronAdds === "number" &&
-    Number.isFinite(successfulCronAdds) &&
-    successfulCronAdds > 0;
+    Number.isFinite(successfulCronAdds) && (successfulCronAdds ?? 0) > 0;
   return {
     payloads: params.payloads,
     meta: params.meta,
@@ -167,10 +163,6 @@ export function noVisiblePayloadStatus(
   };
 }
 
-/**
- * Payloads the source may receive. A tool-only source gets only host-granted ones
- * (diagnostics, media); a host-owned turn may also keep runtime error payloads out of it.
- */
 export function selectSourceDeliverablePayloads<T extends ReplyPayload>(
   payloads: T[],
   opts: {

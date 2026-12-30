@@ -34,7 +34,7 @@ it
     const env = { [key]: key === "OPENCLAW_SQLITE_LIBRARY" ? library : root };
     const probe = vi
       .spyOn(runtimePaths, "resolveBunRuntimeInfo")
-      .mockImplementation(async (_runtime, _exec, actualEnv) => ({
+      .mockImplementation(async (_runtime, actualEnv) => ({
         status: actualEnv?.[key] === env[key] ? "supported" : "unsupported",
         version: "1.4.3",
         sqliteVersion: "3.53.4",
@@ -42,14 +42,13 @@ it
         sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
         nodeSharedSqlite: false,
       }));
-    // The delivery helper exposes the environment actually seen by the new process.
     fs.writeFileSync(
       path.join(root, "sealed.mjs"),
       "console.log(JSON.stringify({library:process.env.OPENCLAW_SQLITE_LIBRARY,args:process.argv.slice(2)}));\n",
     );
     const runtime = { ...capturePackageActivationRuntime("bun", process.execPath), env };
     const prepared = await fixture.prepare(undefined, undefined, runtime);
-    expect(probe).toHaveBeenCalledWith(runtime.path, undefined, env);
+    expect(probe).toHaveBeenCalledWith(runtime.path, env);
     const descriptor = openPackageActivationJournal(prepared.anchor).read().descriptor;
     expect(descriptor.version).toBe(1);
     expect(descriptor).not.toHaveProperty("sqliteLibraryPath");
@@ -68,7 +67,6 @@ it
       library,
       args: ["--anchor", prepared.anchor, "--operation", prepared.operationId, "status"],
     });
-    // The old empty-environment admission loses the supported selection before custody.
     await expect(fixture.prepare(undefined, undefined, { ...runtime, env: {} })).rejects.toThrow(
       "supported external Bun executable",
     );

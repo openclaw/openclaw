@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { walkDirectory } from "../infra/fs-safe.js";
 import { removeTemporaryArtifacts } from "../infra/temp-artifact-cleanup.js";
 import type { preparePersistedInstalledPluginIndexCacheEntry } from "./installed-plugin-index-record-state.js";
@@ -30,9 +30,7 @@ async function readLegacyCapture(directory: string): Promise<Stats | undefined> 
     await fs.lstat(path.join(directory, "owner.sqlite"));
     return undefined;
   } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
+    ignoreMissingPath(error);
     return identity;
   }
 }
@@ -67,7 +65,6 @@ async function inspectLegacyCapture(
   return { path: directory, bytes, identity, changedAtMs, complete };
 }
 
-/** Legacy captures span old service environments as well as the selected state. */
 export async function inspectLegacyPluginSourceCaptureRoots(
   stateDir: string,
   temporaryDirectories: readonly string[] = [],
@@ -87,8 +84,6 @@ export async function inspectLegacyPluginSourceCaptureRoots(
     ...temporaryDirectories,
   ]) {
     try {
-      // /tmp itself is a symlink on macOS. Resolve selected roots once and deduplicate aliases;
-      // the walker never follows links inside those roots or their capture directories.
       const directory = await fs.realpath(candidate);
       if (directories.has(directory)) {
         continue;
@@ -125,7 +120,6 @@ export async function inspectLegacyPluginSourceCaptureRoots(
   };
 }
 
-/** The Doctor owner must retain maintenance and recheck the host census before each removal. */
 export async function pruneLegacyPluginSourceCaptures(
   report: Awaited<ReturnType<typeof inspectLegacyPluginSourceCaptureRoots>>,
   assertCurrent: () => void,
@@ -176,12 +170,7 @@ export async function pruneLegacyPluginSourceCaptures(
           break;
         }
         await removeTemporaryArtifacts(root.path, "Legacy plugin capture");
-        const remaining = await fs.lstat(root.path).catch((error: unknown) => {
-          if (!hasErrnoCode(error, "ENOENT")) {
-            throw error;
-          }
-          return undefined;
-        });
+        const remaining = await fs.lstat(root.path).catch(ignoreMissingPath);
         if (remaining) {
           warnings.push(`Could not remove ${root.path}; see the capture cleanup warning.`);
         } else {
@@ -197,7 +186,6 @@ export async function pruneLegacyPluginSourceCaptures(
   return { removed, skipped, warnings, blockedReason };
 }
 
-/** Durable native payload is reclaimed only against current receipts under maintenance. */
 export async function pruneUnreferencedPluginNativeCaptures(
   stateDir: string,
   assertCurrent: () => void | Promise<void>,

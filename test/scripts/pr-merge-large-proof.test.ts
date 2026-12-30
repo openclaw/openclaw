@@ -9,8 +9,6 @@ const { preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 
 function largeCandidate() {
   const f = preExistingCandidate();
-  // A real verifier proof exceeded 646 KB. Keep every byte, well beyond Linux's
-  // 128 KiB per-argument limit, without creating thousands of fixture files.
   f.evidence.reason = "Inspected baseline evidence\n".repeat(24_000);
   writeFileSync(f.path, JSON.stringify(f.evidence));
   return f;
@@ -73,7 +71,7 @@ describePosix("complete prior-CI proof transport", () => {
           ? "matching failed-run attribution"
           : fault === "evidence mutation"
             ? "operator evidence changed"
-            : "fail\tSecurity Review\tFAILURE",
+            : "pre-existing CI authority does not waive other required checks, including security",
       );
       expect(result.output).not.toContain("Argument list too long");
       expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });

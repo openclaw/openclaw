@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createQueryId, sql, SqliteQueryCompiler, type RootOperationNode } from "kysely";
 import { sqliteStringSetEntries } from "../kysely-sync.js";
+import { createSqliteMemoryVectorSchema } from "./sqlite-memory-vector-schema.js";
 import { runVectorKnnInSubprocess } from "./sqlite-vector-subprocess.js";
 import type {
   SqliteVectorPlan,
@@ -10,7 +11,6 @@ import type {
 } from "./sqlite-vector-types.js";
 import { matchesVectorRow, type VectorCapability, type VectorSearch } from "./vector-contract.js";
 
-// sqlite-vec v0.1.9 rejects KNN queries with k above 4096.
 const MAX_VECTOR_KNN_K = 4096;
 const compiler = new SqliteQueryCompiler();
 const vectorToBlob = (embedding: readonly number[]) =>
@@ -24,7 +24,6 @@ function compileStatement(source: { toOperationNode(): RootOperationNode }): Sql
   return { sql: statement, parameters: parameters as SQLInputValue[] };
 }
 
-/** Native L2 candidates, cosine reranking, and the existing bounded underfill decision. */
 export function runSqliteVectorQuery(
   db: Pick<DatabaseSync, "prepare">,
   plan: SqliteVectorPlan,
@@ -81,7 +80,6 @@ export function bindSqliteVectorCapability(
   return {
     idSet(index, ids) {
       own(index);
-      // Retain the caller's JSON bytes; the string-set encoder normalizes code points.
       return /* kysely-allow-raw: Native set projection keeps IDs bound through the string-set helper. */ sql<string>`SELECT value FROM ${sqliteStringSetEntries(JSON.stringify(ids))}`;
     },
     prepareExists(index) {
@@ -102,7 +100,6 @@ export function bindSqliteVectorCapability(
         /* kysely-allow-raw: Alias comes from the admitted vector index declaration. */ sql.raw(
           `${request.index.alias}.embedding`,
         );
-      // The former JSON request normalized -0 and nonfinite query numbers before encoding.
       const vector = admitted.databasePath
         ? request.vector.map((value) => (Number.isFinite(value) ? value + 0 : 0))
         : request.vector;
@@ -127,7 +124,6 @@ export function bindSqliteVectorCapability(
       if (plan.candidateParameter < 0) {
         throw new Error("Vector query omitted native candidate matching");
       }
-      plan.query.parameters = [...plan.query.parameters];
       plan.query.parameters[plan.candidateParameter] = 0;
       let response: VectorKnnResponse<Row>;
       if (db && !admitted.databasePath) {
@@ -159,7 +155,6 @@ export function bindSqliteVectorCapability(
           ...query.parameters,
         );
       } else {
-        // sqlite-vec only uses primary-key lookup for scalar equality.
         const deletion = db.prepare(`DELETE FROM ${index.table} WHERE id = ?`);
         for (const id of scope) {
           deletion.run(id);
@@ -178,10 +173,7 @@ export function bindSqliteVectorCapability(
       if (!db) {
         throw new Error("Vector index creation requires the admitted writer");
       }
-      db.exec(
-        `CREATE VIRTUAL TABLE${ifNotExists ? " IF NOT EXISTS" : ""} ${index.table} USING vec0(\n` +
-          `  id TEXT PRIMARY KEY,\n  embedding FLOAT[${dimensions}]\n)`,
-      );
+      createSqliteMemoryVectorSchema(db, index.table, dimensions, ifNotExists);
     },
     write(index, rows) {
       own(index);
@@ -192,7 +184,6 @@ export function bindSqliteVectorCapability(
         return;
       }
       const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
-      // sqlite-vec only uses its primary-key lookup for scalar equality.
       const deletion = db.prepare(`DELETE FROM ${index.table} WHERE id = ?`);
       for (const row of unique) {
         deletion.run(row.id);

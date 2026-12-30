@@ -2,7 +2,6 @@ import type { NodeWorkerWorkspaceExecResult } from "../../worker/node-workspace-
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
 import type { WorkerWorkspaceCommand } from "./tunnel-contract.js";
 
-/** Keep transfer budgets and result validation independent of optional caller guards. */
 export function createNodeWorkspaceTransferCommand(
   exec: (command: WorkerWorkspaceCommand) => Promise<NodeWorkerWorkspaceExecResult>,
 ) {
@@ -18,10 +17,14 @@ export function createNodeWorkspaceTransferCommand(
       transfer: input,
       transportRetry: "never",
     });
+    const acknowledgement =
+      input.direction === "download" && input.checkpointGitHistory && result.code === 0
+        ? JSON.parse(result.stdout).manifestRef
+        : result.stdout.trim();
     if (
       result.termination !== "exit" ||
       result.code !== 0 ||
-      (input.direction === "download" && result.stdout.trim() !== input.manifestRef)
+      (input.direction === "download" && acknowledgement !== input.manifestRef)
     ) {
       throw new Error(failure);
     }

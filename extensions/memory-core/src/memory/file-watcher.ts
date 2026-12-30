@@ -1,3 +1,5 @@
+import { createSubsystemLogger } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import {
   watch,
   resolveFsObservationMode,
@@ -8,7 +10,6 @@ import {
   type WatchSubscription,
   type WatchScope,
 } from "openclaw/plugin-sdk/file-access-runtime";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import type { MemoryWorkspaceWatchRequest } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
@@ -24,9 +25,12 @@ import {
 const log = createSubsystemLogger("memory");
 const RETRY_DELAYS_MS = [500, 2_000, 5_000];
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
-// Native events drive updates; infrequent reconciliation recovers missed events.
 const RECONCILE_INTERVAL_MS = 5 * 60_000;
-type MemoryFileWatcherOptions = {
+export type MemoryWatchFacts = {
+  health: ReturnType<MemoryFileWatcher["health"]>;
+  capacityDegraded: boolean;
+};
+export type MemoryFileWatcherOptions = {
   runInBackgroundContext: NonNullable<MemoryCoreRuntimeHost["runInBackgroundContext"]>;
   workspaceDir: string;
   agentId: string;
@@ -34,6 +38,7 @@ type MemoryFileWatcherOptions = {
   onChange: () => void | Promise<void>;
   onUnavailable: () => void;
   onDirty?: () => void;
+  onState?: (facts: MemoryWatchFacts) => void;
 };
 type ObservationMember = {
   group: MemoryObservation;
@@ -61,8 +66,6 @@ function failShared(shared: SharedObservation, error: unknown, capacityCode?: st
   shared.shareable = false;
   const isolate = shared.members.size > 1;
   if (isolate) {
-    // Retry separately: one unreadable scope or an oversized union must not disable peers.
-    // Mark every member before unavailable callbacks synchronously retire memberships.
     for (const member of shared.members) {
       member.isolate();
     }
@@ -82,14 +85,20 @@ function sharedScopes(members: Iterable<ObservationMember>): WatchScope[] {
   return [...scopes.values()];
 }
 
+function sharedSelectionKey(members: Iterable<ObservationMember>): string {
+  return JSON.stringify(
+    [
+      ...new Set([...members].flatMap((member) => member.policy.selectionKeys(member.group))),
+    ].toSorted(),
+  );
+}
+
 function refreshShared(shared: SharedObservation): Promise<void> {
   shared.refreshRequested = true;
   return (shared.refreshing ??= shared.subscription.ready
     .then(async () => {
       while (shared.refreshRequested && shared.members.size) {
         shared.refreshRequested = false;
-        // Serialize updates and read live membership after each awaited scan.
-        // setScopes also baselines changed exclusion policies and notifies new members.
         await shared.subscription.setScopes(sharedScopes(shared.members));
       }
     })
@@ -109,7 +118,7 @@ function acquireObservation(
   mode: "auto" | "poll",
   pollIntervalMs: number,
   shareable: boolean,
-): SharedObservation {
+): { shared: SharedObservation; ready: Promise<void> } {
   const key = JSON.stringify([
     member.group.root.rootDir,
     member.group.identity,
@@ -119,9 +128,22 @@ function acquireObservation(
   const candidates = sharedObservations.get(key) ?? new Set<SharedObservation>();
   for (const shared of candidates) {
     if (shareable && shared.shareable && sharedScopes([...shared.members, member]).length <= 128) {
+      const selection = sharedSelectionKey(shared.members);
       shared.members.add(member);
-      void refreshShared(shared);
-      return shared;
+      if (selection !== sharedSelectionKey(shared.members)) {
+        return { shared, ready: refreshShared(shared) };
+      }
+      const ready = shared.refreshing ?? shared.subscription.ready;
+      return {
+        shared,
+        ready:
+          !shared.refreshing && shared.subscription.health().state === "ready"
+            ? ready.then(() => {
+                member.invalidate({ reason: "reconcile" });
+                member.health(shared.subscription.health());
+              })
+            : ready,
+      };
     }
   }
   const members = new Set([member]);
@@ -140,7 +162,6 @@ function acquireObservation(
       maxDirectories: 1_000_000,
       maxEntries: 1_000_000,
       maxPendingPaths: MEMORY_WATCH_MAX_PATHS,
-      // The last member owns close; an individual agent must not abort its peers.
       exclude: (file) => {
         for (const active of members) {
           if (!active.policy.exclude(active.group, file)) {
@@ -171,13 +192,16 @@ function acquireObservation(
   };
   candidates.add(shared);
   sharedObservations.set(key, candidates);
-  return shared;
+  return { shared, ready: shared.subscription.ready };
 }
 
 function releaseObservation({ member, shared }: Observation): Promise<void> {
+  const selection = sharedSelectionKey(shared.members);
   shared.members.delete(member);
   if (shared.members.size) {
-    void refreshShared(shared);
+    if (selection !== sharedSelectionKey(shared.members)) {
+      void refreshShared(shared);
+    }
     return Promise.resolve();
   }
   const candidates = sharedObservations.get(shared.key);
@@ -212,6 +236,7 @@ export class MemoryFileWatcher {
   private watchTimer?: ReturnType<typeof setTimeout>;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private pendingChange = false;
+  private pendingSettledInvalidation = false;
   private revision = 0;
 
   constructor(private readonly options: MemoryFileWatcherOptions) {
@@ -246,6 +271,10 @@ export class MemoryFileWatcher {
 
   start(): Promise<void> {
     return (this.starting ??= this.options.runInBackgroundContext(() => this.refresh()));
+  }
+
+  private publishState(): void {
+    this.options.onState?.({ health: this.health(), capacityDegraded: this.degraded });
   }
 
   private get canObserve(): boolean {
@@ -308,7 +337,6 @@ export class MemoryFileWatcher {
                 entry.member.group = group;
                 continue;
               }
-              // Re-admit changed scopes so the shared 128-scope budget stays bounded.
               await this.retire([entry]);
               if (!this.canObserve) {
                 return;
@@ -339,15 +367,16 @@ export class MemoryFileWatcher {
                 this.deliver(() => this.unavailable(error, code));
               },
             };
-            const shared = acquireObservation(
+            const { shared, ready: observationReady } = acquireObservation(
               member,
               mode,
               pollIntervalMs,
               !this.isolatedRoots.has(group.root),
             );
             this.observations.set(id, { id, member, shared });
-            ready.push(shared.refreshing ?? shared.subscription.ready);
+            ready.push(observationReady);
           }
+          this.publishState();
           await Promise.all(ready);
         }
       })
@@ -375,7 +404,6 @@ export class MemoryFileWatcher {
       if (admitted) {
         throw error;
       }
-      // Native notifications can arrive after admission closes but before cleanup joins them.
       this.retryExhausted = true;
       this.unavailable(error);
       clearTimeout(this.watchTimer);
@@ -386,6 +414,7 @@ export class MemoryFileWatcher {
 
   private dirty(group: MemoryObservation, hint: WatchInvalidation): void {
     if (!hint.changes) {
+      this.pendingSettledInvalidation ||= hint.reason === "overflow";
       this.markDirty();
       void this.refresh();
       return;
@@ -395,7 +424,6 @@ export class MemoryFileWatcher {
       const file = this.policy.select(group, change.path, change.type === "structural");
       if (file) {
         structural ||= change.type === "structural";
-        // Only selected file facts refresh recovery, not peer or whole-scope events.
         if (hint.reason === "event" || hint.reason === "reconcile") {
           this.retries = 0;
         }
@@ -408,6 +436,7 @@ export class MemoryFileWatcher {
   }
 
   private onHealth(health: WatchHealth, mode: "auto" | "poll", pollIntervalMs: number): void {
+    this.publishState();
     if (health.state !== "ready") {
       return;
     }
@@ -446,14 +475,15 @@ export class MemoryFileWatcher {
       return;
     }
     this.degraded ||= Boolean(capacityCode);
+    this.publishState();
     this.options.onUnavailable();
     this.markDirty();
     log.warn(
       capacityCode
         ? "memory watcher capacity exhausted (" +
             capacityCode +
-            "); watching disabled, memory will refresh on search"
-        : "memory watcher unavailable; memory will refresh on search: " + String(error),
+            "); watching disabled, periodic memory recovery remains active"
+        : "memory watcher unavailable; periodic memory recovery remains active: " + String(error),
     );
     const retirement = this.retire([...this.observations.values()]);
     this.recovering = retirement.finally(() => {
@@ -478,11 +508,15 @@ export class MemoryFileWatcher {
     for (const entry of entries) {
       this.observations.delete(entry.id);
     }
+    if (entries.length) {
+      this.publishState();
+    }
     const results = await Promise.allSettled(entries.map(releaseObservation));
     for (const result of results) {
       if (result.status !== "rejected") {
         continue;
       }
+      materializeErrorStack(result.reason);
       this.closeErrors.push(result.reason);
       if (!this.closed) {
         this.options.onUnavailable();
@@ -500,6 +534,7 @@ export class MemoryFileWatcher {
     this.revision++;
     this.pendingChange = true;
     if (file) {
+      this.pendingSettledInvalidation = true;
       recordMemoryWatchEventPath(this.pendingPaths, file);
     }
     this.options.onDirty?.();
@@ -529,15 +564,22 @@ export class MemoryFileWatcher {
               return;
             }
             this.pendingChange = this.revision !== revision;
-            await this.options.runInBackgroundContext(() => this.options.onChange());
+            const invalidate = this.pendingSettledInvalidation;
+            this.pendingSettledInvalidation = false;
+            await this.options.runInBackgroundContext(() => {
+              if (invalidate) {
+                this.options.onDirty?.();
+              }
+              return this.options.onChange();
+            });
           })
           .catch((error: unknown) => {
             if (error instanceof ObservationSampleCloseError) {
+              materializeErrorStack(error.cause);
               this.closeErrors.push(error.cause);
               this.unavailable(error);
             }
             if (!this.closed) {
-              // Do not spin indefinitely on a persistent metadata/indexing failure.
               this.pendingChange = this.revision !== revision;
               log.warn("memory sync failed (watch): " + String(error));
             }
@@ -572,8 +614,11 @@ export class MemoryFileWatcher {
         retirement,
       ]);
       this.pendingPaths.clear();
+      this.publishState();
       if (this.closeErrors.length) {
-        throw new AggregateError(this.closeErrors, "Memory watcher cleanup failed");
+        const failure = new AggregateError(this.closeErrors, "Memory watcher cleanup failed");
+        materializeErrorStack(failure);
+        throw failure;
       }
     });
     return this.closing;

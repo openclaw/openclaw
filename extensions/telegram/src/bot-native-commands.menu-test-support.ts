@@ -1,4 +1,3 @@
-// Telegram plugin module implements bot native commands.menu test support behavior.
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { expect, vi } from "vitest";
 import type { OpenClawConfig } from "../runtime-api.js";
@@ -19,9 +18,6 @@ type CreateCommandBotResult = {
   sendMessage: ReturnType<typeof vi.fn>;
   deleteMessage: ReturnType<typeof vi.fn>;
   setMyCommands: ReturnType<typeof vi.fn>;
-};
-type CreateCommandBotParams = {
-  api?: Record<string, unknown>;
 };
 
 const nativeCommandMocks = vi.hoisted(() => ({
@@ -99,7 +95,6 @@ vi.mock("./send-runtime.js", async (importOriginal) => ({
   }),
 }));
 
-// Vitest hoists this factory before static imports are initialized.
 vi.mock("./bot/delivery.js", async () => ({
   ...(await import("./bot/delivery.hooks.js")),
   deliverReplies,
@@ -125,7 +120,7 @@ export function resetNativeCommandMenuMocks() {
   deliverReplies.mockResolvedValue({ delivered: true });
 }
 
-export function createCommandBot(params: CreateCommandBotParams = {}): CreateCommandBotResult {
+export function createCommandBot(): CreateCommandBotResult {
   const commandHandlers = new Map<string, (ctx: unknown) => Promise<void>>();
   const sendMessage = vi.fn().mockResolvedValue({ message_id: 999 });
   const deleteMessage = vi.fn().mockResolvedValue(true);
@@ -135,7 +130,6 @@ export function createCommandBot(params: CreateCommandBotParams = {}): CreateCom
       setMyCommands,
       sendMessage,
       deleteMessage,
-      ...params.api,
     },
     command: vi.fn((name: string, cb: (ctx: unknown) => Promise<void>) => {
       commandHandlers.set(name, cb);

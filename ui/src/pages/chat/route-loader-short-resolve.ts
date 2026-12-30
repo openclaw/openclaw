@@ -7,6 +7,7 @@ import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionPathTarget } from "../../app-session-route-paths.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
 import { sessionKeyUuid } from "./route-loader-short-cache.ts";
@@ -55,7 +56,6 @@ export async function resolveShortSessionReference(
     gateway.snapshot.client === client &&
     gateway.snapshot.hello === hello &&
     gateway.snapshot.selfUser?.id === profileId;
-  // Subscribe before sending: an accepted connect publication can resolve the same short URL.
   const resolution = Promise.resolve().then(async () => {
     signal.throwIfAborted();
     const result = await client.request<SessionsResolveResult>("sessions.resolve", {
@@ -74,11 +74,11 @@ export async function resolveShortSessionReference(
   let canonicalizationPending = false;
   let stopEvents = () => {};
   let stopGateway = () => {};
+  const listeners = new AbortController();
   const stop = () => {
     stopEvents();
     stopGateway();
-    signal.removeEventListener("abort", abort);
-    lifecycleSignal?.removeEventListener("abort", abort);
+    listeners.abort();
   };
   const retire = () => {
     retired = true;
@@ -121,8 +121,11 @@ export async function resolveShortSessionReference(
       retire();
     }
   });
-  signal.addEventListener("abort", abort, { once: true });
-  lifecycleSignal?.addEventListener("abort", abort, { once: true });
+  const listenerOptions = { once: true, signal: listeners.signal };
+  listen(signal, "abort", abort, listenerOptions);
+  if (lifecycleSignal) {
+    listen(lifecycleSignal, "abort", abort, listenerOptions);
+  }
   try {
     signal.throwIfAborted();
     lifecycleSignal?.throwIfAborted();
@@ -134,7 +137,6 @@ export async function resolveShortSessionReference(
       if (!isCurrent()) {
         return await resolution;
       }
-      // Keep retirement observable until the compatible resolver can canonicalize.
       canonicalizationPending = true;
       void resolution.then(stop, stop);
     }

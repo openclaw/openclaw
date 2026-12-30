@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readBoundedResponseText } from "./lib/bounded-response.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
+import { verifyReleaseToolingIdentity } from "./release-tooling-identity.mjs";
 
 const AUDIENCE = "npm:registry.npmjs.org";
 const NPM_REGISTRY = "https://registry.npmjs.org";
@@ -88,7 +91,24 @@ export async function preflightNpmTrustedPublisher(packageName) {
     "value",
   );
 
-  // npm-package-arg's escapedName preserves the scope and escapes only its slash.
+  execFileSync(
+    "python3",
+    [
+      "-I",
+      "-S",
+      process.env.CI_GIT_OWNER,
+      "--policy",
+      fileURLToPath(new URL("./plugin-npm-release-admission.py", import.meta.url)),
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  verifyReleaseToolingIdentity({
+    repository: process.env.GITHUB_REPOSITORY,
+    workflowRef: process.env.WORKFLOW_REF_NAME,
+    workflowFullRef: process.env.WORKFLOW_REF,
+    workflowSha: process.env.WORKFLOW_SHA,
+  });
+
   const escapedPackageName = packageName.replaceAll("/", "%2f");
   await requestToken(
     `${NPM_REGISTRY}/-/npm/v1/oidc/token/exchange/package/${escapedPackageName}`,

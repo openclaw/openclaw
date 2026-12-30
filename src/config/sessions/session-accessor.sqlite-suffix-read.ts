@@ -1,10 +1,13 @@
 import { sql } from "kysely";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import type {
@@ -12,7 +15,10 @@ import type {
   SessionTranscriptReadScope,
   TranscriptEvent,
 } from "./session-accessor.sqlite-contract.js";
-import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
+import {
+  selectActiveTranscriptEventRows,
+  selectActiveTranscriptIdentityRows,
+} from "./session-accessor.sqlite-projection-read.js";
 import {
   getSessionKysely,
   resolveSqliteTranscriptReadScope,
@@ -29,7 +35,6 @@ import {
 } from "./session-transcript-retained-data.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-/** Native adapter for the deprecated synchronous manager and process-held incognito. */
 export function loadTranscriptSuffixEventsBoundedSync(
   scope: SessionTranscriptReadScope,
   startSeq: number,
@@ -55,7 +60,7 @@ export function loadTranscriptSuffixEventsBoundedFromDatabase(
   limits: { maxBytes: number; maxEvents: number; retainedCustomDataIds?: readonly string[] },
 ): TranscriptEvent[] {
   const resolved = resolveSqliteTranscriptReadScope(scope);
-  return runSqliteDeferredTransactionSync(
+  return runSqliteReadSnapshotSync(
     database.db,
     () => {
       assertSessionTranscriptHot(database.db, resolved.sessionId);
@@ -140,7 +145,37 @@ export function loadTranscriptSuffixEventsBoundedFromDatabase(
   );
 }
 
-/** Reads the nearest active indexed event before a raw transcript sequence. */
+const previousIndexedEventReader = createSqliteQueryCache((db: EngineConnection) =>
+  prepareSqliteQueryTakeFirstSync<
+    { sessionId: string; beforeSeq: number },
+    { event_json: string; seq: number }
+  >(db, (parameter) =>
+    selectActiveTranscriptEventRows({ db })
+      .select([transcriptEventJsonSql(db, "event").as("event_json"), "event.seq"])
+      .where(
+        "active.session_id",
+        "=",
+        parameter((params) => params.sessionId),
+      )
+      .where(
+        "active.active_position",
+        "=",
+        selectActiveTranscriptIdentityRows({ db })
+          .select((eb) => eb.fn.max<number>("active.active_position").as("position"))
+          .where(
+            "identity.session_id",
+            "=",
+            parameter((params) => params.sessionId),
+          )
+          .where(
+            "identity.seq",
+            "<",
+            parameter((params) => params.beforeSeq),
+          ),
+      ),
+  ),
+);
+
 export function readPreviousIndexedTranscriptEventSync(
   scope: SessionTranscriptReadScope,
   beforeSeq: number,
@@ -149,30 +184,10 @@ export function readPreviousIndexedTranscriptEventSync(
   return withCurrentProjectionSnapshot(
     scope,
     (projection) => {
-      const db = getActiveTranscriptKysely(projection.database);
-      const row = executeSqliteQueryTakeFirstSync(
-        projection.database.db,
-        db
-          .selectFrom("transcript_event_identities as identity")
-          .innerJoin("session_transcript_active_events as active", (join) =>
-            join
-              .onRef("active.session_id", "=", "identity.session_id")
-              .onRef("active.event_seq", "=", "identity.seq"),
-          )
-          .innerJoin("transcript_events as event", (join) =>
-            join
-              .onRef("event.session_id", "=", "identity.session_id")
-              .onRef("event.seq", "=", "identity.seq"),
-          )
-          .select([
-            transcriptEventJsonSql(projection.database.db, "event").as("event_json"),
-            "identity.seq",
-          ])
-          .where("identity.session_id", "=", projection.resolved.sessionId)
-          .where("identity.seq", "<", beforeSeq)
-          .orderBy("active.active_position", "desc")
-          .limit(1),
-      );
+      const row = previousIndexedEventReader(projection.database.db)({
+        sessionId: projection.resolved.sessionId,
+        beforeSeq,
+      });
       return row
         ? {
             // SAFETY: Indexed transcript rows contain the persisted transcript event union.

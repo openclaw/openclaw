@@ -25,7 +25,13 @@ export function readMemoryUsage(input: unknown, label: string): DiagnosticMemory
     memory,
     label,
     [
+      "anonymousRssBytes",
+      "anonymousSwapBytes",
+      "heapSizeLimitBytes",
+      "oldGenerationAfterGcBytes",
       "workerCount",
+      "postgresBridgeCount",
+      "postgresPoolSelfRootCount",
       "workerHeapSampledCount",
       "workerHeapTotalBytes",
       "workerHeapUsedBytes",
@@ -45,7 +51,6 @@ export function readMemoryUsage(input: unknown, label: string): DiagnosticMemory
   ) {
     result.workerMemoryCoverage = memory.workerMemoryCoverage;
   }
-  // The bundle byte limit bounds imported arrays; copy only known numeric fields and script names.
   if (Array.isArray(memory.workerHeaps)) {
     result.workerHeaps = memory.workerHeaps.map((value, index) => {
       const entryLabel = `${label}.workerHeaps[${index}]`;
@@ -59,7 +64,14 @@ export function readMemoryUsage(input: unknown, label: string): DiagnosticMemory
         sample,
         worker,
         entryLabel,
-        ["threadId", "external", "arrayBuffers", "sampleAgeMs", "heapSizeLimitBytes"],
+        [
+          "threadId",
+          "external",
+          "arrayBuffers",
+          "sampleAgeMs",
+          "heapSizeLimitBytes",
+          "oldGenerationAfterGcBytes",
+        ],
         readOptionalPositiveInteger,
       );
       if (Array.isArray(worker.retainedData)) {

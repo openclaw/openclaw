@@ -1,12 +1,10 @@
-// Browser-safe JSON Schema normalization and value checks shared by core and Control UI.
 import { Guard } from "typebox/guard";
 import { Check } from "typebox/schema";
-import { isRecord } from "./record-coerce.js";
+import { isRecord, isStringArray } from "./record-coerce.js";
 
 type JsonSchemaObject = Record<string, unknown>;
 export type JsonSchemaValue = JsonSchemaObject | boolean;
 
-/** Decode a local URI fragment before recognizing or splitting its JSON Pointer. */
 export function decodeLocalSchemaRefFragment(ref: string): string | undefined {
   if (!ref.startsWith("#")) {
     return undefined;
@@ -22,7 +20,6 @@ export function decodeJsonPointerSegment(segment: string): string {
   return segment.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
-/** Encoded slashes separate tokens; ~1 remains inside a single token. */
 export function parseLocalSchemaRefPointer(ref: string): string[] | undefined {
   const fragment = decodeLocalSchemaRefFragment(ref);
   return fragment?.startsWith("/")
@@ -30,7 +27,6 @@ export function parseLocalSchemaRefPointer(ref: string): string[] | undefined {
     : undefined;
 }
 
-/** Validation details shared by the TypeBox schema and value compilers. */
 export type TypeBoxValidationError = {
   keyword?: string;
   instancePath?: string;
@@ -39,7 +35,6 @@ export type TypeBoxValidationError = {
   message?: string;
 };
 
-/** Remove complete false-schema child groups immediately preceding their aggregate. */
 export function normalizeTypeBoxValidationErrors<T extends TypeBoxValidationError>(
   errors: T[],
 ): T[] {
@@ -61,8 +56,6 @@ export function normalizeTypeBoxValidationErrors<T extends TypeBoxValidationErro
       properties.length <= consecutiveBooleanErrors
     ) {
       const children = normalized.slice(-properties.length);
-      // TypeBox emits this group immediately before its aggregate, in property order.
-      // Matching only that suffix preserves genuine errors with colliding raw paths.
       if (
         children.every((child, index) => {
           const property = properties[index];
@@ -119,27 +112,71 @@ const schemaResourceKeywords = new Set([
   "definitions",
 ]);
 
+export type JsonSchemaRefinement = {
+  check: (value: unknown) => boolean;
+  error: (value: unknown) => string;
+};
+
 type NormalizationOptions = {
-  /** Treat format keywords as annotations without changing literal data or property names. */
   format?: "annotation";
 };
 
-function normalizeSchemaMap(
-  value: unknown,
-  options: NormalizationOptions,
-  preserveStringArrays: boolean,
+type SchemaAncestors = readonly Record<string, unknown>[];
+type SchemaNodeMapper = (
+  schema: Record<string, unknown>,
+  ancestors: SchemaAncestors,
+) => Record<string, unknown>;
+
+function mapJsonSchemaNode(
+  schema: JsonSchemaValue,
+  mapper: SchemaNodeMapper,
+  ancestors?: SchemaAncestors,
+): JsonSchemaValue;
+function mapJsonSchemaNode(
+  schema: unknown,
+  mapper: SchemaNodeMapper,
+  ancestors?: SchemaAncestors,
+): unknown;
+function mapJsonSchemaNode(
+  schema: unknown,
+  mapper: SchemaNodeMapper,
+  ancestors: SchemaAncestors = [],
 ): unknown {
-  if (!isRecord(value)) {
-    return value;
+  if (Array.isArray(schema)) {
+    return schema.map((entry) => mapJsonSchemaNode(entry, mapper, ancestors));
   }
+  if (!isRecord(schema)) {
+    return schema;
+  }
+  const childrenAncestors = [...ancestors, schema];
   return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [
-      key,
-      preserveStringArrays && isStringArray(entry)
-        ? entry
-        : normalizeJsonSchemaNode(entry, options),
-    ]),
+    Object.entries(mapper(schema, ancestors)).map(([key, value]) => {
+      if (schemaMapKeywords.has(key)) {
+        const preserveStringArrays = key === "dependencies";
+        return [
+          key,
+          isRecord(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([childKey, entry]) => [
+                  childKey,
+                  preserveStringArrays && isStringArray(entry)
+                    ? entry
+                    : mapJsonSchemaNode(entry, mapper, childrenAncestors),
+                ]),
+              )
+            : value,
+        ];
+      }
+      if (schemaValueKeywords.has(key)) {
+        return [key, mapJsonSchemaNode(value, mapper, childrenAncestors)];
+      }
+      return [key, value];
+    }),
   );
+}
+
+export function mapJsonSchema(schema: JsonSchemaValue, mapper: SchemaNodeMapper): JsonSchemaValue {
+  return mapJsonSchemaNode(schema, mapper);
 }
 
 function compilesUnicodePattern(pattern: string): boolean {
@@ -165,18 +202,14 @@ function repairJsonSchemaPatternForUnicodeRegExp(pattern: string): string {
   return compilesUnicodePattern(repaired) ? repaired : pattern;
 }
 
-function normalizePatternProperties(
-  value: Record<string, unknown>,
-  options: NormalizationOptions,
-): Record<string, unknown> {
+function normalizePatternProperties(value: Record<string, unknown>): Record<string, unknown> {
   const normalized = new Map<string, unknown>();
   for (const [pattern, propertySchema] of Object.entries(value)) {
     const repairedPattern = repairJsonSchemaPatternForUnicodeRegExp(pattern);
-    const repairedSchema = normalizeJsonSchemaNode(propertySchema, options);
     const existingSchema = normalized.get(repairedPattern);
     normalized.set(
       repairedPattern,
-      existingSchema === undefined ? repairedSchema : { allOf: [existingSchema, repairedSchema] },
+      existingSchema === undefined ? propertySchema : { allOf: [existingSchema, propertySchema] },
     );
   }
   return Object.fromEntries(normalized);
@@ -197,8 +230,6 @@ function expandJsonSchemaTypeArray(schema: Record<string, unknown>): Record<stri
   const entries = Object.entries(rest);
   const resourceEntries = entries.filter(([key]) => schemaResourceKeywords.has(key));
   const branch = Object.fromEntries(entries.filter(([key]) => !schemaResourceKeywords.has(key)));
-  // Keep value-wide constraints on every branch: const, enum, and applicators
-  // must still decide whether null is valid. Type-specific keywords ignore null.
   return {
     ...Object.fromEntries(resourceEntries),
     anyOf: types.map((entry) => Object.assign({}, branch, { type: entry })),
@@ -223,51 +254,6 @@ function normalizeAdditionalPropertiesSchema(
     },
     additionalProperties: false,
   };
-}
-
-function normalizeJsonSchemaNode(schema: unknown, options: NormalizationOptions): unknown {
-  if (Array.isArray(schema)) {
-    return schema.map((entry) => normalizeJsonSchemaNode(entry, options));
-  }
-  if (!isRecord(schema)) {
-    return schema;
-  }
-  const schemaWithNullableEnum =
-    schema.nullable === true &&
-    schema.enumIncludesNull === true &&
-    Array.isArray(schema.enum) &&
-    !schema.enum.some((entry) => entry === null)
-      ? { ...schema, enum: [...schema.enum, null] }
-      : schema;
-  const normalizedSchema = normalizeAdditionalPropertiesSchema(
-    expandJsonSchemaTypeArray(schemaWithNullableEnum),
-  );
-  return Object.fromEntries(
-    Object.entries(normalizedSchema)
-      .filter(([key]) => key !== "format" || options.format !== "annotation")
-      .map(([key, value]) => {
-        if (key === "$dynamicRef" && normalizedSchema.$ref === undefined) {
-          return ["$ref", value];
-        }
-        if (key === "pattern" && typeof value === "string") {
-          return [key, repairJsonSchemaPatternForUnicodeRegExp(value)];
-        }
-        if (key === "patternProperties" && isRecord(value)) {
-          return [key, normalizePatternProperties(value, options)];
-        }
-        if (schemaMapKeywords.has(key)) {
-          return [key, normalizeSchemaMap(value, options, key === "dependencies")];
-        }
-        if (schemaValueKeywords.has(key)) {
-          return [key, normalizeJsonSchemaNode(value, options)];
-        }
-        return [key, value];
-      }),
-  );
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
 function isJsonValue(
@@ -343,15 +329,55 @@ function isJsonValue(
   return valid;
 }
 
-/** Normalize JSON Schema constructs into the TypeBox runtime subset used by validators. */
 export function normalizeJsonSchemaForTypeBox(
   schema: JsonSchemaValue,
   options: NormalizationOptions = {},
 ): JsonSchemaValue {
-  return normalizeJsonSchemaNode(schema, options) as JsonSchemaValue;
+  return mapJsonSchema(schema, (node) => {
+    const schemaWithNullableEnum =
+      node.nullable === true &&
+      node.enumIncludesNull === true &&
+      Array.isArray(node.enum) &&
+      !node.enum.some((entry) => entry === null)
+        ? { ...node, enum: [...node.enum, null] }
+        : node;
+    const normalizedSchema = normalizeAdditionalPropertiesSchema(
+      expandJsonSchemaTypeArray(schemaWithNullableEnum),
+    );
+    return Object.fromEntries(
+      Object.entries(normalizedSchema)
+        .filter(([key]) => key !== "format" || options.format !== "annotation")
+        .map(([key, value]) => {
+          if (key === "$dynamicRef" && normalizedSchema.$ref === undefined) {
+            return ["$ref", value];
+          }
+          if (key === "pattern" && typeof value === "string") {
+            return [key, repairJsonSchemaPatternForUnicodeRegExp(value)];
+          }
+          if (key === "patternProperties" && isRecord(value)) {
+            return [key, normalizePatternProperties(value)];
+          }
+          return [key, value];
+        }),
+    );
+  });
 }
 
-/** Compare acyclic JSON values using the same equality semantics as TypeBox. */
+export function prepareJsonSchemaFormats(
+  schema: JsonSchemaValue,
+  formats: ReadonlyMap<string, JsonSchemaRefinement>,
+): JsonSchemaValue {
+  return mapJsonSchema(schema, (node) => {
+    const { format, ...prepared } = node;
+    const refinement = typeof format === "string" ? formats.get(format) : undefined;
+    if (!refinement) {
+      return prepared;
+    }
+    const refinements = Array.isArray(prepared["~refine"]) ? prepared["~refine"] : [];
+    return { ...prepared, "~refine": [...refinements, refinement] };
+  });
+}
+
 export function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
   if (!isJsonValue(left) || !isJsonValue(right)) {
     return false;
@@ -363,7 +389,6 @@ export function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
   }
 }
 
-/** Validate an acyclic JSON value against the canonical normalized schema. */
 export function isJsonSchemaValueValid(schema: JsonSchemaValue, value: unknown): boolean {
   if (!isJsonValue(value)) {
     return false;

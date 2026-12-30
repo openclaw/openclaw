@@ -1,15 +1,12 @@
 import { Routes } from "discord-api-types/v10";
 import { createFinalizableDraftLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  deleteChannelMessage,
-  editChannelMessage,
-  type RequestClient,
-} from "./internal/discord.js";
+import { deleteChannelMessage, editChannelMessage } from "./internal/api.messages.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
+import type { RequestClient } from "./internal/rest.js";
+import { createDiscordRetryRunner } from "./retry.js";
 import { resolveDiscordMessageFlags } from "./send.shared.js";
 
-/** Discord messages cap at 2000 characters. */
 const DISCORD_STREAM_MAX_CHARS = 2000;
 const DEFAULT_THROTTLE_MS = 1200;
 const DISCORD_PREVIEW_ALLOWED_MENTIONS = { parse: [] };
@@ -23,7 +20,6 @@ export function createDiscordDraftStream(params: {
   maxChars?: number;
   replyToMessageId?: string | (() => string | undefined);
   throttleMs?: number;
-  /** Minimum chars before sending first message (debounce for push notifications) */
   minInitialChars?: number;
   suppressEmbeds?: boolean;
   log?: (message: string) => void;
@@ -34,6 +30,7 @@ export function createDiscordDraftStream(params: {
   const minInitialChars = params.minInitialChars;
   let channelId = params.channelId;
   const rest = params.rest;
+  const retryDelete = createDiscordRetryRunner({});
   const flags = resolveDiscordMessageFlags({ suppressEmbeds: params.suppressEmbeds });
 
   const streamState = { stopped: false, final: false };
@@ -50,7 +47,6 @@ export function createDiscordDraftStream(params: {
       return false;
     }
     if (trimmed.length > maxChars) {
-      // Stop streaming once we exceed the cap to avoid repeated API failures.
       streamState.stopped = true;
       params.warn?.(`discord stream preview stopped (text length ${trimmed.length} > ${maxChars})`);
       return false;
@@ -59,7 +55,6 @@ export function createDiscordDraftStream(params: {
       return true;
     }
 
-    // Debounce first preview send for better push notification quality.
     if (streamMessage === undefined && minInitialChars != null && !streamState.final && !complete) {
       if (trimmed.length < minInitialChars) {
         return false;
@@ -98,7 +93,6 @@ export function createDiscordDraftStream(params: {
         params.warn?.("discord stream preview stopped (missing message id from send)");
         return false;
       }
-      // Draft rotation during an in-flight preview is best effort; final delivery is separate.
       streamMessage = { channelId: targetChannelId, messageId: sent.id };
       lastSentText = trimmed;
       return true;
@@ -124,7 +118,8 @@ export function createDiscordDraftStream(params: {
       loop.resetThrottleWindow();
     },
     isValidMessageId: (value): value is DiscordDraftMessage => value !== undefined,
-    deleteMessage: (message) => deleteChannelMessage(rest, message.channelId, message.messageId),
+    deleteMessage: (message) =>
+      retryDelete(() => deleteChannelMessage(rest, message.channelId, message.messageId)),
     warn: params.warn,
     warnPrefix: "discord stream preview cleanup failed",
   });
@@ -136,7 +131,6 @@ export function createDiscordDraftStream(params: {
       assertCurrent: options?.assertCurrent,
     });
 
-  /** Move the draft to another channel, preserving its current text. */
   const retarget = async (nextChannelId: string) => {
     const normalized = nextChannelId.trim();
     if (!normalized || normalized === channelId) {

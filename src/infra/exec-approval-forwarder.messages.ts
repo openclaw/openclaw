@@ -80,11 +80,11 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("security", "Security");
   appendField("ask", "Ask");
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
-  lines.push("Mode: foreground (interactive approvals available in this chat).");
+  lines.push("Approval: awaiting your decision in this chat.");
   lines.push(
     allowedDecisions.includes("allow-always")
       ? "Background mode note: non-interactive runs cannot wait for chat approvals; use pre-approved policy (allow-always or ask=off)."
-      : "Background mode note: non-interactive runs cannot wait for chat approvals; the effective policy still requires per-run approval unless ask=off.",
+      : "Approval covers only the action and duration described above. Additional independent actions require their own authorization.",
   );
   lines.push(`Reply with: /approve ${request.id} ${decisionText}`);
   if (!allowedDecisions.includes("allow-always")) {
@@ -190,7 +190,8 @@ export function buildForwardedSystemAgentPendingPayload(params: {
     approvalSlug: params.request.id.slice(0, 8),
     text: [
       "🛠️ OpenClaw change requires approval",
-      `Change: ${request.request.description}`,
+      "Change:",
+      formatFencedCodeBlock(request.request.description),
       ...(request.request.agentId ? [`Agent: ${request.request.agentId}`] : []),
       `ID: ${request.id}`,
       `Expires in: ${expiresIn}s`,

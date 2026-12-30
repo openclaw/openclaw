@@ -45,7 +45,6 @@ export function* readQaTranscriptMessages(transcriptBytes: string) {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      // A malformed diagnostic row must not hide the remaining transcript.
       continue;
     }
     if (isRecord(parsed) && isRecord(parsed.message)) {
@@ -103,5 +102,29 @@ export function* readQaMessageToolCalls(
       tool: normalizeOptionalString(call.name) ?? normalizeOptionalString(fn?.name),
       args: call.arguments ?? fn?.arguments ?? call.input ?? fn?.input ?? null,
     };
+  }
+}
+
+export function* readQaAssistantToolCalls(
+  message: Record<string, unknown>,
+  readType: (value: unknown) => string | undefined = String,
+) {
+  for (const block of Array.isArray(message.content) ? message.content : []) {
+    if (!isRecord(block)) {
+      continue;
+    }
+    const type = readType(block.type);
+    if (type !== "toolCall" && type !== "toolUse" && type !== "tool_use") {
+      continue;
+    }
+    const name = normalizeOptionalString(block.name);
+    if (name) {
+      yield {
+        block,
+        arguments: block.arguments ?? block.input,
+        id: normalizeOptionalString(block.id),
+        name,
+      };
+    }
   }
 }

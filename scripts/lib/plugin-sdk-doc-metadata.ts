@@ -1,4 +1,3 @@
-// Plugin Sdk Doc Metadata script supports OpenClaw repository automation.
 export type PluginSdkDocCategory =
   | "channel"
   | "core"
@@ -90,6 +89,9 @@ export const pluginSdkDocMetadata = {
     category: "runtime",
   },
   "plugin-command-runtime": {
+    category: "runtime",
+  },
+  "context-engine-transcript-runtime": {
     category: "runtime",
   },
   "session-store-runtime": {

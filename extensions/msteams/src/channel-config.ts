@@ -56,9 +56,7 @@ export const collectMSTeamsSecurityWarnings = createAllowlistProviderGroupPolicy
     }
     const account = resolveMSTeamsSecurityWarningAccount({ cfg, accountId });
     const accounts = cfg.channels?.msteams?.accounts;
-    const rawAccountKey = accounts
-      ? Object.keys(accounts).find((key) => normalizeAccountId(key) === account.accountId)
-      : undefined;
+    const rawAccountKey = resolveMSTeamsAccountEntryKey(accounts, account.accountId);
     const hasAccountPolicyOverride =
       rawAccountKey !== undefined && accounts?.[rawAccountKey]?.groupPolicy !== undefined;
     const configPath =
@@ -78,7 +76,6 @@ function deleteMSTeamsDefaultAccountIdentity(cfg: OpenClawConfig): OpenClawConfi
   const { appId: _appId, appPassword: _appPassword, accounts, defaultAccount, ...rest } = msteams;
   const defaultKey =
     resolveMSTeamsAccountEntryKey(accounts, DEFAULT_ACCOUNT_ID) ?? DEFAULT_ACCOUNT_ID;
-  // A tombstone prevents environment credentials from reviving the deleted bot on reload.
   const nextAccounts = { ...accounts, [defaultKey]: { enabled: false } };
   return {
     ...cfg,
@@ -140,6 +137,7 @@ function deleteExplicitMSTeamsAccount(params: {
 
 export const msteamsConfigAdapter = {
   ...msteamsBaseConfigAdapter,
+  isEnabled: (account: ResolvedMSTeamsAccount) => account.enabled,
   setAccountEnabled: (params: { cfg: OpenClawConfig; accountId: string; enabled: boolean }) =>
     patchMSTeamsAccountConfig({
       cfg: params.cfg,

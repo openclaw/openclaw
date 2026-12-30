@@ -1,42 +1,75 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { controlUiWorkerActivationRetires } from "../build-info.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
+
+declare global {
+  interface Navigator {
+    readonly connection?: EventTarget & {
+      readonly saveData?: boolean;
+      readonly effectiveType?: string;
+    };
+  }
+}
+
+const observedConnections = new WeakSet<EventTarget>();
+
+function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
+  const connection = navigator.connection;
+  if (connection && !observedConnections.has(connection)) {
+    observedConnections.add(connection);
+    listen(connection, "change", () => {
+      const controller = navigator.serviceWorker?.controller;
+      if (controller) {
+        probeWorker(controller);
+      }
+    });
+  }
+  worker.postMessage(
+    {
+      type: "sw-version-probe",
+      offlinePrecache: {
+        saveData: connection?.saveData === true,
+        effectiveType: connection?.effectiveType,
+      },
+    },
+    ports,
+  );
+}
 
 function waitForReplacementWorker(worker: ServiceWorker): Promise<boolean> {
   if (worker.state === "activated" || worker.state === "redundant") {
     return Promise.resolve(true);
   }
   return new Promise((resolve) => {
-    const onStateChange = () => {
-      if (worker.state !== "activated" && worker.state !== "redundant") {
-        return;
-      }
-      finish(true);
-    };
     const finish = (settled: boolean) => {
       clearTimeout(timeout);
-      worker.removeEventListener("statechange", onStateChange);
+      stopStateChange();
       resolve(settled);
     };
     const timeout = setTimeout(() => finish(false), 10_000);
-    worker.addEventListener("statechange", onStateChange);
+    const stopStateChange = listen(worker, "statechange", () => {
+      if (worker.state === "activated" || worker.state === "redundant") {
+        finish(true);
+      }
+    });
   });
 }
 
 async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
   const channel = new MessageChannel();
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopMessage: (() => void) | undefined;
   try {
     return await new Promise<unknown>((resolve) => {
-      // Older workers do not answer probes. Bound the wait and release both
-      // ports so an unavailable worker cannot strand terminal reconnect work.
       timeout = setTimeout(() => resolve(null), 1_000);
-      channel.port1.addEventListener("message", (event) => resolve(event.data), { once: true });
+      stopMessage = listen(channel.port1, "message", (event) => resolve(event.data));
       channel.port1.start();
-      worker.postMessage({ type: "sw-version-probe" }, [channel.port2]);
+      probeWorker(worker, [channel.port2]);
     });
   } finally {
     clearTimeout(timeout);
+    stopMessage?.();
     channel.port1.close();
     channel.port2.close();
   }
@@ -51,7 +84,6 @@ async function reconcileActiveWorker(
     return false;
   }
   const message = await readWorkerBuild(worker);
-  // Activation or foreground recovery picks up a replacement after this query.
   if (
     !isCurrent() ||
     registration.active !== worker ||
@@ -59,13 +91,11 @@ async function reconcileActiveWorker(
   ) {
     return false;
   }
-  // A worker must not supersede a target established by the Gateway handshake.
   return scheduleStaleChunkReload({
     canReload: () => isCurrent() && registration.active === worker,
   });
 }
 
-/** Returns true only when recovery actually admitted a document reload. */
 export async function refreshControlUiServiceWorker(): Promise<boolean> {
   let current = true;
   try {
@@ -91,15 +121,11 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (!registration || !isCurrent()) {
     return false;
   }
-  // A freshly loaded document can already be newer than the active worker.
-  // Let its installing replacement settle before comparing build identities.
   let replacement = registration.installing ?? registration.waiting;
   if (!replacement) {
     try {
       await registration.update();
     } catch (error) {
-      // A failed update check must not hide a replacement that already activated
-      // while the page slept. Preserve the failure unless recovery can proceed.
       if (await reconcileActiveWorker(registration, isCurrent)) {
         return true;
       }
@@ -113,6 +139,5 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (replacement && !(await waitForReplacementWorker(replacement))) {
     return false;
   }
-  // Query even when no update was discovered: activation may be long finished.
   return reconcileActiveWorker(registration, isCurrent);
 }

@@ -1,4 +1,5 @@
 import type { UnifiedModelCatalogSource } from "@openclaw/model-catalog-core/model-catalog-types";
+import { floorPositiveFiniteNumber as normalizeHookTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import type { PluginDiagnostic } from "./manifest-types.js";
@@ -33,22 +34,20 @@ function mergeModelCatalogHooks(
 }
 
 export type PluginTypedHookPolicy = {
-  allowPromptInjection?: boolean;
+  allowPromptModification?: boolean;
   allowConversationAccess?: boolean;
+  allowModelRequest?: boolean;
   timeoutMs?: number;
   timeouts?: Record<string, number>;
 };
 
 type PluginRegistrationCapabilities = {
-  /** Broad registry writes that discovery and live activation both need. */
   capabilityHandlers: boolean;
-  /** Setup-runtime may publish pre-listen gateway surfaces without full activation. */
   setupRuntimeHandlers: boolean;
-  /** Runtime channel registration is suppressed for setup-only and tool discovery loads. */
   runtimeChannel: boolean;
+  memoryBackend: boolean;
 };
 
-/** Decode the public mode once so domain registrars do not repeat string checks. */
 export function resolvePluginRegistrationCapabilities(
   mode: import("./types.js").PluginRegistrationMode,
 ): PluginRegistrationCapabilities {
@@ -57,14 +56,8 @@ export function resolvePluginRegistrationCapabilities(
     capabilityHandlers,
     setupRuntimeHandlers: mode === "setup-runtime",
     runtimeChannel: mode !== "setup-only" && mode !== "tool-discovery",
+    memoryBackend: mode === "memory-backend",
   };
-}
-
-function normalizeHookTimeoutMs(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return undefined;
-  }
-  return Math.floor(value);
 }
 
 export function resolveTypedHookTimeoutMs(params: {
@@ -87,7 +80,6 @@ function createRegistration<T extends object>(
   return {
     pluginId: record.id,
     pluginName: record.name,
-    // Normalizers and host gates create new callables after API argument wrapping.
     ...(getPluginInstance(record)?.[ownership](contribution) ?? contribution),
     source: record.source,
     rootDir: record.rootDir,

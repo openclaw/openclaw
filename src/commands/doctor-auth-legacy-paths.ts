@@ -11,15 +11,21 @@ import {
   createConfigRuntimeEnv,
 } from "../config/config-env-vars.js";
 import { createConfigIoContext } from "../config/io.context.js";
-import { coerceConfig, readConfigFileIfPresent } from "../config/io.read-helpers.js";
+import {
+  coerceConfig,
+  parseConfigJson5,
+  readConfigFileIfPresent,
+  resolveConfigForRead,
+  resolveConfigIncludesForRead,
+} from "../config/io.read-helpers.js";
 import { inspectConfigJsonRootSuffixWithContext } from "../config/io.recovery.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
-  assertNoRetiredStateFiles,
   createRetiredStateInspectionError,
+  listExistingRetiredStateFiles,
 } from "../infra/state-migrations.retired-files.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { resolveUserPath } from "../utils.js";
@@ -47,44 +53,41 @@ function listExistingAgentDirsFromState(
     }
     return [];
   }
-  return (
-    entries
-      // Symlinked state agent dirs must repair like real ones; statSync follows.
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-      .map((entry) => path.join(root, entry.name, "agent"))
-      .filter((agentDir) => {
-        try {
-          const directory = fs.statSync(agentDir).isDirectory();
-          if (!directory) {
-            onUnavailable?.(agentDir);
-          }
-          return directory;
-        } catch (error) {
-          if (!onUnavailable) {
-            return false;
-          }
-          if (!hasErrnoCode(error, "ENOENT")) {
-            onUnavailable?.(agentDir);
-            return false;
-          }
-          try {
-            fs.lstatSync(agentDir);
-            onUnavailable?.(agentDir);
-          } catch (missing) {
-            if (!hasErrnoCode(missing, "ENOENT")) {
-              onUnavailable?.(agentDir);
-            } else {
-              try {
-                fs.statSync(path.dirname(agentDir));
-              } catch {
-                onUnavailable?.(agentDir);
-              }
-            }
-          }
+  return entries
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => path.join(root, entry.name, "agent"))
+    .filter((agentDir) => {
+      try {
+        const directory = fs.statSync(agentDir).isDirectory();
+        if (!directory) {
+          onUnavailable?.(agentDir);
+        }
+        return directory;
+      } catch (error) {
+        if (!onUnavailable) {
           return false;
         }
-      })
-  );
+        if (!hasErrnoCode(error, "ENOENT")) {
+          onUnavailable?.(agentDir);
+          return false;
+        }
+        try {
+          fs.lstatSync(agentDir);
+          onUnavailable?.(agentDir);
+        } catch (missing) {
+          if (!hasErrnoCode(missing, "ENOENT")) {
+            onUnavailable?.(agentDir);
+          } else {
+            try {
+              fs.statSync(path.dirname(agentDir));
+            } catch {
+              onUnavailable?.(agentDir);
+            }
+          }
+        }
+        return false;
+      }
+    });
 }
 
 function listAuthProfileStoreCandidates(
@@ -94,19 +97,15 @@ function listAuthProfileStoreCandidates(
 ): AuthProfileRepairCandidate[] {
   const candidates = new Map<string, AuthProfileRepairCandidate>();
   const addCandidate = (agentDir: string | undefined): void => {
-    // Retain the selected home's expanded directory for later SQLite writes too.
     const resolvedAgentDir = agentDir ? resolveUserPath(agentDir, env) : undefined;
     const authPath = resolveLegacyAuthProfilesPath(
       resolvedAgentDir ?? resolveSharedMainAuthAgentDir(env),
     );
     const existing = candidates.get(authPath);
-    // Shared-main owns aliases of its source; do not demote it to a per-agent import.
     if (!existing || agentDir === undefined) {
       candidates.set(authPath, { agentDir: resolvedAgentDir, authPath });
     }
   };
-  // The shared-main default store (undefined agentDir) must stay first so the
-  // canonical location wins the per-path dedupe over agent-scoped aliases.
   addCandidate(undefined);
   addCandidate(resolveLegacyInheritedAuthAgentDir(cfg, env));
   const envAgentDir =
@@ -123,7 +122,6 @@ function listAuthProfileStoreCandidates(
   return [...candidates.values()];
 }
 
-/** Keep auth import and repair on the same physical owners. */
 export function listAuthProfileRepairCandidates(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -155,14 +153,6 @@ export function resolveLegacyFlatAuthPath(agentDir?: string): string {
   return path.join(resolveLegacyAuthAgentDir(agentDir), "auth.json");
 }
 
-/**
- * Lists retired OAuth sidecars that a legacy auth-profiles.json still references.
- *
- * The 2026.9.7 Doctor imports only referenced sidecars and deliberately keeps unreferenced
- * ones, so those stay in place without blocking: no supported step can clear them, and
- * every later auth import repeats this check against the directories it sees then. The scan
- * reads no database, so it also runs before schema preparation and counts retained agents.
- */
 export function listReferencedLegacyOAuthSidecarPaths(
   env: NodeJS.ProcessEnv,
   cfg?: OpenClawConfig,
@@ -174,15 +164,8 @@ export function listReferencedLegacyOAuthSidecarPaths(
   try {
     names = fs.readdirSync(directory).filter((name) => /^[a-f0-9]{32}\.json$/.test(name));
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      try {
-        fs.lstatSync(directory);
-      } catch (inspectionError) {
-        if (hasErrnoCode(inspectionError, "ENOENT")) {
-          return [];
-        }
-        throw createRetiredStateInspectionError(directory, inspectionError);
-      }
+    if (hasErrnoCode(error, "ENOENT") && listExistingRetiredStateFiles([directory]).length === 0) {
+      return [];
     }
     throw createRetiredStateInspectionError(directory, error);
   }
@@ -190,7 +173,6 @@ export function listReferencedLegacyOAuthSidecarPaths(
     return [];
   }
   const referencedIds = new Set<string>();
-  // The importer selects stores from the caller's env; config env may select others.
   const authPaths = new Set(
     [env, runtimeEnv].flatMap((selectionEnv) =>
       listAuthProfileStoreCandidates(
@@ -204,7 +186,6 @@ export function listReferencedLegacyOAuthSidecarPaths(
     try {
       raw = JSON.parse(fs.readFileSync(authPath, "utf8"));
     } catch (error) {
-      // 2026.9.7 skips missing and malformed stores too; an unreadable one may hold a reference.
       if (hasErrnoCode(error, "ENOENT") || error instanceof SyntaxError) {
         continue;
       }
@@ -222,28 +203,48 @@ export function listReferencedLegacyOAuthSidecarPaths(
     .map((name) => path.join(directory, name));
 }
 
-export function assertNoRetiredOAuthSidecarsBeforeConfigRecovery(params: {
+export function inspectLegacyOAuthSidecarsBeforeConfigRecovery(params: {
   env: NodeJS.ProcessEnv;
   configPath?: string;
   stateDir?: string;
-}): void {
+}): readonly string[] {
+  const paths = new Set(
+    listReferencedLegacyOAuthSidecarPaths(params.env, undefined, params.stateDir),
+  );
   const context = createConfigIoContext({
     configPath: params.configPath,
     env: cloneEnvWithPlatformSemantics(params.env),
     observe: false,
     shellEnvFallback: "defer",
   });
+  const collect = (candidate: unknown) => {
+    for (const pathname of listReferencedLegacyOAuthSidecarPaths(
+      context.deps.env,
+      coerceConfig(candidate),
+      params.stateDir,
+    )) {
+      paths.add(pathname);
+    }
+  };
   const raw = readConfigFileIfPresent(context.deps, context.configPath);
   if (raw !== undefined) {
-    inspectConfigJsonRootSuffixWithContext(context, raw, (candidate) => {
-      assertNoRetiredStateFiles(
-        "OAuth credential sidecars",
-        listReferencedLegacyOAuthSidecarPaths(
-          context.deps.env,
-          coerceConfig(candidate),
-          params.stateDir,
-        ),
+    const parsed = parseConfigJson5(raw);
+    if (parsed.ok) {
+      collect(parsed.parsed);
+      const included = resolveConfigIncludesForRead(
+        parsed.parsed,
+        context.configPath,
+        context.deps,
       );
-    });
+      const resolved = resolveConfigForRead(
+        included,
+        context.deps.env,
+        context.deps.lowerPrecedenceEnv,
+      );
+      collect(resolved.resolvedConfigRaw);
+    } else {
+      inspectConfigJsonRootSuffixWithContext(context, raw, collect);
+    }
   }
+  return [...paths];
 }

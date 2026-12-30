@@ -1,11 +1,9 @@
-/** Exact migration item selection for embedded and non-interactive callers. */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { markMigrationItemSkipped, summarizeMigrationItems } from "../../plugin-sdk/migration.js";
 import type { MigrationPlan } from "../../plugins/types.js";
 
 const MIGRATION_NOT_SELECTED_REASON = "not selected for migration";
 
-/** Applies an exact item-id selection to planned/conflicting migration items. */
 export function applyMigrationItemSelection(
   plan: MigrationPlan,
   selectedItemIds: readonly string[] | undefined,

@@ -1,40 +1,11 @@
 import { SimplePool, type Event } from "nostr-tools";
-import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { type NostrProfile, NostrProfileSchema } from "./config-schema.js";
 import { contentToProfile, type ProfileContent } from "./nostr-profile-core.js";
 import { validateUrlSafety } from "./nostr-profile-url-safety.js";
 
-interface ProfileImportOptions {
-  pubkey: string;
-  relays: string[];
-  /** Timeout per relay in milliseconds (default: 5000) */
-  timeoutMs?: number;
-}
-
-const DEFAULT_TIMEOUT_MS = 5000;
-
-function sanitizeProfileUrls(profile: NostrProfile): NostrProfile {
-  const result = { ...profile };
-  const urlFields = ["picture", "banner", "website"] as const;
-
-  for (const field of urlFields) {
-    const value = result[field];
-    if (value && typeof value === "string") {
-      const validation = validateUrlSafety(value);
-      if (!validation.ok) {
-        delete result[field];
-      }
-    }
-  }
-
-  return result;
-}
-
-/** Import the latest verified kind:0 profile across the configured relays. */
-export async function importProfileFromRelays(opts: ProfileImportOptions) {
+export async function importProfileFromRelays(opts: { pubkey: string; relays: string[] }) {
   const { pubkey, relays } = opts;
-  const timeoutMs = resolveTimerTimeoutMs(opts.timeoutMs, DEFAULT_TIMEOUT_MS);
 
   if (!pubkey || !/^[0-9a-fA-F]{64}$/.test(pubkey)) {
     return {
@@ -53,11 +24,10 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
   }
 
   const pool = new SimplePool();
-  const relaysQueried = [...relays];
+  const relaysQueried = relays;
   const subscriptions: Array<ReturnType<typeof pool.subscribeMany>> = [];
 
   try {
-    // Keep subscriptions separate: pool-wide ID dedupe runs before signature verification.
     const events: Array<{ event: Event; relay: string }> = [];
     await raceWithTimeout(
       () =>
@@ -84,7 +54,7 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
               }),
           ),
         ),
-      timeoutMs,
+      10_000,
       () => undefined,
       { ref: false },
     );
@@ -97,10 +67,8 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
       };
     }
 
-    // Find the canonical latest replaceable event: newest timestamp, then lowest id.
     const bestEvent = events.reduce((current, candidate) => {
       const candidateIsNewer = candidate.event.created_at > current.event.created_at;
-      // NIP-01 breaks replaceable-event timestamp ties with the lowest event id.
       const candidateWinsTie =
         candidate.event.created_at === current.event.created_at &&
         candidate.event.id < current.event.id;
@@ -134,10 +102,16 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
 
     const profile = contentToProfile(content);
 
-    // Drop unsafe URLs before schema validation so an otherwise valid profile remains importable.
-    // Other invalid known fields reject the event atomically instead of silently changing its data.
-    const sanitizedProfile = sanitizeProfileUrls(profile);
-    const validatedProfile = NostrProfileSchema.safeParse(sanitizedProfile);
+    for (const field of ["picture", "banner", "website"] as const) {
+      const value = profile[field];
+      if (value && typeof value === "string") {
+        const validation = validateUrlSafety(value);
+        if (!validation.ok) {
+          delete profile[field];
+        }
+      }
+    }
+    const validatedProfile = NostrProfileSchema.safeParse(profile);
     if (!validatedProfile.success) {
       return {
         ok: false as const,
@@ -159,7 +133,6 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
       sourceRelay: bestEvent.relay,
     };
   } finally {
-    // Individual closers catch relay connections that finish after the deadline.
     for (const subscription of subscriptions) {
       subscription.close();
     }
@@ -167,7 +140,6 @@ export async function importProfileFromRelays(opts: ProfileImportOptions) {
   }
 }
 
-/** Preserve local customizations while filling missing fields from the imported profile. */
 export function mergeProfiles(
   local: NostrProfile | undefined,
   imported: NostrProfile | undefined,

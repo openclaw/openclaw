@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
+import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
@@ -10,9 +11,11 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { sanitizeChatHistoryContentBlock } from "./chat-display-projection.sanitize.js";
 import type { PublicSessionCardFacts } from "./control-ui-public-session-card-facts.js";
+import { publicSessionEntryTitle } from "./control-ui-public-session-card-input.js";
 import {
   publicSessionMessageEntry,
   publicSessionMessageText,
+  readPublicWidgetReceipt,
 } from "./control-ui-public-session-message.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import type { PublicSessionShareLocator } from "./control-ui-public-session-token.js";
@@ -42,6 +45,15 @@ type PublicSessionShareReadResult = {
 
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
 
+function oversizedMessageSequence(message: unknown): number | undefined {
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+  return metadata?.truncated === true &&
+    metadata.reason === "oversized" &&
+    typeof metadata.seq === "number"
+    ? metadata.seq
+    : undefined;
+}
+
 async function readPublicSessionOpening(
   scope: Parameters<typeof readSessionMessagesPageWithStatsAsync>[0],
 ) {
@@ -66,7 +78,9 @@ async function readPublicSessionOpening(
       omittedOversized ||= history.omittedOversized;
     }
     const message = history.messages[0];
-    const entry = publicSessionMessageEntry(message);
+    const oversized = oversizedMessageSequence(message) !== undefined;
+    omittedOversized ||= oversized;
+    const entry = oversized ? undefined : publicSessionMessageEntry(message);
     if (entry?.role === "user" && publicSessionMessageText(entry)) {
       return { ...history, messages: [message], olderOffset: undefined, omittedOversized };
     }
@@ -131,7 +145,7 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
   let olderOffset: number | undefined;
   let readWindow: Awaited<ReturnType<typeof readSessionMessagesPageWithStatsAsync>>["readWindow"];
   while (messages.length < PUBLIC_SESSION_SCAN_ROWS && bytes <= PUBLIC_SESSION_READ_BYTES - 1024) {
-    const page = await readSessionMessagesPageWithStatsAsync(scope, {
+    let page = await readSessionMessagesPageWithStatsAsync(scope, {
       offset: nextOffset,
       maxMessages: Math.min(100, PUBLIC_SESSION_SCAN_ROWS - messages.length),
       maxBytes: PUBLIC_SESSION_READ_BYTES - bytes,
@@ -147,14 +161,27 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
       totalMessages = page.totalMessages;
       readWindow = page.readWindow;
     }
-    // Retry a row that did not fit the remaining budget with a fresh page budget.
+    const placeholderIndex = page.messages.findLastIndex(
+      (message) => oversizedMessageSequence(message) !== undefined,
+    );
+    if (placeholderIndex >= 0) {
+      const sequence = oversizedMessageSequence(page.messages[placeholderIndex]);
+      if (sequence !== undefined) {
+        const newerMessages = page.messages.slice(placeholderIndex + 1);
+        const boundaryOffset = totalMessages - sequence + (newerMessages.length ? 0 : 1);
+        page = {
+          ...page,
+          messages: newerMessages,
+          omittedOversized: newerMessages.length === 0,
+          olderOffset: boundaryOffset < totalMessages ? boundaryOffset : undefined,
+        };
+      }
+    }
     if (page.omittedOversized && messages.length > 0) {
       olderOffset = nextOffset;
       break;
     }
     if (page.omittedOversized) {
-      // A bounded image envelope may exceed the text-page budget. Publish only
-      // its compact descriptor; the separately authorized media read retains the bytes.
       const mediaPage = await readSessionMessagesPageWithStatsAsync(scope, {
         offset: nextOffset,
         beforeSeq: totalMessages + 1,
@@ -183,7 +210,6 @@ async function readVisiblePage(scope: SessionTranscriptReadScope, offset: number
 
     const items = projectPublicSessionItems(messages);
     if (items.length > PUBLIC_SESSION_PAGE_ITEMS) {
-      // One older item establishes the beginning of the oldest selected tool run.
       const first = items[items.length - PUBLIC_SESSION_PAGE_ITEMS]!;
       const start = first.sourceIndex;
       messages = messages.slice(start);
@@ -249,7 +275,15 @@ function readAuthorizedTarget(
   return { target, source };
 }
 
-/** The resident owner installs committed sharing facts before a response can consume them. */
+export function readPublicSessionShareTitle(
+  cfg: OpenClawConfig,
+  locator: PublicSessionShareLocator,
+  projection: SessionRowProjection,
+) {
+  const current = readAuthorizedTarget(cfg, locator, projection);
+  return current && publicSessionEntryTitle(current.target.entry);
+}
+
 export function isPublicSessionShareActive(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -258,7 +292,6 @@ export function isPublicSessionShareActive(
   return Boolean(readAuthorizedTarget(cfg, locator, projection));
 }
 
-/** Only the exact published generation is readable; this grants no Gateway session authority. */
 export async function readPublicSessionShare(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -287,8 +320,6 @@ export async function readPublicSessionShare(
     storePath: initial.source.path,
     sessionEntry: initial.target.entry,
   };
-  // Read forward source positions for cards: a newest-first byte bound within
-  // the oldest page can otherwise hide the opening behind a later oversized row.
   const history = options.card
     ? await readPublicSessionOpening(scope)
     : await readVisiblePage(scope, options.offset ?? 0);
@@ -308,14 +339,9 @@ export async function readPublicSessionShare(
     ) {
       return null;
     }
-    const title = (
-      current.target.entry.label ||
-      current.target.entry.displayName ||
-      "Shared session"
-    ).trim();
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: title || "Shared session",
+      title: publicSessionEntryTitle(current.target.entry),
       messages: history.messages,
       totalMessages: history.totalMessages,
       truncated: "truncated" in history ? history.truncated : history.omittedOversized === true,
@@ -333,7 +359,6 @@ export async function readPublicSessionShare(
     };
   });
 }
-/** Media reads share the page's exact publication and physical-store authority. */
 export async function readPublicSessionMessage(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -361,7 +386,6 @@ export async function readPublicSessionMessage(
     options.entryId,
     {
       currentOnly: true,
-      // A permitted image may be inline base64, plus bounded message metadata.
       maxBytes: PUBLIC_SESSION_MEDIA_ENTRY_BYTES,
       allowResetArchiveFallback: false,
     },
@@ -376,5 +400,46 @@ export async function readPublicSessionMessage(
       !selected.oversized
       ? (asOptionalRecord(selected.message) ?? null)
       : null;
+  });
+}
+
+export async function readPublicSessionWidget(
+  cfg: OpenClawConfig,
+  locator: PublicSessionShareLocator,
+  options: { docId: string; projection: SessionRowProjection },
+): Promise<boolean> {
+  const { projection } = options;
+  if (isIncognitoSessionKey(locator.sessionKey) || !listAgentIds(cfg).includes(locator.agentId)) {
+    return false;
+  }
+  const queries = () => [{ key: locator.sessionKey, agentId: locator.agentId }];
+  const initial = await withReadySessionRows(projection, queries, () =>
+    readAuthorizedTarget(cfg, locator, projection),
+  );
+  if (!initial) {
+    return false;
+  }
+  const selected = await findTranscriptEvent(
+    {
+      agentId: initial.source.agentId,
+      sessionKey: locator.sessionKey,
+      sessionId: locator.sessionId,
+      storePath: initial.source.path,
+      sessionEntry: initial.target.entry,
+    },
+    { kind: "canvas-widget", docId: options.docId },
+    undefined,
+    "public-session-widget",
+  );
+  return withReadySessionRows(projection, queries, () => {
+    const current = readAuthorizedTarget(cfg, locator, projection);
+    return Boolean(
+      selected &&
+      readPublicWidgetReceipt(asOptionalRecord(selected.event)?.message) &&
+      current &&
+      current.source.path === initial.source.path &&
+      current.source.databaseIdentity === initial.source.databaseIdentity &&
+      current.source.databaseBirthtime === initial.source.databaseBirthtime,
+    );
   });
 }

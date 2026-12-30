@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -23,7 +24,6 @@ import {
 
 interface NostrProfileHttpContext {
   getConfigProfile: (accountId: string) => NostrProfile | undefined;
-  /** Update profile in config (after successful publish) */
   updateConfigProfile: (accountId: string, profile: NostrProfile) => Promise<void>;
   getAccountInfo: (accountId: string) => { pubkey: string; relays: string[] } | null;
   log?: {
@@ -91,12 +91,6 @@ function restoreProfileUpdateUrlInputs(profile: NostrProfile, value: unknown): N
     ...(typeof value.banner === "string" ? { banner: value.banner } : {}),
     ...(typeof value.website === "string" ? { website: value.website } : {}),
   };
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.end(JSON.stringify(body));
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -192,14 +186,11 @@ function hasNonLoopbackForwardedClient(req: IncomingMessage): boolean {
 }
 
 function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefined {
-  // Mutation endpoints are local-control-plane only.
   const remoteAddress = req.socket.remoteAddress;
   if (!isLoopbackRemoteAddress(remoteAddress)) {
     return `Rejected mutation from non-loopback remoteAddress=${String(remoteAddress)}`;
   }
 
-  // If a proxy exposes client-origin headers showing a non-loopback client,
-  // treat this as a remote request and deny mutation.
   if (hasNonLoopbackForwardedClient(req)) {
     return "Rejected mutation with non-loopback forwarded client headers";
   }
@@ -211,7 +202,6 @@ function resolveLoopbackMutationRejection(req: IncomingMessage): string | undefi
     return "Rejected mutation with cross-site sec-fetch-site header";
   }
 
-  // CSRF guard: browsers send Origin/Referer on cross-site requests.
   const origin = firstHeaderValue(req.headers.origin);
   if (typeof origin === "string" && !isLoopbackOriginLike(origin)) {
     return `Rejected mutation with non-loopback origin=${origin}`;
@@ -338,14 +328,16 @@ async function handleUpdateProfile(
     if (!url) {
       continue;
     }
-    const check = validateUrlSafety(url);
-    if (!check.ok) {
-      sendJson(res, 400, { ok: false, error: `${field}: ${check.error}` });
+    if (!validateUrlSafety(url).ok) {
+      sendJson(res, 400, {
+        ok: false,
+        error: "Validation failed",
+        details: [`${field}: Enter an HTTPS URL on a public host.`],
+      });
       return true;
     }
   }
 
-  // Merge with existing profile to preserve unknown fields
   const existingProfile = ctx.getConfigProfile(accountId) ?? {};
   const mergedProfile: NostrProfile = {
     ...existingProfile,
@@ -410,9 +402,7 @@ async function handleImportProfile(
     if (typeof body === "object" && body !== null) {
       autoMerge = (body as { autoMerge?: boolean }).autoMerge === true;
     }
-  } catch {
-    // Ignore body parse errors - use defaults
-  }
+  } catch {}
 
   await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
   ctx.log?.info(`[${accountId}] Importing profile for ${pubkey.slice(0, 8)}...`);
@@ -420,7 +410,6 @@ async function handleImportProfile(
   const result = await importProfileFromRelays({
     pubkey,
     relays,
-    timeoutMs: 10_000,
   });
 
   if (!result.ok) {

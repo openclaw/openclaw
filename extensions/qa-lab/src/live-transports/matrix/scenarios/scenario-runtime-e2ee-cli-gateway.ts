@@ -127,15 +127,6 @@ export async function runMatrixQaE2eeCliEncryptionSetupMultiAccountScenario(
     }
 
     return {
-      artifacts: {
-        accountId,
-        cliDeviceId: setup.status.deviceId ?? cliDevice.deviceId,
-        decoyAccountPreserved,
-        defaultAccountPreserved,
-        encryptionChanged: setup.encryptionChanged,
-        setupSuccess: setup.success,
-        verificationBootstrapSuccess: setup.bootstrap.success,
-      },
       details: [
         "Matrix CLI encryption setup changed only the requested account in a multi-account config",
         `setup stdout: ${setupArtifacts.stdoutPath}`,
@@ -153,11 +144,6 @@ export async function runMatrixQaE2eeCliEncryptionSetupMultiAccountScenario(
 export async function runMatrixQaE2eeCliSetupThenGatewayReplyScenario(
   context: MatrixQaScenarioContext,
 ): Promise<MatrixQaScenarioExecution> {
-  if (!context.restartGatewayAfterStateMutation) {
-    throw new Error(
-      "Matrix CLI setup gateway reply scenario requires hard gateway restart support",
-    );
-  }
   const gatewayConfigPath = requireMatrixQaGatewayConfigPath(context);
   const accountId = "cli-setup-gateway";
   const scenarioId = "matrix-e2ee-cli-setup-then-gateway-reply";
@@ -231,34 +217,19 @@ export async function runMatrixQaE2eeCliSetupThenGatewayReplyScenario(
       waitAccountId: accountId,
     },
   );
-  await context.waitGatewayAccountReady?.(accountId, {
-    timeoutMs: context.timeoutMs,
-  });
-  const cli = await createMatrixQaCliGatewayRuntime({
-    artifactLabel: "cli-setup-then-gateway-reply",
-    context,
-  });
+  const cli = await createMatrixQaCliGatewayRuntime(context);
   try {
-    const { artifacts: setupArtifacts, payload: setupPayload } = await runMatrixQaSetupCliJson(
-      cli,
-      "encryption-setup",
-      ["matrix", "encryption", "setup", "--account", accountId, "--json"],
-    );
-    const setup = setupPayload as MatrixQaCliEncryptionSetupStatus;
-    if (
-      setup.accountId !== accountId ||
-      setup.success !== true ||
-      setup.bootstrap?.success !== true
-    ) {
-      throw new Error(
-        `Matrix CLI gateway account setup did not succeed: ${setup.bootstrap?.error ?? "unknown error"}`,
-      );
-    }
-    if (setup.status) {
-      assertMatrixQaCliE2eeStatus("Matrix CLI gateway account setup", setup.status);
-    }
+    let setupRun: Awaited<ReturnType<typeof runMatrixQaSetupCliJson>> | undefined;
     await context.restartGatewayAfterStateMutation(
       async () => {
+        setupRun = await runMatrixQaSetupCliJson(cli, "encryption-setup", [
+          "matrix",
+          "encryption",
+          "setup",
+          "--account",
+          accountId,
+          "--json",
+        ]);
         await patchMatrixQaGatewayMatrixAccount({
           accountPatch: {
             encryption: true,
@@ -273,11 +244,23 @@ export async function runMatrixQaE2eeCliSetupThenGatewayReplyScenario(
         waitAccountId: accountId,
       },
     );
-    await context.waitGatewayAccountReady?.(accountId, {
-      timeoutMs: context.timeoutMs,
-    });
-    // The Gateway now owns encrypted state. Exercise a real CLI crypto command
-    // against the same account, then require the Gateway to resume and reply.
+    if (!setupRun) {
+      throw new Error("Matrix CLI gateway account setup did not run");
+    }
+    const setupArtifacts = setupRun.artifacts;
+    const setup = setupRun.payload as MatrixQaCliEncryptionSetupStatus;
+    if (
+      setup.accountId !== accountId ||
+      setup.success !== true ||
+      setup.bootstrap?.success !== true
+    ) {
+      throw new Error(
+        `Matrix CLI gateway account setup did not succeed: ${setup.bootstrap?.error ?? "unknown error"}`,
+      );
+    }
+    if (setup.status) {
+      assertMatrixQaCliE2eeStatus("Matrix CLI gateway account setup", setup.status);
+    }
     const { artifacts: handoffArtifacts, payload: handoffPayload } = await runMatrixQaSetupCliJson(
       cli,
       "verify-status-during-gateway",
@@ -335,18 +318,6 @@ export async function runMatrixQaE2eeCliSetupThenGatewayReplyScenario(
     })();
 
     return {
-      artifacts: {
-        accountId,
-        cliDeviceId: setup.status?.deviceId ?? account.deviceId ?? null,
-        driverUserId: driverAccount.userId,
-        encryptionChanged: setup.encryptionChanged,
-        gatewayReply: replied.reply,
-        gatewayUserId: account.userId,
-        roomKey,
-        roomId,
-        setupSuccess: setup.success,
-        verificationBootstrapSuccess: setup.bootstrap.success,
-      },
       details: [
         "Matrix CLI encryption setup left the gateway able to reply in an encrypted room",
         `setup stdout: ${setupArtifacts.stdoutPath}`,

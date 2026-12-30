@@ -13,6 +13,7 @@ import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:speech-supplement";
@@ -24,12 +25,20 @@ const replies = [
 type ProviderRequest = {
   model: string;
 };
+type HistoryPayload = { deltaCursor?: string; messages?: unknown[] };
 type HistoryFrame = {
   type: string;
   id?: string;
   method?: string;
-  params?: { sessionKey?: string; cursor?: string };
-  payload?: { deltaCursor?: string; messages?: unknown[] };
+  params?: {
+    key?: string;
+    sessionKey?: string;
+    cursor?: string;
+    initialHistory?: { cursor?: string };
+  };
+  payload?: HistoryPayload & {
+    initialHistory?: { ok?: boolean; payload?: HistoryPayload };
+  };
 };
 
 function speechWav() {
@@ -258,24 +267,35 @@ suite.define(() => {
               let historyConnection = 0;
               const history: Array<{
                 connection: number;
-                frame: HistoryFrame;
+                payload: HistoryPayload;
                 consumedAfterResponse: boolean;
               }> = [];
               page.on("websocket", (socket) => {
+                const observedFrames = new ControlUiWebSocketFrames();
+                socket.on("close", () => observedFrames.dispose());
                 const connection = ++historyConnection;
-                const historyRequests = new Set<string>();
+                const historyRequests = new Map<string, boolean>();
                 socket.on("framesent", ({ payload }) => {
+                  observedFrames.sent(payload);
                   const frame: HistoryFrame = JSON.parse(payload.toString());
+                  const initialHistory =
+                    frame.method === "sessions.messages.subscribe" &&
+                    frame.params?.key === sessionKey &&
+                    frame.params.initialHistory !== undefined;
                   if (
                     frame.id &&
-                    ["chat.history", "chat.startup"].includes(frame.method ?? "") &&
-                    frame.params?.sessionKey === sessionKey
+                    (initialHistory ||
+                      (["chat.history", "chat.startup"].includes(frame.method ?? "") &&
+                        frame.params?.sessionKey === sessionKey))
                   ) {
-                    historyRequests.add(frame.id);
+                    historyRequests.set(frame.id, initialHistory);
+                    const cursor = initialHistory
+                      ? frame.params?.initialHistory?.cursor
+                      : frame.params?.cursor;
                     for (const response of history) {
                       if (
                         response.connection === connection &&
-                        response.frame.payload?.deltaCursor === frame.params.cursor
+                        response.payload.deltaCursor === cursor
                       ) {
                         response.consumedAfterResponse = true;
                       }
@@ -283,15 +303,31 @@ suite.define(() => {
                   }
                 });
                 socket.on("framereceived", ({ payload }) => {
-                  const frame: HistoryFrame = JSON.parse(payload.toString());
-                  if (frame.id && historyRequests.has(frame.id) && frame.payload?.deltaCursor) {
-                    history.push({ connection, frame, consumedAfterResponse: false });
+                  const observed = observedFrames.received(payload);
+                  if (!observed?.complete) {
+                    return;
+                  }
+                  const frame: HistoryFrame = JSON.parse(observed.text);
+                  if (!frame.id || !historyRequests.has(frame.id)) {
+                    return;
+                  }
+                  const historyPayload = historyRequests.get(frame.id)
+                    ? frame.payload?.initialHistory?.ok === true
+                      ? frame.payload.initialHistory.payload
+                      : undefined
+                    : frame.payload;
+                  if (historyPayload?.deltaCursor) {
+                    history.push({
+                      connection,
+                      payload: historyPayload,
+                      consumedAfterResponse: false,
+                    });
                   }
                 });
               });
               await page.addInitScript(() => {
                 localStorage.setItem(
-                  "openclaw:control-ui:community-invite:v2",
+                  "openclaw:control-ui:community-invite:v3",
                   JSON.stringify({ dismissedAtMs: 1770000000000 }),
                 );
               });
@@ -335,7 +371,7 @@ suite.define(() => {
                   await element.play();
                   element.pause();
                 });
-                expect(await page.locator(".chat-bubble audio").count()).toBe(total);
+                await expect.poll(() => page.locator(".chat-bubble audio").count()).toBe(total);
                 expect(
                   await page
                     .locator(".chat-bubble")
@@ -354,8 +390,6 @@ suite.define(() => {
                   .toBe(true);
                 await expect.poll(() => provider.speech.length).toBe(index + 1);
                 if (index === 1) {
-                  // The first turn covers live delivery; this turn covers speech after hydration.
-                  // Persist before reload so startup must reconcile the warm snapshot.
                   await page.evaluate(async () => {
                     const pane = document.querySelector<
                       HTMLElement & { sessionSnapshotStore?: SessionSnapshotStore }
@@ -371,15 +405,14 @@ suite.define(() => {
                   await expect
                     .poll(
                       async () => {
-                        // A hydrated answer can be validated by an empty history delta.
                         const hydrationResponses = history.filter(
                           ({ connection }) => connection > previousConnection,
                         );
                         if (hydrationResponses.length === 0) {
                           return false;
                         }
-                        const cursors = hydrationResponses.flatMap(({ frame }) =>
-                          frame.payload?.deltaCursor ? [frame.payload.deltaCursor] : [],
+                        const cursors = hydrationResponses.flatMap(({ payload }) =>
+                          payload.deltaCursor ? [payload.deltaCursor] : [],
                         );
                         const snapshotHost = await page.evaluate(() => {
                           const state = document.querySelector<
@@ -452,7 +485,7 @@ suite.define(() => {
                 provider.release(index);
                 await assertSpeech(text, index + 1);
                 await page
-                  .getByRole("button", { name: "Stop generating", exact: true })
+                  .getByRole("button", { name: "Stop", exact: true })
                   .waitFor({ state: "detached" });
                 await page.reload();
                 await waitForControlUiGatewayReady(page);
@@ -463,7 +496,7 @@ suite.define(() => {
               await send("Please give a text-only answer.");
               await expect.poll(() => answer(replies[2]).count()).toBe(1);
               await page
-                .getByRole("button", { name: "Stop generating", exact: true })
+                .getByRole("button", { name: "Stop", exact: true })
                 .waitFor({ state: "detached" });
               await expect.poll(() => answer(replies[2]).count()).toBe(1);
               await answer(replies[2]).waitFor();

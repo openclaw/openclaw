@@ -1,5 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type { Selectable } from "kysely";
+import { sql, type Selectable } from "kysely";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -85,9 +85,6 @@ function mapRow(row: ConversationDeliveryRow): ConversationDeliveryRecord {
 const operationQuery = createSqliteQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQuerySync<string, ConversationDeliveryRow>(database, (parameter) =>
-    // Session pruning removes only session_conversations. The canonical
-    // conversation row owns this delivery by foreign key and retains channel
-    // identity even when no local session remains linked.
     db
       .selectFrom("conversation_deliveries as delivery")
       .innerJoin(
@@ -254,7 +251,11 @@ function findConversationTurnDeliveryInDatabase(
           eb("delivery.prepared_message_id", "=", params.replyToId),
         ]),
       )
-      .where("delivery.status", "in", ["queued", "sent", "replied"])
+      .where(
+        "delivery.status",
+        "in",
+        (["queued", "sent", "replied"] as const).map((status) => sql.lit(status)),
+      )
       .orderBy("delivery.updated_at", "desc")
       .limit(1),
   ).rows[0];

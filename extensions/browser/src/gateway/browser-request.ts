@@ -12,19 +12,29 @@ import {
 import { clampTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
+  normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
+import { browserLoginForm } from "../browser-login-form.js";
+import {
+  closeBrowserLogin,
+  finishBrowserLogin,
+  refreshBrowserLoginTimeout,
+  resolveBrowserPanelSessionKey,
+} from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
   browserProxyUploadUnavailableMessage,
 } from "../browser-node-commands.js";
 import { isBrowserControlHostUnavailableError } from "../browser-node-fallback.js";
-import { resolveBrowserNodeTarget } from "../browser-node-routing.js";
+import { createBrowserNodeSessionTabRoute } from "../browser-node-proxy.js";
+import { resolveBrowserNodeTarget, type BrowserNodeTarget } from "../browser-node-routing.js";
 import {
   BROWSER_PROXY_ERROR_ENVELOPE,
   parseBrowserProxyFailure,
@@ -36,7 +46,19 @@ import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
 } from "../browser-proxy-upload.js";
+import {
+  browserLoginForSession,
+  createBrowserTabObservation,
+  stopBrowserTabObservations,
+  getOptionalBrowserStateRuntime,
+} from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
+import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
+import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
+import {
+  BROWSER_RELAY_DESCRIPTOR_PATH,
+  describeBrowserGatewayListener,
+} from "../browser/extension-pairing.js";
 import { persistBrowserProxyResultFiles } from "../browser/proxy-files.js";
 import {
   isBrowserHostLocalRoute,
@@ -44,12 +66,13 @@ import {
   normalizeBrowserRequestPath,
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
+import { withBrowserRequestScope } from "../browser/request-scope.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
+import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
 import { withTimeout } from "../sdk-node-runtime.js";
-import { applyBrowserRequestTabScope, browserTabScopeSchema } from "./browser-request-tab-scope.js";
 
 const logger = createSubsystemLogger("browser");
 const dashboardRequestSchema = z.object({
@@ -57,6 +80,30 @@ const dashboardRequestSchema = z.object({
   agentId: z.string().trim().min(1).optional(),
   name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
   instanceId: z.string().min(1).optional(),
+});
+
+const browserTabScopeSchema = z.strictObject({
+  sessionKey: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) => Boolean(resolveBrowserPanelSessionKey(value)),
+      "Browser tab scope requires an agent-qualified session key",
+    ),
+  referencedTabs: z
+    .array(
+      z
+        .strictObject({
+          target: z.enum(["host", "node"]),
+          node: z.string().trim().min(1).max(256).optional(),
+          profile: z.string().trim().min(1).optional(),
+          targetId: z.string().trim().min(1),
+        })
+        .refine((tab) => tab.target === "node" || tab.node === undefined),
+    )
+    .max(64)
+    .optional(),
 });
 
 type BrowserRequestParams = {
@@ -132,6 +179,171 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
+  const operatorUi =
+    client?.internal?.authenticatedControlUi === true && client.internal.syntheticClient !== true;
+  const panelSessionKey =
+    operatorUi && connectionSignal
+      ? resolveBrowserPanelSessionKey(tabScope?.sessionKey)
+      : undefined;
+
+  const signInStatus = (sessionKey: string) => {
+    const login = browserLoginForSession(sessionKey);
+    if (!login || login.closed) {
+      return { login: null };
+    }
+    return {
+      login: login.manual ? { id: login.id, tab: login.tab } : null,
+      ...(!login.sending && !login.manual && { pendingLoginId: login.id }),
+    };
+  };
+
+  const applyTabScope = async (scopeParams: {
+    result: unknown;
+    nodeTarget?: BrowserNodeTarget;
+    profile?: string;
+    defaultProfile?: string;
+    closeTab: (targetId: string, profile?: string) => Promise<void>;
+  }): Promise<unknown> => {
+    if (!tabScope) {
+      return scopeParams.result;
+    }
+    const requestedProfile = resolveRequestedBrowserProfile({ query, body });
+    assertRequesterCurrent();
+    if (panelSessionKey && methodRaw === "GET" && path === "/control") {
+      return { ...asNullableRecord(scopeParams.result), ...signInStatus(panelSessionKey) };
+    }
+    const listTabs = methodRaw === "GET" && path === "/tabs";
+    const openTab = methodRaw === "POST" && path === "/tabs/open";
+    const openedTab =
+      methodRaw === "POST" && path === "/operator/input"
+        ? asNullableRecord(asNullableRecord(scopeParams.result)?.openedTab)
+        : undefined;
+    const openedTargetId = normalizeOptionalString(openedTab?.targetId);
+    const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
+    const touchTab = methodRaw === "POST" && (path === "/navigate" || path === "/tabs/focus");
+    if (!listTabs && !openTab && !openedTargetId && !closeTab && !touchTab) {
+      return scopeParams.result;
+    }
+    const authority = {
+      runtime: getOptionalBrowserStateRuntime() ?? undefined,
+      assertCurrent: assertRequesterCurrent,
+    };
+    const nodeRoute = scopeParams.nodeTarget
+      ? createBrowserNodeSessionTabRoute(scopeParams.nodeTarget)
+      : undefined;
+    assertRequesterCurrent();
+    const route = nodeRoute ?? { kind: "browser-control" as const };
+    const profile = normalizeOptionalLowercaseString(scopeParams.profile);
+    if (listTabs) {
+      const responseRecord = asNullableRecord(scopeParams.result);
+      if (!Array.isArray(responseRecord?.tabs)) {
+        return scopeParams.result;
+      }
+      const tabs = responseRecord.tabs.flatMap((value: unknown) => {
+        const tab = asNullableRecord(value);
+        const targetId = normalizeOptionalString(tab?.targetId);
+        return targetId
+          ? [
+              {
+                value,
+                targetId,
+                tabId: normalizeOptionalString(tab?.tabId),
+                operatorOnly: isOperatorOnlyBrowserPageUrl(normalizeOptionalString(tab?.url)),
+              },
+            ]
+          : [];
+      });
+      const tracked = new Set(
+        await registry.filterTrackedSessionBrowserTabs({
+          sessionKey: tabScope.sessionKey,
+          route,
+          profile,
+          tabs,
+          authority,
+        }),
+      );
+      assertRequesterCurrent();
+      const login = panelSessionKey ? browserLoginForSession(panelSessionKey) : undefined;
+      const reservedTargetId =
+        !nodeRoute &&
+        login &&
+        !login.closed &&
+        normalizeOptionalLowercaseString(login.tab.profile) === profile
+          ? login.tab.targetId
+          : undefined;
+      const referenced = new Set(
+        (tabScope.referencedTabs ?? [])
+          .filter((tab) => {
+            if (
+              nodeRoute
+                ? tab.target !== "node" || tab.node !== nodeRoute.nodeId
+                : tab.target !== "host"
+            ) {
+              return false;
+            }
+            const referenceProfile = normalizeOptionalLowercaseString(
+              tab.profile ??
+                (nodeRoute
+                  ? !requestedProfile
+                    ? profile
+                    : undefined
+                  : scopeParams.defaultProfile),
+            );
+            return referenceProfile === profile;
+          })
+          .map((tab) => tab.targetId),
+      );
+      return {
+        ...responseRecord,
+        tabs: tabs
+          .filter(
+            (tab) =>
+              tab.operatorOnly ||
+              tab.targetId === reservedTargetId ||
+              tracked.has(tab) ||
+              referenced.has(tab.targetId) ||
+              Boolean(tab.tabId && referenced.has(tab.tabId)),
+          )
+          .map((tab) => {
+            const held =
+              !nodeRoute && getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId);
+            return held && (!operatorUi || !held.manual)
+              ? { targetId: tab.targetId, tabId: tab.tabId, urlUnavailableReason: "private" }
+              : tab.value;
+          }),
+      };
+    }
+
+    const sessionTabs = createBrowserToolSessionTabs({
+      sessionKey: tabScope.sessionKey,
+      requestedProfile,
+      defaultProfile: scopeParams.defaultProfile ?? "",
+      nodeRoute,
+      routeProfile: () => scopeParams.profile,
+      registry,
+      authority,
+    });
+    if (openedTargetId) {
+      await sessionTabs.trackOpened(
+        { ...openedTab, targetId: openedTargetId, resolvedProfile: scopeParams.profile },
+        scopeParams.closeTab,
+      );
+    } else if (openTab) {
+      if (
+        !isOperatorOnlyBrowserPageUrl(
+          normalizeOptionalString(asNullableRecord(scopeParams.result)?.url),
+        )
+      ) {
+        await sessionTabs.trackOpened(scopeParams.result, scopeParams.closeTab);
+      }
+    } else if (closeTab) {
+      await sessionTabs.untrack(decodeURIComponent(path.slice(6)));
+    } else if (touchTab) {
+      await sessionTabs.touch(normalizeOptionalString(asNullableRecord(body)?.targetId));
+    }
+    assertRequesterCurrent();
+    return scopeParams.result;
+  };
 
   if (
     (typed.target !== undefined && typed.target !== "host" && !explicitNode) ||
@@ -154,6 +366,134 @@ export async function handleBrowserGatewayRequest({
   }
   if (methodRaw !== "GET" && methodRaw !== "POST" && methodRaw !== "DELETE") {
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
+    return;
+  }
+  if (path === "/login/form" || path === "/login/view") {
+    const runtime = getOptionalBrowserStateRuntime();
+    const login = panelSessionKey && browserLoginForSession(panelSessionKey, runtime);
+    if (
+      !runtime ||
+      !login ||
+      !connectionSignal ||
+      explicitNode ||
+      requestedNode ||
+      methodRaw !== "POST" ||
+      login.closed ||
+      login.sending ||
+      login.id !== asNullableRecord(body)?.id
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      if (path === "/login/form") {
+        const result = await browserLoginForm(
+          login.sessionKey,
+          "submit",
+          body,
+          assertRequesterCurrent,
+          requestSignal,
+          () => closeBrowserLogin(login.tab.targetId),
+        );
+        if (
+          !result?.readyToCheck ||
+          !(await finishBrowserLogin(login.sessionKey, login.id, false, assertRequesterCurrent))
+        ) {
+          reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
+          return;
+        }
+        respond(true, { ok: true });
+        return;
+      }
+      await browserLoginForm(
+        login.sessionKey,
+        "view",
+        undefined,
+        assertRequesterCurrent,
+        requestSignal,
+      );
+      assertRequesterCurrent();
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t open the sign-in tab. Try again.");
+      return;
+    }
+    if (
+      login.submitting ||
+      login.closed ||
+      login.sending ||
+      browserLoginForSession(login.sessionKey) !== login
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    if (!login.manual) {
+      login.manual = true;
+      stopBrowserTabObservations(runtime, login.tab.targetId);
+    }
+    refreshBrowserLoginTimeout(login);
+    runtime.gatewayEvents?.emit("login_view_changed", login.sessionKey, {
+      scope: "operator.admin",
+    });
+    respond(true, { ok: true });
+    return;
+  }
+  if (path === "/login") {
+    if (panelSessionKey && methodRaw === "GET") {
+      assertRequesterCurrent();
+      const login = browserLoginForSession(panelSessionKey);
+      if (login && !login.closed && !login.sending && query?.card === true) {
+        const form = login.manual
+          ? null
+          : await browserLoginForm(
+              panelSessionKey,
+              "prepare",
+              undefined,
+              assertRequesterCurrent,
+              requestSignal,
+            ).catch(() => null);
+        assertRequesterCurrent();
+        if (login === browserLoginForSession(panelSessionKey) && !login.closed && !login.sending) {
+          respond(true, {
+            ...signInStatus(panelSessionKey),
+            site: new URL(login.origin).host,
+            ...(!login.manual && form?.canSubmit && { canSubmit: true }),
+          });
+          return;
+        }
+      }
+      respond(true, signInStatus(panelSessionKey));
+      return;
+    }
+    const id = normalizeOptionalString(asNullableRecord(body)?.id);
+    if (
+      !panelSessionKey ||
+      !id ||
+      (methodRaw !== "POST" && methodRaw !== "DELETE") ||
+      (methodRaw === "POST" && !browserLoginForSession(panelSessionKey)?.manual)
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in request in the Browser panel.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      if (
+        !(await finishBrowserLogin(
+          panelSessionKey,
+          id,
+          methodRaw === "DELETE",
+          assertRequesterCurrent,
+        ))
+      ) {
+        reject(ErrorCodes.UNAVAILABLE, "Release browser control before handing back the tab.", {
+          details: { code: "USER_HAS_CONTROL" },
+        });
+        return;
+      }
+      respond(true, { ok: true });
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t notify the agent. Try again.");
+    }
     return;
   }
   if (path === "/dashboard") {
@@ -189,7 +529,7 @@ export async function handleBrowserGatewayRequest({
       });
       respond(true, result);
     } catch (error) {
-      reject(ErrorCodes.INVALID_REQUEST, String(error));
+      reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
     }
     return;
   }
@@ -215,6 +555,7 @@ export async function handleBrowserGatewayRequest({
       if (
         path === "/tabs/open" ||
         path === "/tabs/action" ||
+        path === "/prewarm" ||
         path === "/start" ||
         path === "/stop" ||
         path === "/reset-profile" ||
@@ -240,15 +581,34 @@ export async function handleBrowserGatewayRequest({
         assertBrowserDashboardTargetCurrent(dashboard, scope.data.agentId, authority, profile);
       await assertDashboardCurrent();
     } catch (error) {
-      reject(ErrorCodes.INVALID_REQUEST, String(error));
+      reject(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
       return;
     }
   }
   const cfg = getRuntimeConfig();
+  if (methodRaw === "GET" && path === BROWSER_RELAY_DESCRIPTOR_PATH) {
+    const descriptorQuery = z
+      .strictObject({ profile: z.string().min(1).max(128).optional() })
+      .safeParse(query ?? {});
+    if (
+      !descriptorQuery.success ||
+      explicitNode ||
+      requestedNode ||
+      typed.dashboard !== undefined ||
+      tabScope
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "Relay metadata requires the selected Gateway host");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      respond(true, describeBrowserGatewayListener(cfg, descriptorQuery.data.profile), undefined);
+    } catch (error) {
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
+    }
+    return;
+  }
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
-  // System-profile listing and import can only run where the local Keychain and
-  // Chrome profiles live, so they must never route to a browser node. Force
-  // host-local dispatch even when gateway.nodes.browser auto-selects a node.
   const forceHostLocal =
     Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
   if (forceHostLocal && explicitNode) {
@@ -259,7 +619,15 @@ export async function handleBrowserGatewayRequest({
   if (!forceHostLocal && typed.target !== "host") {
     try {
       nodeTarget = await resolveBrowserNodeTarget({
-        nodes: () => context.nodeRegistry.listConnected(),
+        nodes: async () => {
+          const catalog = await getOptionalBrowserStateRuntime()?.gateway?.request<{
+            nodes?: Array<{ nodeId: string; displayName?: string }>;
+          }>("node.list", {}, { signal: requestSignal });
+          const names = new Map(catalog?.nodes?.map((node) => [node.nodeId, node.displayName]));
+          return context.nodeRegistry
+            .listConnected()
+            .map((node) => Object.assign({}, node, { displayName: names.get(node.nodeId) }));
+        },
         config: cfg,
         profile: resolveRequestedBrowserProfile({ query, body }),
         explicitTarget: explicitNode,
@@ -267,7 +635,7 @@ export async function handleBrowserGatewayRequest({
       });
       assertRequesterCurrent();
     } catch (err) {
-      reject(ErrorCodes.UNAVAILABLE, String(err));
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
       return;
     }
   }
@@ -307,7 +675,6 @@ export async function handleBrowserGatewayRequest({
   }
   if (nodeTarget) {
     try {
-      assertRequesterCurrent();
       preparedUpload = await prepareBrowserProxyUploadRequest({
         method: methodRaw,
         path,
@@ -316,7 +683,7 @@ export async function handleBrowserGatewayRequest({
       });
       assertRequesterCurrent();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatErrorMessage(err);
       reject(ErrorCodes.INVALID_REQUEST, message);
       return;
     }
@@ -376,14 +743,12 @@ export async function handleBrowserGatewayRequest({
     try {
       res = await invokeProxy(proxyParams, proxyCommand);
     } catch (error) {
-      reject(ErrorCodes.UNAVAILABLE, String(error));
+      reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
       return;
     }
     const allowAutomaticHostFallback =
       !explicitNode && !configuredNode && isBrowserControlHostUnavailableError(res.error);
     if (allowAutomaticHostFallback && !res.ok) {
-      // This node-host error is raised before route dispatch. Other failures
-      // stay on the node path because retrying could duplicate an action.
       logger.warn(
         `browser node ${nodeTarget.displayName ?? nodeTarget.nodeId} control host unavailable; falling back to Gateway host`,
       );
@@ -410,19 +775,13 @@ export async function handleBrowserGatewayRequest({
         assertRequesterCurrent();
         const resolvedRoute = parseBrowserProxyRoute(proxy);
         const scopedResult = tabScope
-          ? await applyBrowserRequestTabScope({
-              scope: tabScope,
-              method: methodRaw,
-              path,
-              body,
+          ? await applyTabScope({
               result,
               nodeTarget,
               profile:
                 resolvedRoute?.status === "resolved"
                   ? resolvedRoute.profile
                   : resolveRequestedBrowserProfile({ query, body }),
-              requestedProfile: resolveRequestedBrowserProfile({ query, body }),
-              assertCurrent: assertRequesterCurrent,
               closeTab: async (targetId, profile) => {
                 const closed = await invokeProxy({
                   method: "DELETE",
@@ -448,16 +807,13 @@ export async function handleBrowserGatewayRequest({
       } catch (error) {
         reject(
           ErrorCodes.UNAVAILABLE,
-          tabScope ? String(error) : "browser proxy file transfer failed",
+          tabScope ? formatErrorMessage(error) : "browser proxy file transfer failed",
         );
       }
       return;
     }
   }
 
-  // `browser.request` already requires operator.admin. The owning host may run
-  // profile administration; the node-proxy branch above stays denied because
-  // `browser.proxy` is a separate remote-host authority.
   const ready = await startBrowserControlServiceFromConfig();
   if (!ready) {
     reject(ErrorCodes.UNAVAILABLE, await describeBrowserControlUnavailable());
@@ -468,11 +824,10 @@ export async function handleBrowserGatewayRequest({
   try {
     dispatcher = createBrowserRouteDispatcher(createBrowserControlContext());
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, String(err));
+    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
     return;
   }
 
-  // Invalidation precedes the socket's close event; retain live authority separately.
   const requesterSignal = connectionSignal;
   const requester =
     client && requesterSignal
@@ -483,6 +838,7 @@ export async function handleBrowserGatewayRequest({
             client.invalidated !== true &&
             !requesterSignal.aborted &&
             hasCurrentClientAuthority?.() !== false,
+          ...(operatorUi ? { operatorUi: true as const } : {}),
         }
       : undefined;
   let resolvedProfile: string | undefined;
@@ -508,14 +864,21 @@ export async function handleBrowserGatewayRequest({
       assertCurrent,
     });
   let result;
+  const toolTab = createBrowserTabObservation(operatorUi);
   try {
     await assertCurrent();
-    result = timeoutMs
-      ? await withTimeout(dispatch, timeoutMs, "browser request")
-      : await dispatch();
+    result = await withBrowserRequestScope({ toolTab }, async () =>
+      timeoutMs ? await withTimeout(dispatch, timeoutMs, "browser request") : await dispatch(),
+    );
+    toolTab.signal.throwIfAborted();
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, String(err));
+    reject(
+      ErrorCodes.UNAVAILABLE,
+      toolTab.signal.aborted ? "Wait for sign-in to finish." : formatErrorMessage(err),
+    );
     return;
+  } finally {
+    toolTab.release();
   }
 
   if (result.status >= 400) {
@@ -530,16 +893,10 @@ export async function handleBrowserGatewayRequest({
 
   try {
     const scopedResult = tabScope
-      ? await applyBrowserRequestTabScope({
-          scope: tabScope,
-          method: methodRaw,
-          path,
-          body,
+      ? await applyTabScope({
           result: result.body,
           profile: resolvedProfile,
-          requestedProfile: resolveRequestedBrowserProfile({ query, body }),
           defaultProfile: ready.resolved.defaultProfile,
-          assertCurrent: assertRequesterCurrent,
           closeTab: async (targetId, profile) => {
             assertRequesterCurrent();
             const closed = await dispatcher.dispatch({
@@ -559,7 +916,7 @@ export async function handleBrowserGatewayRequest({
       : result.body;
     respond(true, scopedResult);
   } catch (error) {
-    reject(ErrorCodes.UNAVAILABLE, String(error));
+    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(error));
   }
 }
 

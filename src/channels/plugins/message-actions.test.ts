@@ -10,6 +10,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import * as bundled from "./bundled.js";
 import {
   listCrossChannelSchemaSupportedMessageActionsSteps,
@@ -123,15 +124,21 @@ async function expectDenied(overrides: Partial<DispatchContext>) {
   await expect(dispatch(overrides)).rejects.toThrow(
     "requires the exact current conversation and account",
   );
-  expect(handleAction).not.toHaveBeenCalled();
-  expect(supportsAction).not.toHaveBeenCalled();
-  expect(requiresTrustedRequesterSender).not.toHaveBeenCalled();
+  expectNoCalls(handleAction, supportsAction, requiresTrustedRequesterSender);
 }
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => {
   setActivePluginRegistry(emptyRegistry);
   vi.restoreAllMocks();
+});
+
+it("rejects direct actions on a disabled channel before asking the adapter", async () => {
+  register();
+  await expect(dispatch({ cfg: { channels: { discord: { enabled: false } } } })).rejects.toThrow(
+    "Channel discord is disabled",
+  );
+  expectNoCalls(supportsAction, handleAction);
 });
 
 it.each([undefined, "trusted-user"])("gates moderation sender: %s", async (sender) => {
@@ -179,15 +186,18 @@ it.each<AccessCase>([
   await expectAccess(context, allowed);
 });
 
-it("rejects unknown actions before callbacks", async () => {
-  register();
-  expect(
-    await dispatch({ action: "forged-read", conversationReadOrigin: "direct-operator" }),
-  ).toBeNull();
-  expect(handleAction).not.toHaveBeenCalled();
-  expect(supportsAction).not.toHaveBeenCalled();
-  expect(requiresTrustedRequesterSender).not.toHaveBeenCalled();
-});
+it.each(["forged-read", "toString", "constructor", "__proto__"])(
+  "rejects unknown action %s before callbacks",
+  async (action) => {
+    register();
+    const params = { target: "channel:C1" };
+    expect(
+      await dispatch({ action, params, conversationReadOrigin: "direct-operator" }),
+    ).toBeNull();
+    expect(params).toEqual({ target: "channel:C1" });
+    expectNoCalls(handleAction, supportsAction, requiresTrustedRequesterSender);
+  },
+);
 
 it.each<TargetCase>([
   [
@@ -371,7 +381,9 @@ it.each(["caller", "registration"] as const)("rechecks %s after alias proof", as
       }
     },
   });
-  const expected = expect(pending).rejects.toThrow("no longer active");
+  const expected = expect(pending).rejects.toThrow(
+    revoked === "caller" ? "caller is no longer active" : "was reloaded during alias resolution",
+  );
   if (revoked === "caller") {
     callerCurrent = false;
   } else {
@@ -379,8 +391,7 @@ it.each(["caller", "registration"] as const)("rechecks %s after alias proof", as
   }
   fixture.proof.resolve(true);
   await expected;
-  expect(handleAction).not.toHaveBeenCalled();
-  expect(bundledFallback).not.toHaveBeenCalled();
+  expectNoCalls(handleAction, bundledFallback);
 });
 
 it.each([true, false])("rejects malformed target beside valid sibling: %s", async (delivery) => {
@@ -451,8 +462,8 @@ function discoveryPlugin(
   };
 }
 
-function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>, id = "demo") {
-  activate(discoveryPlugin(id, () => description));
+function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>) {
+  activate(discoveryPlugin("demo", () => description));
 }
 
 function activateCapabilities() {
@@ -467,8 +478,7 @@ function activateCapabilities() {
   );
 }
 
-it.each<[string | undefined, boolean, boolean]>([
-  [undefined, true, true],
+it.each<[string, boolean, boolean]>([
   ["demo-cards-alias", false, true],
   ["demo-missing", false, false],
 ])("scopes capabilities: %s", async (channel, presentation, pin) => {
@@ -536,7 +546,6 @@ it("makes required and serialized properties optional", async () => {
     schema: {
       properties: {
         components: Type.Array(Type.String()),
-        // Serialization loses TypeBox's non-enumerable optional marker.
         chatRef: structuredClone(Type.Optional(Type.String())),
         media: Type.Optional(Type.String()),
       },

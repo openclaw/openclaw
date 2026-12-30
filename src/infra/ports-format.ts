@@ -1,54 +1,76 @@
 import net from "node:net";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../cli/command-format.js";
+import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { splitArgsPreservingQuotes } from "../daemon/arg-split.js";
 import { parseWindowsNativeCommandLine } from "../process/windows-command-line.js";
 import { classifyOpenClawArgv } from "./gateway-process-argv.js";
 import { parseTcpListenerEndpoint } from "./ports-netstat.js";
 import type { PortListener, PortListenerKind, PortUsage } from "./ports-types.js";
 
+function splitPortCommandLine(commandLine: string): string[] | null {
+  return process.platform === "win32"
+    ? parseWindowsNativeCommandLine(commandLine)
+    : splitArgsPreservingQuotes(commandLine, { escapeMode: "backslash-quote-only" });
+}
+
+export function formatPortCommandLine({
+  command,
+  commandLine,
+}: Pick<PortListener, "command" | "commandLine">): string | undefined {
+  if (!commandLine) {
+    return command;
+  }
+  const isWindows = process.platform === "win32";
+  const argv = isWindows
+    ? parseWindowsNativeCommandLine(commandLine)
+    : commandLine.replace(/["']/g, "").trim().split(/\s+/);
+  if (!argv) {
+    return command;
+  }
+  const redacted = redactSensitiveArgv(argv);
+  const firstSecret = redactSensitiveArgv(argv, "\0").findIndex(
+    (arg, index) => arg !== argv[index],
+  );
+  if (isWindows) {
+    const fullyMasked = redactSensitiveArgv(argv, "***");
+    return firstSecret === -1
+      ? commandLine
+      : redacted
+          .map((arg, index) => (/\s/.test(argv[index]!) ? fullyMasked[index] : arg))
+          .join(" ");
+  }
+  const displayed =
+    firstSecret === -1 ? commandLine : [...redacted.slice(0, firstSecret + 1), "..."].join(" ");
+  return redactSensitiveArgv([displayed])[0];
+}
+
 export function classifyPortListener(listener: PortListener): PortListenerKind {
   const command = normalizeLowercaseStringOrEmpty(listener.command ?? "");
-  const commandLine = normalizeLowercaseStringOrEmpty(listener.commandLine ?? "");
-  // The inspected command identifies the listener owner. Check it before argv,
-  // where a socat forward may name OpenClaw. Observed macOS output also uses `socat1`.
   if (command === "socat" || command === "socat1" || command === "socat.exe") {
     return "non_gateway";
   }
   const argv = listener.commandLine
-    ? process.platform === "win32"
-      ? (parseWindowsNativeCommandLine(listener.commandLine) ?? [])
-      : splitArgsPreservingQuotes(listener.commandLine, { escapeMode: "backslash-quote-only" })
+    ? (splitPortCommandLine(listener.commandLine) ?? [])
     : [listener.command ?? ""];
   if (classifyOpenClawArgv(argv, { command: "gateway", pid: listener.pid }).kind === "openclaw") {
     return "gateway";
   }
-  const hasSshCommand = /(?:^|[/\\])ssh(?:\.exe)?$/.test(command);
+  const executable = normalizeLowercaseStringOrEmpty(argv[0] ?? "");
   const hasSshExecutable =
-    hasSshCommand ||
-    /(?:^|[\s"'])(?:(?:"[^"]*[/\\])|(?:'[^']*[/\\])|(?:\S*[/\\]))?ssh(?:\.exe)?(?:[\s"']|$)/.test(
-      commandLine,
-    );
+    /(?:^|[/\\])ssh(?:\.exe)?$/.test(command) || /(?:^|[/\\])ssh(?:\.exe)?$/.test(executable);
   if (hasSshExecutable) {
-    // The probe row already proves this process owns the queried port. Exact
-    // ssh executables may get their forwards from ssh_config or host aliases.
     return "ssh";
   }
   if (
-    command === "sshd" ||
-    /(?:^|[/\\])sshd(?:\.exe)?$/.test(command) ||
-    /(?:^|[/\\])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?$/.test(command)
+    /(?:^|[/\\])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?$/.test(command) ||
+    /(?:^|[/\\])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?$/.test(executable)
   ) {
-    return "non_gateway";
-  }
-  if (/(?:^|[/\\\s])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?(?:[/\\\s"']|$)/.test(commandLine)) {
     return "non_gateway";
   }
   return "unknown";
 }
 
-// The parser folds one mapped prefix but does not validate host syntax.
-// Preserve the classification of any mapped-loopback spelling that remains.
 function classifyLoopbackAddressFamily(host: string): "ipv4" | "ipv6" | null {
   if (host === "127.0.0.1" || host === "localhost") {
     return "ipv4";
@@ -195,7 +217,7 @@ export function formatPortDiagnostics(diagnostics: PortUsage): string[] {
     ...diagnostics.listeners.map((listener) => {
       const pid = listener.pid ? `pid ${listener.pid}` : "pid ?";
       const user = listener.user ? ` ${listener.user}` : "";
-      const command = listener.commandLine || listener.command || "unknown";
+      const command = formatPortCommandLine(listener) || "unknown";
       const address = listener.address ? ` (${listener.address})` : "";
       return `- ${pid}${user}: ${command}${address}`;
     }),

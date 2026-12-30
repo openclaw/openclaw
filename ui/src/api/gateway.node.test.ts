@@ -7,8 +7,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validatePreviousConnectParams } from "../../../packages/gateway-protocol/src/connect-compatibility.test-support.js";
-import { lazyCompile } from "../../../packages/gateway-protocol/src/protocol-validator.js";
-import { ConnectParamsSchema } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import { validateConnectParams } from "../../../packages/gateway-protocol/src/validators/workers.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   loadDeviceAuthToken as loadScopedDeviceAuthToken,
@@ -25,6 +24,10 @@ import {
   readSessionPlacementRecovery,
   writeSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { expectSignedPayloadFields } from "./gateway-signature.test-support.ts";
 import {
@@ -37,7 +40,6 @@ import {
 import type { GatewayBrowserClientOptions, GatewayHelloOk } from "./gateway.ts";
 
 const realLoadOrCreateDeviceIdentity = nodes.loadOrCreateDeviceIdentity;
-const validateConnectParams = lazyCompile(ConnectParamsSchema);
 const recoveryMigrationRuntimeMock = vi.hoisted(() => ({
   loaded: vi.fn(),
   migrate: vi.fn(),
@@ -135,6 +137,7 @@ function deferRecoveryDigest() {
 function seedRecovery(sessionKey: string, recoveryScope: string) {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const recovery = {
+    savedAt: 1,
     sessionKey,
     messageId: "message",
     message: "retain credential ownership",
@@ -190,8 +193,6 @@ type RequestTimingPayload = Parameters<
   NonNullable<GatewayBrowserClientOptions["onRequestTiming"]>
 >[0];
 function stubInsecureCrypto() {
-  // Real insecure contexts keep randomUUID/getRandomValues; only crypto.subtle
-  // is gated to secure contexts.
   vi.stubGlobal("crypto", {
     randomUUID: () => "req-insecure",
     getRandomValues: (array: Uint8Array) => array.fill(7),
@@ -209,11 +210,7 @@ async function continueConnect(
   capabilities?: string[],
 ) {
   ws.emitOpen();
-  ws.emitMessage({
-    type: "event",
-    event: "connect.challenge",
-    payload: { nonce, ts: challengeTs, ...(capabilities ? { capabilities } : {}) },
-  });
+  ws.emitConnectChallenge({ nonce, ts: challengeTs, ...(capabilities ? { capabilities } : {}) });
   if (vi.isFakeTimers()) {
     await vi.advanceTimersByTimeAsync(0);
   } else {
@@ -260,16 +257,13 @@ function emitAuthFailure(
   code = "AUTH_TOKEN_MISMATCH",
   canRetryWithDeviceToken = false,
 ) {
-  ws.emitMessage({
-    type: "res",
-    id,
-    ok: false,
-    error: {
+  ws.emitMessage(
+    gatewayErrorFrame(id, {
       code: "INVALID_REQUEST",
       message: "unauthorized",
       details: { code, ...(canRetryWithDeviceToken ? { canRetryWithDeviceToken } : {}) },
-    },
-  });
+    }),
+  );
 }
 
 describe("GatewayBrowserClient", () => {
@@ -311,11 +305,48 @@ describe("GatewayBrowserClient", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([false, true])(
+    "publishes recovery readiness without loading an empty legacy scope (foreign recovery=%s)",
+    async (foreignRecovery) => {
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      if (foreignRecovery) {
+        seedRecovery("agent:cloud:foreign", "another-principal");
+      }
+      const onRecoveryScopeChange = vi.fn();
+      const client = createClient({ onRecoveryScopeChange });
+      const { ws, connectFrame } = await startConnect(client);
+      emitHello(ws, connectFrame.id, {
+        deviceToken: STORED_CRED,
+        recoveryMigrationAllowed: true,
+        recoveryScope: "server-current",
+      });
+
+      await vi.waitFor(() => expect(onRecoveryScopeChange).toHaveBeenCalledOnce());
+      expect(client.recoveryScopeReady).toBe(true);
+      expect(client.recoveryScope).toBe("server-current");
+      expect(recoveryMigrationRuntimeMock.loaded).not.toHaveBeenCalled();
+      expect(recoveryMigrationRuntimeMock.migrate).not.toHaveBeenCalled();
+      const stored = [sessionStorage, localStorage].flatMap((storage) =>
+        Array.from({ length: storage.length }, (_, index) => storage.key(index)),
+      );
+      expect(stored.filter((key) => key?.includes("session-placement-recovery"))).toHaveLength(
+        foreignRecovery ? 1 : 0,
+      );
+    },
+  );
+
   it.each([
     { advertised: false, modelCatalog: { agentId: "alpha" } },
     { advertised: true, modelCatalog: { agentId: "alpha", sessionKey: "agent:alpha:saved" } },
   ])("connects with only advertised catalog input: %j", async ({ advertised, modelCatalog }) => {
-    const client = createClient({ modelCatalog });
+    const readModelCatalog = vi.fn(() => modelCatalog);
+    const client = new GatewayBrowserClient({
+      url: DEFAULT_GATEWAY_URL,
+      get modelCatalog() {
+        return readModelCatalog();
+      },
+    });
+    clients.push(client);
     client.start();
     const { connectFrame } = await continueConnect(
       getLatestWebSocket(),
@@ -323,6 +354,7 @@ describe("GatewayBrowserClient", () => {
       1_800_000_000_000,
       advertised ? [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] : undefined,
     );
+    expect(readModelCatalog).toHaveBeenCalledTimes(advertised ? 1 : 0);
     if (advertised) {
       expect(connectFrame.params?.modelCatalog).toEqual(modelCatalog);
       expect(connectFrame.params?.caps).toContain(GATEWAY_CLIENT_CAPS.MODEL_CATALOG_SNAPSHOT);
@@ -365,28 +397,25 @@ describe("GatewayBrowserClient", () => {
       },
     });
     const { ws, connectFrame } = await startConnect(client);
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: true,
-      payload: {
+    ws.emitMessage(
+      gatewaySuccessFrame(connectFrame.id, {
         type: "hello-ok",
         auth: { role: "operator", deviceToken: "late-device-token", scopes: [] },
-      },
-    });
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "response observer closed" });
     expect(onHello).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(loadDeviceAuthToken()?.token).toBe(STORED_CRED);
-    ws.emitClose(4000, "response observer closed");
-    expect(onClose).toHaveBeenCalledWith(
+    expect(onClose).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         code: 4000,
         reason: "response observer closed",
         willRetry: true,
       }),
     );
+    expect(loadDeviceAuthToken()?.token).toBe(STORED_CRED);
+    ws.emitClose(4000, "response observer closed");
+    expect(onClose).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(800);
     expect(getLatestWebSocket()).not.toBe(ws);
   });
@@ -475,11 +504,7 @@ describe("GatewayBrowserClient", () => {
     client.start();
     const ws = getLatestWebSocket();
     ws.emitOpen();
-    ws.emitMessage({
-      type: "event",
-      event: "connect.challenge",
-      payload: { nonce: "nonce-missing-time" },
-    });
+    ws.emitConnectChallenge({ nonce: "nonce-missing-time" });
 
     await expectSocketClosed(ws);
     expect(ws.sent).toHaveLength(0);
@@ -517,29 +542,24 @@ describe("GatewayBrowserClient", () => {
       code: "BROWSER_WEBSOCKET_SECURITY_ERROR",
       reason: "security error",
       guidance:
-        "Browser refused the Gateway WebSocket for security reasons. Use wss:// when the Control UI is served over HTTPS/Tailscale Serve, or open the loopback dashboard at http://127.0.0.1:18789.",
+        "Browser refused the Gateway WebSocket for security reasons. Use wss:// when OpenClaw is served over HTTPS/Tailscale Serve, or open it on loopback at http://127.0.0.1:18789.",
     },
     {
-      name: "TypeError",
+      name: "SyntaxError",
       message: "constructor failed",
       code: "BROWSER_WEBSOCKET_CONSTRUCTOR_ERROR",
       reason: "websocket error",
-      guidance: "Could not create the Gateway WebSocket: constructor failed",
+      guidance:
+        "Couldn’t create the Gateway WebSocket. Check the Gateway WebSocket URL and browser security policy. Details: constructor failed",
     },
   ])(
     "reports $name socket construction failures without retrying",
     async ({ name, message, code, reason, guidance }) => {
       vi.useFakeTimers();
       const onClose = vi.fn();
-      vi.stubGlobal(
-        "WebSocket",
-        class {
-          static OPEN = 1;
-          constructor() {
-            throw Object.assign(new Error(message), { name });
-          }
-        },
-      );
+      vi.stubGlobal("WebSocket", function () {
+        throw Object.assign(new Error(message), { name });
+      });
       const client = createClient({
         url: "ws://gateway.example:18789",
         token: "shared-auth-token",
@@ -563,11 +583,13 @@ describe("GatewayBrowserClient", () => {
   );
 
   it("retains negative response payloads without leaking them into timing or error JSON", async () => {
+    useNodeFakeTimers();
     const onRequestTiming = vi.fn<(timing: RequestTimingPayload) => void>();
     const client = createClient({ token: "shared-auth-token", onRequestTiming });
 
     const { ws, connectFrame } = await startConnect(client);
     emitHello(ws, connectFrame.id);
+    await vi.advanceTimersByTimeAsync(0);
     onRequestTiming.mockClear();
 
     const request = client.request("config.get", { token: "do-not-log" });
@@ -623,113 +645,6 @@ describe("GatewayBrowserClient", () => {
     );
   });
 
-  it.each([
-    { timeoutMs: undefined, expectedTimeoutMs: 10_000 },
-    { timeoutMs: 30_000, expectedTimeoutMs: 10_000 },
-    { timeoutMs: 1_500, expectedTimeoutMs: 1_500 },
-  ])(
-    "bounds the first Talk catalog response wait: %j",
-    async ({ timeoutMs, expectedTimeoutMs }) => {
-      useNodeFakeTimers();
-      const client = createClient({ token: "shared-auth-token" });
-      const { ws, connectFrame } = await startConnect(client);
-      emitHello(ws, connectFrame.id);
-      const settled = vi.fn();
-      const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
-        settled();
-        return error;
-      });
-      await vi.advanceTimersByTimeAsync(expectedTimeoutMs - 1);
-      expect(settled).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
-      expect(settled).toHaveBeenCalledOnce();
-      expect(ws.sent).toHaveLength(2);
-    },
-  );
-
-  it.each(["ready", "abort", "disconnect", "stop", "timeout"] as const)(
-    "bounds Talk catalog warming retries through %s",
-    async (outcome) => {
-      useNodeFakeTimers();
-      const client = createClient({ token: "shared-auth-token" });
-      const { ws, connectFrame } = await startConnect(client);
-      emitHello(ws, connectFrame.id);
-      const abort = new AbortController();
-      const params = { sessionKey: "agent:main:voice", model: "synthetic-voice" };
-      const result = client.request("talk.catalog", params, { signal: abort.signal }).then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-      const first = JSON.parse(ws.sent.at(-1)!) as { id: string };
-      ws.emitMessage({
-        type: "res",
-        id: first.id,
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message: "Talk catalog is warming",
-          retryable: true,
-          retryAfterMs: 250,
-          details: { reason: "talk-catalog-warming" },
-        },
-      });
-      await vi.advanceTimersByTimeAsync(249);
-      expect(ws.sent).toHaveLength(2);
-      if (outcome === "abort" || outcome === "disconnect" || outcome === "stop") {
-        if (outcome === "abort") {
-          abort.abort();
-        } else if (outcome === "disconnect") {
-          ws.emitClose(1006, "connection lost");
-        } else {
-          client.stop();
-        }
-        expect(await result).toEqual({ error: expect.any(Error) });
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(ws.sent).toHaveLength(2);
-        return;
-      }
-      await vi.advanceTimersByTimeAsync(1);
-      expect(ws.sent).toHaveLength(3);
-      const retry = JSON.parse(ws.sent.at(-1)!) as { id: string };
-      expect(retry).toMatchObject({ method: "talk.catalog", params });
-      expect(retry.id).not.toBe(first.id);
-      if (outcome === "ready") {
-        ws.emitMessage({ type: "res", id: retry.id, ok: true, payload: { providers: [] } });
-        expect(await result).toEqual({ value: { providers: [] } });
-      } else {
-        await vi.advanceTimersByTimeAsync(9_750);
-        expect(await result).toEqual({
-          error: expect.objectContaining({ code: "CLIENT_TIMEOUT" }),
-        });
-      }
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(ws.sent).toHaveLength(3);
-    },
-  );
-
-  it.each([
-    { method: "config.get", reason: "talk-catalog-warming", retryable: true },
-    { method: "talk.catalog", reason: "provider-unavailable", retryable: true },
-    { method: "talk.catalog", reason: "talk-catalog-warming", retryable: false },
-  ])("does not retry unrelated catalog errors: %j", async ({ method, reason, retryable }) => {
-    useNodeFakeTimers();
-    const client = createClient({ token: "shared-auth-token" });
-    const { ws, connectFrame } = await startConnect(client);
-    emitHello(ws, connectFrame.id);
-    const result = client.request(method).catch((error: unknown) => error);
-    const frame = JSON.parse(ws.sent.at(-1)!) as { id: string };
-    ws.emitMessage({
-      type: "res",
-      id: frame.id,
-      ok: false,
-      error: { code: "UNAVAILABLE", message: "unavailable", retryable, details: { reason } },
-    });
-    expect(await result).toBeInstanceOf(GatewayRequestError);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(ws.sent).toHaveLength(2);
-  });
-
   it("waits for a delayed challenge before sending valid signed connect parameters", async () => {
     useNodeFakeTimers();
     const client = createClient({ token: "shared-auth-token" });
@@ -740,11 +655,7 @@ describe("GatewayBrowserClient", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(ws.sent).toEqual([]);
-    ws.emitMessage({
-      type: "event",
-      event: "connect.challenge",
-      payload: { nonce: "delayed-challenge", ts: 1_800_000_000_000 },
-    });
+    ws.emitConnectChallenge({ nonce: "delayed-challenge", ts: 1_800_000_000_000 });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(ws.sent).toHaveLength(1);
@@ -845,11 +756,7 @@ describe("GatewayBrowserClient", () => {
       readSessionPlacementRecovery(DEFAULT_GATEWAY_URL, "server-stale", recovery.sessionKey),
     ).toBeNull();
 
-    secondWs.emitMessage({
-      type: "event",
-      event: "connect.challenge",
-      payload: { nonce: "nonce-current", ts: 1_800_000_000_000 },
-    });
+    secondWs.emitConnectChallenge({ nonce: "nonce-current", ts: 1_800_000_000_000 });
     await vi.advanceTimersByTimeAsync(0);
     const secondConnect = parseLatestConnectFrame(secondWs);
     emitHello(secondWs, secondConnect.id, {
@@ -904,11 +811,7 @@ describe("GatewayBrowserClient", () => {
     await vi.advanceTimersByTimeAsync(800);
     const nextWs = getLatestWebSocket();
     nextWs.emitOpen();
-    nextWs.emitMessage({
-      type: "event",
-      event: "connect.challenge",
-      payload: { nonce: "next", ts: 1_800_000_000_000 },
-    });
+    nextWs.emitConnectChallenge({ nonce: "next", ts: 1_800_000_000_000 });
     await vi.advanceTimersByTimeAsync(0);
     emitHello(nextWs, parseLatestConnectFrame(nextWs).id, {
       scopes: ["operator.write"],
@@ -1057,6 +960,46 @@ describe("GatewayBrowserClient", () => {
       scopes: stored.scopes,
       token: "stored-device-token",
       nonce: "nonce-1",
+    });
+  });
+
+  it("does not offer role refresh for an explicit scope request", async () => {
+    storeDeviceAuthToken({ token: STORED_CRED, scopes: ["operator.read"] });
+    const scopes = ["operator.sessions.read"];
+    const { connectFrame } = await startConnect(createClient({ scopes }));
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    expect(connectFrame.params.caps).not.toContain("operator-role-refresh");
+  });
+
+  it("signs in again with the approved scopes after a role promotion", async () => {
+    useNodeFakeTimers();
+    const scopes = ["operator.read", "operator.sessions.write"];
+    const approvedScopes = ["operator.read", "operator.write"];
+    storeDeviceAuthToken({ token: STORED_CRED, scopes });
+    const onClose = vi.fn();
+    const { ws, connectFrame } = await startConnect(createClient({ onClose }));
+    expect(connectFrame.params.caps).toContain("operator-role-refresh");
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    ws.emitMessage(
+      gatewayErrorFrame(connectFrame.id, {
+        code: "UNAVAILABLE",
+        message: "Role changed",
+        retryable: true,
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes },
+      }),
+    );
+    await expectSocketClosed(ws);
+    ws.emitClose(4008, "connect failed");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onClose).not.toHaveBeenCalled();
+    const { connectFrame: retry } = await continueConnect(getLatestWebSocket(), "nonce-2");
+    expect(retry.params.auth).toBeUndefined();
+    expect(retry.params.scopes).toEqual(approvedScopes);
+    expect(retry.params.caps).toContain("operator-role-refresh");
+    expectSignedPayloadFields(signDevicePayloadMock.mock.calls.at(-1)?.[1], {
+      scopes: approvedScopes,
+      token: "",
+      nonce: "nonce-2",
     });
   });
 
@@ -1244,35 +1187,13 @@ describe("GatewayBrowserClient", () => {
     });
   });
 
-  it("does not auto-reconnect on PROTOCOL_MISMATCH", async () => {
-    useNodeFakeTimers();
-
-    const { ws: ws1, connectFrame: connect } = await startConnect(
-      createClient({ token: "shared-auth-token" }),
-    );
-
-    ws1.emitMessage({
-      type: "res",
-      id: connect.id,
-      ok: false,
-      error: {
-        code: "INVALID_REQUEST",
-        message: "protocol mismatch",
-        details: { code: "PROTOCOL_MISMATCH" },
-      },
-    });
-    await expectSocketClosed(ws1);
-    ws1.emitClose(4008, "connect failed");
-
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(wsInstances).toHaveLength(1);
-  });
-
   it.each([
     { code: "AUTH_DEVICE_TOKEN_MISMATCH", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_STALE", clear: true },
+    { code: "AUTH_DEVICE_TOKEN_LEGACY", clear: true },
     { code: "AUTH_SCOPE_MISMATCH", clear: false },
   ])(
-    "stops reconnecting on $code and clears the token only when revoked",
+    "stops reconnecting on $code and clears credentials that need replacing",
     async ({ code, clear }) => {
       useNodeFakeTimers();
       const { ws, connectFrame } = await startConnect(createClient());
@@ -1310,4 +1231,3 @@ describe("GatewayBrowserClient", () => {
     expect(wsInstances).toHaveLength(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

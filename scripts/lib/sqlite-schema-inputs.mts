@@ -6,10 +6,20 @@ import {
   MEMORY_INLINE_RECALL_COLUMNS,
 } from "../../packages/memory-host-sdk/src/host/memory-schema-base.js";
 import { DAEMON_RUNTIME_PIN_SCHEMA_SQL } from "../../src/daemon/runtime-pin-schema.js";
+import { CLIENT_CREDENTIAL_SCHEMA_SQL } from "../../src/infra/client-credential-schema.js";
+import {
+  buildSqliteMemoryBodyFtsSchema,
+  buildSqliteMemoryPathFtsSchema,
+  buildSqliteMemoryVectorSchema,
+} from "../../src/infra/database-engine/sqlite-memory-search-fragments.js";
+import { loadSqliteVecExtension } from "../../src/infra/database-engine/sqlite-vec.js";
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import {
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
+  AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS,
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_BOARD_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
@@ -21,6 +31,9 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
 import { withLegacyAgentStorageSchema } from "../../src/state/openclaw-agent-storage-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "../../src/state/openclaw-agent-transcript-fts-schema-source.js";
+import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
+import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
+import { withLegacyApprovalProfile } from "../../src/state/openclaw-state-db-schema-v41-approval-profile.js";
 import {
   getOpenClawStateFeatureSchemaSql,
   listOpenClawStateFeatureSchemas,
@@ -29,26 +42,69 @@ import {
   RETIRED_COMMITMENTS_SCHEMA_SQL,
   SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL,
 } from "../../src/state/openclaw-state-schema-retired.js";
-import { getOpenClawStateRuntimeSchema } from "../../src/state/openclaw-state-schema-runtime.js";
+import {
+  getOpenClawStateRuntimeSchema,
+  getOpenClawStatePredecessorSchema,
+  withLegacySessionInbox,
+  withLegacySubagentMaintenanceProtected,
+  withLegacyWebPushOpenClawIdGrants,
+  withLegacyWorkshopActivity,
+} from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 
 export type SqliteSchemaInput = {
   id: string;
   store: string;
   sql: string;
-  /** Build-only setup for computed fragments that require extensions, such as dimensioned vec0 DDL. */
   prepare?: (database: DatabaseSync) => void | Promise<void>;
 };
 
-/** Exact source strings accepted by each owner's expected-schema inspection. */
 export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const inputs: SqliteSchemaInput[] = [];
   const add = (id: string, store: SqliteSchemaInput["store"], sql: string) => {
     inputs.push({ id, store, sql });
   };
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
+  const withoutMaintenance = withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-without-maintenance-protected", "state", withoutMaintenance);
+  for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
+    add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
+  }
+  const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
+    getOpenClawStatePredecessorSchema(42),
+  );
+  add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
+  const beforeSubagentMaintenanceProtectedWithWebPushGrants =
+    withLegacySubagentMaintenanceProtected(getOpenClawStatePredecessorSchema(42));
+  add(
+    "state-before-subagent-maintenance-protected-with-web-push-grants",
+    "state",
+    beforeSubagentMaintenanceProtectedWithWebPushGrants,
+  );
+  const beforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
+    beforeWebPushOpenClawIdGrants,
+  );
+  add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
+  const beforeSessionInbox = withLegacySessionInbox(beforeSubagentMaintenanceProtected);
+  add("state-before-session-inbox", "state", beforeSessionInbox);
+  const beforeWorkshopActivity = withLegacyWorkshopActivity(beforeSessionInbox);
+  add("state-before-workshop-activity", "state", beforeWorkshopActivity);
+  const beforeWorkerLoss = getOpenClawStatePredecessorSchema(41);
+  const beforeApprovalProfile = withLegacyApprovalProfile(beforeWorkerLoss);
+  const beforeProvisionSource = withLegacyWorkerProvisionSource(beforeApprovalProfile);
+  add("state-before-provision-source", "state", beforeProvisionSource);
+  const beforeBootstrap = withLegacyWorkspaceBootstrapDeferred(beforeProvisionSource);
+  add("state-before-bootstrap-deferred", "state", beforeBootstrap);
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
+  add("agent-before-transcript-report-runs", "agent", AGENT_SCHEMA_BEFORE_TRANSCRIPT_REPORT_RUNS);
+  add("agent-before-cold-cleanup-marks", "agent", AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
+  add(
+    "agent-before-optional-references-index",
+    "agent",
+    AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  );
   add("daemon-runtime-pins-v1", "daemon", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
+  add("client-credentials-v1", "client", CLIENT_CREDENTIAL_SCHEMA_SQL);
 
   for (const includeEmbeddingCache of [false, true]) {
     add(
@@ -91,6 +147,26 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     }
   }
 
+  for (const tokenizer of ["unicode61", "trigram"] as const) {
+    add(
+      `memory-body-fts-v1-${tokenizer}`,
+      "memory",
+      buildSqliteMemoryBodyFtsSchema({ tableName: "memory_index_chunks_fts", tokenizer }),
+    );
+    add(`memory-path-fts-v1-${tokenizer}`, "memory", buildSqliteMemoryPathFtsSchema({ tokenizer }));
+  }
+  inputs.push({
+    id: "memory-vector-v1",
+    store: "memory",
+    sql: buildSqliteMemoryVectorSchema({ tableName: "memory_index_chunks_vec", dimensions: 1 }),
+    prepare: async (db) => {
+      const loaded = await loadSqliteVecExtension({ db });
+      if (!loaded.ok) {
+        throw new Error(loaded.error ?? "Could not load sqlite-vec for schema generation");
+      }
+    },
+  });
+
   for (const feature of listOpenClawStateFeatureSchemas()) {
     add(`fragment-${feature.id}`, "state", feature.sql());
     for (const table of feature.tables) {
@@ -108,10 +184,35 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
           includeAgentDeletionJournal,
         }),
       );
+      for (const [era, schema] of [
+        ["without-maintenance-protected", withoutMaintenance],
+        ["before-v43", getOpenClawStatePredecessorSchema(42)],
+        ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
+        [
+          "before-subagent-maintenance-protected-with-web-push-grants",
+          beforeSubagentMaintenanceProtectedWithWebPushGrants,
+        ],
+        ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
+        ["before-session-inbox", beforeSessionInbox],
+        ["before-workshop-activity", beforeWorkshopActivity],
+        ["before-v42", beforeWorkerLoss],
+        ["before-v41", beforeApprovalProfile],
+        ["before-provision-source", beforeProvisionSource],
+        ["before-bootstrap-deferred", beforeBootstrap],
+        ["before-v40", getOpenClawStatePredecessorSchema(39)],
+      ] as const) {
+        add(
+          `state-runtime-${era}-${Number(includeVersionLazyAdditiveTables)}-${Number(includeAgentDeletionJournal)}`,
+          "state",
+          getOpenClawStateRuntimeSchema(
+            { includeVersionLazyAdditiveTables, includeAgentDeletionJournal },
+            schema,
+          ),
+        );
+      }
     }
   }
 
-  // These owner subsets are intentionally narrower than their declared feature fragments.
   for (const table of [
     "agent_database_leases",
     "agent_deletion_journal",
@@ -155,6 +256,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const tables of [
     ["schema_meta", "state_leases"],
     ["schema_meta", "state_leases", "agent_database_leases"],
+    ["schema_meta", "migration_runs"],
   ]) {
     add(
       `state-existing-${tables.at(-1)}`,
@@ -179,7 +281,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state-retired-commitments", "state", RETIRED_COMMITMENTS_SCHEMA_SQL);
   add("state-retired-commitments-shipped", "state", SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL);
 
-  // Pre-v8 stores are supported without legacy session tables. Equal targets share one input.
   for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
     add(`agent-version-${version}`, "agent", getOpenClawAgentMigrationSchema(version));
   }

@@ -1,9 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Type } from "typebox";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  attachInternalToolExecutionPreparer,
+  getInternalToolExecutionPreparer,
+  type InternalToolExecutionPreparer,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { prepareSessionSourceAuthority } from "../../config/sessions/session-source-authority.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
@@ -17,26 +27,33 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import * as processExec from "../../process/exec.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
-  prepareAgentRunAdmission,
-  type PreparedAgentRunAdmission,
 } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import * as agentTools from "../agent-tools.async.js";
+import { findSkillUsageMatch } from "../agent-tools.before-tool-call.diagnostics.js";
 import {
   rewrapToolWithBeforeToolCallHook,
   runBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
-import * as agentTools from "../agent-tools.js";
-import { createAgentRunRestartAbortError } from "../run-termination.js";
+import { commandResult } from "../github-identity.test-support.js";
 import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-  type InternalToolExecutionPreparer,
-} from "../runtime/internal-hooks.js";
+  clearNativeGitHubTokenCache,
+  readNativeGitHubConfiguration,
+  refreshNativeGitHubConfiguration,
+} from "../github-read-identity.js";
+import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
+import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { resolveHostedSessionsSendOptions } from "../tools/conversation-tools.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -44,6 +61,13 @@ import {
 import { callGatewayTool } from "../tools/gateway.js";
 import { getInProcessGatewayToolContext } from "../tools/in-process-gateway.js";
 import { createAgentHarnessHostCapabilities } from "./host-capability.js";
+import {
+  admissionFixture,
+  bindTool,
+  testTool,
+  workspaceDefaults,
+} from "./host-capability.shard.test-support.js";
+import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
 
 vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
@@ -56,82 +80,189 @@ vi.mock("../tools/gateway.js", () => ({ callGatewayTool: vi.fn() }));
 const mockRewrap = vi.mocked(rewrapToolWithBeforeToolCallHook);
 const mockRunBefore = vi.mocked(runBeforeToolCallHook);
 const mockCallGatewayTool = vi.mocked(callGatewayTool);
-type HostAttempt = Parameters<typeof createAgentHarnessHostCapabilities>[0]["attempt"];
-
-const admissions: PreparedAgentRunAdmission[] = [];
-
-async function admittedAttempt(
-  runId = "run-1",
-  overrides: Omit<Partial<HostAttempt>, "admittedRunContext" | "runId"> = {},
-): Promise<{ attempt: HostAttempt; admission: PreparedAgentRunAdmission }> {
-  const admission = prepareAgentRunAdmission({
-    cfg: {},
-    facts: {
-      runId,
-      agentId: "main",
-      ingress: { kind: "system", boundary: "host-capability-test", state: "present" },
-    },
-    operationalRunInstance: createOperationalRunInstanceRef(runId),
-  });
-  admissions.push(admission);
-  const admittedRunContext = await admission.admit("plugin-harness", `harness-${runId}`);
-  return {
-    admission,
-    attempt: {
-      agentId: "main",
-      sessionId: "session-1",
-      sessionKey: "agent:main:session-1",
-      runId,
-      cwd: "/attempt/worktree",
-      workspaceDir: "/workspace",
-      currentChannelId: "chat-1",
-      messageChannel: "telegram",
-      ...overrides,
-      admittedRunContext,
-    },
-  };
-}
-
-function testTool(execute = vi.fn(async () => ({ content: [], details: {} }))): {
-  tool: AnyAgentTool;
-  execute: typeof execute;
-} {
-  return {
-    execute,
-    tool: {
-      name: "read",
-      label: "Read",
-      description: "read",
-      parameters: Type.Object({}),
-      execute,
-    },
-  };
-}
-
-function bindTool(
-  attempt: HostAttempt,
-  tool: AnyAgentTool,
-): {
-  host: ReturnType<typeof createAgentHarnessHostCapabilities>;
-  bound: AnyAgentTool;
-} {
-  const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
-  const [bound] = host.capabilities.bindToolSurface([tool]);
-  if (!bound) {
-    throw new Error("expected bound tool");
-  }
-  return { host, bound };
-}
+const { admittedAttempt, closeAdmissions } = admissionFixture(workspaceDefaults);
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const admission of admissions.splice(0)) {
-    admission.close();
-  }
+  closeAdmissions();
   resetAgentRunRegistryForTest();
 });
 
 describe("agent harness host capability", () => {
+  it("captures a participant's read-only ceiling before the harness starts", async () => {
+    const host = await createAdmittedHostCapabilityTestFixture(
+      {
+        runId: "participant-review",
+        sessionId: "session-1",
+        sessionKey: "agent:main:session-1",
+        permissionMode: "full",
+      },
+      {
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "participant",
+          scopes: ["operator.write"],
+          participationCeiling: {
+            kind: "send",
+            profileId: "participant",
+            sessionKey: "agent:main:session-1",
+            permission: "read-only",
+            tools: ["read"],
+            source: {
+              agentId: "main",
+              sessionId: "session-1",
+              lifecycleRevision: "original-lifecycle",
+              creatorProfileId: "author",
+              root: "/synthetic/participant-root",
+            },
+          },
+        }),
+      },
+    );
+    try {
+      expect(host.hostCapabilities.readOnly).toBe(true);
+    } finally {
+      host.closeHost();
+      host.closeAdmission();
+    }
+  });
+
+  it.each([
+    ["explicit selection", "session-1", "full", "session-1"],
+    ["default or legacy full access", undefined, "full", undefined],
+    ["previous session", "retired", "full", undefined],
+    ["narrower runtime", "session-1", "guarded", undefined],
+  ] as const)(
+    "binds only the current turn's consent to session sends: %s",
+    async (_label, fullAccessConsentSessionId, mode, expected) => {
+      const { attempt } = await admittedAttempt("send", { permissionMode: "full" });
+      const host = createAgentHarnessHostCapabilities({
+        attempt: { ...attempt, fullAccessConsentSessionId },
+        pluginId: "codex",
+      });
+      using construct = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockResolvedValue([]);
+      try {
+        const policy = { mode, root: "/workspace" };
+        await host.capabilities.createToolSurfaceAsync!({
+          sessionId: "session-1",
+          sessionPermissionPolicy: policy,
+        });
+        const options = expectDefined(construct.mock.calls[0]?.[0], "host tool options");
+        const send = resolveHostedSessionsSendOptions({ ...options }, "main", undefined);
+        expect(send.sessionPermissionPolicy?.mode).toBe(mode);
+        expect(send.sessionPermissionPolicy?.fullAccessConsentSessionId).toBe(expected);
+        expect(options.sessionPermissionPolicy).toStrictEqual({ mode, root: "/workspace" });
+      } finally {
+        host.close();
+      }
+    },
+  );
+
+  it.each([
+    ["direct input", true, false, undefined, "external_user"],
+    ["explicit system input", true, false, "internal_system", "internal_system"],
+    ["internal retry", true, true, undefined, undefined],
+    ["unattributed input", false, false, undefined, undefined],
+  ] as const)(
+    "passes only the current producer origin to tool factories: %s",
+    async (_label, stamped, skip, explicit, expected) => {
+      const recorder = createUserTurnTranscriptRecorder({
+        target: () => undefined,
+        input: { text: "probe", ...(stamped ? { provenance: { kind: "external_user" } } : {}) },
+      });
+      if (!stamped && recorder.message) {
+        recorder.message.provenance = { kind: "external_user" };
+      }
+      const { attempt } = await admittedAttempt("probe", {
+        trigger: "user",
+        skipPreparedUserTurnMessage: skip,
+        userTurnTranscriptRecorder: recorder,
+        inputProvenance: explicit && { kind: explicit },
+      });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      using construct = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockResolvedValue([]);
+      try {
+        await host.capabilities.createToolSurfaceAsync!({
+          inputProvenance: attempt.inputProvenance,
+        });
+        const options = expectDefined(construct.mock.calls[0]?.[0], "host tool options");
+        const { context } = resolveOpenClawPluginToolInputs({
+          options: { ...options, sandbox: options.sandbox ?? undefined },
+        });
+        expect(context.inputProvenance?.kind).toBe(expected);
+        expect(options.inputProvenance).toEqual(attempt.inputProvenance);
+      } finally {
+        host.close();
+      }
+    },
+  );
+
+  it("keeps native GitHub specs and thread fingerprint stable across background discovery", async () => {
+    const codex = await loadBundledPluginFacade<{
+      createCodexDynamicToolSpecsForPromptSnapshot: (params: {
+        tools: AnyAgentTool[];
+        directToolNames: string[];
+      }) => unknown[];
+      codexDynamicToolsFingerprint: (specs: readonly unknown[]) => string;
+    }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+    const config = { agents: { entries: { main: {} } }, tools: { profile: "coding" as const } };
+    vi.stubEnv("GH_TOKEN", undefined);
+    vi.stubEnv("GITHUB_TOKEN", undefined);
+    setRuntimeConfigSnapshot(config);
+    clearNativeGitHubTokenCache();
+    using native = vi
+      .spyOn(processExec, "runCommandBuffered")
+      .mockResolvedValue(commandResult("", 1));
+    let turn = 0;
+    const render = async (trigger: "user" | "event") => {
+      const { attempt } = await admittedAttempt("github-native-listing-" + turn++, {
+        config,
+        trigger,
+        githubPublicationAvailable: true,
+      });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      try {
+        const tools = (await host.capabilities.createToolSurfaceAsync!({ config })).filter((tool) =>
+          tool.name.startsWith("github_"),
+        );
+        const specs = codex.createCodexDynamicToolSpecsForPromptSnapshot({
+          tools,
+          directToolNames: tools.map((tool) => tool.name),
+        });
+        return {
+          publicationSchema: tools.find((tool) => tool.name === "github_publish")?.parameters,
+          specs,
+          fingerprint: codex.codexDynamicToolsFingerprint(specs),
+        };
+      } finally {
+        host.close();
+      }
+    };
+    try {
+      const initial = await render("user");
+      expect(initial.publicationSchema).toMatchObject({
+        properties: { action: { enum: expect.arrayContaining(["publish"]) } },
+      });
+      native.mockImplementation(async (argv) =>
+        commandResult(argv[2] === "status" ? '{"hosts":{}}' : "", argv[2] === "status" ? 0 : 1),
+      );
+      await refreshNativeGitHubConfiguration();
+      expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
+      expect(await render("event")).toEqual(initial);
+      native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
+      await refreshNativeGitHubConfiguration();
+      expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
+      expect(await render("user")).toEqual(initial);
+    } finally {
+      clearNativeGitHubTokenCache();
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
   it.each([
     "host close",
     "run replacement",
@@ -220,7 +351,7 @@ describe("agent harness host capability", () => {
 
   it.each([
     { available: undefined, expected: [] },
-    { available: false, expected: ["github_identity_status"] },
+    { available: false, expected: ["github_identity_status", "github_publish"] },
     { available: true, expected: ["github_identity_status", "github_publish"] },
   ])(
     "captures GitHub availability independently of plugin inputs: $available",
@@ -341,6 +472,8 @@ describe("agent harness host capability", () => {
         sessionKey: "agent:main:session-1",
         channelId: "chat-1",
       }),
+      undefined,
+      expect.anything(),
     );
 
     const forgedRequest = {
@@ -349,7 +482,6 @@ describe("agent harness host capability", () => {
       approvalMode: "deny" as const,
       ctx: { agentId: "forged" },
     };
-    // Plain-JavaScript plugins can still supply removed policy fields at runtime.
     await host.capabilities.runBeforeToolCall(
       forgedRequest as unknown as Parameters<typeof host.capabilities.runBeforeToolCall>[0],
     );
@@ -382,9 +514,56 @@ describe("agent harness host capability", () => {
     expect(getAdmittedRunDelegatedAuthority(attempt.admittedRunContext)).toBeUndefined();
   });
 
+  it("shares the configuration owner across turns", async () => {
+    const config = captureRuntimeConfig({ tools: { loopDetection: { enabled: true } } });
+    for (const runId of ["first", "next"]) {
+      const { attempt } = await admittedAttempt(runId, { config });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      try {
+        await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+        expect(mockRunBefore.mock.lastCall?.[0].ctx?.config).toBe(config);
+      } finally {
+        host.close();
+      }
+    }
+  });
+
+  it("isolates mutable plugin data even when config has been captured", async () => {
+    const config = captureRuntimeConfig({
+      plugins: { entries: { fixture: { config: { values: new Map([["before", true]]) } } } },
+    });
+    const values = config.plugins?.entries?.fixture?.config?.values;
+    expect(values).toBeInstanceOf(Map);
+    const { attempt } = await admittedAttempt("plugin-config", { config });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    try {
+      if (values instanceof Map) {
+        values.set("after", true);
+      }
+      await host.capabilities.runBeforeToolCall({ toolName: "read", params: {} });
+      expect(
+        mockRunBefore.mock.lastCall?.[0].ctx?.config?.plugins?.entries?.fixture?.config?.values,
+      ).toEqual(new Map([["before", true]]));
+    } finally {
+      host.close();
+    }
+  });
+
   it("keeps policy snapshots independent from later attempt mutation", async () => {
     const config = { tools: { loopDetection: { enabled: true } } };
-    const skillsSnapshot = { prompt: "safe", version: 1, skills: [{ name: "safe" }] };
+    const skill = createCanonicalFixtureSkill({
+      name: "safe",
+      description: "Synthetic",
+      filePath: "/synthetic/safe/SKILL.md",
+      baseDir: "/synthetic/safe",
+      source: "workspace",
+    });
+    const skillsSnapshot = {
+      prompt: "safe",
+      version: 1,
+      skills: [{ name: "safe" }],
+      resolvedSkills: [skill],
+    };
     const { attempt } = await admittedAttempt("run-snapshot", { config, skillsSnapshot });
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
 
@@ -412,9 +591,16 @@ describe("agent harness host capability", () => {
         }),
       }),
     );
+    const ctx = mockRunBefore.mock.lastCall?.[0].ctx;
+    expect(Object.isFrozen(ctx?.skillsSnapshot)).toBe(true);
+    expect(
+      findSkillUsageMatch({ toolName: "read", toolParams: { path: skill.filePath }, ctx }),
+    ).toMatchObject({ skillName: "safe", activation: "read", skillSource: "workspace" });
   });
 
   it("closes prepared mutable-file approval revalidators with the admitted run", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-host-binding-"));
     try {
       fs.writeFileSync(path.join(cwd, "script.sh"), "#!/bin/sh\necho approved\n");
@@ -455,10 +641,10 @@ describe("agent harness host capability", () => {
     });
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
     const [bound] = host.capabilities.bindToolSurface([tool]);
-    const preparer = bound ? getInternalToolExecutionPreparer(bound) : undefined;
-    if (!preparer) {
-      throw new Error("expected bound preparer");
-    }
+    const preparer = expectDefined(
+      bound && getInternalToolExecutionPreparer(bound),
+      "bound preparer",
+    );
 
     await withPluginRuntimeGatewayRequestScope(
       { context: replacement, isWebchatConnect: () => false },
@@ -484,10 +670,7 @@ describe("agent harness host capability", () => {
     });
     const { attempt } = await admittedAttempt("run-reply-media");
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
-    const prepare = host.capabilities.prepareReplyMedia;
-    if (!prepare) {
-      throw new Error("expected reply media capability");
-    }
+    const prepare = expectDefined(host.capabilities.prepareReplyMedia, "reply media capability");
     const request = {
       kind: "payload" as const,
       payload: { text: "Artifact ready\nMEDIA:./artifact.txt" },
@@ -578,7 +761,7 @@ describe("agent harness host capability", () => {
   it("rejects a deferred policy result after exact authority release", async () => {
     const { attempt } = await admittedAttempt("run-policy-race");
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
-    const hookStarted = createDeferred<(() => boolean | void) | undefined>();
+    const hookStarted = createDeferred<(() => void) | undefined>();
     const hookResult = createDeferred<{ blocked: false; params: { command: string } }>();
     mockRunBefore.mockImplementationOnce(async () => {
       hookStarted.resolve(getGatewayToolCallerIdentity()?.receiptAuthority);
@@ -592,7 +775,7 @@ describe("agent harness host capability", () => {
     const receiptAuthority = await hookStarted.promise;
     expect(receiptAuthority).toEqual(expect.any(Function));
     closeAdmittedRunDelegatedAuthority(attempt.admittedRunContext);
-    expect(receiptAuthority?.()).toBe(false);
+    expect(receiptAuthority).toThrow("no longer active");
     hookResult.resolve({ blocked: false, params: { command: "true" } });
     await expect(pending).rejects.toThrow("no longer active");
   });
@@ -825,10 +1008,7 @@ describe("agent harness host capability", () => {
       return await preparationResult.promise;
     });
     const { host, bound } = bindTool(attempt, tool);
-    const boundPreparer = getInternalToolExecutionPreparer(bound);
-    if (!boundPreparer) {
-      throw new Error("expected retained bound execution preparer");
-    }
+    const boundPreparer = expectDefined(getInternalToolExecutionPreparer(bound), "bound preparer");
 
     const pending = boundPreparer({ toolCallId: "call-prepare-close-race", args: {} });
     await preparationStarted.promise;
@@ -859,10 +1039,7 @@ describe("agent harness host capability", () => {
       dispose() {},
     }));
     const { host, bound } = bindTool(attempt, tool);
-    const boundPreparer = getInternalToolExecutionPreparer(bound);
-    if (!boundPreparer) {
-      throw new Error("expected retained bound execution preparer");
-    }
+    const boundPreparer = expectDefined(getInternalToolExecutionPreparer(bound), "bound preparer");
     const prepared = await boundPreparer({ toolCallId: "call-ready-close-race", args: {} });
     if (prepared.kind !== "ready") {
       throw new Error("expected ready execution preparation");
@@ -913,7 +1090,9 @@ describe("agent harness host capability", () => {
         return [];
       }
       assertCurrent() {
-        return current;
+        if (!current) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
       }
       release() {
         this.releases += 1;
@@ -921,7 +1100,11 @@ describe("agent harness host capability", () => {
     }
     const source = new PreparedReceipt();
     const receipt = Object.assign(
-      vi.fn(() => current),
+      vi.fn(() => {
+        if (!current) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      }),
       {
         prepareSessionSource: async () => source,
       },

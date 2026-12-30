@@ -1,4 +1,3 @@
-// Resolves approval delivery targets from sessions and turn sources.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversationRef } from "../channels/plugins/session-conversation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -10,11 +9,10 @@ import {
   type ApprovalRequestSessionDelivery,
   resolveApprovalRequestSessionDelivery,
 } from "./approval-request-account-binding.js";
-import { normalizeApprovalRequest, type ApprovalRequestInput } from "./approval-types.js";
+import type { ApprovalRequestInput } from "./approval-types.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 import { resolveSessionDeliveryTarget } from "./outbound/targets-session.js";
 
-/** Delivery target recovered from an approval request's live turn-source or stored session. */
 export type ExecApprovalSessionTarget = {
   channel?: string;
   to: string;
@@ -22,7 +20,6 @@ export type ExecApprovalSessionTarget = {
   threadId?: string | number;
 };
 
-/** Parsed session conversation metadata used by channel-native approval routing. */
 export type ApprovalRequestSessionConversation = {
   channel: string;
   kind: "group" | "channel";
@@ -55,28 +52,6 @@ function normalizeExecApprovalThreadValue(
   return normalizeOptionalString(value);
 }
 
-function toExecLikeApprovalRequest(request: ApprovalRequestLike): ExecApprovalRequest {
-  const normalizedRequest = normalizeApprovalRequest(request);
-  if (normalizedRequest.approvalKind === "exec") {
-    return normalizedRequest;
-  }
-  return {
-    approvalKind: "exec",
-    id: normalizedRequest.id,
-    request: {
-      command: normalizedRequest.request.title,
-      sessionKey: normalizedRequest.request.sessionKey ?? undefined,
-      turnSourceChannel: normalizedRequest.request.turnSourceChannel ?? undefined,
-      turnSourceTo: normalizedRequest.request.turnSourceTo ?? undefined,
-      turnSourceAccountId: normalizedRequest.request.turnSourceAccountId ?? undefined,
-      turnSourceThreadId: normalizedRequest.request.turnSourceThreadId ?? undefined,
-    },
-    createdAtMs: normalizedRequest.createdAtMs,
-    expiresAtMs: normalizedRequest.expiresAtMs,
-  };
-}
-
-/** Resolves the conversation encoded in an approval request session key for an optional channel. */
 export function resolveApprovalRequestSessionConversation(params: {
   request: ApprovalRequestLike;
   channel?: string | null;
@@ -99,11 +74,8 @@ export function resolveApprovalRequestSessionConversation(params: {
   return resolved;
 }
 
-/** Resolves the best known message target for an exec approval request. */
-function resolveExecApprovalSessionTargetFromDelivery(
+function resolveSessionTargetFromDelivery(
   params: {
-    cfg: OpenClawConfig;
-    request: ExecApprovalRequest;
     turnSourceChannel?: string | null;
     turnSourceTo?: string | null;
     turnSourceAccountId?: string | null;
@@ -135,7 +107,6 @@ function resolveExecApprovalSessionTargetFromDelivery(
   };
 }
 
-/** Resolves the best known message target for either exec or plugin approval requests. */
 function resolveApprovalRequestSessionTargetFromDelivery(
   params: {
     cfg: OpenClawConfig;
@@ -143,38 +114,9 @@ function resolveApprovalRequestSessionTargetFromDelivery(
   },
   sessionDelivery: ApprovalRequestSessionDelivery | null,
 ): ExecApprovalSessionTarget | null {
-  const execLikeRequest = toExecLikeApprovalRequest(params.request);
-  return resolveExecApprovalSessionTargetFromDelivery(
-    {
-      cfg: params.cfg,
-      request: execLikeRequest,
-      turnSourceChannel: execLikeRequest.request.turnSourceChannel ?? undefined,
-      turnSourceTo: execLikeRequest.request.turnSourceTo ?? undefined,
-      turnSourceAccountId: execLikeRequest.request.turnSourceAccountId ?? undefined,
-      turnSourceThreadId: execLikeRequest.request.turnSourceThreadId ?? undefined,
-    },
-    sessionDelivery,
-  );
+  return resolveSessionTargetFromDelivery(params.request.request, sessionDelivery);
 }
 
-function resolveApprovalRequestStoredSessionTarget(
-  params: {
-    cfg: OpenClawConfig;
-    request: ApprovalRequestLike;
-  },
-  sessionDelivery: ApprovalRequestSessionDelivery | null,
-): ExecApprovalSessionTarget | null {
-  const execLikeRequest = toExecLikeApprovalRequest(params.request);
-  return resolveExecApprovalSessionTargetFromDelivery(
-    {
-      cfg: params.cfg,
-      request: execLikeRequest,
-    },
-    sessionDelivery,
-  );
-}
-
-/** Resolves a channel-specific origin target only when live and stored bindings are consistent. */
 function resolveApprovalRequestOriginTargetFromDelivery<TTarget>(
   params: ApprovalRequestOriginTargetResolver<TTarget>,
   sessionDelivery: ApprovalRequestSessionDelivery | null,
@@ -195,13 +137,7 @@ function resolveApprovalRequestOriginTargetFromDelivery<TTarget>(
 
   const turnSourceTarget = params.resolveTurnSourceTarget(params.request);
   const expectedChannel = normalizeMessageChannel(params.channel);
-  const sessionTargetBinding = resolveApprovalRequestStoredSessionTarget(
-    {
-      cfg: params.cfg,
-      request: params.request,
-    },
-    sessionDelivery,
-  );
+  const sessionTargetBinding = resolveSessionTargetFromDelivery({}, sessionDelivery);
   const sessionTarget =
     sessionTargetBinding &&
     normalizeMessageChannel(sessionTargetBinding.channel) === expectedChannel
@@ -209,7 +145,6 @@ function resolveApprovalRequestOriginTargetFromDelivery<TTarget>(
       : null;
 
   if (turnSourceTarget && sessionTarget && !params.targetsMatch(turnSourceTarget, sessionTarget)) {
-    // Avoid routing to an origin when live turn metadata disagrees with persisted session state.
     return null;
   }
 
@@ -226,28 +161,28 @@ function warnLegacyTarget(name: string): void {
   });
 }
 
-/** @deprecated Use resolveExecApprovalSessionTargetAsync; final compatibility day: 2026-12-31. */
+/** @deprecated Use resolveExecApprovalSessionTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveExecApprovalSessionTarget(
-  params: Parameters<typeof resolveExecApprovalSessionTargetFromDelivery>[0],
+  params: Parameters<typeof resolveSessionTargetFromDelivery>[0] & {
+    cfg: OpenClawConfig;
+    request: ExecApprovalRequest;
+  },
 ): ExecApprovalSessionTarget | null {
   warnLegacyTarget("resolveExecApprovalSessionTarget");
-  return resolveExecApprovalSessionTargetFromDelivery(
-    params,
-    resolveApprovalRequestSessionDelivery(params),
-  );
+  return resolveSessionTargetFromDelivery(params, resolveApprovalRequestSessionDelivery(params));
 }
 export async function resolveExecApprovalSessionTargetAsync(
-  params: Parameters<typeof resolveExecApprovalSessionTargetFromDelivery>[0] & {
+  params: Parameters<typeof resolveExecApprovalSessionTarget>[0] & {
     sessionDelivery?: ApprovalRequestSessionDelivery | null;
   },
 ): Promise<ExecApprovalSessionTarget | null> {
-  return resolveExecApprovalSessionTargetFromDelivery(
+  return resolveSessionTargetFromDelivery(
     params,
     await resolveApprovalRequestSessionDeliveryAsync(params),
   );
 }
 
-/** @deprecated Use resolveApprovalRequestSessionTargetAsync; final compatibility day: 2026-12-31. */
+/** @deprecated Use resolveApprovalRequestSessionTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveApprovalRequestSessionTarget(
   params: Parameters<typeof resolveApprovalRequestSessionTargetFromDelivery>[0],
 ): ExecApprovalSessionTarget | null {
@@ -268,7 +203,7 @@ export async function resolveApprovalRequestSessionTargetAsync(
   );
 }
 
-/** @deprecated Use resolveApprovalRequestOriginTargetAsync; final compatibility day: 2026-12-31. */
+/** @deprecated Use resolveApprovalRequestOriginTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveApprovalRequestOriginTarget<TTarget>(
   params: ApprovalRequestOriginTargetResolver<TTarget>,
 ): TTarget | null {

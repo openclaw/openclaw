@@ -1,21 +1,25 @@
 import { resolveStoredSessionOwnerAgentId } from "../../gateway/session-store-key.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { deleteTemplateScriptsInDatabase } from "../../templates/script-review.kernel.js";
 import { readSessionEntryStore } from "./session-accessor.sqlite-entry-store.js";
 import {
   assertPlannedLifecycleArtifactEntriesUnchanged,
-  collectProjectedReferencedSessionIds,
-  collectSessionStateIdsForEntry,
   deleteMaterializedSessionStatePlans,
   deletePlannedLifecycleArtifactEntries,
   planSessionStateAfterEntryRemoval,
 } from "./session-accessor.sqlite-lifecycle-state.js";
 import type { SessionEntryMaintenancePlan } from "./session-accessor.sqlite-lifecycle-types.js";
+import {
+  collectProjectedReferencedSessionIds,
+  collectSessionStateIdsForEntry,
+} from "./session-accessor.sqlite-references.js";
 import type {
   SessionAgentPurgeCommit,
   SessionAgentPurgePlan,
   SessionAgentPurgeResult,
   SessionAgentPurgeSelection,
 } from "./session-agent-purge.types.js";
+import { deleteAgentToolUsageInDatabase } from "./tool-usage.kernel.js";
 
 function isDeletedAgentEntry(input: SessionAgentPurgeSelection, sessionKey: string): boolean {
   return (
@@ -31,9 +35,8 @@ export function prepareSessionAgentPurgeInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionAgentPurgeSelection,
 ): SessionAgentPurgePlan {
-  const store = readSessionEntryStore(database);
-  const remainingStore = { ...store };
-  const entryRemovals = Object.entries(store).flatMap(([sessionKey, entry]) => {
+  const remainingStore = readSessionEntryStore(database);
+  const entryRemovals = Object.entries(remainingStore).flatMap(([sessionKey, entry]) => {
     if (!isDeletedAgentEntry(input, sessionKey)) {
       return [];
     }
@@ -48,13 +51,11 @@ export function prepareSessionAgentPurgeInDatabase(
       collectSessionStateIdsForEntry(expectedEntry),
     ),
   });
-  // Agent retirement selects entry references only. Historical windows remain under retention ownership.
   const deletePlans = entryRemovals.flatMap(({ expectedEntry: entry }) =>
     planSessionStateAfterEntryRemoval({
       archiveDirectory: input.archiveDirectory,
       database,
       entry,
-      reason: "deleted",
       referencedSessionIds,
     }),
   );
@@ -84,5 +85,9 @@ export function commitSessionAgentPurgeInDatabase(
     new Set(plannedSessionKeys),
   );
   deletePlannedLifecycleArtifactEntries(database, input.entryRemovals);
+  if (database.agentId === input.agentId) {
+    deleteAgentToolUsageInDatabase(database.db);
+    deleteTemplateScriptsInDatabase(database.db);
+  }
   return { archivedTranscripts, maintenancePlans: [applyMaintenance(database)] };
 }

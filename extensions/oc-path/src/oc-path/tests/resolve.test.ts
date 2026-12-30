@@ -1,4 +1,3 @@
-// OC Path tests cover resolve plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseMd } from "../parse.js";
 import { resolveMdOcPath as resolveOcPath } from "../resolve.js";
@@ -22,7 +21,7 @@ Preamble.
 `;
 
 describe("resolveOcPath", () => {
-  const { ast } = parseMd(SAMPLE);
+  const ast = parseMd(SAMPLE);
 
   it("resolves frontmatter via [frontmatter] sentinel section", () => {
     const m = resolveOcPath(ast, {

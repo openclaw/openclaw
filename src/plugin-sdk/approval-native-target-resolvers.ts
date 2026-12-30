@@ -15,13 +15,9 @@ import type {
 import { channelRouteTargetsMatchExact } from "./channel-route.js";
 import type { OpenClawConfig } from "./config-contracts.js";
 
-/** Compare channel-native approval targets with the same normalization used by outbound routes. */
 export function nativeApprovalTargetsMatch(params: {
-  /** Channel id used for route target normalization. */
   channel?: string | null;
-  /** Left native target to compare. */
   left: NativeApprovalTarget;
-  /** Right native target to compare. */
   right: NativeApprovalTarget;
 }): boolean {
   return channelRouteTargetsMatchExact({
@@ -88,8 +84,6 @@ function originTargetOptions<TTarget>(
     resolveSessionTarget: (sessionTarget: ExecApprovalSessionTarget) =>
       normalizeTarget(params.resolveSessionTarget(sessionTarget, input.request)),
     targetsMatch: (left: TTarget, right: TTarget) => {
-      // Some transports need native delivery ids unchanged while matching on
-      // normalized aliases, so matcher normalization is separate from output normalization.
       const normalizedLeft = normalizeTargetForMatch(left);
       const normalizedRight = normalizeTargetForMatch(right);
       return Boolean(
@@ -109,11 +103,11 @@ function hasCustomTargetsMatch<TTarget>(
   return typeof params.targetsMatch === "function";
 }
 
-/** @deprecated Use createChannelNativeOriginTargetResolverAsync for worker-owned session reads. Final compatibility day: 2026-12-31. */
+/** @deprecated Use createChannelNativeOriginTargetResolverAsync for worker-owned session reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createChannelNativeOriginTargetResolver<TTarget extends NativeApprovalTarget>(
   params: NativeOriginResolverParams<TTarget>,
 ): (input: ApprovalResolverParams) => TTarget | null;
-/** @deprecated Use createChannelNativeOriginTargetResolverAsync for worker-owned session reads. Final compatibility day: 2026-12-31. */
+/** @deprecated Use createChannelNativeOriginTargetResolverAsync for worker-owned session reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createChannelNativeOriginTargetResolver<TTarget>(
   params: CustomOriginResolverParams<TTarget>,
 ): (input: ApprovalResolverParams) => TTarget | null;
@@ -134,19 +128,16 @@ export function createChannelNativeOriginTargetResolver<TTarget>(
   });
 }
 
-/** @deprecated Use createChannelApproverDmTargetResolverAsync with awaited account eligibility. Final compatibility day: 2026-12-31. */
+/** @deprecated Use createChannelApproverDmTargetResolverAsync with awaited account eligibility. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function createChannelApproverDmTargetResolver<
   TApprover,
   TTarget extends NativeApprovalTarget = NativeApprovalTarget,
 >(params: {
-  /** Optional gate; returning false skips approver DM delivery for the request. */
   shouldHandleRequest?: (params: ApprovalResolverParams) => boolean;
-  /** Resolves approver records from config and optional account scope. */
   resolveApprovers: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => readonly TApprover[];
-  /** Maps one approver record to a native DM target; nullish results are skipped. */
   mapApprover: (approver: TApprover, params: ApprovalResolverParams) => TTarget | null | undefined;
 }) {
   warnPluginSdkDeprecation({
@@ -185,7 +176,6 @@ type AsyncOriginResolverParams<TTarget> = Omit<
   shouldHandleRequest?: (params: ApprovalResolverParams) => boolean | Promise<boolean>;
 };
 
-/** Resolve native origin targets through worker-owned session reads. */
 export function createChannelNativeOriginTargetResolverAsync<TTarget extends NativeApprovalTarget>(
   params: Omit<NativeOriginResolverParams<TTarget>, "shouldHandleRequest"> & {
     shouldHandleRequest?: (params: ApprovalResolverParams) => boolean | Promise<boolean>;
@@ -237,7 +227,6 @@ function createOriginTargetResolverAsync<TTarget>(params: AsyncOriginResolverPar
   };
 }
 
-/** Resolve configured approver DM targets after asynchronous account eligibility. */
 export function createChannelApproverDmTargetResolverAsync<
   TApprover,
   TTarget extends NativeApprovalTarget = NativeApprovalTarget,

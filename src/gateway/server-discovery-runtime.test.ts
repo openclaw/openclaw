@@ -1,4 +1,9 @@
+import { readFileSync, symlinkSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { createUnavailableRuntime } from "../plugins/api-builder.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
@@ -9,7 +14,6 @@ import type { PluginGatewayDiscoveryServiceRegistration } from "../plugins/regis
 import { createEmptyPluginRegistry, createPluginRegistry } from "../plugins/registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureFullEnv } from "../test-utils/env.js";
-import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
 
 type WriteWideAreaGatewayZone = typeof import("../infra/widearea-dns.js").writeWideAreaGatewayZone;
 type ResolveWideAreaDiscoveryDomain =
@@ -23,9 +27,7 @@ const mocks = vi.hoisted(() => ({
     changed: true,
     zonePath: "/tmp/openclaw.internal.db",
   })),
-  formatBonjourInstanceName: vi.fn((name: string) => `${name} (OpenClaw)`),
-  resolveBonjourCliPath: vi.fn(() => "/usr/local/bin/openclaw"),
-  resolveTailnetDnsHint: vi.fn(async () => "gateway.tailnet.example.ts.net"),
+  getTailnetHostname: vi.fn(async () => "gateway.tailnet.example.ts.net"),
 }));
 
 vi.mock("../infra/tailnet.js", () => ({
@@ -38,17 +40,14 @@ vi.mock("../infra/widearea-dns.js", () => ({
   writeWideAreaGatewayZone: mocks.writeWideAreaGatewayZone,
 }));
 
-vi.mock("./server-discovery.js", () => ({
-  formatBonjourInstanceName: mocks.formatBonjourInstanceName,
-  resolveBonjourCliPath: mocks.resolveBonjourCliPath,
-  resolveTailnetDnsHint: mocks.resolveTailnetDnsHint,
+vi.mock("../infra/tailscale.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/tailscale.js")>()),
+  getTailnetHostname: mocks.getTailnetHostname,
 }));
 
 const { startGatewayDiscovery } = await import("./server-discovery-runtime.js");
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Advertise = PluginGatewayDiscoveryServiceRegistration["service"]["advertise"];
-
-const createPluginOwner = () =>
-  createGatewayPluginRuntimeGeneration({ getServices: () => null, setServices: () => {} });
 
 const makeLogs = () => ({
   info: vi.fn(),
@@ -67,8 +66,7 @@ async function startDiscovery(
   const discovery = await startGatewayDiscovery({
     machineDisplayName: "Lab Mac",
     port: 18789,
-    tailscaleMode: "off",
-    pluginRuntimeClaim: createPluginOwner().currentClaim(),
+    tailscaleMode: "serve",
     logDiscovery: logs,
     gatewayDiscoveryServices,
     ...overrides,
@@ -79,12 +77,12 @@ async function startDiscovery(
 
 const makeDiscoveryService = (
   id: string,
-  params: { pluginId?: string; stop?: () => void | Promise<void>; advertise?: Advertise } = {},
+  params: { stop?: () => void | Promise<void>; advertise?: Advertise } = {},
 ) => {
   const advertise = params.advertise ?? vi.fn(async () => ({ stop: params.stop }));
   return {
-    pluginId: params.pluginId ?? id,
-    pluginName: params.pluginId ?? id,
+    pluginId: id,
+    pluginName: id,
     source: "test",
     id: id.trim(),
     service: { id, advertise },
@@ -106,19 +104,11 @@ function expectCalls(...calls: [unknown, number][]) {
   }
 }
 
-function useDevelopmentDiscoveryEnv() {
-  process.env.NODE_ENV = "development";
-  delete process.env.VITEST;
-}
-
 function deferredAdvertisement(id: string, phase: "pending" | "ready" = "pending") {
   const result = createDeferredCore<{ stop: () => void }>();
-  const started = createDeferredCore();
   const stop = vi.fn();
-  const acquire: Advertise = () => {
-    started.resolve();
-    return phase === "pending" ? result.promise : Promise.resolve({ stop });
-  };
+  const acquire: Advertise = () =>
+    phase === "pending" ? result.promise : Promise.resolve({ stop });
   const advertise = vi.fn<Advertise>(acquire);
   releases.push(() => result.resolve({ stop }));
   return {
@@ -126,7 +116,6 @@ function deferredAdvertisement(id: string, phase: "pending" | "ready" = "pending
     advertise,
     acquire,
     stop,
-    started: started.promise,
     resolve: () => result.resolve({ stop }),
   };
 }
@@ -145,13 +134,15 @@ async function startTimedDiscovery(
 describe("startGatewayDiscovery", () => {
   const envSnapshot = captureFullEnv();
   beforeEach(() => {
-    useDevelopmentDiscoveryEnv();
+    process.env.NODE_ENV = "development";
+    delete process.env.VITEST;
+    process.env.OPENCLAW_CLI_PATH = "/usr/local/bin/openclaw";
+    delete process.env.OPENCLAW_TAILNET_DNS;
     logs = makeLogs();
   });
 
   afterEach(async () => {
     try {
-      // Release test-owned gates before joining the real discovery cleanup queue.
       for (const release of releases.splice(0)) {
         release();
       }
@@ -166,10 +157,47 @@ describe("startGatewayDiscovery", () => {
       vi.useRealTimers();
       envSnapshot.restore();
       vi.clearAllMocks();
-      mocks.resolveTailnetDnsHint.mockReset();
-      mocks.resolveTailnetDnsHint.mockResolvedValue("gateway.tailnet.example.ts.net");
+      mocks.getTailnetHostname.mockReset();
+      mocks.getTailnetHostname.mockResolvedValue("gateway.tailnet.example.ts.net");
     }
   });
+
+  it.each([
+    ["studio.tailnet.ts.net.", "studio.tailnet.ts.net"],
+    [undefined, undefined],
+  ])("uses only the env hint %s when tailscale is disabled", async (hint, tailnetDns) => {
+    if (hint) {
+      process.env.OPENCLAW_TAILNET_DNS = hint;
+    }
+    const service = makeDiscoveryService("bonjour");
+    await startDiscovery([service], { tailscaleMode: "off" });
+    expect(service.advertise).toHaveBeenCalledWith(expect.objectContaining({ tailnetDns }));
+    expect(mocks.getTailnetHostname).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "advertises the tailnet name read from the macOS app executable",
+    async () => {
+      const bin = tempDirs.make("openclaw-discovery-tailscale-");
+      symlinkSync(
+        fileURLToPath(
+          new URL("../../test/fixtures/tailscale-macos-app-fixture.mjs", import.meta.url),
+        ),
+        path.join(bin, "tailscale"),
+      );
+      process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+      delete process.env.TAILSCALE_BE_CLI;
+      delete process.env.OPENCLAW_TAILNET_DNS;
+      const { getTailnetHostname } =
+        await vi.importActual<typeof import("../infra/tailscale.js")>("../infra/tailscale.js");
+      mocks.getTailnetHostname.mockImplementationOnce(getTailnetHostname);
+      const service = makeDiscoveryService("bonjour");
+      await startDiscovery([service]);
+      expect(service.advertise).toHaveBeenCalledWith(
+        expect.objectContaining({ tailnetDns: "mac.tailnet.ts.net" }),
+      );
+    },
+  );
 
   it("preserves getter discovery descriptors in their projected scope", async () => {
     const builder = createPluginRegistry({
@@ -220,9 +248,6 @@ describe("startGatewayDiscovery", () => {
     registry.plugins.push(record);
     projectPluginContributions(builder.registry, record, registry);
     adoptPluginRegistryRecords(registry);
-    expect(registry.gatewayDiscoveryServices).toHaveLength(1);
-    expect(registry.gatewayDiscoveryServices[0]?.service).toBe(service);
-    expect(record.gatewayDiscoveryServiceIds).toEqual(["native-discovery"]);
     const discovery = await startDiscovery(registry.gatewayDiscoveryServices);
     await discovery.stop();
     expect(calls).toEqual([
@@ -230,47 +255,6 @@ describe("startGatewayDiscovery", () => {
       { phase: "stop", value: 37, runtime },
     ]);
     expect(calls.every((call) => call.runtime === runtime)).toBe(true);
-    await discovery.stop();
-  });
-
-  it("starts registered local discovery services with gateway advertisement context", async () => {
-    process.env.OPENCLAW_SSH_PORT = "2222";
-
-    const stopped: string[] = [];
-    const bonjour = makeDiscoveryService("bonjour", {
-      stop: () => {
-        stopped.push("bonjour");
-      },
-    });
-    const peer = makeDiscoveryService("peer-discovery", {
-      pluginId: "peer",
-      stop: () => {
-        stopped.push("peer");
-      },
-    });
-    const result = await startDiscovery([bonjour, peer], {
-      discovery: { mdns: { mode: "full" } },
-      gatewayTls: { enabled: true, fingerprintSha256: "abc123" },
-      gatewayDirectReachable: true,
-      tailscaleMode: "serve",
-    });
-
-    expect(bonjour.advertise).toHaveBeenCalledWith({
-      machineDisplayName: "Lab Mac",
-      gatewayPort: 18789,
-      gatewayTlsEnabled: true,
-      gatewayTlsFingerprintSha256: "abc123",
-      gatewayDirectReachable: true,
-      sshPort: 2222,
-      tailnetDns: "gateway.tailnet.example.ts.net",
-      cliPath: "/usr/local/bin/openclaw",
-      minimal: false,
-    });
-    expect(peer.advertise).toHaveBeenCalledTimes(1);
-    expect(logs.warn).not.toHaveBeenCalled();
-
-    await result.stop();
-    expect(stopped).toEqual(["peer", "bonjour"]);
   });
 
   it("omits invalid SSH discovery ports", async () => {
@@ -278,7 +262,6 @@ describe("startGatewayDiscovery", () => {
     const service = makeDiscoveryService("bonjour");
     await startDiscovery([service], {
       discovery: { mdns: { mode: "full" } },
-      tailscaleMode: "serve",
     });
     expect(service.advertise).toHaveBeenCalledWith(expect.objectContaining({ sshPort: undefined }));
   });
@@ -289,18 +272,14 @@ describe("startGatewayDiscovery", () => {
     const stuck = makeDiscoveryService("stuck-discovery", {
       advertise: vi.fn(() => new Promise<void>(() => {})),
     });
-    const resultPromise = startDiscovery([stuck], { discovery: { mdns: { mode: "full" } } });
+    const resultPromise = startDiscovery([stuck]);
     await vi.advanceTimersByTimeAsync(10);
     expect(logs.warn).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(4_990);
-    const result = await resultPromise;
-
-    expect(logs.warn.mock.calls).toEqual([
-      [
-        "gateway discovery service timed out after 5000ms (stuck-discovery, plugin=stuck-discovery); continuing startup",
-      ],
-    ]);
-    await result.stop();
+    await resultPromise;
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("timed out after 5000ms"),
+    );
   });
 
   it("waits for delayed discovery when the configured timeout exceeds Node's timer range", async () => {
@@ -316,9 +295,7 @@ describe("startGatewayDiscovery", () => {
       }),
     });
     const startedAt = Date.now();
-    const result = await startDiscovery([service], {
-      discovery: { mdns: { mode: "full" } },
-    });
+    const result = await startDiscovery([service]);
     const elapsedMs = Date.now() - startedAt;
 
     await result.stop();
@@ -332,17 +309,12 @@ describe("startGatewayDiscovery", () => {
     process.env.OPENCLAW_DISABLE_BONJOUR = "yes";
 
     const service = makeDiscoveryService("bonjour");
-    const result = await startDiscovery([service], {
-      discovery: { mdns: { mode: "full" } },
-      tailscaleMode: "serve",
-    });
+    await startDiscovery([service]);
 
     expect(service.advertise).not.toHaveBeenCalled();
-    await result.stop();
   });
 
   it("logs a warning and skips zone writes when wide-area config is invalid", async () => {
-    // Keep real domain validation at the Gateway boundary.
     const widearea = await vi.importActual<typeof import("../infra/widearea-dns.js")>(
       "../infra/widearea-dns.js",
     );
@@ -350,34 +322,86 @@ describe("startGatewayDiscovery", () => {
       widearea.resolveWideAreaDiscoveryDomain,
     );
 
-    const result = await startDiscovery([], {
+    await startDiscovery([], {
       discovery: { mdns: { mode: "off" }, wideArea: { domain: "foo/bar" } },
-      gatewayTls: { enabled: false },
-      tailscaleMode: "serve",
     });
 
     expect(mocks.writeWideAreaGatewayZone).not.toHaveBeenCalled();
-    expect(logs.warn.mock.calls).toEqual([
-      [
-        "wide-area discovery was requested without a domain; set discovery.wideArea.domain to enable unicast DNS-SD",
-      ],
-    ]);
-    await result.stop();
+    expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("set discovery.wideArea.domain"),
+    );
   });
 
-  it("replaces advertisements and wide-area metadata across live mode changes", async () => {
+  it("publishes a complete display name and explains omitted hints with mDNS off", async () => {
+    const widearea = await vi.importActual<typeof import("../infra/widearea-dns.js")>(
+      "../infra/widearea-dns.js",
+    );
+    const utils = await import("../utils.js");
+    const original = utils.CONFIG_DIR;
+    const stateDir = tempDirs.make("widearea-discovery-");
+    const domain = "openclaw.internal.";
+    const machineDisplayName = "🚀".repeat(60);
+    process.env.OPENCLAW_TAILNET_DNS = `${("a".repeat(60) + ".").repeat(4)}x`;
+    utils.pinConfigDir({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
+    try {
+      mocks.writeWideAreaGatewayZone
+        .mockImplementationOnce(widearea.writeWideAreaGatewayZone)
+        .mockImplementationOnce(widearea.writeWideAreaGatewayZone);
+      const discovery = await startDiscovery([], {
+        machineDisplayName,
+        discovery: { mdns: { mode: "off" }, wideArea: { domain } },
+      });
+      const zone = readFileSync(widearea.getWideAreaZonePath(domain), "utf8");
+      expect(zone).toContain(`"displayName=${machineDisplayName}"`);
+      expect(zone).not.toContain("tailnetDns=");
+      const warning = "wide-area DNS-SD: omitting tailnetDns, TXT entry exceeds 255 bytes";
+      expect(logs.warn).toHaveBeenCalledExactlyOnceWith(warning);
+      logs.warn.mockClear();
+      await discovery.update({ gatewayDiscoveryServices: [] });
+      expect(logs.info).toHaveBeenLastCalledWith(
+        expect.stringContaining("wide-area DNS-SD unchanged"),
+      );
+      expect(logs.warn).toHaveBeenCalledExactlyOnceWith(warning);
+    } finally {
+      utils.pinConfigDir({ ...process.env, OPENCLAW_STATE_DIR: original });
+    }
+  });
+
+  it("replaces advertisements and wide-area metadata across live mode and registry changes", async () => {
     process.env.OPENCLAW_SSH_PORT = "2222";
-    const stop = vi.fn();
+    const stopped: string[] = [];
+    const stop = vi.fn(() => {
+      stopped.push("bonjour");
+    });
     const service = makeDiscoveryService("bonjour", { stop });
-    const discovery = await startDiscovery([service], {
-      discovery: { mdns: { mode: "off" }, wideArea: { domain: "openclaw.internal." } },
+    const peer = makeDiscoveryService("peer", {
+      stop: () => {
+        stopped.push("peer");
+      },
+    });
+    const discovery = await startDiscovery([service, peer], {
+      discovery: { mdns: { mode: "full" }, wideArea: { domain: "openclaw.internal." } },
       gatewayTls: { enabled: true, fingerprintSha256: "fingerprint" },
       gatewayDirectReachable: true,
-      tailscaleMode: "serve",
     });
-
-    for (const mode of ["minimal", "full", "minimal", "off"] as const) {
+    expect(service.advertise).toHaveBeenCalledWith({
+      machineDisplayName: "Lab Mac",
+      gatewayPort: 18789,
+      gatewayTlsEnabled: true,
+      gatewayTlsFingerprintSha256: "fingerprint",
+      gatewayDirectReachable: true,
+      sshPort: 2222,
+      tailnetDns: "gateway.tailnet.example.ts.net",
+      cliPath: "/usr/local/bin/openclaw",
+      minimal: false,
+    });
+    expect(peer.advertise).toHaveBeenCalledOnce();
+    expect(logs.warn).not.toHaveBeenCalled();
+    for (const [index, mode] of (["minimal", "full", "minimal", "off"] as const).entries()) {
       await discovery.update({ mdnsMode: mode });
+      if (index === 0) {
+        expect(stopped).toEqual(["peer", "bonjour"]);
+      }
       const full = mode === "full";
       expect(latestZoneParams()).toMatchObject({
         domain: "openclaw.internal.",
@@ -389,9 +413,9 @@ describe("startGatewayDiscovery", () => {
         sshPort: full ? 2222 : undefined,
       });
     }
-    expectCalls([service.advertise, 3], [stop, 3]);
+    expectCalls([service.advertise, 4], [stop, 4]);
     expect(service.advertise).toHaveBeenNthCalledWith(
-      2,
+      3,
       expect.objectContaining({ minimal: false, sshPort: 2222 }),
     );
     await discovery.update({ mdnsMode: undefined });
@@ -399,10 +423,14 @@ describe("startGatewayDiscovery", () => {
       expect.objectContaining({ minimal: true, cliPath: undefined, sshPort: undefined }),
     );
     await discovery.update({ mdnsMode: "minimal" });
-    expect(service.advertise).toHaveBeenCalledTimes(4);
+    expect(service.advertise).toHaveBeenCalledTimes(5);
+    const next = makeDiscoveryService("next");
+    await discovery.update({ gatewayDiscoveryServices: [next] });
+    expect(stop).toHaveBeenCalledTimes(5);
+    expect(next.advertise).toHaveBeenCalledWith(expect.objectContaining({ minimal: true }));
     await discovery.stop();
     await discovery.stop();
-    expect(stop).toHaveBeenCalledTimes(4);
+    expect(stop).toHaveBeenCalledTimes(5);
   });
 
   it.each(["ready", "pending"] as const)(
@@ -448,20 +476,11 @@ describe("startGatewayDiscovery", () => {
       const retainedStop = retained.stop;
       const changedStop = vi.fn();
       const changed = makeDiscoveryService("changed", { stop: changedStop });
-      const pluginOwner = createPluginOwner();
-      const discovery = await startTimedDiscovery([changed, retained], {
-        pluginRuntimeClaim: pluginOwner.currentClaim(),
-      });
-      const reservation = pluginOwner.reserve();
-      releases.push(() => reservation.reject());
+      const discovery = await startTimedDiscovery([changed, retained]);
       await discovery.update({ gatewayDiscoveryServices: [retained] });
       expectCalls([changedStop, 1], [retainedStop, 0]);
       const next = makeDiscoveryService("changed");
-      reservation.commit();
-      const updating = discovery.update(
-        { gatewayDiscoveryServices: [next, retained] },
-        reservation.claim,
-      );
+      const updating = discovery.update({ gatewayDiscoveryServices: [next, retained] });
       await vi.advanceTimersByTimeAsync(10);
       await updating;
       retained.resolve();
@@ -566,7 +585,7 @@ describe("startGatewayDiscovery", () => {
         await discovery.update({ gatewayDiscoveryServices: [active] });
       }
       if (boundary === "DNS") {
-        mocks.resolveTailnetDnsHint.mockImplementationOnce(() => {
+        mocks.getTailnetHostname.mockImplementationOnce(() => {
           activeStopping.resolve();
           return metadata.promise;
         });
@@ -611,7 +630,7 @@ describe("startGatewayDiscovery", () => {
     const resolving = createDeferredCore();
     const dns = createDeferredCore<string>();
     releases.push(() => dns.resolve("gateway.tailnet.example.ts.net"));
-    mocks.resolveTailnetDnsHint.mockImplementationOnce(() => {
+    mocks.getTailnetHostname.mockImplementationOnce(() => {
       resolving.resolve();
       return dns.promise;
     });
@@ -630,90 +649,23 @@ describe("startGatewayDiscovery", () => {
   });
 
   it("consumes a shared advertisement once when overlapping updates retire it", async () => {
-    const entered = createDeferredCore();
-    const released = createDeferredCore();
-    releases.push(() => released.resolve());
+    const gate = createEnteredGate();
+    releases.push(() => gate.release());
     const stop = vi.fn(() => {
-      entered.resolve();
-      return released.promise;
+      return gate.hold();
     });
     const service = makeDiscoveryService("retained", { stop });
     const discovery = await startDiscovery([service]);
     const retaining = discovery.update({ gatewayDiscoveryServices: [service] });
     const disabling = discovery.update({ mdnsMode: "off" });
     joins.push(retaining, disabling);
-    await entered.promise;
+    await gate.entered;
     expect(stop).toHaveBeenCalledOnce();
-    released.resolve();
+    gate.release();
     await Promise.all([retaining, disabling]);
     expect(stop).toHaveBeenCalledOnce();
     expect(service.advertise).toHaveBeenCalledOnce();
     await discovery.stop();
     expect(stop).toHaveBeenCalledOnce();
-  });
-
-  it.each(["reject", "replace", "shutdown"] as const)(
-    "settles in-flight reservations on %s",
-    async (action) => {
-      const pluginOwner = createPluginOwner();
-      const old = deferredAdvertisement("old");
-      const oldStop = old.stop;
-      const peer = makeDiscoveryService("peer");
-      const discovery = await startDiscovery([], {
-        pluginRuntimeClaim: pluginOwner.currentClaim(),
-        discovery: { mdns: { mode: "off" } },
-      });
-      await discovery.update({ gatewayDiscoveryServices: [old, peer] }, pluginOwner.currentClaim());
-      const enabling = discovery.update({ mdnsMode: "full" });
-      await old.started;
-      const replacement = pluginOwner.reserve();
-      releases.push(() => replacement.reject());
-      old.resolve();
-      await enabling;
-      expectCalls([oldStop, 0], [peer.advertise, 0]);
-
-      if (action === "reject") {
-        replacement.reject();
-        await vi.waitFor(() => expect(peer.advertise).toHaveBeenCalledOnce());
-        expectCalls([old.advertise, 1], [oldStop, 0]);
-      } else if (action === "replace") {
-        replacement.commit();
-        // Runtime policy commits before the replacement registry is available.
-        await discovery.update({ mdnsMode: "minimal" });
-        expectCalls([oldStop, 1], [old.advertise, 1]);
-        const next = makeDiscoveryService("next");
-        await discovery.update({ gatewayDiscoveryServices: [next] }, replacement.claim);
-        expect(next.advertise).toHaveBeenCalledWith(
-          expect.objectContaining({ minimal: true, cliPath: undefined, sshPort: undefined }),
-        );
-      } else {
-        await discovery.stop();
-        replacement.reject();
-        await pluginOwner.currentClaim().waitForUnblocked();
-      }
-      await discovery.stop();
-      expect(oldStop).toHaveBeenCalledOnce();
-      if (action !== "reject") {
-        expect(peer.advertise).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it("retires the initial registry before a first mixed plugin and mode reload", async () => {
-    const pluginOwner = createPluginOwner();
-    const oldStop = vi.fn();
-    const old = makeDiscoveryService("old", { stop: oldStop });
-    const discovery = await startDiscovery([old], {
-      discovery: { mdns: { mode: "full" } },
-      pluginRuntimeClaim: pluginOwner.currentClaim(),
-    });
-    const replacement = pluginOwner.reserve();
-    replacement.commit();
-    await discovery.update({ mdnsMode: "minimal" });
-    expectCalls([oldStop, 1], [old.advertise, 1]);
-    const next = makeDiscoveryService("next");
-    await discovery.update({ gatewayDiscoveryServices: [next] }, replacement.claim);
-    expect(next.advertise).toHaveBeenCalledWith(expect.objectContaining({ minimal: true }));
-    await discovery.stop();
   });
 });

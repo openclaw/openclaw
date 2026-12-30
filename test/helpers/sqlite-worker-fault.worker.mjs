@@ -19,16 +19,27 @@ DatabaseSync.prototype.prepare = function (sql) {
   });
   return statement;
 };
-const faults = rules.map((rule) => ({ ...rule, match: new RegExp(rule.pattern, rule.flags) }));
+const faults = rules.map(({ pattern, flags, ...fault }) => {
+  fault.match = new RegExp(pattern, flags);
+  return fault;
+});
 function install(statement) {
   const prepared = statements.get(statement);
   if (!prepared) {
     return () => {};
   }
-  const selected = faults.filter(
-    (fault, index) => Atomics.load(enabled, index) && fault.match.test(prepared.sql),
-  );
-  // TEMP triggers affect the actual write without invalidating the admitted main schema.
+  const selected = faults.filter((fault, index) => {
+    if (!Atomics.load(enabled, index) || !fault.match.test(prepared.sql)) {
+      return false;
+    }
+    if ("exitOnMatch" in fault) {
+      if (Atomics.sub(enabled, index, 1) === 1) {
+        process.exit(1);
+      }
+      return false;
+    }
+    return true;
+  });
   for (const fault of selected) {
     prepared.database.exec(fault.sql);
   }
@@ -53,7 +64,12 @@ const iterate = StatementSync.prototype.iterate;
 StatementSync.prototype.iterate = function* (...args) {
   const restore = install(this);
   try {
-    yield* Reflect.apply(iterate, this, args);
+    const iterator = Reflect.apply(iterate, this, args);
+    try {
+      yield* iterator;
+    } finally {
+      iterator.return?.();
+    }
   } finally {
     restore();
   }

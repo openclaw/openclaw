@@ -15,9 +15,11 @@ import { getTrackedWorkerCpuSources, getTrackedWorkerPoolSnapshot } from "./work
 import { workerTaskPoolEntrypoints } from "./worker-task-pool-runtime.test-support.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 import type { PoolFixtureInput, PoolFixtureResult } from "./worker-task-pool.test-support.js";
+import type { WorkerTaskPoolOptions } from "./worker-task-pool.types.js";
 
 const workerUrl = resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker);
-const pools: WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>[] = [];
+const pools: Array<{ close(): Promise<void> }> = [];
+const context = new AsyncLocalStorage<string>();
 const workers = vi.hoisted(() => [] as Worker[]);
 const directories = createTempDirTracker();
 const exec = promisify(execFile);
@@ -27,22 +29,13 @@ vi.mock("node:os", async (importOriginal) => ({
 }));
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:worker_threads")>();
-  return {
-    ...actual,
-    Worker: class extends actual.Worker {
-      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-        super(...args);
-        workers.push(this);
-      }
-    },
-  };
+  const { observeWorkerConstructors } = await import("../../test/helpers/worker-observer.js");
+  return observeWorkerConstructors(actual, workers);
 });
-function createPool(
-  options: Partial<
-    ConstructorParameters<typeof WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>>[0]
-  > = {},
+function createPool<Input = PoolFixtureInput, Output = PoolFixtureResult>(
+  options: Partial<WorkerTaskPoolOptions<Output>> = {},
 ) {
-  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
+  const pool = new WorkerTaskPool<Input, Output>({
     workerUrl,
     maxWorkers: 1,
     ...options,
@@ -50,6 +43,9 @@ function createPool(
   pools.push(pool);
   return pool;
 }
+const fixtureArgv = (entrypoint: Parameters<typeof resolveRuntimeWorkerUrl>[0]) =>
+  resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(entrypoint));
+const writeJson = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value));
 afterEach(async () => {
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
   vi.useRealTimers();
@@ -111,9 +107,15 @@ it.each(["options", "constructor"] as const)(
     const reason = new Error("canceled during worker preparation");
     const workerChannel = channel("worker_threads");
     const cancel = () => controller.abort(reason);
-    if (phase === "constructor") {
-      workerChannel.subscribe(cancel);
-    }
+    const scratchPresentAtExit: boolean[] = [];
+    const observeWorker = (message: unknown) => {
+      const { worker } = message as { worker: Worker };
+      worker.once("exit", () => scratchPresentAtExit.push(fs.existsSync(directory)));
+      if (phase === "constructor") {
+        cancel();
+      }
+    };
+    workerChannel.subscribe(observeWorker);
     const pool = createPool({
       workerOptions: {
         get workerData() {
@@ -130,11 +132,11 @@ it.each(["options", "constructor"] as const)(
         reason,
       );
       await pool.close();
-      expect(workers.map((worker) => worker.threadId)).toEqual(phase === "constructor" ? [-1] : []);
+      expect(workers.map((worker) => worker.threadId)).toEqual([-1]);
+      expect(scratchPresentAtExit).toEqual([true]);
       expect(fs.existsSync(directory)).toBe(false);
     } finally {
-      workerChannel.unsubscribe(cancel);
-      // Join even a Worker incorrectly created after reentrant cancellation.
+      workerChannel.unsubscribe(observeWorker);
       await Promise.all(workers.map((worker) => worker.terminate()));
       await pool.close();
     }
@@ -151,9 +153,9 @@ it("reclaims only its worker scratch after startup failure", async () => {
     restartOnError: false,
     prepareWorker: () => ({ temporaryDirectory: directory, options: {} }),
   });
-  await expect(pool.run({ label: "startup-error" }, {})).rejects.toMatchObject({
-    code: "unavailable",
-  });
+  const failure = pool.run({ label: "startup-error" }, {});
+  await expect(failure).rejects.toMatchObject({ code: "unavailable" });
+  await expect(failure).rejects.toThrow("stage=unconfirmed");
   await pool.close();
   expect(fs.existsSync(directory)).toBe(false);
   expect(fs.readFileSync(path.join(unrelated, "retained-module.js"), "utf8")).toBe(
@@ -190,26 +192,19 @@ it("shares compute capacity across pools while ordered workers remain independen
 });
 
 it("requests a host checkpoint when compute contention arrives during an exchange", async () => {
-  const context = new AsyncLocalStorage<string>();
   const limit = Math.max(1, availableParallelism() - 1);
   const owner = createPool({ sharedCompute: true, maxWorkers: limit });
   const waiting = createPool({ sharedCompute: true });
   const gate = createDeferredCore<PoolFixtureInput>();
   const entered = createDeferredCore();
-  const checkpoint = createDeferredCore();
-  let checkpointRequested = false;
-  let checkpointContext: string | undefined;
+  const checkpoint = createDeferredCore<string | undefined>();
   const blockers = Array.from({ length: limit - 1 }, () => owner.run(() => gate.promise, {}));
   const host = context.run("host owner", () =>
     owner.run(
       { label: "host", exchanges: 1 },
       {
         onRequest: async (_input, { yieldSignal }) => {
-          const requestCheckpoint = () => {
-            checkpointContext = context.getStore();
-            checkpointRequested = true;
-            checkpoint.resolve();
-          };
+          const requestCheckpoint = () => checkpoint.resolve(context.getStore());
           if (yieldSignal.aborted) {
             requestCheckpoint();
           } else {
@@ -226,39 +221,37 @@ it("requests a host checkpoint when compute contention arrives during an exchang
   await entered.promise;
   const next = context.run("contender", () => waiting.run({ label: "next" }, {}));
   try {
-    await expect.poll(() => checkpointRequested).toBe(true);
-    expect(checkpointContext).toBe("host owner");
+    expect(await checkpoint.promise).toBe("host owner");
     expect(await next).toMatchObject({ label: "next" });
   } finally {
-    checkpoint.resolve();
+    checkpoint.resolve(undefined);
     gate.resolve({ label: "blocker" });
     await Promise.allSettled([settled, next]);
   }
 });
 
 it("keeps host cancellation callbacks in the admitted caller context", async () => {
-  const context = new AsyncLocalStorage<string>();
   const pool = createPool();
   const entered = createDeferredCore();
+  const canceled = createDeferredCore<never>();
   const abort = new AbortController();
-  const observed = vi.fn(() => context.getStore());
+  const observed: Array<string | undefined> = [];
   const run = context.run("owner", () =>
     pool.run(
       { label: "cancel", exchanges: 1 },
       {
         signal: abort.signal,
-        onRequest: async (_value, { signal }) => {
+        onRequest: (_value, { signal }) => {
           entered.resolve();
-          return await new Promise((_, reject) => {
-            signal.addEventListener(
-              "abort",
-              () => {
-                observed();
-                reject(new Error("closed"));
-              },
-              { once: true },
-            );
-          });
+          signal.addEventListener(
+            "abort",
+            () => {
+              observed.push(context.getStore());
+              canceled.reject(new Error("closed"));
+            },
+            { once: true },
+          );
+          return canceled.promise;
         },
       },
     ),
@@ -267,8 +260,7 @@ it("keeps host cancellation callbacks in the admitted caller context", async () 
   await entered.promise;
   context.run("unrelated caller", () => abort.abort());
   expect((await result)[0]?.status).toBe("rejected");
-  expect(observed).toHaveBeenCalledOnce();
-  expect(observed.mock.results[0]?.value).toBe("owner");
+  expect(observed).toEqual(["owner"]);
 });
 
 it.each([
@@ -334,7 +326,6 @@ it.each([
 );
 
 it("keeps queued and reused tasks in their caller context through preparation and exchanges", async () => {
-  const context = new AsyncLocalStorage<string>();
   const pool = createPool();
   const observed: string[] = [];
   const submit = (owner: string) =>
@@ -365,6 +356,46 @@ it("keeps queued and reused tasks in their caller context through preparation an
   expect(observed).toHaveLength(18);
 });
 
+it.each(["consumed", "notification"] as const)(
+  "reports a running task when an ordinary worker sends %s before exiting",
+  async (progress) => {
+    const workerPath = path.join(directories.make("worker-acknowledged-exit-"), "worker.mjs");
+    const receipt = new Int32Array(new SharedArrayBuffer(4));
+    fs.writeFileSync(
+      workerPath,
+      `import { parentPort, workerData } from "node:worker_threads";
+    parentPort.on("message", ({ taskId }) => {
+      if (typeof taskId !== "number") return;
+      const receipt = new Int32Array(workerData);
+      const status = ${JSON.stringify(progress)};
+      parentPort.postMessage(status === "consumed"
+        ? { status, taskId, id: 0 }
+        : { status, taskId, value: "progress" });
+      Atomics.wait(receipt, 0, 0);
+      process.exit(77);
+    });`,
+    );
+    const pool = createPool({
+      workerUrl: pathToFileURL(workerPath),
+      workerOptions: { workerData: receipt.buffer },
+      restartOnError: false,
+    });
+    const release = () => {
+      Atomics.store(receipt, 0, 1);
+      Atomics.notify(receipt, 0);
+    };
+    await expect(
+      pool.run(
+        { label: "acknowledged-exit" },
+        {
+          timeoutMs: 10_000,
+          ...(progress === "consumed" ? { onInputConsumed: release } : { onNotification: release }),
+        },
+      ),
+    ).rejects.toThrow(/worker exited with code 77.*exchanges=0 stage=running/);
+  },
+);
+
 it("rejects a clean exit before a response and recovers capacity", async () => {
   const pool = createPool();
   await expect(
@@ -377,12 +408,10 @@ it("rejects a clean exit before a response and recovers capacity", async () => {
 });
 
 it("rejects active and queued callers after worker exit and OOM without unhandled rejections", async () => {
-  // CI's process-wide V8 heap setting overrides Worker resourceLimits.
-  await exec(
-    process.execPath,
-    resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.failure)),
-    { env: { ...process.env, NODE_OPTIONS: "" }, timeout: 20_000 },
-  );
+  await exec(process.execPath, fixtureArgv(workerTaskPoolEntrypoints.failure), {
+    env: { ...process.env, NODE_OPTIONS: "" },
+    timeout: 20_000,
+  });
 });
 
 it("closes a generation before a rejected result can dispatch its successor", async () => {
@@ -399,14 +428,12 @@ it("closes a generation before a rejected result can dispatch its successor", as
   await Promise.all([expect(first).rejects.toBe(reason), expect(next).rejects.toBe(reason)]);
   await expect(pool.run({ label: "closed" }, {})).rejects.toBe(reason);
   expect(nextFactory).not.toHaveBeenCalled();
-  expect(workers).toHaveLength(1);
-  expect(workers[0]?.threadId).toBe(-1);
+  expect(workers.map((worker) => worker.threadId)).toEqual([-1]);
 });
 
 it("arms idle retirement on the clock the pool was created under", async () => {
   const pool = createPool({ idleTimeoutMs: 20 });
   await pool.run({ label: "warm" }, {});
-  // Replies can arrive inside an unrelated test's fake-clock window.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await pool.run({ label: "under a fake clock" }, {});
   expect(vi.getTimerCount()).toBe(0);
@@ -415,35 +442,28 @@ it("arms idle retirement on the clock the pool was created under", async () => {
 });
 
 it.each([
-  {
-    name: "releases parent inputs while worker copies execute",
-    entrypoint: workerTaskPoolEntrypoints.inputRetention,
-  },
-  {
-    name: "releases delivered replies while their worker remains warm",
-    entrypoint: workerTaskPoolEntrypoints.replyRetention,
-  },
-])(
-  "$name",
-  async ({ entrypoint }) => {
-    await exec(
-      process.execPath,
-      ["--expose-gc", ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(entrypoint))],
-      { timeout: 20_000 },
-    );
+  ["releases parent inputs while worker copies execute", workerTaskPoolEntrypoints.inputRetention],
+  [
+    "releases delivered replies while their worker remains warm",
+    workerTaskPoolEntrypoints.replyRetention,
+  ],
+] as const)(
+  "%s",
+  async (_name, entrypoint) => {
+    await exec(process.execPath, ["--expose-gc", ...fixtureArgv(entrypoint)], { timeout: 20_000 });
   },
   25_000,
 );
 
 it("keeps import-only dependency exports when a source worker requires compiled ESM", async () => {
   const directory = directories.make("worker-import-only-");
-  fs.writeFileSync(path.join(directory, "package.json"), '{"type":"module"}');
+  writeJson(path.join(directory, "package.json"), { type: "module" });
   const dependency = path.join(directory, "node_modules", "import-only-fixture");
   fs.mkdirSync(dependency, { recursive: true });
-  fs.writeFileSync(
-    path.join(dependency, "package.json"),
-    JSON.stringify({ type: "module", exports: { node: { import: "./index.js" } } }),
-  );
+  writeJson(path.join(dependency, "package.json"), {
+    type: "module",
+    exports: { node: { import: "./index.js" } },
+  });
   fs.writeFileSync(path.join(dependency, "index.js"), "export const marker = 37;");
   fs.writeFileSync(
     path.join(directory, "bridge.js"),
@@ -458,27 +478,19 @@ it("keeps import-only dependency exports when a source worker requires compiled 
     const { marker } = createRequire(import.meta.url)(fileURLToPath(new URL("./bridge.js", import.meta.url)));
     parentPort.on("message", () => parentPort.postMessage({ status: "ok", value: marker }));`,
   );
-  const pool = new WorkerTaskPool<Record<string, never>, number>({
+  const pool = createPool<Record<string, never>, number>({
     workerUrl: pathToFileURL(workerPath),
-    maxWorkers: 1,
   });
-  try {
-    expect(await pool.run({}, { timeoutMs: 10_000 })).toBe(37);
-  } finally {
-    await pool.close();
-  }
+  expect(await pool.run({}, { timeoutMs: 10_000 })).toBe(37);
 });
 
 it("keeps SQLite worker diagnostics off the parent JSON stdout", async () => {
   const home = directories.make("worker-json-logging-");
   const configPath = path.join(home, "openclaw.json");
-  fs.writeFileSync(
-    configPath,
-    JSON.stringify({ logging: { file: path.join(home, "worker.log") } }),
-  );
+  writeJson(configPath, { logging: { file: path.join(home, "worker.log") } });
   const { stdout, stderr } = await exec(
     process.execPath,
-    resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.logging)),
+    fixtureArgv(workerTaskPoolEntrypoints.logging),
     {
       timeout: 15_000,
       env: {
@@ -495,5 +507,7 @@ it("keeps SQLite worker diagnostics off the parent JSON stdout", async () => {
     },
   );
   expect(JSON.parse(stdout)).toEqual({ value: "ready" });
-  expect(stderr).toContain("[state/sqlite] SQLite read-only snapshot for synthetic.sqlite:");
+  expect(stderr).toMatch(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\S* \[state\/sqlite\] SQLite read-only snapshot for synthetic\.sqlite:/m,
+  );
 });

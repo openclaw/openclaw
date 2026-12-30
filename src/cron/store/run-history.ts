@@ -5,7 +5,6 @@ import { listActiveCronJobIds } from "../active-jobs.js";
 import { runCronRuntimeMutation } from "../service/runtime-mutation.js";
 import type { CronRunHistoryWrite } from "./run-history.types.js";
 
-/** Captured storage context and attribution for an already-committed outcome. */
 export type CronRunHistorySource = {
   context: OpenClawStateWorkerContext;
   storeKey: string;
@@ -38,17 +37,7 @@ export async function recordCronRun(
   source?: CronRunHistorySource,
 ): Promise<void> {
   const context = source?.context ?? captureOpenClawStateWorkerContext();
-  const captured = structuredClone(input);
-  const assertCurrent = () => {
-    context.admission.assertCurrent();
-  };
-  await runOpenClawStateWorkerOperation(
-    context,
-    (scope) => {
-      // Caller retirement after dispatch may race history; committed outcomes remain useful.
-      assertCurrent();
-      return scope.execute({ type: "cron.recordRun", input: captured });
-    },
-    { assertCurrent },
+  await runOpenClawStateWorkerOperation(context, (scope) =>
+    scope.execute({ type: "cron.recordRun", input }),
   );
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -17,6 +18,51 @@ import {
   type RecoveryFixtureFactory,
 } from "./server-plugin-reload.recovery.test-support.js";
 import { createReadinessChecker } from "./server/readiness.js";
+
+export function observeSettlement(
+  pending: Promise<unknown>,
+  fulfilled: (value: unknown) => unknown = (value) => value,
+) {
+  let settled = false;
+  const result = (value: unknown) => {
+    settled = true;
+    return value;
+  };
+  return {
+    promise: pending.then((value) => result(fulfilled(value)), result),
+    get settled() {
+      return settled;
+    },
+  };
+}
+
+export function expectChannelSignals(signals: AbortSignal[], aborted: boolean[]) {
+  expect(signals.map((signal) => signal.aborted)).toEqual(aborted);
+}
+
+export function createReloadChannel(
+  id: string,
+  onStart: (accountId: string, signal: AbortSignal) => void,
+  accounts = ["default"],
+) {
+  return {
+    ...createChannelTestPluginBase({ id, config: { listAccountIds: () => accounts } }),
+    gateway: {
+      startAccount: async ({
+        accountId,
+        abortSignal,
+      }: {
+        accountId: string;
+        abortSignal: AbortSignal;
+      }) => {
+        onStart(accountId, abortSignal);
+        await new Promise<void>((resolve) => {
+          abortSignal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      },
+    },
+  };
+}
 
 export async function verifyLateActiveCallDrainObservation(
   createRecoveryFixture: RecoveryFixtureFactory,
@@ -52,8 +98,9 @@ export async function verifyLateActiveCallDrainObservation(
     assert(deadlineAtMs);
     await vi.advanceTimersByTimeAsync(deadlineAtMs - Date.now());
     expect(await reloading).toMatchObject({
+      retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
-      cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
+      cause: { message: expect.stringContaining("admitted work did not settle within 20s") },
     });
     expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
     expect(fixture.owner.getReloadStatus()).toBeUndefined();
@@ -67,7 +114,6 @@ export async function verifyLateActiveCallDrainObservation(
     await expect(first.call).resolves.toBe(first.id);
     await vi.advanceTimersByTimeAsync(0);
     expect(siblingSettled).toBe(false);
-    // A timed-out observation must not close a later plugin after rollback resumed it.
     for (const { id, instance } of held) {
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.run(() => id)).toBe(id);
@@ -91,13 +137,44 @@ export async function verifyLateActiveCallDrainObservation(
   }
 }
 
+export async function verifyAdmittedWorkBudgetIgnoresWallClockStep(
+  createRecoveryFixture: RecoveryFixtureFactory,
+) {
+  const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
+  const record = fixture.previousRegistry.plugins[0];
+  const instance = record && getPluginInstance(record);
+  assert(instance);
+  const release = createDeferredCore();
+  const call = instance.run(() => release.promise);
+  const releaseWork = instance.retainWork();
+  vi.useFakeTimers();
+  try {
+    const reloading = observeSettlement(fixture.reload(undefined, [record.id]));
+    await vi.waitFor(() =>
+      expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toEqual(expect.any(Number)),
+    );
+    vi.setSystemTime(Date.now() - 300_000);
+    releaseWork();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reloading.settled).toBe(true);
+    expect(await reloading.promise).toMatchObject({
+      details: { phase: "drain", committed: false },
+      cause: { message: expect.stringContaining("admitted work did not settle within 20s") },
+    });
+  } finally {
+    releaseWork();
+    release.resolve();
+    await call;
+    vi.useRealTimers();
+  }
+}
+
 export async function verifyActiveCallDrainLease(
   createRecoveryFixture: RecoveryFixtureFactory,
   stateDir: string,
   holdMs = 5_000,
 ) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const channelStarted = createDeferredCore();
   const effectsPath = path.join(stateDir, "completed-call.txt");
   await fs.writeFile(effectsPath, "");
@@ -118,18 +195,10 @@ export async function verifyActiveCallDrainLease(
         return;
       }
       api.registerChannel({
-        plugin: {
-          ...createChannelTestPluginBase({ id: "drain-channel" }),
-          gateway: {
-            startAccount: async ({ abortSignal }) => {
-              signals.push(abortSignal);
-              channelStarted.resolve();
-              await new Promise<void>((resolve) => {
-                abortSignal.addEventListener("abort", () => resolve(), { once: true });
-              });
-            },
-          },
-        },
+        plugin: createReloadChannel("drain-channel", (_account, signal) => {
+          signals.push(signal);
+          channelStarted.resolve();
+        }),
       });
       const generation = ++registrations;
       assert(api.lifecycle.onDispose);
@@ -138,8 +207,7 @@ export async function verifyActiveCallDrainLease(
       });
       api.registerGatewayMethod("first.call", async ({ params, respond }) => {
         if (params.hold) {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           await fs.appendFile(effectsPath, "completed\n");
         }
         respond(true, { generation });
@@ -192,36 +260,16 @@ export async function verifyActiveCallDrainLease(
         reloadOutcome.resolve(error);
         throw error;
       } finally {
-        // The drain uses simulated time; SQLite lease cleanup must run on real timers.
         await allowNativeCleanup.promise;
       }
     });
   const response = vi.fn();
-  let callSettled = false;
-  const originalCall = Promise.resolve(invoke(true, response)).then(
-    () => {
-      callSettled = true;
-    },
-    (error: unknown) => {
-      callSettled = true;
-      return error;
-    },
-  );
-  let reloading: Promise<unknown> | undefined;
-  let reloadSettled = false;
+  const originalCall = observeSettlement(Promise.resolve(invoke(true, response)), () => undefined);
+  let reloading: ReturnType<typeof observeSettlement> | undefined;
   try {
-    await entered.promise;
+    await gate.entered;
     vi.useFakeTimers();
-    reloading = reload().then(
-      (result) => {
-        reloadSettled = true;
-        return result;
-      },
-      (error: unknown) => {
-        reloadSettled = true;
-        return error;
-      },
-    );
+    reloading = observeSettlement(reload());
     await drainStarted.promise;
     expect(fixture.owner.getReloadStatus()).toMatchObject({
       phase: "reloading",
@@ -234,25 +282,17 @@ export async function verifyActiveCallDrainLease(
       withPluginLifecycleLease({ env, waitMs: 0 }, async () => "competing owner"),
     ).rejects.toMatchObject({ outcome: { kind: "held" } });
     await vi.advanceTimersByTimeAsync(
-      deadlineAtMs - Date.now() - 60_000 + Math.min(holdMs, 59_999),
+      deadlineAtMs - Date.now() - 20_000 + Math.min(holdMs, 19_999),
     );
-    expect(reloadSettled).toBe(false);
-    expect(callSettled).toBe(false);
-    expect(readiness()).toMatchObject({
-      ready: false,
-      failing: ["plugin-reload"],
-      pluginReload: {
-        phase: "reloading",
-        deadlineAtMs,
-        reason: expect.stringContaining("plugin first"),
-      },
-    });
+    expect(reloading.settled).toBe(false);
+    expect(originalCall.settled).toBe(false);
+    expect(readiness()).toMatchObject({ ready: true, failing: [] });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     expect(disposed).toEqual([]);
     expect(response).not.toHaveBeenCalled();
     expect(await fs.readFile(effectsPath, "utf8")).toBe("");
-    if (holdMs > 60_000) {
+    if (holdMs > 20_000) {
       await vi.advanceTimersByTimeAsync(1);
       const failure = await reloadOutcome.promise;
       expect(failure).toBeInstanceOf(PluginRuntimeApplicationError);
@@ -266,8 +306,7 @@ export async function verifyActiveCallDrainLease(
         cause: { cause: expect.any(PluginHostCleanupTimeoutError) },
       });
       expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
-      expect(signals).toHaveLength(1);
-      expect(signals[0]?.aborted).toBe(false);
+      expectChannelSignals(signals, [false]);
       expect(manager.getRuntimeSnapshot().reloadingChannels?.size).toBe(0);
       expect(instance.disposing).toBe(false);
       expect(instance.lifecycle.signal.aborted).toBe(false);
@@ -288,36 +327,34 @@ export async function verifyActiveCallDrainLease(
       );
       expect(fixture.siblingStart).toHaveBeenCalledOnce();
       expect(fixture.siblingStop).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(holdMs - 60_000);
-      expect(callSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(holdMs - 20_000);
+      expect(originalCall.settled).toBe(false);
       expect(response).not.toHaveBeenCalled();
       expect(await fs.readFile(effectsPath, "utf8")).toBe("");
     }
-    release.resolve();
-    expect(await originalCall).toBeUndefined();
+    gate.release();
+    expect(await originalCall.promise).toBeUndefined();
     expect(response).toHaveBeenCalledExactlyOnceWith(true, { generation: 1 }, undefined, undefined);
     expect(await fs.readFile(effectsPath, "utf8")).toBe("completed\n");
     await vi.advanceTimersByTimeAsync(10_000);
     vi.useRealTimers();
     allowNativeCleanup.resolve();
-    if (holdMs > 60_000) {
-      expect(await reloading).toBe(await reloadOutcome.promise);
+    if (holdMs > 20_000) {
+      expect(await reloading.promise).toBe(await reloadOutcome.promise);
       await expect(reload()).resolves.toMatchObject({ runtime: { pluginIds: ["first"] } });
     } else {
-      expect(await reloading).toMatchObject({ runtime: { pluginIds: ["first"] } });
+      expect(await reloading.promise).toMatchObject({ runtime: { pluginIds: ["first"] } });
       expect(fixture.rollbackConfigEffects).not.toHaveBeenCalled();
     }
     expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
-    expect(signals).toHaveLength(2);
-    expect(signals[0]?.aborted).toBe(true);
-    expect(signals[1]?.aborted).toBe(false);
+    expectChannelSignals(signals, [true, false]);
     expect(manager.getRuntimeSnapshot().reloadingChannels?.size).toBe(0);
     expect(readiness()).toMatchObject({ ready: true, failing: [] });
     expect(fixture.owner.getReloadStatus()).toBeUndefined();
     expect(instance.disposing).toBe(true);
     expect(instance.lifecycle.signal.aborted).toBe(true);
     expect(disposed).toEqual([1]);
-    expect(callSettled).toBe(true);
+    expect(originalCall.settled).toBe(true);
     expect(fixture.candidates).toHaveLength(1);
     await expect(invoke(false, vi.fn())).rejects.toThrow("reloaded or disabled");
     const completedLease = reloadLease;
@@ -335,12 +372,12 @@ export async function verifyActiveCallDrainLease(
     expect(fixture.siblingStart).toHaveBeenCalledOnce();
     expect(fixture.siblingStop).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     try {
-      await originalCall;
+      await originalCall.promise;
       vi.useRealTimers();
       allowNativeCleanup.resolve();
-      await reloading;
+      await reloading?.promise;
     } finally {
       drainObservation.mockRestore();
       vi.useRealTimers();

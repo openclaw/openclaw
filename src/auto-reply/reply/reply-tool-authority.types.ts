@@ -1,13 +1,12 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { FollowupRun } from "./queue/types.js";
 
 export type ReplyToolAuthorityInput = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   originatingChannel?: FollowupRun["originatingChannel"];
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools?: boolean;
-  forceRestartSafeTools?: boolean;
-  forceCodeModeTools?: boolean;
   run: Partial<
     Pick<
       FollowupRun["run"],
@@ -19,6 +18,9 @@ export type ReplyToolAuthorityInput = {
       | "agentAccountId"
       | "messageProvider"
       | "chatType"
+      | "requesterOrigin"
+      | "conversationId"
+      | "messageThreadId"
       | "conversationToolPolicy"
       | "groupId"
       | "groupChannel"
@@ -30,6 +32,7 @@ export type ReplyToolAuthorityInput = {
       | "senderUsername"
       | "senderE164"
       | "senderIsOwner"
+      | "gitContributorProfileId"
       | "cwd"
       | "inputProvenance"
       | "trustedInternalHandoff"
@@ -48,6 +51,8 @@ export type ReplyToolAuthorityInput = {
       | "gatewayUiCommandTarget"
       | "toolBindings"
     >
-  > &
-    Pick<FollowupRun["run"], "sessionId" | "sessionFile" | "workspaceDir" | "provider" | "model">;
+  > & { operatorProfileId?: string } & Pick<
+      FollowupRun["run"],
+      "sessionId" | "sessionFile" | "workspaceDir" | "provider" | "model"
+    >;
 };

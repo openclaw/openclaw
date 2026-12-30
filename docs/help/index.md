@@ -14,6 +14,10 @@ Fastest path to unstuck, by symptom:
 - [Gateway troubleshooting](/gateway/troubleshooting) - gateway-specific issues
 - [Doctor](/gateway/doctor) - `openclaw doctor`: health checks, config migrations, repair steps
 
+## Support
+
+For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/). Start with the self-service guides above, or see [Get support](/help/support) for what to include and where to report bugs or security issues.
+
 ## FAQ
 
 - [FAQ](/help/faq) - day-to-day concepts and operational questions
@@ -28,9 +32,9 @@ Fastest path to unstuck, by symptom:
 
 ## Testing
 
-- [Testing](/help/testing) - test suites and Docker runners
-- [Update and plugin tests](/help/testing-updates-plugins) - package update, migration, and plugin install validation
-- [Live tests](/help/testing-live) - network-touching provider and CLI smokes
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md) - test suites and Docker runners
+- [Update and plugin tests](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md) - package update, migration, and plugin install validation
+- [Live tests](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md) - network-touching provider and CLI smokes
 - [Scripts](/help/scripts) - helper scripts under `scripts/` and when to prefer the CLI
 
 ## Community and meta

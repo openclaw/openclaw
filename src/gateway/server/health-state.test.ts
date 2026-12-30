@@ -1,17 +1,16 @@
-// Health-state tests cover probe coalescing, sensitive snapshots, and broadcast version behavior.
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
 import type { HealthSummary } from "../health/types.js";
+import { makeGatewayClient } from "../server-request-context.test-support.js";
 import type { GatewayEventLoopHealth } from "./event-loop-health.js";
 
-/**
- * Health-state cache tests covering coalescing, sensitive probes, and broadcasts.
- */
 const {
   collectGatewayHealthSnapshotMock,
   getRuntimeConfigMock,
@@ -56,8 +55,6 @@ function healthSnapshotCallArg(index = 0) {
     | undefined;
 }
 
-// Vitest manual mocks cannot resolve concurrent imports from one module. Enter
-// each collector separately while keeping its result pending to test overlap.
 function createPendingHealthSnapshot() {
   const started = createDeferred();
   const result = createDeferred<HealthSummary>();
@@ -109,6 +106,38 @@ async function loadHealthState() {
 }
 
 describe("buildGatewaySnapshot update metadata", () => {
+  it("presents the pinned config and state paths together after runtime selection", async () => {
+    const healthState = await loadHealthState();
+    const paths = await import("../../config/paths.js");
+    const original = { configPath: paths.CONFIG_PATH, stateDir: paths.STATE_DIR };
+    try {
+      for (const selection of ["first", "second"]) {
+        const stateDir = path.join(original.stateDir, selection);
+        const configPath = path.join(stateDir, "gateway.json");
+        paths.pinRuntimePaths({
+          ...process.env,
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: stateDir,
+        });
+        const snapshot = healthState.buildGatewaySnapshot({
+          client: null,
+          includeSensitive: true,
+          revisionProjector,
+        });
+        expect(snapshot).toMatchObject({ configPath, stateDir });
+        expect(
+          healthState.buildGatewaySnapshot({ client: null, revisionProjector }),
+        ).not.toHaveProperty("configPath");
+      }
+    } finally {
+      paths.pinRuntimePaths({
+        ...process.env,
+        OPENCLAW_CONFIG_PATH: original.configPath,
+        OPENCLAW_STATE_DIR: original.stateDir,
+      });
+    }
+  });
+
   it("reads suspension synchronously without waiting for health collection", async () => {
     const healthState = await loadHealthState();
     resetGatewayWorkAdmission();
@@ -194,11 +223,221 @@ describe("buildGatewaySnapshot update metadata", () => {
     expect(snapshot.updateAvailable).toBe(updateAvailable);
     expect(snapshot.updateSchedule).toBe(updateSchedule);
   });
+
+  it("includes host ownership only in opted-in update detail snapshots", async () => {
+    const { buildGatewaySnapshot } = await loadHealthState();
+    const { createMacosAppInstallOwner } =
+      await import("../../commands/test-runtime-config-helpers.js");
+    const legacy = { channel: "stable", autoEnabled: false };
+    const schedule = { ...legacy, install: { kind: "host", owner: createMacosAppInstallOwner() } };
+    getUpdateScheduleMock.mockReturnValue(schedule);
+    const read = (caps: string[], includeUpdateDetails = true) =>
+      buildGatewaySnapshot({
+        client: makeGatewayClient({ connId: "reader", clientId: "test", caps }),
+        includeUpdateDetails,
+        revisionProjector,
+      }).updateSchedule;
+
+    expect(read([])).toStrictEqual(legacy);
+    expect(read(["update-host-install"])).toStrictEqual(schedule);
+    expect(read(["update-host-install"], false)).toBeUndefined();
+  });
 });
 
 describe("refreshGatewayHealthSnapshot", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("refreshes diagnostics without rebroadcasting clock and activity changes", async () => {
+    const healthState = await loadHealthState();
+    const broadcast = vi.fn();
+    healthState.setBroadcastHealthUpdate(broadcast);
+    const version = healthState.getHealthVersion();
+    const snapshot = (time: number): HealthSummary => ({
+      ...createHealthSummary(),
+      ts: time,
+      durationMs: time,
+      eventLoop: {
+        degraded: false,
+        degradedSinceMs: null,
+        reasons: [],
+        intervalMs: time,
+        delayP99Ms: time,
+        delayMaxMs: time,
+        utilization: time / 1000,
+        cpuCoreRatio: time / 1000,
+      },
+      channels: {
+        example: {
+          accountId: "default",
+          connected: true,
+          busy: time % 2 === 0,
+          activeRuns: time,
+          activeRunStartedAt: time,
+          accounts: {
+            default: {
+              accountId: "default",
+              connected: true,
+              busy: time % 2 === 0,
+              activeRuns: time,
+              activeRunStartedAt: time,
+              authAgeMs: time,
+              lastProbeAt: time,
+              lastInboundAt: time,
+              lastOutboundAt: time,
+              lastTransportActivityAt: time,
+              lastEventAt: time,
+              lastMessageAt: time,
+              lastRunActivityAt: time,
+              lastDirectDispatchAt: time,
+            },
+          },
+        },
+      },
+      sessions: {
+        path: "/synthetic/sessions",
+        count: time,
+        recent: [{ key: `agent:main:session-${time}`, age: time, updatedAt: time }],
+      },
+      agents: [
+        {
+          agentId: "main",
+          isDefault: true,
+          heartbeat: {
+            enabled: false,
+            every: "0m",
+            everyMs: null,
+            prompt: "",
+            target: "none",
+            ackMaxChars: 0,
+          },
+          sessions: {
+            path: "/synthetic/sessions",
+            count: time,
+            recent: [{ key: `agent:main:session-${time}`, age: time, updatedAt: time }],
+          },
+        },
+      ],
+    });
+    const first = snapshot(1);
+    const next = snapshot(2);
+    collectGatewayHealthSnapshotMock.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    await healthState.refreshGatewayHealthSnapshot({ probe: false });
+    await expect(healthState.refreshGatewayHealthSnapshot({ probe: false })).resolves.toBe(next);
+    expect(healthState.getHealthCache()).toBe(next);
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith(first);
+    expect(healthState.getHealthVersion()).toBe(version + 1);
+
+    const probe = snapshot(3);
+    collectGatewayHealthSnapshotMock.mockResolvedValueOnce(probe);
+    await expect(healthState.refreshGatewayHealthSnapshot({ probe: true })).resolves.toBe(probe);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it("publishes channel failures, recovery, and other material changes on the next refresh", async () => {
+    const healthState = await loadHealthState();
+    const broadcast = vi.fn();
+    healthState.setBroadcastHealthUpdate(broadcast);
+    const initial = createHealthSummary();
+    const eventLoop = {
+      degraded: false,
+      reasons: [],
+      intervalMs: 1_000,
+      delayP99Ms: 10,
+      delayMaxMs: 20,
+      utilization: 0.1,
+      cpuCoreRatio: 0.1,
+    } satisfies HealthSummary["eventLoop"];
+    const disconnected = {
+      ...initial,
+      channels: {
+        example: {
+          accountId: "default",
+          accounts: {
+            secondary: { accountId: "secondary", connected: false, lastError: "offline" },
+          },
+        },
+      },
+    };
+    const snapshots: HealthSummary[] = [
+      initial,
+      disconnected,
+      initial,
+      {
+        ...initial,
+        plugins: {
+          loaded: [],
+          errors: [{ id: "provider", origin: "bundled", activated: true, error: "unavailable" }],
+        },
+      },
+      { ...initial, configReload: { hotReloadStatus: "disabled" } },
+      { ...initial, eventLoop },
+      {
+        ...initial,
+        eventLoop: {
+          ...eventLoop,
+          degraded: true,
+          degradedSinceMs: 60_000,
+          reasons: ["event_loop_delay"],
+        },
+      },
+      { ...initial, eventLoop },
+      {
+        ...initial,
+        channels: { example: { accountId: "default", lastStartAt: 1, lastStopAt: 2 } },
+      },
+      {
+        ...initial,
+        channels: { example: { accountId: "default", lastStartAt: 3, lastStopAt: 2 } },
+      },
+    ];
+    for (const summary of snapshots) {
+      collectGatewayHealthSnapshotMock.mockResolvedValueOnce(summary);
+      await healthState.refreshGatewayHealthSnapshot({ probe: false });
+    }
+    expect(broadcast.mock.calls.map(([summary]) => summary)).toEqual(snapshots);
+  });
+
+  it("publishes sustained event-loop degradation without broadcasting transient sample flaps", async () => {
+    const healthState = await loadHealthState();
+    const broadcast = vi.fn();
+    healthState.setBroadcastHealthUpdate(broadcast);
+    const snapshot = (degradedSinceMs: number | null): HealthSummary => ({
+      ...createHealthSummary(),
+      eventLoop: {
+        degraded: degradedSinceMs !== null,
+        degradedSinceMs,
+        reasons: degradedSinceMs === null ? [] : ["event_loop_delay"],
+        intervalMs: 1_000,
+        delayP99Ms: degradedSinceMs === null ? 10 : 1_500,
+        delayMaxMs: degradedSinceMs === null ? 20 : 1_700,
+        utilization: 0.2,
+        cpuCoreRatio: 0.1,
+      },
+    });
+    const healthy = snapshot(null);
+    const sustained = snapshot(60_000);
+    const recovered = snapshot(null);
+    for (const summary of [
+      healthy,
+      snapshot(0),
+      snapshot(59_999),
+      snapshot(null),
+      sustained,
+      recovered,
+    ]) {
+      collectGatewayHealthSnapshotMock.mockResolvedValueOnce(summary);
+      await expect(healthState.refreshGatewayHealthSnapshot({ probe: false })).resolves.toBe(
+        summary,
+      );
+      expect(healthState.getHealthCache()).toBe(summary);
+    }
+    expect(broadcast.mock.calls.map(([summary]) => summary)).toEqual([
+      healthy,
+      sustained,
+      recovered,
+    ]);
   });
 
   it("does not let a post-connect passive refresh absorb an explicit probe", async () => {
@@ -207,6 +446,9 @@ describe("refreshGatewayHealthSnapshot", () => {
     const probeDeferred = createPendingHealthSnapshot();
     const passiveSummary = createHealthSummary();
     const probeSummary = createHealthSummary();
+    probeSummary.channels = {
+      example: { accountId: "default", probe: { ok: false, error: "offline" } },
+    };
     const broadcast = vi.fn();
     collectGatewayHealthSnapshotMock
       .mockImplementationOnce(passiveDeferred.collect)
@@ -309,14 +551,12 @@ describe("refreshGatewayHealthSnapshot", () => {
         cpuCoreRatio: 0.1,
       };
       let current: GatewayEventLoopHealth | undefined = initial;
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const broadcast = vi.fn();
       healthState.setBroadcastHealthUpdate(broadcast);
       collectGatewayHealthSnapshotMock.mockImplementationOnce(
         async (params: { eventLoop?: HealthSummary["eventLoop"] }) => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           return {
             ...createHealthSummary(),
             ...(params.eventLoop ? { eventLoop: params.eventLoop } : {}),
@@ -328,11 +568,11 @@ describe("refreshGatewayHealthSnapshot", () => {
         includeSensitive,
         getEventLoopHealth: () => current,
       });
-      await started.promise;
+      await gate.entered;
       current = reset
         ? undefined
         : { ...initial, delayP99Ms: 20, delayMaxMs: 25, cpuCoreRatio: 1.2 };
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(result.eventLoop).toBe(current);
       if (includeSensitive) {

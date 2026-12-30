@@ -31,7 +31,6 @@ type SessionRuntimeOwnershipReadParams = {
     >
   >;
   assertCurrent?: () => void;
-  /** Caller retains the fresh row through the ownership invocation. */
   readPreparedPreviousSessionId?: () => string | undefined;
 };
 
@@ -101,14 +100,11 @@ function captureSessionRuntimeOwnershipRead(params: SessionRuntimeOwnershipReadP
         assertCurrent();
         return current?.sessionId === sessionId ? current.previousSessionId : undefined;
       }
-      // Released synchronous hooks consume the row their caller already prepared.
       return entry?.previousSessionId;
     },
     finish(ownership: AgentHarnessSessionRuntimeOwnership | undefined) {
       assertCurrent();
-      return ownership
-        ? { ...ownership, ...(ownership.modelRef ? { modelRef: { ...ownership.modelRef } } : {}) }
-        : undefined;
+      return ownership;
     },
     close() {
       active = false;
@@ -134,7 +130,6 @@ function previousSessionReadScope(params: SessionRuntimeOwnershipReadParams) {
   };
 }
 
-/** Retained native adapter for final authority checks and the released synchronous hook. */
 export function readSessionRuntimeOwnership(
   params: SessionRuntimeOwnershipReadParams,
 ): AgentHarnessSessionRuntimeOwnership | undefined {
@@ -167,7 +162,6 @@ export function readSessionRuntimeOwnership(
   }
 }
 
-/** Prefer the worker-owned contract; the released synchronous hook is a selected legacy adapter. */
 export async function readSessionRuntimeOwnershipAsync(
   params: SessionRuntimeOwnershipReadParams,
 ): Promise<AgentHarnessSessionRuntimeOwnership | undefined> {

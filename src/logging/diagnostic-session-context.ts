@@ -43,17 +43,12 @@ async function withSessionDiagnosticContext(
     try {
       const resolveName = await prepareCronJobNameResolver([context.cronJobId]);
       context.cronJobName = resolveName(context.cronJobId);
-    } catch {
-      // Display enrichment is optional, including a retired resolver.
-    }
+    } catch {}
   }
   consume(context);
 }
 
-function formatSessionDiagnosticFields(
-  context: SessionDiagnosticContext,
-  cronNameLabel: "cronJob" | "stopped" = "cronJob",
-): string {
+function formatSessionDiagnosticFields(context: SessionDiagnosticContext): string {
   const quote = (value: string) => {
     const oneLine = value.replace(/\s+/g, " ").trim();
     const bounded = oneLine.length > 140 ? `${truncateUtf16Safe(oneLine, 137)}...` : oneLine;
@@ -62,24 +57,22 @@ function formatSessionDiagnosticFields(
   return [
     context.cronJobId ? `cronJobId=${context.cronJobId}` : "",
     context.cronRunId ? `cronRunId=${context.cronRunId}` : "",
-    context.cronJobName ? `${cronNameLabel}=${quote(context.cronJobName)}` : "",
+    context.cronJobName ? `cronJob=${quote(context.cronJobName)}` : "",
   ]
     .filter(Boolean)
     .join(" ");
 }
 
-/** Recovery and event publication never wait for optional display enrichment. */
 export function logWithSessionDiagnosticContext(
   params: SessionDiagnosticTarget & {
     level: "debug" | "warn";
     format: (fields: string) => string;
-    cronNameLabel?: "cronJob" | "stopped";
   },
 ): Promise<void> | undefined {
   if (!areDiagnosticsEnabledForProcess() || !diag.isEnabled(params.level)) {
     return undefined;
   }
   return withSessionDiagnosticContext(params, (context) => {
-    diag[params.level](params.format(formatSessionDiagnosticFields(context, params.cronNameLabel)));
+    diag[params.level](params.format(formatSessionDiagnosticFields(context)));
   });
 }

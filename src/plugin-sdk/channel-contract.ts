@@ -1,4 +1,3 @@
-// Pure channel contract types used by plugin implementations and tests.
 export type {
   BaseProbeResult,
   BaseTokenResolution,
@@ -8,6 +7,8 @@ export type {
   ChannelApprovalCapability,
   ChannelCommandConversationContext,
   ChannelCapabilities,
+  ChannelDisplayMention,
+  ChannelMentionAdapter,
   ChannelDirectoryEntry,
   ChannelResolveKind,
   ChannelResolveResult,
@@ -29,6 +30,8 @@ export type {
 export type { ChannelLegacyStateMigrationPlan } from "../channels/plugins/legacy-state-migration.types.js";
 
 export type {
+  ChannelBotSettingChange,
+  ChannelBotSettingsAdapter,
   ChannelDirectoryAdapter,
   ChannelDoctorAdapter,
   ChannelDoctorConfigMutation,

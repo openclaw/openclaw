@@ -1,5 +1,8 @@
-import { createEffect, createMemo, For, Show, untrack } from "solid-js";
-import type { ControlUiSessionPullRequest } from "../../../../src/gateway/control-ui-contract.js";
+import { createMemo, For, onSettled, Show } from "solid-js";
+import type {
+  ControlUiSessionBranch,
+  ControlUiSessionPullRequest,
+} from "../../../../src/gateway/control-ui-contract.js";
 import type { ControlUiLinkReaderPreview } from "../../../../src/shared/control-ui-link-reader.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { availableLinkPreviewReaders } from "../../app/link-reader-routing.ts";
@@ -9,7 +12,7 @@ import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import "../../components/link-reader-hovercard-registration.ts";
-import { projectSource } from "../../lib/reactive/projection.ts";
+import { sharedSessionPullRequestsProjection } from "../../lib/reactive/shared-application-projections.ts";
 import {
   orderSessionPullRequests,
   sessionPullRequestStateIcons,
@@ -55,6 +58,12 @@ function PullRequest(props: { value: ControlUiSessionPullRequest }) {
       class="activity-feed__pr"
       data-state={props.value.state}
       href={props.value.url}
+      onFocus={(event) => {
+        const link = event.currentTarget;
+        const row = link.closest(".activity-feed__session-meta");
+        const overflows = row !== null && link.offsetWidth > row.clientWidth;
+        link.scrollIntoView({ block: "nearest", inline: overflows ? "end" : "nearest" });
+      }}
       target="_blank"
       rel="noopener noreferrer"
       aria-label={t("activity.git.pullRequest", {
@@ -79,35 +88,48 @@ type ActivitySessionGitProps = {
   context: ApplicationContext;
   sessionKey?: string;
   agentId?: string;
+  fallbackBranch?: string;
 };
 
 export function ActivitySessionGit(props: ActivitySessionGitProps) {
+  const scope = createMemo(
+    () => ({ gateway: props.context.gateway, key: props.sessionKey ?? "" }),
+    { equals: (a, b) => a.gateway === b.gateway && a.key === b.key },
+  );
+  return (
+    <Show when={scope()} keyed>
+      {(source) => SessionGit(source, props)}
+    </Show>
+  );
+}
+
+function SessionGit(
+  source: { gateway: ApplicationContext["gateway"]; key: string },
+  props: ActivitySessionGitProps,
+) {
   const token = {};
-  const currentGateway = createMemo(() => props.context.gateway);
-  const sessionKey = createMemo(() => props.sessionKey ?? "");
-  const source = () => ({ gateway: currentGateway(), key: sessionKey() });
-  const initial = untrack(source);
-  const gatewayProjection = projectGateway(initial.gateway);
-  const projection = projectSource(initial, {
-    read: ({ gateway, key }) => sessionPullRequestsForGateway(gateway).get(key),
-    subscribe: ({ gateway }, notify) => sessionPullRequestsForGateway(gateway).subscribe(notify),
-    equality: "revision",
-  });
-  createEffect(source, ({ gateway, key }) => {
-    gatewayProjection.replaceSource(gateway);
-    projection.replaceSource({ gateway, key });
-    const store = sessionPullRequestsForGateway(gateway);
-    store.watch(token, [key], { foreground: true });
+  const store = sessionPullRequestsForGateway(source.gateway);
+  const gatewayProjection = projectGateway(source.gateway);
+  const projection = sharedSessionPullRequestsProjection(store);
+  onSettled(() => {
+    store.watch(token, [source.key], { foreground: true });
     return () => store.unwatch(token);
   });
   const connection = () => gatewayProjection.read().snapshot;
-  const snapshot = () => projection.read();
-  const branch = createMemo(() => {
-    const current = snapshot();
-    return current?.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft")
-      ? undefined
-      : current?.branch;
-  });
+  const snapshot = () => projection.read().get(source.key);
+  const branch = createMemo(
+    ():
+      | Pick<ControlUiSessionBranch, "branch" | "additions" | "deletions" | "changedFiles">
+      | undefined => {
+      const current = snapshot();
+      return current?.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft")
+        ? undefined
+        : (current?.branch ??
+            (current?.pullRequests.length || !props.fallbackBranch
+              ? undefined
+              : { branch: props.fallbackBranch }));
+    },
+  );
   const pullRequests = createMemo(() => orderSessionPullRequests(snapshot()?.pullRequests ?? []));
   const visible = () => Boolean(branch() || pullRequests().length);
   const stale = () => snapshot()?.status !== "ready" || connection().phase !== "connected";
@@ -115,9 +137,10 @@ export function ActivitySessionGit(props: ActivitySessionGitProps) {
     <openclaw-activity-session-git>
       <Show when={visible()}>
         <openclaw-link-reader-hovercard-provider
-          prop:client={connection().phase === "connected" ? connection().client : null}
+          prop:client={connection().client}
           prop:readers={availableLinkPreviewReaders(connection())}
           prop:agentId={props.agentId ?? ""}
+          prop:sessionKey={props.sessionKey}
           prop:previewSeeds={pullRequests().map(pullRequestPreview)}
         >
           <div class="activity-feed__git">
@@ -132,6 +155,15 @@ export function ActivitySessionGit(props: ActivitySessionGitProps) {
                   </span>
                   <span class="activity-feed__git-label">{current().branch}</span>
                   <SessionGitDiff classPrefix="activity-feed" item={current()} />
+                  <Show when={current().changedFiles}>
+                    {(count) => (
+                      <span class="activity-feed__files">
+                        {t(count() === 1 ? "activity.git.filesOne" : "activity.git.files", {
+                          count: count().toLocaleString(),
+                        })}
+                      </span>
+                    )}
+                  </Show>
                 </span>
               )}
             </Show>

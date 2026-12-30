@@ -1,4 +1,3 @@
-/** Follow rendered ownership through slots and open shadow roots, never documents. */
 export function composedParent(element: Element): Element | null {
   const root = element.getRootNode();
   return (
@@ -6,7 +5,20 @@ export function composedParent(element: Element): Element | null {
   );
 }
 
-/** Ordinary primary click without modifiers; anything else keeps native link behavior. */
+export function composedAncestors(start: Node | null): Node[] {
+  const ancestors: Node[] = [];
+  for (let node = start; node;) {
+    ancestors.push(node);
+    node =
+      node instanceof Element && node.assignedSlot
+        ? node.assignedSlot
+        : node instanceof ShadowRoot
+          ? node.host
+          : node.parentNode;
+  }
+  return ancestors;
+}
+
 export function shouldHandleNavigationClick(event: MouseEvent): boolean {
   return (
     !event.defaultPrevented &&
@@ -18,6 +30,14 @@ export function shouldHandleNavigationClick(event: MouseEvent): boolean {
   );
 }
 
+export function handleNavigationClick(event: MouseEvent, navigate: () => void): void {
+  if (!shouldHandleNavigationClick(event)) {
+    return;
+  }
+  event.preventDefault();
+  navigate();
+}
+
 export function anchorFromNavigationEvent(event: Event): HTMLAnchorElement | null {
   return (
     event.composedPath().find((target) => target instanceof HTMLAnchorElement) ??
@@ -25,7 +45,6 @@ export function anchorFromNavigationEvent(event: Event): HTMLAnchorElement | nul
   );
 }
 
-/** External web links that may be handed to a browser surface. */
 export function externalHttpLinkFromEvent(
   event: Event,
 ): { anchor: HTMLAnchorElement; url: URL } | null {

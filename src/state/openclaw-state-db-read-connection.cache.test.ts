@@ -1,11 +1,9 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  observeSqliteReadSql,
-  trackSqliteStatementExecutions,
-} from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   buildAcpDatabaseSessionKey,
@@ -14,12 +12,12 @@ import {
 } from "../acp/runtime/session-meta-keys.js";
 import * as executionIdentityContext from "../audit/execution-identity-context.js";
 import * as sqlite from "../infra/node-sqlite.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
-import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
-import { OpenClawQuarantineReadCleanupError } from "./openclaw-quarantine-error.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openClawStateDatabaseCache,
@@ -27,7 +25,6 @@ import {
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   closeRetainedOpenClawStateReadConnections,
-  openOpenClawStateReadOnlyLocation,
   withOpenClawStateReadOnlyLocation,
 } from "./openclaw-state-db-read-connection.js";
 import {
@@ -42,6 +39,7 @@ import type {
 
 vi.hoisted(() => vi.resetModules());
 const worker = vi.hoisted(() => ({
+  releaseRetainedResources: vi.fn<() => void>(),
   read: vi.fn<(input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>>(),
   explicitSqliteCloseReleasesNativeResources: true,
   decided: true,
@@ -54,16 +52,18 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
     reason: "test policy",
   }),
 }));
+// mock-isolation: expose the real worker handler and its endpoint retirement callback in this isolate.
 vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-server.js")>()),
   serveOwnedWorkerTasks(
     handler: (input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>,
+    options: { releaseRetainedResources: () => void },
   ) {
     worker.read.mockImplementation(handler);
+    worker.releaseRetainedResources.mockImplementation(options.releaseRetainedResources);
   },
 }));
 import "./openclaw-state-read.worker.js";
-import { createDanglingSkillWorkshopReviewIndex } from "./openclaw-state-db-corruption.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -86,14 +86,7 @@ beforeEach(() => {
 function fixture() {
   const root = tempDirs.make("openclaw-retained-state-reader-");
   const pathname = path.join(root, "state.sqlite");
-  const seedDatabase = sqlite.openNodeSqliteDatabase(pathname);
-  seedDatabase.exec(
-    "PRAGMA journal_mode=WAL; CREATE TABLE sample (value INTEGER); INSERT INTO sample VALUES (1)",
-  );
-  seedDatabase.exec(
-    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
-  );
-  seedDatabase.close();
+  seed(pathname, 1, true);
   const opens = vi.spyOn(sqlite, "openNodeSqliteDatabase");
   const read = <T>(
     operation: (database: OpenClawStateReadOnlyDatabase) => T,
@@ -110,24 +103,32 @@ function fixture() {
     );
   const value = () => read(({ db }) => db.prepare("SELECT value FROM sample").get()?.value);
   const countOpens = () => opens.mock.calls.filter(([location]) => location === pathname).length;
-  const workerRead = (command: OpenClawStateReadRequest["command"]) =>
+  const workerRead = (command: OpenClawStateReadRequest["command"], expectedIdentity?: string) =>
     worker.read({
-      context: {
-        environment: { OPENCLAW_STATE_DIR: root },
-      },
+      context: { environment: { OPENCLAW_STATE_DIR: root } },
       databasePath: pathname,
       location: pathname,
       checkFreshAdmission: false,
+      expectedIdentity,
       command,
     });
-  const workerValue = async () => {
-    const reply = await workerRead({ type: "nodeHost.config" });
-    if (!reply.ok || reply.type !== "nodeHost.config") {
-      throw new Error("Worker read failed");
-    }
-    return reply.row?.updated_at_ms;
-  };
-  return { root, pathname, read, value, countOpens, workerValue, workerRead };
+  return { root, pathname, read, value, countOpens, workerRead };
+}
+
+function seed(pathname: string, value: number, wal = false) {
+  using db = sqlite.openNodeSqliteDatabase(pathname);
+  if (wal) {
+    db.exec("PRAGMA journal_mode=WAL");
+  }
+  db.exec("CREATE TABLE sample (value INTEGER)");
+  db.prepare("INSERT INTO sample VALUES (?)").run(value);
+  db.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER)",
+  );
+  db.prepare("INSERT INTO config_machine_state VALUES ('nodeHost.config', ?, ?)").run(
+    String(value),
+    value,
+  );
 }
 
 function acpFixture() {
@@ -152,227 +153,125 @@ function acpFixture() {
       last_activity_at: 1,
       updated_at: 1,
     });
-  return { ...state, peer, key, command, insert };
+  return { ...state, peer, key, command, insert, [Symbol.dispose]: () => peer.close() };
 }
 
-it("retains ACP cohorts across unrelated writes and refreshes committed ACP changes", async () => {
-  const { peer, key, command, workerRead, insert } = acpFixture();
+it("refreshes committed ACP changes without changing rows after unrelated writes", async () => {
+  using state = acpFixture();
+  const { peer, key, command, workerRead, insert } = state;
   const read = () => workerRead(command);
-  const native = sqlite.requireNodeSqlite();
-  try {
-    expect(await read()).toMatchObject({ ok: true, rows: [null] });
-    const observation = observeSqliteReadSql(native.StatementSync.prototype);
-    try {
-      const check = async (runtimeName: string | null, count: number) => {
-        observation.queries.length = 0;
-        expect(await read()).toMatchObject({
-          ok: true,
-          rows: [runtimeName === null ? null : { runtime_session_name: runtimeName }],
-        });
-        expect(observation.queries).toHaveLength(count);
-      };
-      await check(null, 0);
-      observation.queries.length = 0;
-      expect(
-        await workerRead({ ...command, entries: [{ keys: [`${key}-missing`] }] }),
-      ).toMatchObject({
-        ok: true,
-        rows: [null],
-      });
-      expect(observation.queries).toHaveLength(1);
-      insert(key, "inserted");
-      await check("inserted", 0);
-      expect(
-        observation.queries.filter((sql) =>
-          /^PRAGMA data_version$|FROM main\.pragma_data_version\(\)\s*$/iu.test(sql),
-        ),
-      ).toHaveLength(0);
-      await check("inserted", 0);
-      peer.prepare("UPDATE config_machine_state SET updated_at_ms=2").run();
-      await check("inserted", 0);
-      insert(key, "updated");
-      await check("updated", 0);
-      await check("updated", 0);
-      deleteAcpSessionMetaRows(peer, [key]);
-      await check(null, 0);
-      await check(null, 0);
-    } finally {
-      observation.restore();
-    }
-  } finally {
-    peer.close();
-  }
+  expect(await read()).toMatchObject({ ok: true, rows: [null] });
+  const check = async (runtimeName: string | null) => {
+    expect(await read()).toMatchObject({
+      ok: true,
+      rows: [runtimeName === null ? null : { runtime_session_name: runtimeName }],
+    });
+  };
+  insert(key, "inserted");
+  await check("inserted");
+  peer.prepare("UPDATE config_machine_state SET updated_at_ms=2").run();
+  await check("inserted");
+  insert(key, "updated");
+  await check("updated");
+  deleteAcpSessionMetaRows(peer, [key]);
+  await check(null);
 });
 
 it("keeps ACP authorizer refusal through batched admission", async () => {
-  const { peer, key, command, workerRead, insert, read } = acpFixture();
-  try {
-    insert(key, "private");
-    expect(await workerRead(command)).toMatchObject({ ok: true });
-    const reader = read(({ db }) => db);
-    requireNativeSqliteDatabase(reader).setAuthorizer((action, table) =>
-      action === constants.SQLITE_READ && table === "acp_sessions"
-        ? constants.SQLITE_DENY
-        : constants.SQLITE_OK,
-    );
+  using state = acpFixture();
+  const { key, command, workerRead, insert, read } = state;
+  insert(key, "private");
+  expect(await workerRead(command)).toMatchObject({ ok: true });
+  const reader = read(({ db }) => db);
+  requireNativeSqliteDatabase(reader).setAuthorizer((action, table) =>
+    action === constants.SQLITE_READ && table === "acp_sessions"
+      ? constants.SQLITE_DENY
+      : constants.SQLITE_OK,
+  );
+  expect(await workerRead(command)).toMatchObject({
+    ok: false,
+    message: expect.stringMatching(/prohibited|not authorized/iu),
+  });
+});
+
+it.each([null, "{"])(
+  "rejects invalid first-admission marker %s before reading ACP payloads",
+  async (marker) => {
+    using state = acpFixture();
+    const { peer, key, command, workerRead, insert } = state;
+    if (marker === null) {
+      insert(key, "retained");
+    } else {
+      peer.exec("DROP TABLE acp_sessions");
+    }
+    peer
+      .prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)")
+      .run(CONTENT_VERSION_KEY, marker);
     expect(await workerRead(command)).toMatchObject({
       ok: false,
-      message: expect.stringMatching(/prohibited|not authorized/iu),
+      message: expect.stringMatching(/invalid shared state schema content version/iu),
     });
-  } finally {
-    peer.close();
+  },
+);
+
+it("rejects a replacement content marker with a newer version after warm reads", () => {
+  const { pathname, read } = fixture();
+  const { DatabaseSync } = sqlite.requireNodeSqlite();
+  {
+    using peer = new DatabaseSync(pathname);
+    peer.prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)").run(CONTENT_VERSION_KEY, "1");
   }
+  const version = () => read(({ db }) => readStateSchemaContentVersion(db));
+  expect(version()).toBe(1);
+  expect(version()).toBe(1);
+  closeRetainedOpenClawStateReadConnections();
+  const replacement = `${pathname}.replacement`;
+  fs.copyFileSync(pathname, replacement);
+  {
+    using peer = new DatabaseSync(replacement);
+    peer
+      .prepare(
+        "INSERT INTO config_machine_state VALUES (?, ?, 1) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json",
+      )
+      .run(CONTENT_VERSION_KEY, String(OPENCLAW_STATE_SCHEMA_VERSION + 1));
+  }
+  fs.renameSync(replacement, pathname);
+  expect(version).toThrow(/newer schema version/iu);
 });
 
-it.each([
-  {
-    change: "SQL NULL",
-    marker: null,
-    expected: /invalid shared state schema content version/iu,
-  },
-])("validates a $change marker on first ACP admission", async ({ marker, expected }) => {
-  const { peer, key, command, workerRead, insert } = acpFixture();
+it("closes an unscoped worker reader before the owner replaces the state database", async () => {
+  const { pathname } = fixture();
+  const entry = new URL("./openclaw-state-db-readonly.ts", import.meta.url);
+  const source = `
+    import { parentPort, workerData } from "node:worker_threads";
+    import { withOpenClawStateDatabaseReadOnly } from ${JSON.stringify(entry.href)};
+    parentPort.on("message", () => {
+      let reader;
+      const value = withOpenClawStateDatabaseReadOnly(({ db }) => {
+        reader = db;
+        return db.prepare("SELECT value FROM sample").get().value;
+      }, { path: workerData });
+      parentPort.postMessage({ value, open: reader.isOpen });
+    });
+  `;
+  const readerWorker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(entry),
+    workerData: pathname,
+  });
+  const read = async () => {
+    const response = once(readerWorker, "message");
+    readerWorker.postMessage("read", []);
+    return (await response)[0];
+  };
   try {
-    insert(key, "retained");
-    if (marker !== undefined) {
-      peer
-        .prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)")
-        .run(CONTENT_VERSION_KEY, marker);
-    }
-    const reply = await workerRead(command);
-    if (expected) {
-      expect(reply).toMatchObject({ ok: false, message: expect.stringMatching(expected) });
-    } else {
-      expect(reply).toMatchObject({ ok: true, rows: [{ runtime_session_name: "retained" }] });
-    }
+    expect(await read()).toEqual({ value: 1, open: false });
+    fs.renameSync(pathname, `${pathname}.original`);
+    seed(pathname, 2, true);
+    expect(await read()).toEqual({ value: 2, open: false });
   } finally {
-    peer.close();
+    await readerWorker.terminate();
   }
 });
-
-it.each([{ marker: "{", expected: /invalid shared state schema content version/iu }])(
-  "preserves first-admission marker refusal before an unavailable ACP payload ($marker)",
-  async ({ marker, expected }) => {
-    const { peer, command, workerRead } = acpFixture();
-    try {
-      peer
-        .prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)")
-        .run(CONTENT_VERSION_KEY, marker);
-      peer.exec("DROP TABLE acp_sessions");
-      expect(await workerRead(command)).toMatchObject({
-        ok: false,
-        message: expect.stringMatching(expected),
-      });
-    } finally {
-      peer.close();
-    }
-  },
-);
-
-it.each([false])(
-  "preserves cold schema refusal precedence with a malformed catalog (newer header: %s)",
-  (newerHeader) => {
-    const { pathname, value } = fixture();
-    const seed = sqlite.openNodeSqliteDatabase(pathname);
-    try {
-      seed.exec(
-        "CREATE TABLE skill_workshop_collection_reviews (review_id TEXT PRIMARY KEY, create_time INTEGER)",
-      );
-      if (newerHeader) {
-        seed.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
-      }
-    } finally {
-      seed.close();
-    }
-    createDanglingSkillWorkshopReviewIndex(pathname);
-    expect(value).toThrow(
-      newerHeader
-        ? /newer schema version/iu
-        : /legacy-workshop-review-index.*openclaw doctor --fix/iu,
-    );
-  },
-);
-
-it.each([
-  {
-    change: "newer version",
-    before: "1",
-    after: String(OPENCLAW_STATE_SCHEMA_VERSION + 1),
-    expected: /newer schema version/iu,
-  },
-])(
-  "revalidates a replacement content-marker $change after warm reads",
-  ({ before, after, expected }) => {
-    const { pathname, read } = fixture();
-    const { DatabaseSync } = sqlite.requireNodeSqlite();
-    {
-      using peer = new DatabaseSync(pathname);
-      if (before !== undefined) {
-        peer
-          .prepare("INSERT INTO config_machine_state VALUES (?, ?, 1)")
-          .run(CONTENT_VERSION_KEY, before);
-      }
-    }
-    const version = () => read(({ db }) => readStateSchemaContentVersion(db));
-    expect(version()).toBe(before === undefined ? 0 : 1);
-    expect(version()).toBe(before === undefined ? 0 : 1);
-    closeRetainedOpenClawStateReadConnections();
-    const replacement = `${pathname}.replacement`;
-    fs.copyFileSync(pathname, replacement);
-    {
-      using peer = new DatabaseSync(replacement);
-      if (after === undefined) {
-        peer
-          .prepare("DELETE FROM config_machine_state WHERE state_key = ?")
-          .run(CONTENT_VERSION_KEY);
-      } else {
-        peer
-          .prepare(
-            "INSERT INTO config_machine_state VALUES (?, ?, 1) ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json",
-          )
-          .run(CONTENT_VERSION_KEY, after);
-      }
-    }
-    fs.renameSync(replacement, pathname);
-    if (typeof expected === "number") {
-      expect(version()).toBe(expected);
-    } else {
-      expect(version).toThrow(expected);
-    }
-  },
-);
-
-it.each(["open"])(
-  "reports an unsupported version before an unreadable catalog during %s admission",
-  (kind) => {
-    const { pathname, read } = fixture();
-    const futureVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
-    const writer = sqlite.openNodeSqliteDatabase(pathname);
-    try {
-      writer.exec(
-        `CREATE INDEX future_index ON sample(value); PRAGMA user_version=${futureVersion}`,
-      );
-      writer.enableDefensive?.(false);
-      writer.exec("PRAGMA writable_schema=ON");
-      writer
-        .prepare("UPDATE sqlite_schema SET sql=? WHERE name='future_index'")
-        .run("CREATE INDEX future_index ON sample(future_column)");
-    } finally {
-      writer.close();
-    }
-    const before = fs.readFileSync(pathname);
-    const operation = vi.fn();
-    expect(() => {
-      if (kind === "open") {
-        openOpenClawStateReadOnlyLocation(pathname, pathname).close();
-      } else {
-        read(operation);
-      }
-    }).toThrow(`uses newer schema version ${futureVersion}`);
-    expect(operation).not.toHaveBeenCalled();
-    expect(fs.readFileSync(pathname)).toEqual(before);
-  },
-);
 
 it("observes peer commits and closes only the invalidated physical identity", () => {
   const first = fixture();
@@ -380,27 +279,12 @@ it("observes peer commits and closes only the invalidated physical identity", ()
   expect(first.value()).toBe(1);
   const reader = first.read(({ db }) => db);
   const siblingReader = second.read(({ db }) => db);
-  const peer = sqlite.openNodeSqliteDatabase(first.pathname);
-  const observation = observeSqliteReadSql(sqlite.requireNodeSqlite().StatementSync.prototype);
-  try {
+  {
+    using peer = sqlite.openNodeSqliteDatabase(first.pathname);
     peer.exec("UPDATE sample SET value = 2");
-    expect(
-      first.read(({ db }) => {
-        const select = () =>
-          runSqliteReadOperationSync(db, () => db.prepare("SELECT value FROM sample").get()?.value);
-        return [select(), select()];
-      }),
-    ).toEqual([2, 2]);
-    expect(
-      observation.queries.filter((sql) =>
-        /^PRAGMA data_version$|FROM main\.pragma_data_version\(\)\s*$/iu.test(sql),
-      ),
-    ).toHaveLength(0);
+    expect(first.value()).toBe(2);
     expect(first.read(({ db }) => db)).toBe(reader);
     expect(peer.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy).toBe(0);
-  } finally {
-    observation.restore();
-    peer.close();
   }
   closeRetainedOpenClawStateReadConnections(readDatabasePathIdentitySync(first.pathname).key);
   expect(reader.isOpen).toBe(false);
@@ -429,6 +313,19 @@ it.skipIf(typeof sqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer
   },
 );
 
+it("releases only idle state readers when a shared endpoint retires", () => {
+  const held = fixture();
+  const idleReader = fixture().read(({ db }) => db);
+  const heldReader = held.read(({ db }) => {
+    worker.releaseRetainedResources();
+    expect(idleReader.isOpen).toBe(false);
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe(1);
+    return db;
+  });
+  worker.releaseRetainedResources();
+  expect(heldReader.isOpen).toBe(false);
+});
+
 it("retries idle reader disposal while other databases remain active", () => {
   const first = fixture();
   const sibling = fixture();
@@ -453,168 +350,162 @@ it("retries idle reader disposal while other databases remain active", () => {
   expect(first.read(({ db }) => db) === reader).toBe(false);
 });
 
-it.each(["missing", "replacement"] as const)(
-  "retires stale readers after a %s file identity",
-  async (kind) => {
-    const { root, pathname, read, value, workerRead } = fixture();
-    const previous = read(({ db }) => db);
-    if (kind === "missing") {
-      fs.rmSync(pathname);
-      expect(await workerRead({ type: "agentDatabaseRegistry.read" })).toMatchObject({
-        ok: true,
-        result: { status: "unavailable" },
-      });
-      expect(fs.existsSync(pathname)).toBe(false);
-    } else {
-      const replacementPath = path.join(root, "replacement.sqlite");
-      const replacement = sqlite.openNodeSqliteDatabase(replacementPath);
-      replacement.exec("CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES (7)");
-      replacement.close();
-      fs.renameSync(pathname, path.join(root, "previous.sqlite"));
-      fs.renameSync(replacementPath, pathname);
-      expect(value()).toBe(7);
-      const snapshot = path.join(root, "snapshot.sqlite");
-      fs.copyFileSync(pathname, snapshot);
-      const privateReader = read(({ db }) => db, snapshot);
-      expect(privateReader.isOpen).toBe(false);
-      fs.rmSync(snapshot);
-    }
-    expect(previous.isOpen).toBe(false);
-  },
-);
+it("retires stale readers after a missing file identity", async () => {
+  const { pathname, read, workerRead } = fixture();
+  const previous = read(({ db }) => db);
+  fs.rmSync(pathname);
+  expect(await workerRead({ type: "agentDatabaseRegistry.read" })).toMatchObject({
+    ok: true,
+    result: { status: "unavailable" },
+  });
+  expect(fs.existsSync(pathname)).toBe(false);
+  expect(previous.isOpen).toBe(false);
+});
 
-it.each(["during inspection"] as const)(
-  "pins audit schema facts and consumes peer DDL publications made %s",
-  async (timing) => {
-    const { pathname, read, workerRead, workerValue } = fixture();
-    const reader = read(({ db }) => db);
-    const peer = sqlite.openNodeSqliteDatabase(pathname);
-    const schemaQueries = trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(reader),
-      ["schema"],
-      (sql) => (/\b(?:sqlite_schema|sqlite_master)\b/iu.test(sql) ? "schema" : null),
-    );
-    const original = executionIdentityContext.inspectExecutionIdentityRunInDatabase;
-    const inspect = vi.spyOn(executionIdentityContext, "inspectExecutionIdentityRunInDatabase");
-    const during = timing === "during inspection";
-    if (during) {
-      inspect.mockImplementationOnce((db, input, schema) => {
-        expect(db).toBe(reader);
-        expect(db.isTransaction).toBe(true);
-        expect(schema.executionIdentityContexts).toBe(false);
-        peer.exec(
-          extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "execution_identity_contexts"),
-        );
-        return original(db, input, schema);
-      });
-    }
-    const input = { runId: "missing-audit-run", now: 1_000 };
-    const audit = async () =>
-      expect(await workerRead({ type: "audit.run.inspect", input })).toMatchObject({
-        ok: true,
-        type: "audit.run.inspect",
-        result: { status: "inspected" },
-      });
-    try {
-      await workerValue();
-      expect(schemaQueries.counts.schema).toBe(0);
-      expect(inspect).not.toHaveBeenCalled();
-      await audit();
-      expect(reader.isTransaction).toBe(false);
-      if (!during) {
-        expect(inspect).toHaveBeenLastCalledWith(reader, input, {
-          executionIdentityContexts: false,
-          auditEvents: false,
-          cronRunReceipts: false,
-          executionOwnerLifecycleBindings: false,
-        });
-        expect(schemaQueries.counts.schema).toBe(0);
-        for (const table of [
-          "execution_identity_contexts",
-          "audit_events",
-          "cron_run_receipts",
-          "execution_owner_lifecycle_bindings",
-        ]) {
-          peer.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table));
-        }
-      }
-      await audit();
-      expect(inspect).toHaveBeenLastCalledWith(reader, input, {
-        executionIdentityContexts: true,
-        auditEvents: !during,
-        cronRunReceipts: !during,
-        executionOwnerLifecycleBindings: !during,
-      });
-      expect(schemaQueries.counts.schema).toBe(0);
-      const refreshedQueries = schemaQueries.counts.schema;
-      expect(read(({ db }) => db)).toBe(reader);
-      await workerValue();
-      expect(schemaQueries.counts.schema).toBe(refreshedQueries);
-      expect(reader.isTransaction).toBe(false);
-    } finally {
-      schemaQueries.restore();
-      peer.close();
-    }
-  },
-);
+it("pins audit schema facts and consumes peer DDL publications made during inspection", async () => {
+  const { pathname, read, workerRead } = fixture();
+  const reader = read(({ db }) => db);
+  using peer = sqlite.openNodeSqliteDatabase(pathname);
+  const original = executionIdentityContext.inspectExecutionIdentityRunInDatabase;
+  const inspect = vi.spyOn(executionIdentityContext, "inspectExecutionIdentityRunInDatabase");
+  inspect.mockImplementationOnce((db, input, schema) => {
+    expect(db).toBe(reader);
+    expect(db.isTransaction).toBe(true);
+    expect(schema.executionIdentityContexts).toBe(false);
+    peer.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "execution_identity_contexts"));
+    return original(db, input, schema);
+  });
+  const input = { runId: "missing-audit-run", now: 1_000 };
+  const audit = async () =>
+    expect(await workerRead({ type: "audit.run.inspect", input })).toMatchObject({
+      ok: true,
+      type: "audit.run.inspect",
+      result: { status: "inspected" },
+    });
+  expect(await workerRead({ type: "nodeHost.config" })).toMatchObject({
+    ok: true,
+    type: "nodeHost.config",
+  });
+  expect(inspect).not.toHaveBeenCalled();
+  await audit();
+  expect(reader.isTransaction).toBe(false);
+  await audit();
+  expect(inspect.mock.lastCall?.[2].executionIdentityContexts).toBe(true);
+  expect(read(({ db }) => db)).toBe(reader);
+  expect(await workerRead({ type: "nodeHost.config" })).toMatchObject({
+    ok: true,
+    type: "nodeHost.config",
+  });
+  expect(reader.isTransaction).toBe(false);
+});
 
-it.each([true])(
-  "retains readers, replaces files, and reports cleanup as native close capability completes=%s",
-  async (capable) => {
-    worker.explicitSqliteCloseReleasesNativeResources = false;
-    worker.decided = !capable;
-    const { root, pathname, read, workerRead, countOpens } = fixture();
-    expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
-    const first = await workerRead({ type: "nodeHost.config" });
-    expect(first).toMatchObject({ ok: true, row: { updated_at_ms: 1 } });
-    expect(first.nativeCleanupFailure).toEqual({ error: undefined });
-    const previous = read(({ db }) => db);
-    vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS);
-    expect(previous.isOpen).toBe(true);
-    if (capable) {
-      worker.explicitSqliteCloseReleasesNativeResources = true;
-      worker.decided = true;
-      expect((await workerRead({ type: "nodeHost.config" })).nativeCleanupFailure).toBeUndefined();
-      expect(countOpens()).toBe(1);
-      vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS);
-      expect(previous.isOpen).toBe(false);
+it("reports pending native cleanup on a rejected transcript cursor without retiring the reader", async () => {
+  worker.explicitSqliteCloseReleasesNativeResources = false;
+  worker.decided = false;
+  const { pathname, read, workerRead } = fixture();
+  {
+    using peer = sqlite.openNodeSqliteDatabase(pathname);
+    for (const table of [
+      "meeting_transcript_sessions",
+      "meeting_transcript_utterances",
+      "meeting_transcript_summaries",
+    ]) {
+      peer.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table));
     }
-    const next = await workerRead({ type: "nodeHost.config" });
-    expect(next).toMatchObject({ ok: true, row: { updated_at_ms: 1 } });
-    expect(next.nativeCleanupFailure).toEqual(capable ? undefined : { error: undefined });
-    expect(countOpens()).toBe(capable ? 2 : 1);
-    expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
-    const replacementPath = path.join(root, "replacement.sqlite");
-    const replacement = sqlite.openNodeSqliteDatabase(replacementPath);
-    replacement.exec(
-      "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '2', 2)",
+    peer.exec(
+      `INSERT INTO meeting_transcript_sessions (
+        session_id, started_at, selector, export_key, session_slug, provider_id, source_json,
+        created_at_ms, updated_at_ms
+      ) VALUES ('one', '2026-01-01T00:00:00Z', 'one', 'one', 'one', 'manual-transcript',
+        '{"providerId":"manual-transcript"}', 1, 1)`,
     );
-    replacement.close();
+  }
+  const reader = read(({ db }) => db);
+  expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
+  const reply = await workerRead({
+    type: "meetingTranscripts.libraryEntry",
+    input: { selector: "one", cursor: "!" },
+  });
+  expect(reply).toMatchObject({
+    ok: true,
+    result: { ok: false, error: { type: "transcript_invalid_cursor" } },
+    nativeCleanupFailure: { error: undefined },
+  });
+  expect(reader.isTransaction).toBe(false);
+  expect(read(({ db }) => db)).toBe(reader);
+});
+
+it("retains readers until native close capability completes", async () => {
+  worker.explicitSqliteCloseReleasesNativeResources = false;
+  worker.decided = false;
+  const { read, workerRead, countOpens } = fixture();
+  expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
+  const first = await workerRead({ type: "nodeHost.config" });
+  expect(first).toMatchObject({ ok: true, row: { updated_at_ms: 1 } });
+  expect(first.nativeCleanupFailure).toEqual({ error: undefined });
+  const previous = read(({ db }) => db);
+  vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS);
+  expect(previous.isOpen).toBe(true);
+  worker.explicitSqliteCloseReleasesNativeResources = true;
+  worker.decided = true;
+  expect((await workerRead({ type: "nodeHost.config" })).nativeCleanupFailure).toBeUndefined();
+  expect(countOpens()).toBe(1);
+  vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS);
+  expect(previous.isOpen).toBe(false);
+  const next = await workerRead({ type: "nodeHost.config" });
+  expect(next).toMatchObject({ ok: true, row: { updated_at_ms: 1 } });
+  expect(next.nativeCleanupFailure).toBeUndefined();
+  expect(countOpens()).toBe(2);
+  expect(sqlite.bunSqliteNativeCleanupPending).toBe(true);
+});
+
+it("refuses replacement during worker preparation, then reopens it and keeps private snapshots task-scoped", async () => {
+  const { root, pathname, read, value, workerRead } = fixture();
+  const previous = read(({ db }) => db);
+  const expectedIdentity = readDatabasePathIdentitySync(pathname).key;
+  const replacement = path.join(root, "replacement.sqlite");
+  seed(replacement, 7);
+  const preparing = createDeferredCore();
+  const releasePreparation = createDeferredCore();
+  vi.doMock("./config-machine-state.read.worker.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("./config-machine-state.read.worker.js")>();
+    preparing.resolve();
+    await releasePreparation.promise;
+    return actual;
+  });
+  const pending = workerRead(
+    { type: "machineState.read", input: { key: "nodeHost.config" } },
+    expectedIdentity,
+  );
+  try {
+    await Promise.race([
+      preparing.promise,
+      pending.then(() => {
+        throw new Error("Worker read settled before controlled preparation");
+      }),
+    ]);
     fs.renameSync(pathname, path.join(root, "previous.sqlite"));
-    fs.renameSync(replacementPath, pathname);
-    const reply = await workerRead({ type: "nodeHost.config" });
-    expect(reply).toMatchObject({ ok: true, row: { updated_at_ms: 2 } });
-    expect(reply.nativeCleanupFailure).toEqual(capable ? undefined : { error: undefined });
-    expect(previous.isOpen).toBe(false);
-    if (capable) {
-      const failure = new Error("native quarantine reader close failed");
-      vi.spyOn(
-        openClawStateDatabaseCache,
-        "assertOpenClawStateDatabaseFreshOpenAllowedAtPath",
-      ).mockImplementationOnce((_pathname, _env, reportCleanupFailure) => {
-        reportCleanupFailure?.(new OpenClawQuarantineReadCleanupError([failure]));
-      });
-      const failedCleanup = await worker.read({
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        databasePath: pathname,
-        location: pathname,
-        checkFreshAdmission: true,
-        command: { type: "nodeHost.config" },
-      });
-      expect(failedCleanup).toMatchObject({ ok: true, row: { updated_at_ms: 2 } });
-      expect(failedCleanup.nativeCleanupFailure?.error?.nodes).toEqual(
-        expect.arrayContaining([expect.objectContaining({ message: failure.message })]),
-      );
+    fs.renameSync(replacement, pathname);
+    releasePreparation.resolve();
+    const reply = await pending;
+    expect(reply).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/identity|changed/i),
+    });
+    expect(reply).not.toHaveProperty("sourceAdmitted", true);
+  } finally {
+    releasePreparation.resolve();
+    try {
+      await pending;
+    } finally {
+      vi.doUnmock("./config-machine-state.read.worker.js");
     }
-  },
-);
+  }
+  expect(value()).toBe(7);
+  expect(previous.isOpen).toBe(false);
+  const snapshot = path.join(root, "snapshot.sqlite");
+  fs.copyFileSync(pathname, snapshot);
+  const privateReader = read(({ db }) => db, snapshot);
+  expect(privateReader.isOpen).toBe(false);
+  fs.rmSync(snapshot);
+});

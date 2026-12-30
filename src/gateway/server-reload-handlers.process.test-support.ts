@@ -29,7 +29,6 @@ export async function createSupervisedExitWatcherFixture(fixtureDir: string) {
   const supervisor = getProcessSupervisor();
   const childStarted = createDeferred();
   const spawning = createDeferred<ManagedRun>();
-  // Reconciliation can handle a rejected spawn before the test joins its receipt.
   void spawning.promise.catch(() => {});
   const spawnChild = supervisor.spawn.bind(supervisor);
   let stdout = "";
@@ -57,9 +56,4 @@ export async function createSupervisedExitWatcherFixture(fixtureDir: string) {
   };
 }
 
-export function waitForFast<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
-) {
-  return vi.waitFor(callback, { interval: 1, ...options });
-}
+export { waitForFast } from "../../test/helpers/vitest-wait.js";

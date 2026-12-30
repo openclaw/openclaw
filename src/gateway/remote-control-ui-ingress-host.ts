@@ -12,12 +12,12 @@ export type GatewayControlUiIngressHost = {
   handleRequest: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   handleUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => Promise<void>;
   handleSandboxRequest: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  admissionSignal: AbortSignal;
   signal: AbortSignal;
 };
 
 const hosts = new WeakMap<GatewayContextResolver, GatewayControlUiIngressHost>();
 
-/** The listener owner publishes its adapters before plugin services start. */
 export function bindGatewayControlUiIngressHost(
   owner: GatewayContextResolver,
   host: GatewayControlUiIngressHost,

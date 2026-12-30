@@ -1,7 +1,18 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { downloadBlobFile } from "./download.ts";
+
+function mimeTypeEssence(mimeType?: string): string {
+  return (mimeType ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
 
 function imageDownloadFileName(title: string, mimeType: string): string {
-  const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/", 2)[1] || "img";
+  const type = mimeTypeEssence(mimeType);
+  const extension =
+    type === "image/jpeg"
+      ? "jpg"
+      : type === "image/svg+xml"
+        ? "svg"
+        : type.split("/", 2)[1] || "img";
   const rawStem = Array.from(title, (character) =>
     character.codePointAt(0)! <= 0x1f || '<>:"/\\|?*'.includes(character) ? "-" : character,
   )
@@ -12,11 +23,15 @@ function imageDownloadFileName(title: string, mimeType: string): string {
   return `${stem || "generated-image"}.${/^[a-z0-9.+-]{1,12}$/u.test(extension) ? extension : "img"}`;
 }
 
-export function downloadImageBlob(blob: Blob, title: string): void {
-  const blobUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = blobUrl;
-  anchor.download = imageDownloadFileName(title, blob.type);
-  anchor.click();
-  globalThis.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+export function downloadImageBlob(
+  blob: Blob,
+  title: string,
+  options?: { attachmentOnly?: boolean },
+): void {
+  const type = mimeTypeEssence(blob.type);
+  const content =
+    options?.attachmentOnly || type === "image/svg+xml"
+      ? new Blob([blob], { type: "application/octet-stream" })
+      : blob;
+  downloadBlobFile(imageDownloadFileName(title, blob.type), content, 30_000);
 }

@@ -6,7 +6,6 @@ import {
 } from "../infra/backup-retention.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
-// Installed Git schedules retain this declaration and command contract.
 const BACKUP_SCHEDULE_DECLARATION_KEYS = {
   git: "openclaw-backup-scheduled",
   offsite: "openclaw-backup-offsite-scheduled",
@@ -56,7 +55,6 @@ export function backupScheduleModeForDeclaration(
   return undefined;
 }
 
-/** Identifies managed command execution even when an operator edits its arguments. */
 export function isScheduledBackupCommand(
   job: Pick<CronJob, "declarationKey" | "payload">,
 ): boolean {
@@ -108,12 +106,11 @@ export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate 
     schedule: { kind: "every", everyMs: spec.everyMs },
     sessionTarget: "isolated",
     wakeMode: "now",
-    payload: { kind: "command", argv },
+    payload: { kind: "command", argv, timeoutSeconds: 24 * 60 * 60 },
     delivery: { mode: "none" },
   };
 }
 
-/** Decode the persisted argv contract for status without relying on display names. */
 function parseBackupScheduleJob(
   job: Pick<CronJob, "declarationKey" | "payload" | "schedule">,
 ): BackupScheduleSpec | undefined {

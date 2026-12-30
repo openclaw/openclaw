@@ -4,7 +4,6 @@ export function createControlUiPaneRuntimeTestAdapterScript(): string {
   return `;(() => { const __name = (target) => target; (${installControlUiPaneRuntimeTestAdapter.toString()})(); })();`;
 }
 
-/** Keeps the existing private pane probes on their actual owner during the Solid migration. */
 function installControlUiPaneRuntimeTestAdapter() {
   // SAFETY: The existing opt-in render instrumentation uses this shared hook contract.
   const scope = window as Window & {
@@ -23,18 +22,21 @@ function installControlUiPaneRuntimeTestAdapter() {
       "state",
       "chatState",
       "context",
-      "taskSuggestions",
       "catalogMessages",
       "loadingOlder",
       "historyIntentTimer",
-      "presencePayload",
+      "presence",
       "boardProviderLease",
     ] as const) {
       Object.defineProperty(element, key, {
         configurable: true,
         get() {
           const owner = readOwner();
-          return owner && Reflect.get(owner, key);
+          const source =
+            owner && (key === "catalogMessages" || key === "loadingOlder")
+              ? Reflect.get(owner, "history")
+              : owner;
+          return source && Reflect.get(source, key);
         },
       });
     }
@@ -46,22 +48,20 @@ function installControlUiPaneRuntimeTestAdapter() {
           ? Reflect.apply(method, owner, args)
           : undefined;
       };
-    for (const key of ["requestUpdate", "render"] as const) {
-      Object.defineProperty(element, key, {
-        configurable: true,
-        get() {
-          const owner = readOwner();
-          const method: unknown = owner && Reflect.get(owner, key);
-          return typeof method === "function" ? forwardMethod(method) : method;
-        },
-        set(method: unknown) {
-          const owner = readOwner();
-          if (owner) {
-            Reflect.set(owner, key, method);
-          }
-        },
-      });
-    }
+    Object.defineProperty(element, "render", {
+      configurable: true,
+      get() {
+        const owner = readOwner();
+        const method: unknown = owner && Reflect.get(owner, "render");
+        return typeof method === "function" ? forwardMethod(method) : method;
+      },
+      set(method: unknown) {
+        const owner = readOwner();
+        if (owner) {
+          Reflect.set(owner, "render", method);
+        }
+      },
+    });
   };
 
   const notify: typeof notifyRenderLifecycleForTest = (host, phase) => {
@@ -78,7 +78,6 @@ function installControlUiPaneRuntimeTestAdapter() {
     }
     probe?.(host, phase);
   };
-  // Keep capture installed while the existing stream probe replaces its callback.
   Object.defineProperty(scope, "openclawRenderLifecycleTestHook", {
     configurable: true,
     get: () => notify,

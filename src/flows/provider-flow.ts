@@ -20,7 +20,11 @@ type ProviderSetupFlowContribution = {
   option: WizardSelectOption &
     Pick<
       providerAuthChoices.ProviderAuthChoiceMetadata,
-      "assistantPriority" | "assistantVisibility" | "modelTarget" | "onboardingFeatured"
+      | "assistantPriority"
+      | "assistantVisibility"
+      | "modelTarget"
+      | "onboardingFeatured"
+      | "onboardingFree"
     > & {
       group?: { id: string; label: string; hint?: string };
     };
@@ -30,7 +34,6 @@ function includesProviderFlowScope(
   scopes: readonly ProviderFlowScope[] | undefined,
   scope: ProviderFlowScope | "all",
 ): boolean {
-  // Missing scope means the historic text-inference onboarding surface only.
   return (
     scope === "all" || (scopes ? scopes.includes(scope) : scope === DEFAULT_PROVIDER_FLOW_SCOPE)
   );
@@ -55,6 +58,7 @@ function buildProviderSetupFlowContribution(
         : {}),
       ...(choice.assistantVisibility ? { assistantVisibility: choice.assistantVisibility } : {}),
       ...(source === "manifest" && choice.onboardingFeatured ? { onboardingFeatured: true } : {}),
+      ...(choice.onboardingFree ? { onboardingFree: true } : {}),
       group: {
         id: groupId,
         label: groupLabel,

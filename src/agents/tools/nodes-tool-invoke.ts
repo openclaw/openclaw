@@ -10,6 +10,8 @@ const DEDICATED_TOOL_INVOKE_COMMANDS = new Map([
   ["computer.act", "computer"],
   ["mobile.ui.observe", "mobile_ui"],
   ["mobile.ui.act", "mobile_ui"],
+  ["browser.proxy", "browser"],
+  ["browser.proxy.upload.v1", "browser"],
 ]);
 
 export function resolveNodesToolInvokeTimeouts(params: {
@@ -22,7 +24,6 @@ export function resolveNodesToolInvokeTimeouts(params: {
     (params.operationTimeoutMs === undefined
       ? undefined
       : addSafeTimeoutDelayGraceMs(params.operationTimeoutMs, 30_000));
-  // Transport starts before the node deadline. Explicit overrides remain independent.
   const transportTimeoutMs =
     params.gatewayOpts.timeoutMs ??
     (invokeTimeoutMs === undefined
@@ -50,8 +51,6 @@ export async function callNodesToolNodeInvoke<T = Record<string, unknown>>(
   options?: { rawInvoke?: boolean },
 ): Promise<T> {
   const command = normalizeLowercaseStringOrEmpty(params.command);
-  // Node-published agent tools own their model policy. Every Nodes action must
-  // stay out of commands omitted from this agent's materialized tool set.
   const dedicatedTool = DEDICATED_TOOL_INVOKE_COMMANDS.get(command);
   const nodePublishedTool = listConnectedNodePluginTools().some(
     (entry) =>

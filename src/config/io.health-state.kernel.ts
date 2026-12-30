@@ -1,7 +1,13 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import {
+  peekSqliteDatabaseAdmissionForPath,
+  publishSqliteDatabaseAdmission,
+  type SqliteDatabaseAdmissionKey,
+} from "../infra/sqlite-database-admission.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
 import type {
@@ -13,6 +19,20 @@ import type {
 } from "./io.health-state.types.js";
 
 type ConfigHealthDatabase = Pick<DB, "config_health_entries">;
+const healthReceipt: SqliteDatabaseAdmissionKey<object> = {
+  name: "config.health",
+  read: (value) => (isRecord(value) ? value : undefined),
+  lifetime: "process",
+};
+
+export function readConfigHealthReceipt(databasePath: string): object | undefined {
+  return peekSqliteDatabaseAdmissionForPath(databasePath, healthReceipt);
+}
+
+export function publishConfigHealthChanged(db: EngineConnection): void {
+  publishSqliteDatabaseAdmission(db, healthReceipt, {});
+}
+
 type ConfigHealthWriteRow = Insertable<ConfigHealthDatabase["config_health_entries"]>;
 export type ConfigHealthPatch = Partial<
   Pick<
@@ -88,7 +108,6 @@ export const configHealthReadOperations = {
   },
 } satisfies WorkerOperationHandlers<EngineConnection>;
 
-/** Omitted fields remain untouched; explicit undefined and null clear their stored value. */
 export function prepareConfigHealthPatch(changes: ConfigHealthEntryChanges): ConfigHealthPatch {
   return {
     ...(Object.hasOwn(changes, "lastKnownGood")
@@ -103,7 +122,6 @@ export function prepareConfigHealthPatch(changes: ConfigHealthEntryChanges): Con
   };
 }
 
-/** Compare the original read and merge in one write transaction, preserving untouched JSON. */
 export function patchConfigHealthEntryInDatabase(
   db: EngineConnection,
   configPath: string,
@@ -115,7 +133,6 @@ export function patchConfigHealthEntryInDatabase(
     return false;
   }
   const sql = getNodeSqliteKysely<ConfigHealthDatabase>(db);
-  // SQLite IS compares nulls as values, preserving the exact persisted read basis.
   const query =
     expected === null
       ? sql
@@ -133,14 +150,29 @@ export function patchConfigHealthEntryInDatabase(
           .updateTable("config_health_entries")
           .set({ ...patch, updated_at_ms: updatedAtMs })
           .where("config_path", "=", configPath)
-          .where("last_known_good_json", "is", expected.lastKnownGoodJson)
-          .where("last_promoted_good_json", "is", expected.lastPromotedGoodJson)
-          .where("last_observed_suspicious_signature", "is", expected.suspiciousSignature)
+          .where(
+            "last_known_good_json",
+            expected.lastKnownGoodJson === null ? "is" : "=",
+            expected.lastKnownGoodJson,
+          )
+          .where(
+            "last_promoted_good_json",
+            expected.lastPromotedGoodJson === null ? "is" : "=",
+            expected.lastPromotedGoodJson,
+          )
+          .where(
+            "last_observed_suspicious_signature",
+            expected.suspiciousSignature === null ? "is" : "=",
+            expected.suspiciousSignature,
+          )
           .where("updated_at_ms", "=", expected.updatedAtMs);
-  return executeSqliteQuerySync(db, query).numAffectedRows === 1n;
+  const applied = executeSqliteQuerySync(db, query).numAffectedRows === 1n;
+  if (applied) {
+    publishConfigHealthChanged(db);
+  }
+  return applied;
 }
 
-/** The caller owns the transaction; omitted fields and sibling paths remain unchanged. */
 export function writeConfigHealthPatchInDatabase(
   db: EngineConnection,
   configPath: string,
@@ -166,4 +198,5 @@ export function writeConfigHealthPatchInDatabase(
         }),
       ),
   );
+  publishConfigHealthChanged(db);
 }

@@ -1,5 +1,3 @@
-// The existing paired-node helper is token-only. This lane runs the foreground node CLI
-// against the trusted-proxy Gateway's supported direct-local password boundary instead.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runManagedCommand } from "../../../../scripts/lib/managed-child-process.mts";
@@ -50,15 +48,13 @@ export async function prepareSkillLibraryNodeProcess(
     (stopping ??= (async () => {
       abort.abort();
       await completion;
-      // Failed process-tree cleanup must retain state for diagnosis.
       if (failure) {
         throw failure;
       }
       await node.cleanup();
     })());
   try {
-    // Worker state uses os.tmpdir(); own that root so location assertions cannot accept host-global state.
-    const workerTmpDir = path.join(node.stateDir, "tmp");
+    const workerTmpDir = path.join(node.state.root, "tmp");
     await fs.mkdir(workerTmpDir, { recursive: true, mode: 0o700 });
     await node.state.writeConfig({
       nodeHost: { workerRuns: { enabled: true } },
@@ -117,7 +113,6 @@ export async function prepareSkillLibraryNodeProcess(
           }
           return (await admin.request<{ nodes: ListedNode[] }>("node.list", {})).nodes;
         };
-        // The Gateway owns local device and initial command-surface approval.
         const admission = await waitFor("proof node device admission", async () => {
           const nodes = await readNodes();
           const listed = nodes.find((entry) => entry.nodeId === nodeId);
@@ -146,7 +141,16 @@ export async function prepareSkillLibraryNodeProcess(
         throw error;
       }
     };
-    return { nodeId, stateDir: node.stateDir, logFile, start, stop };
+    return {
+      nodeId,
+      homeDir: node.homeDir,
+      stateDir: node.stateDir,
+      tmpDir: workerTmpDir,
+      logFile,
+      logs: () => logs,
+      start,
+      stop,
+    };
   } catch (error) {
     try {
       await stop();

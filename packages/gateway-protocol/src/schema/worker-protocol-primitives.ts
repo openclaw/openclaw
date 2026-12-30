@@ -1,17 +1,16 @@
 import { Type, type TSchema, type TString, type TInteger } from "typebox";
 import { checkProtocolJson, type ValidationError } from "../validation-errors.js";
 import { closedObject } from "./closed-object.js";
+import { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "./worker-protocol-constants.js";
+
+export { WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH } from "./worker-protocol-constants.js";
 
 export const WORKER_PUBLIC_INGRESS_PATH = "/__openclaw__/worker";
-export const WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH = 256;
 export const WORKER_PROTOCOL_MAX_FRAME_ID_LENGTH = 128;
 export const WORKER_PROTOCOL_MAX_PAYLOAD_BYTES = 64 * 1024;
 export const WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS = 4;
-// Image-bearing inference, transcript and computer results share this transport ceiling.
-// Non-image control data keeps the ordinary frame budget.
 export const WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES = 25 * 1024 * 1024;
 
-/** Image data alone may exceed the ordinary control-frame budget. */
 export function isWorkerFrameWithinBudget(frame: unknown, readImageData: () => readonly string[]) {
   try {
     const bytes = Buffer.byteLength(JSON.stringify(frame), "utf8");
@@ -34,7 +33,13 @@ export const WorkerIdentifierSchema = Type.String({
   pattern: "^\\S(?:.*\\S)?$",
 });
 
-const WorkerFrameIdSchema = Type.String({
+export const WorkerProviderIdSchema = Type.String({
+  minLength: 1,
+  maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+
+export const WorkerFrameIdSchema = Type.String({
   minLength: 1,
   maxLength: WORKER_PROTOCOL_MAX_FRAME_ID_LENGTH,
 });
@@ -114,7 +119,7 @@ export function workerResponseSchema<const Payload extends TSchema, const Errors
   ]);
 }
 
-export const WorkerTranscriptUsageSchema = closedObject({
+export const WorkerInferenceUsageSchema = closedObject({
   input: Type.Number({ minimum: 0 }),
   output: Type.Number({ minimum: 0 }),
   cacheRead: Type.Number({ minimum: 0 }),
@@ -141,8 +146,16 @@ export const WorkerTranscriptUsageSchema = closedObject({
     cacheRead: Type.Number({ minimum: 0 }),
     cacheWrite: Type.Number({ minimum: 0 }),
     total: Type.Number({ minimum: 0 }),
+    status: Type.Optional(
+      Type.Union([Type.Literal("complete"), Type.Literal("partial"), Type.Literal("unavailable")]),
+    ),
     totalOrigin: Type.Optional(Type.Literal("provider-billed")),
   }),
+});
+
+const WorkerTranscriptUsageSchema = closedObject({
+  ...WorkerInferenceUsageSchema.properties,
+  cost: Type.Optional(WorkerInferenceUsageSchema.properties.cost),
 });
 
 const WorkerTranscriptAssistantDiagnosticSchema = closedObject({
@@ -221,10 +234,13 @@ export function workerContentSchemas(text: TString, signature: TString, imageDat
     }),
     toolCall: closedObject({
       type: Type.Literal("toolCall"),
-      id: WorkerIdentifierSchema,
+      id: WorkerProviderIdSchema,
       name: WorkerIdentifierSchema,
       arguments: Type.Record(Type.String({ minLength: 1, maxLength: 256 }), Type.Unknown()),
       thoughtSignature: Type.Optional(signature),
+      thoughtSignatureFormat: Type.Optional(
+        Type.Enum(["google", "provider_specific_fields", "tool_call", "function"]),
+      ),
       executionMode: Type.Optional(Type.Enum(["sequential", "parallel"])),
     }),
   };
@@ -246,13 +262,7 @@ export function workerMessageSchemas(text: TString, signature: TString, timestam
     provider: WorkerIdentifierSchema,
     model: WorkerIdentifierSchema,
     responseModel: Type.Optional(WorkerIdentifierSchema),
-    responseId: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
-        pattern: "^\\S(?:.*\\S)?$",
-      }),
-    ),
+    responseId: Type.Optional(WorkerProviderIdSchema),
     providerReplay: Type.Optional(WorkerProviderReplayStateSchema),
     usage: WorkerTranscriptUsageSchema,
     timestamp,
@@ -283,7 +293,7 @@ export function workerMessageSchemas(text: TString, signature: TString, timestam
     }),
     toolResult: closedObject({
       role: Type.Literal("toolResult"),
-      toolCallId: WorkerIdentifierSchema,
+      toolCallId: WorkerProviderIdSchema,
       toolName: WorkerIdentifierSchema,
       content: Type.Array(textOrImage, { maxItems: WORKER_TRANSCRIPT_MAX_CONTENT_PARTS }),
       details: Type.Optional(Type.Unknown()),

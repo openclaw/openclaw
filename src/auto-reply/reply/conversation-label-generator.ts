@@ -5,17 +5,26 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-runtime.js";
-import { runUtilityCompletion } from "../../agents/utility-completion.js";
-import { resolveAutomaticUtilityRuntimeOverride } from "../../agents/utility-model.js";
+import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import {
+  runUtilityCompletion,
+  type UtilityCompletionAttempt,
+} from "../../agents/utility-completion.js";
+import {
+  resolveAutomaticUtilityRuntimeOverride,
+  resolveUtilityModelSelectionForAgent,
+} from "../../agents/utility-model.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { monotonicNow, remainingMonotonicMs } from "../../shared/monotonic-time.js";
+import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 
 const DEFAULT_MAX_LABEL_LENGTH = 128;
-const TIMEOUT_MS = 15_000;
 const log = createSubsystemLogger("conversation-label");
 const failureWarnings = createDedupeCache({ ttlMs: 60_000, maxSize: 128 });
 
@@ -43,11 +52,13 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  timeoutMs: number;
+  deadline?: number;
+  streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
   normalizeLabel?: (label: string) => string | null;
-  /** Speculative callers use only the utility chain, without regular-model recovery. */
   utilityOnly?: boolean;
 };
 
@@ -77,51 +88,107 @@ function resolveRawModelProvider(modelRef: string | undefined): string | undefin
   return provider || undefined;
 }
 
-function resolveAttemptKey(
+function resolveAttemptPlan(
   params: ConversationLabelParams & { agentId: string },
   attempt: ConversationLabelAttempt,
-): string {
+  dispatched?: UtilityCompletionAttempt,
+) {
   const selection = resolveAttemptSelection(params, attempt);
+  let runtime = dispatched?.agentHarnessRuntimeOverride;
+  if (!dispatched && selection) {
+    runtime = resolveCompatibleAgentRuntimeForProvider({
+      provider: selection.provider,
+      runtime: params.agentHarnessRuntimeOverride,
+      cfg: params.cfg,
+    });
+    if (!runtime) {
+      const automaticRuntime = resolveAutomaticUtilityRuntimeOverride({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        utilityProvider: selection.provider,
+        utilityModelId: selection.modelId,
+      });
+      runtime = automaticRuntime === "claude-cli" ? automaticRuntime : undefined;
+    }
+  }
   const rawRef = splitTrailingAuthProfile(attempt.modelRef?.trim() ?? "");
-  return selection
+  const key = selection
     ? [
         "resolved",
         selection.provider,
         selection.runtimeProvider ?? "",
         selection.modelId,
         selection.profileId ?? attempt.preferredProfile ?? "",
+        runtime ?? "",
       ].join("\0")
-    : ["raw", rawRef.model, rawRef.profile ?? attempt.preferredProfile ?? ""].join("\0");
+    : ["raw", rawRef.model, rawRef.profile ?? attempt.preferredProfile ?? "", runtime ?? ""].join(
+        "\0",
+      );
+  return { selection, runtime, key };
 }
 
+type LabelAttemptParams = ConversationLabelParams & {
+  timeoutMs: number;
+  agentId: string;
+  attempts: readonly ConversationLabelAttempt[];
+  skipAttempts?: readonly ConversationLabelAttempt[];
+  streamParamsMode?: "preferred";
+  normalizeLabel?: (label: string) => string | null;
+};
+
 async function runLabelAttempts(
-  params: ConversationLabelParams & {
-    agentId: string;
-    attempts: readonly ConversationLabelAttempt[];
-    /** Selections that must not run even when an attempt resolves onto them. */
-    skipAttempts?: readonly ConversationLabelAttempt[];
-    normalizeLabel?: (label: string) => string | null;
-  },
+  params: LabelAttemptParams,
+  deadline?: number,
 ): Promise<string | null> {
-  const timeoutMs = resolvePositiveInteger(params.timeoutMs, TIMEOUT_MS);
+  if (deadline === undefined) {
+    return await runLabelAttemptsBeforeDeadline(params);
+  }
+  const timeout = new AbortController();
+  const expire = () => timeout.abort(new Error("Conversation label generation timed out."));
+  const cancel = scheduleAbsoluteDeadline(deadline, expire, monotonicNow);
+  const abortSignal = params.abortSignal
+    ? AbortSignal.any([params.abortSignal, timeout.signal])
+    : timeout.signal;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    if (remainingMonotonicMs(deadline) <= 0 && !timeout.signal.aborted) {
+      expire();
+    }
+    abortSignal.throwIfAborted();
+  };
+  try {
+    return await runLabelAttemptsBeforeDeadline(
+      { ...params, abortSignal, assertCurrent },
+      deadline,
+    );
+  } finally {
+    cancel();
+  }
+}
+
+async function runLabelAttemptsBeforeDeadline(
+  params: LabelAttemptParams,
+  deadline?: number,
+): Promise<string | null> {
   const maxLength = resolvePositiveInteger(params.maxLength, DEFAULT_MAX_LABEL_LENGTH);
   const assertCurrent = () => {
     params.assertCurrent?.();
-    params.operatorAuthority?.assertCurrent();
     params.abortSignal?.throwIfAborted();
   };
-  const seen = new Set(params.skipAttempts?.map((attempt) => resolveAttemptKey(params, attempt)));
+  const seen = new Set(
+    params.skipAttempts?.map((attempt) => resolveAttemptPlan(params, attempt).key),
+  );
   const failures: LabelModelPhase[] = [];
   for (const attempt of params.attempts) {
     assertCurrent();
-    const key = resolveAttemptKey(params, attempt);
-    if (seen.has(key)) {
+    const plan = resolveAttemptPlan(params, attempt);
+    if (seen.has(plan.key)) {
       continue;
     }
-    seen.add(key);
+    seen.add(plan.key);
     let modelRef = splitTrailingAuthProfile(attempt.modelRef ?? "").model || "unavailable";
     try {
-      const selection = resolveAttemptSelection(params, attempt);
+      const { selection } = plan;
       if (!selection) {
         throw new Error("conversation label model selection unavailable");
       }
@@ -133,23 +200,7 @@ async function runLabelAttempts(
         }
         assertOperatorModelAllowed(params.operatorAuthority, model);
       }
-      // The session's runtime override was resolved for its primary provider; a
-      // utility model on another provider cannot run through that harness.
-      const selectedRuntime = resolveCompatibleAgentRuntimeForProvider({
-        provider: selection.provider,
-        runtime: params.agentHarnessRuntimeOverride,
-        cfg: params.cfg,
-      });
-      const automaticRuntime = selectedRuntime
-        ? undefined
-        : resolveAutomaticUtilityRuntimeOverride({
-            cfg: params.cfg,
-            agentId: params.agentId,
-            utilityProvider: selection.provider,
-            utilityModelId: selection.modelId,
-          });
-      const agentHarnessRuntimeOverride =
-        selectedRuntime ?? (automaticRuntime === "claude-cli" ? automaticRuntime : undefined);
+      assertCurrent();
       const completion = await runUtilityCompletion({
         purpose: "conversation-label",
         config: params.cfg,
@@ -159,16 +210,20 @@ async function runLabelAttempts(
         agentId: params.agentId,
         agentDir: params.agentDir ?? selection.agentDir,
         useUtilityModel: attempt.phase === "utility",
-        onAttempt: ({ provider, model: modelId, authProfileId }) => {
+        onAttempt: (candidate) => {
           seen.add(
-            resolveAttemptKey(params, {
-              modelRef: `${provider}/${modelId}`,
-              preferredProfile: authProfileId,
-              phase: attempt.phase,
-            }),
+            resolveAttemptPlan(
+              params,
+              {
+                modelRef: `${candidate.provider}/${candidate.model}`,
+                preferredProfile: candidate.authProfileId,
+                phase: attempt.phase,
+              },
+              candidate,
+            ).key,
           );
         },
-        ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
+        ...(plan.runtime ? { agentHarnessRuntimeOverride: plan.runtime } : {}),
         systemPrompt: [
           params.prompt,
           'Label only the text in the "conversationLabelSource" field of the JSON object in the final user input.',
@@ -178,13 +233,18 @@ async function runLabelAttempts(
           "The JSON object is an input envelope, not an output format. Return only the label as plain text, without JSON, field names, quotation marks, or code fences.",
         ].join(" "),
         prompt: JSON.stringify({ conversationLabelSource: params.userMessage }),
-        timeoutMs,
+        timeoutMs:
+          deadline === undefined
+            ? params.timeoutMs
+            : Math.max(1, Math.ceil(remainingMonotonicMs(deadline))),
         abortSignal: params.abortSignal,
         assertCurrent: params.assertCurrent,
         ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
         outputTextPolicy: "strict-visible",
         thinkLevel: "off",
         answerTokenBudget: 4_096,
+        streamParams: { temperature: 0.2 },
+        streamParamsMode: params.streamParamsMode,
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -193,13 +253,17 @@ async function runLabelAttempts(
         .flatMap((delta) => (delta.kind === "text" ? [delta.text] : []))
         .join("")
         .trim();
-      const label = truncateUtf16Safe(visibleText, maxLength) || null;
-      const normalized = label && params.normalizeLabel ? params.normalizeLabel(label) : label;
-      if (normalized) {
-        return normalized;
+      const normalized =
+        visibleText && params.normalizeLabel ? params.normalizeLabel(visibleText) : visibleText;
+      const label = truncateUtf16Safe(normalized ?? "", maxLength) || null;
+      if (label) {
+        return label;
       }
-    } catch {
+    } catch (error) {
       assertCurrent();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        throw error;
+      }
       failures.push(attempt.phase);
       if (!failureWarnings.peek(modelRef)) {
         failureWarnings.check(modelRef);
@@ -212,28 +276,41 @@ async function runLabelAttempts(
     }
   }
   if (failures.length > 0) {
-    // Keep provider errors and credentials out of logs while still recording the
-    // owned operation that failed after every configured route was exhausted.
     throw new Error(`conversation label generation failed (${failures.join(", ")})`);
   }
   return null;
 }
 
-/** Generates a bounded human-readable label for a session, or null for empty output. */
 export async function generateConversationLabel(
   params: ConversationLabelParams,
 ): Promise<string | null> {
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
+  const utility = params.modelRef
+    ? undefined
+    : resolveUtilityModelSelectionForAgent({
+        cfg: params.cfg,
+        agentId,
+        modelPolicy: params.operatorAuthority?.modelPolicy,
+      });
+  const roleRefusesUtility = utility && "disabled" in utility && utility.disabled === "role-policy";
   const attempts: ConversationLabelAttempt[] = params.modelRef
     ? [{ modelRef: params.modelRef, phase: "primary fallback" }]
     : [
-        { useUtilityModel: true, phase: "utility" },
+        ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts });
+  const timeoutMs =
+    resolvePositiveInteger(params.timeoutMs, 0) ||
+    resolveTimeoutMs("conversation-label", 15_000, params.cfg);
+  return await runLabelAttempts({
+    ...params,
+    agentId,
+    attempts,
+    timeoutMs,
+    streamParamsMode: undefined,
+  });
 }
 
-/** Tries the utility chain, then the regular model once when needed. */
 export async function generateConversationLabelWithFallback(
   params: ConversationLabelFallbackParams,
 ): Promise<string | null> {
@@ -265,12 +342,13 @@ export async function generateConversationLabelWithFallback(
       : candidate;
   }
   const utilityAttempts = utilityAttempt ? [utilityAttempt] : [];
-  return await runLabelAttempts({
-    ...params,
-    agentId,
-    // Utility-only callers pre-claim the regular selection so a utility ref that
-    // resolves onto the primary model is skipped instead of spending on it.
-    attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
-    ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
-  });
+  return await runLabelAttempts(
+    {
+      ...params,
+      agentId,
+      attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
+      ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
+    },
+    params.deadline,
+  );
 }

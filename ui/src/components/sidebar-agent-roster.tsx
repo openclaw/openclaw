@@ -1,50 +1,40 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { isSessionRouteId } from "../app-route-paths.ts";
-import { loadSettings, patchSettings } from "../app/settings.ts";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { isSessionRouteId, pathForAgentPanel } from "../app-route-paths.ts";
+import { togglePinnedAgent } from "../app/bootstrap-navigation-preferences.ts";
 import { registerAgentsHomeEnglish } from "../i18n/locales/en-agents-home.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
-import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
-import { projectGateway } from "../lib/reactive/application.ts";
+import { canDeleteAgent, deleteAgent } from "../lib/agents/delete-agent.ts";
+import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
-import { projectSource } from "../lib/reactive/projection.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { templateCreatorAction } from "../pages/templates/creator-owner.ts";
+import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
-import { renderPersonalSessionEmpty } from "./app-sidebar-session-filter-summary.tsx";
-import {
-  renderSessionListFrame,
-  renderSessionSection as SessionSection,
-} from "./app-sidebar-session-list-render.tsx";
+import { renderSessionListFrame } from "./app-sidebar-session-list-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import {
-  renderChildSessionLoadError,
-  renderSessionTree as SessionTree,
-  renderSidebarSessionIndicators,
-} from "./app-sidebar-session-row-render.tsx";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
+import "../styles/sidebar-pinned-agents.css";
+import { createSidebarRosterWindow } from "./sidebar-roster-window.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
-import { Menu } from "./solid/menu.tsx";
-import { renderNewSessionLink } from "./solid/new-session-link.tsx";
+import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
+import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
+  SessionGlyph,
   TeamSessionSlots,
   type TeamSessionSlotsProps,
-  sessionRunVisibility,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
 
 registerEnglishCatalog(registerAgentsHomeEnglish);
 type RosterHost = AppSidebarRenderHost & SessionListHost;
-type RosterProps = {
-  host: RosterHost;
-  active: boolean;
-  sections: SidebarVisibleSections["sections"];
-  involvingMe: boolean;
-  empty: boolean;
-};
+type AgentMenuCard = { id: string; name: string };
+type AgentContextMenu = { id: string; x: number; y: number; anchor: HTMLElement | null };
 
 function cachedRosterCards(host: RosterHost) {
   return host.sidebarSnapshot?.cards.map((card) => ({
@@ -52,9 +42,9 @@ function cachedRosterCards(host: RosterHost) {
     avatar: card.avatar ?? null,
     textAvatar: card.textAvatar ?? null,
     activeNow: false,
-    unreadCount: 0,
     lastActiveAt: 0,
     preview: undefined,
+    assistantPreview: undefined,
     target: sessionNavigationTarget({
       face: "chat",
       sessionKey: card.mainKey,
@@ -64,34 +54,28 @@ function cachedRosterCards(host: RosterHost) {
   }));
 }
 
-function useRoster(props: RosterProps) {
-  const application = useApplication();
-  const hostProjection = createMemo(() =>
-    projectSource(props.host, {
-      read: (host) => host,
-      subscribe: (host, notify) => host.subscribe(notify),
-      equality: "revision",
-    }),
-  );
+export function SidebarAgentRoster(props: {
+  host: RosterHost;
+  active: boolean;
+  roster: RosterHost["sessionData"]["rosterSnapshot"];
+  sections: SidebarVisibleSections["sections"];
+}) {
+  const context = useApplication();
+  const hostProjection = createMemo(() => projectOwner(props.host, (host) => host));
   const presented = () => props.active;
   const host = createParkedProjection(() => hostProjection().read(), presented);
-  const context = createMemo(() => host().sessionDataContext ?? application);
-  const store = createMemo(() => rosterActivityStore(context()));
-  const gateway = createMemo(() => projectGateway(context().gateway));
-  const snapshot = createParkedProjection(() => {
-    host();
-    return store().snapshot;
-  }, presented);
+  const agents = projectOwner(context.agents, (owner) => owner);
+  const isDeleting = (id: string) => agents.read().isDeleting(id);
+  const snapshot = createParkedProjection(() => props.roster, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {
       return cached()!;
     }
-    const currentContext = context();
-    return snapshot().cards.map((card) =>
+    return (snapshot()?.cards ?? []).map((card) =>
       Object.assign({}, card, {
         target: sessionNavigationTarget({
-          context: currentContext,
+          context,
           face: "chat",
           sessionKey: card.mainKey,
           agentId: card.id,
@@ -99,329 +83,407 @@ function useRoster(props: RosterProps) {
       }),
     );
   }, presented);
-  return { host, context, store, snapshot, gateway, cards };
-}
-
-export function SidebarAgentRoster(props: RosterProps) {
-  const roster = useRoster(props);
-  const presented = () => props.active;
-  const parkedSections = createParkedProjection(() => props.sections, presented);
-  const empty = createParkedProjection(() => props.empty, presented);
-  const gatewaySnapshot = createParkedProjection(() => roster.gateway().read(), presented);
-  const settingsScope = createMemo(() => gatewaySnapshot().connection.gatewayUrl);
-  // Restore saved choices only when the Gateway scope changes, retaining local toggles otherwise.
-  const [collapsed, setCollapsed] = createSignal<ReadonlySet<string>>(() => {
-    const gatewayUrl = settingsScope();
-    return new Set(
-      untrack(() => props.host.sidebarSnapshot?.collapsedAgentIds) ??
-        loadSettings(gatewayUrl).sidebarCollapsedAgentIds ??
-        [],
-    );
-  });
-  createEffect(
-    () => [roster.store(), props.involvingMe] as const,
-    ([store, involvingMe]) => {
-      store.setInvolvingMe(involvingMe);
-    },
-  );
-  createEffect(roster.store, (store) => () => store.setInvolvingMe(false));
-  // Sidebar queries keep the last admitted selection while the roster is parked.
-  const queryCollapsed = createMemo<ReadonlySet<string> | null>((previous) =>
-    presented() ? collapsed() : (previous ?? null),
-  );
-  // Owner publications must not tear down the query accessor on the same host.
-  const hostIdentity = createMemo(() => props.host);
-  // The synchronous owner publishes through its own frame, not this child's dependencies.
-  const readCollapsed = () => untrack(queryCollapsed);
-  createEffect(hostIdentity, (host) => {
-    host.readRosterCollapsedAgentIds = readCollapsed;
-    return () => {
-      if (host.readRosterCollapsedAgentIds === readCollapsed) {
-        host.readRosterCollapsedAgentIds = null;
-        host.requestUpdate();
+  const agentLinks = new Map<string, HTMLAnchorElement>();
+  let focusAfterPin: string | undefined;
+  const createAgentLinkRef = (card: () => { id: string }) => {
+    let link: HTMLAnchorElement | undefined;
+    onSettled(() => {
+      const id = card().id;
+      if (link) {
+        agentLinks.set(id, link);
+        if (focusAfterPin === id) {
+          focusAfterPin = undefined;
+          link.focus();
+        }
       }
+      return () => {
+        if (agentLinks.get(id) === link) {
+          agentLinks.delete(id);
+        }
+      };
+    });
+    return (element: HTMLAnchorElement) => {
+      link = element;
     };
-  });
-  createEffect(
-    () => [hostIdentity(), queryCollapsed()] as const,
-    ([host, ids]) => {
-      if (ids) {
-        host.sessionData.requestSessionDataUpdate();
-      }
-    },
+  };
+  const parkedSections = createParkedProjection(() => props.sections, presented);
+  const sectionsById = createMemo(
+    () =>
+      new Map(
+        parkedSections()
+          .filter((section) => section.totalRowCount > 0)
+          .map((section) => [section.id, section]),
+      ),
   );
-  const setCollapsedAgents = (next: ReadonlySet<string>) => {
-    patchSettings(
+  const sessionSection = (agentId: string) => sectionsById().get(`agent:${agentId}:recent`);
+  const navigation = createMemo(() => projectOwner(context.navigation, (owner) => owner.snapshot));
+  const pinnedIds = createParkedProjection(
+    () => new Set(navigation().read().pinnedAgentIds),
+    presented,
+  );
+  const pinnedCards = createMemo(() => cards().filter((card) => pinnedIds().has(card.id)));
+  // Groups have variable heights; only fixed-height links belong in the agent window.
+  const sessionCards = createMemo(() => cards().filter((card) => sessionSection(card.id)));
+  const emptyCards = createMemo(() =>
+    cards().filter((card) => !pinnedIds().has(card.id) && !sessionSection(card.id)),
+  );
+  const rosterWindow = createSidebarRosterWindow(
+    emptyCards,
+    () =>
+      cards().find(
+        (card) =>
+          isSessionRouteId(host().activeRouteId) &&
+          areUiSessionKeysEquivalent(
+            host().getRouteSessionKey(),
+            host().selectedAgentMainSessionKey(card.id),
+          ),
+      )?.id,
+  );
+  const agentMenuItems = (card: AgentMenuCard): MenuEntry[] => {
+    const pinned = pinnedIds().has(card.id);
+    const deleting = isDeleting(card.id);
+    return [
       {
-        gatewayUrl: settingsScope(),
-        sidebarCollapsedAgentIds: [...next],
+        id: "pin",
+        label: t(pinned ? "nav.unpin" : "nav.pin"),
+        class: ["sidebar-customize-menu__item", { "sidebar-agent-roster__pin--pinned": pinned }],
+        icon: <Icon name="pin" />,
       },
-      { selectGateway: false },
-    );
-    setCollapsed(next);
+      {
+        id: "sessions",
+        label: t("agentsHome.viewSessions"),
+        class: "sidebar-customize-menu__item",
+        icon: <Icon name="listTree" />,
+      },
+      ...(canCreateTemplateDraft(context)
+        ? [
+            {
+              id: "create-template",
+              label: t("templatesDraft.title"),
+              class: "sidebar-customize-menu__item",
+              icon: <Icon name="share" />,
+            },
+          ]
+        : []),
+      {
+        id: "settings",
+        label: t("nav.settings"),
+        class: "sidebar-customize-menu__item",
+        icon: <Icon name="settings" />,
+      },
+      {
+        id: "delete",
+        label: t("common.delete"),
+        class: "sidebar-customize-menu__item",
+        icon: deleting ? <span class="btn__spinner" aria-hidden="true" /> : <Icon name="trash" />,
+        variant: "danger" as const,
+        disabled: deleting || !canDeleteAgent(context, card.id),
+        attributes: { "aria-busy": deleting ? "true" : undefined },
+      },
+    ];
   };
-  const toggleAgent = (id: string) => {
-    const next = new Set(collapsed());
-    if (!next.delete(id)) {
-      next.add(id);
+  const selectAgentMenuItem = (itemId: string, card: AgentMenuCard) => {
+    switch (itemId) {
+      case "pin":
+        focusAfterPin = card.id;
+        rosterWindow.focus(card.id);
+        togglePinnedAgent(context.navigation, card.id);
+        break;
+      case "sessions":
+        context.agentSelection.setScope(card.id);
+        host().onNavigate?.("sessions");
+        break;
+      case "create-template":
+        templateCreatorAction(context, card.id)?.();
+        break;
+      case "settings":
+        context.navigate("agents", {
+          pathname: pathForAgentPanel(card.id, null, context.basePath),
+        });
+        break;
+      case "delete":
+        void deleteAgent(context, card);
+        break;
     }
-    setCollapsedAgents(next);
   };
-  const error = () => roster.snapshot().error ?? roster.snapshot().subscriptionError;
+  const [contextMenu, setContextMenu] = createSignal<AgentContextMenu | null>(null);
+  const openContextMenu = (id: string, event: MouseEvent | KeyboardEvent) =>
+    handleContextMenuEvent(event, agentLinks.get(id) ?? null, (anchor, x, y) => {
+      host().dismissTransientMenus();
+      setContextMenu({ id, x, y, anchor });
+    });
+  const agentMenu = (card: () => AgentMenuCard, point?: AgentContextMenu) => {
+    const items = createMemo(() => agentMenuItems(card()));
+    const contextId = point && `sidebar-agent-roster-context-${createUniqueId()}`;
+    const opening = point
+      ? { open: true, triggerAttributes: pointMenuTriggerAttributes(point) }
+      : {
+          lazy: true,
+          triggerClass: "sidebar-agent-roster__action",
+          trigger: <Icon name="moreHorizontal" />,
+        };
+    return (
+      <Menu
+        {...opening}
+        id={contextId || `sidebar-agent-roster-${card().id}`}
+        class="sidebar-customize-menu sidebar-agent-roster__menu"
+        placement={point ? "bottom-start" : "bottom-end"}
+        label={t("agentsHome.agentOptions", { agent: card().name })}
+        ref={({ overlay }) => {
+          overlay.surface.dataset.chatAutotypeExempt = "";
+          if (point) {
+            if (point.anchor) {
+              overlay.setReturnTarget(point.anchor);
+            }
+            overlay.request(true, "first");
+          }
+        }}
+        onBeforeShow={() => {
+          if (!point) {
+            host().dismissTransientMenus();
+          }
+        }}
+        onOpenChange={(open) => {
+          if (point && !open) {
+            setContextMenu((current) => (current === point ? null : current));
+          }
+        }}
+        onSelect={(item) => selectAgentMenuItem(item.id, card())}
+        items={items()}
+      />
+    );
+  };
+  const error = () =>
+    host().sessionData.rosterLoadFailed || snapshot()?.error || snapshot()?.subscriptionError;
   return (
     <openclaw-sidebar-agent-roster>
       {renderSessionListFrame(
-        untrack(roster.host),
+        host,
         <div class="sidebar-agent-roster">
           <Show when={error()}>
             <button
               class="sidebar-agent-roster__link"
-              onClick={() => void roster.store().refresh()}
+              onClick={() => void host().sessionData.refreshSidebarSessions()}
             >
               {t("agentsHome.loadFailed")}
             </button>
           </Show>
-          <Show when={roster.snapshot().loading && roster.cards().length === 0}>
+          <Show when={snapshot()?.loading && cards().length === 0}>
             <span role="status" aria-label={t("common.loading")} class="skeleton skeleton-line" />
           </Show>
-          <For each={roster.cards()} keyed={(card) => card.id}>
-            {(card) => {
-              const runVisibility = sessionRunVisibility;
-              const sections = () =>
-                parkedSections().filter((section) => section.id.startsWith(`agent:${card().id}:`));
-              const mainKey = () => roster.host().selectedAgentMainSessionKey(card().id);
-              const mainRow = () => roster.host().mainSessionRow(card().id);
-              const home = () => {
-                const row = mainRow();
-                return row ? roster.host().projectHomeSession(row, card().id) : null;
-              };
-              const homeLoadKeys = () =>
-                home()?.childLoadParentKeys?.length
-                  ? home()!.childLoadParentKeys!
-                  : [mainRow()?.key ?? mainKey()];
-              const main = createParkedProjection(
-                () => roster.host().visibleHomeSession(card().id),
-                presented,
-              );
-              const isCollapsed = () => collapsed().has(card().id);
-              const hasSessions = () =>
-                sections().some((section) => section.rows.length > 0) ||
-                home()?.loadingChildren ||
-                homeLoadKeys().some((key) =>
-                  roster.host().sessionData.childSessionErrorsByParent.has(key),
-                ) ||
-                home()?.childLoadParentKeys?.some(
-                  (key) => !roster.host().sessionData.loadedChildSessionKeys.has(key),
-                );
-              const active = () =>
-                isSessionRouteId(roster.host().activeRouteId) &&
-                areUiSessionKeysEquivalent(roster.host().getRouteSessionKey(), mainKey());
-              const summaryRows = () => [
-                ...(main() ? [main()!] : []),
-                ...(isCollapsed() ? sections().flatMap((section) => section.rows) : []),
-              ];
-              const headerSummary = (): TeamSessionSlotsProps => ({
-                rows: summaryRows(),
-                includeChildren: isCollapsed(),
-                childCount: isCollapsed()
-                  ? sections().reduce((count, section) => count + section.rows.length, 0)
-                  : 0,
-                groupConflicts: summaryRows().reduce(
-                  (count, row) => count + (row.workspaceConflictCount ?? 0),
-                  0,
-                ),
-                runVisibility,
-              });
-              const access = () => roster.host().readNewSessionAccess();
-              const collapseLabel = () =>
-                t(isCollapsed() ? "agentsHome.expandAgent" : "agentsHome.collapseAgent", {
-                  agent: card().name,
-                });
-              return (
-                <section
-                  class="sidebar-agent-roster__group"
-                  data-agent-group={card().id}
-                  aria-label={card().name}
-                >
-                  <div
-                    class={[
-                      "sidebar-agent-roster__header session-row-host",
-                      { "sidebar-agent-roster__header--current": active() },
-                    ]}
-                  >
-                    {/* The avatar doubles as the collapse toggle (it shows a chevron on
-                        hover/focus), so the header needs no separate disclosure column. */}
-                    <Show
-                      when={hasSessions()}
-                      fallback={
-                        <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-                          <AgentIdentityAvatar agent={card()} />
-                        </span>
-                      }
+          <Show when={pinnedCards().length > 0}>
+            <section class="sidebar-pinned-agents" aria-label={t("agentsHome.pinnedAgents")}>
+              <For each={pinnedCards()} keyed={(card) => card.id}>
+                {(card) => {
+                  const linkRef = createAgentLinkRef(card);
+                  const active = () =>
+                    isSessionRouteId(host().activeRouteId) &&
+                    areUiSessionKeysEquivalent(host().getRouteSessionKey(), card().mainKey);
+                  return (
+                    <div
+                      class="sidebar-pinned-agent session-row-host"
+                      data-pinned-agent={card().id}
+                      onContextMenu={(event) => openContextMenu(card().id, event)}
+                      onKeyDown={(event) => openContextMenu(card().id, event)}
                     >
-                      <button
-                        type="button"
-                        class="sidebar-agent-roster__toggle"
-                        data-agent-collapse={card().id}
-                        aria-label={collapseLabel()}
-                        title={collapseLabel()}
-                        aria-expanded={isCollapsed() ? "false" : "true"}
-                        onClick={() => toggleAgent(card().id)}
+                      <openclaw-tooltip
+                        class="sidebar-pinned-agent__tooltip"
+                        prop:placement="right-start"
                       >
-                        <span class="sidebar-agent-roster__avatar" aria-hidden="true">
-                          <AgentIdentityAvatar agent={card()} />
-                        </span>
-                        <span class="sidebar-agent-roster__chevron" aria-hidden="true">
-                          <Icon name={isCollapsed() ? "chevronRight" : "chevronDown"} />
-                        </span>
-                      </button>
-                    </Show>
-                    <a
-                      class="sidebar-agent-roster__row"
-                      data-agent-id={card().id}
-                      href={card().target.href}
-                      aria-current={active() ? "page" : undefined}
-                      title={t("agentsHome.openChat")}
-                      onClick={(event: MouseEvent) => {
-                        if (shouldHandleNavigationClick(event)) {
-                          event.preventDefault();
-                          roster.host().openMainSession(card().id);
-                        }
-                      }}
-                    >
-                      <span class="sidebar-agent-roster__copy">
-                        <span>{card().name}</span>
-                      </span>
-                    </a>
-                    <span class="sidebar-agent-roster__signals">
-                      <Show when={main()} fallback={<TeamSessionSlots {...headerSummary()} />}>
-                        {(session) =>
-                          renderSidebarSessionIndicators(
-                            untrack(roster.host),
-                            session,
-                            undefined,
-                            undefined,
-                            headerSummary,
-                          ).content
-                        }
-                      </Show>
-                    </span>
-                    <span
-                      class="sidebar-agent-roster__actions"
-                      onKeyDown={(event: KeyboardEvent) => {
-                        if (event.key === " " && event.target instanceof HTMLAnchorElement) {
-                          event.preventDefault();
-                          event.target.click();
-                        }
-                      }}
-                    >
-                      {renderNewSessionLink({
-                        get basePath() {
-                          return roster.host().basePath;
-                        },
-                        get agentId() {
-                          return card().id;
-                        },
-                        class: "sidebar-agent-roster__action sidebar-agent-roster__new",
-                        get label() {
-                          return `${t("agentChip.newConversation")}: ${card().name}`;
-                        },
-                        get disabledReason() {
-                          const currentAccess = access();
-                          return currentAccess.allowed ? undefined : currentAccess.reason;
-                        },
-                        onOpen: (id, target) => roster.host().requestOpenNewSession(id, target),
-                      })}
-                      <Menu
-                        id={`sidebar-agent-roster-${card().id}`}
-                        class="sidebar-customize-menu sidebar-agent-roster__menu"
-                        placement="bottom-end"
-                        label={t("agentsHome.agentOptions", { agent: card().name })}
-                        triggerClass="sidebar-agent-roster__action"
-                        trigger={<Icon name="moreHorizontal" />}
-                        lazy
-                        ref={({ overlay }) => {
-                          overlay.surface.dataset.chatAutotypeExempt = "";
-                        }}
-                        onBeforeShow={() => {
-                          roster.host().dismissTransientMenus();
-                        }}
-                        onSelect={(item) => {
-                          switch (item.id) {
-                            case "main":
-                              roster.host().openMainSession(card().id);
-                              break;
-                            case "sessions":
-                              roster.context().agentSelection.setScope(card().id);
-                              roster.host().onNavigate?.("sessions");
-                              break;
-                            case "collapse-others":
-                              setCollapsedAgents(
-                                new Set(
-                                  roster
-                                    .cards()
-                                    .filter((other) => other.id !== card().id)
-                                    .map((other) => other.id),
-                                ),
-                              );
-                              break;
+                        <a
+                          ref={linkRef}
+                          class="sidebar-pinned-agent__link"
+                          data-agent-id={card().id}
+                          href={card().target.href}
+                          aria-label={card().name}
+                          aria-current={active() ? "page" : undefined}
+                          onClick={(event: MouseEvent) =>
+                            handleNavigationClick(event, () => host().openMainSession(card().id))
                           }
-                        }}
-                        items={[
-                          {
-                            id: "main",
-                            label: t("agentsHome.openMainChat"),
-                            class: "sidebar-customize-menu__item",
-                            icon: <Icon name="messageSquare" />,
-                          },
-                          {
-                            id: "sessions",
-                            label: t("agentsHome.allSessions"),
-                            class: "sidebar-customize-menu__item",
-                            icon: <Icon name="listTree" />,
-                          },
-                          {
-                            id: "collapse-others",
-                            label: t("agentsHome.collapseOthers"),
-                            class: "sidebar-customize-menu__item",
-                            icon: <Icon name="foldVertical" />,
-                          },
-                        ]}
-                      />
-                    </span>
-                  </div>
-                  <Show when={!isCollapsed()}>
-                    <For each={homeLoadKeys()}>
-                      {(key) => renderChildSessionLoadError(roster.host(), key)}
-                    </For>
-                    <For each={sections()} keyed={(section) => section.id}>
-                      {(section) => (
-                        <SessionSection
-                          host={roster.host()}
-                          section={section()}
-                          personHeaders={undefined}
-                        />
-                      )}
-                    </For>
-                  </Show>
-                </section>
-              );
-            }}
+                        >
+                          <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
+                            <SessionGlyph
+                              circular
+                              content={<AgentIdentityAvatar agent={card()} />}
+                              running={card().activeNow}
+                            />
+                          </span>
+                          <span class="sidebar-pinned-agent__name">{card().name}</span>
+                        </a>
+                        <span slot="content" class="sidebar-pinned-agent__card">
+                          <span class="sidebar-pinned-agent__card-header">
+                            <span class="sidebar-pinned-agent__avatar" aria-hidden="true">
+                              <AgentIdentityAvatar agent={card()} />
+                            </span>
+                            <span>{card().name}</span>
+                          </span>
+                          <span class="sidebar-pinned-agent__preview">
+                            {card().assistantPreview ||
+                              t(
+                                snapshot()?.loading
+                                  ? "common.loading"
+                                  : "agentsHome.noAssistantMessage",
+                              )}
+                          </span>
+                        </span>
+                      </openclaw-tooltip>
+                    </div>
+                  );
+                }}
+              </For>
+            </section>
+          </Show>
+          <For each={sessionCards()} keyed={(card) => card.id}>
+            {(card) => <AgentGroup card={card()} />}
           </For>
-          {renderPersonalSessionEmpty(
-            roster.host(),
-            empty(),
-            gatewaySnapshot().snapshot.phase === "connected" &&
-              roster.snapshot().result !== null &&
-              !roster.snapshot().loading &&
-              !error() &&
-              !roster.snapshot().result!.hasMore &&
-              !roster.host().sessionData.sessionMutationError,
-          )}
+          <Show when={sectionsById().get("agent:multi")}>
+            {(section) => (
+              <SessionSection host={host()} section={section()} personHeaders={undefined} />
+            )}
+          </Show>
+          <div
+            ref={rosterWindow.bind}
+            class="sidebar-agent-roster__window"
+            style={{ position: "relative", height: rosterWindow.height() }}
+          >
+            <For each={rosterWindow.cards()} keyed={(card) => card.id}>
+              {(card) => <AgentGroup card={card()} />}
+            </For>
+          </div>
+          <Show when={presented() && contextMenu()} keyed>
+            {(menu) => (
+              <Show when={cards().find((card) => card.id === menu.id)}>
+                {(card) => agentMenu(card, menu)}
+              </Show>
+            )}
+          </Show>
         </div>,
       )}
     </openclaw-sidebar-agent-roster>
   );
+
+  function AgentGroup(groupProps: { card: ReturnType<typeof cards>[number] }) {
+    const card = () => groupProps.card;
+    const linkRef = createAgentLinkRef(card);
+    const mainKey = () => host().selectedAgentMainSessionKey(card().id);
+    const section = createMemo(() => sessionSection(card().id));
+    const position = createMemo(() => (section() ? undefined : rosterWindow.position(card().id)));
+    const collapsed = createMemo(() => {
+      const current = section();
+      return current ? host().collapsedSessionSections.has(current.id) : false;
+    });
+    const parkedMain = createParkedProjection(
+      () => host().visibleHomeSession(card().id),
+      presented,
+    );
+    const main = createMemo(() => parkedMain());
+    const summaryRows = createMemo(() => [
+      ...(main() ? [main()!] : []),
+      ...(section()?.rows ?? []),
+    ]);
+    const headerSummary = createMemo<TeamSessionSlotsProps>(() => {
+      const rows = summaryRows();
+      return {
+        rows,
+        includeChildren: true,
+        childCount: 0,
+        groupConflicts: rows.reduce((count, row) => count + (row.workspaceConflictCount ?? 0), 0),
+        statusOnly: true,
+      };
+    });
+    const active = () =>
+      isSessionRouteId(host().activeRouteId) &&
+      areUiSessionKeysEquivalent(host().getRouteSessionKey(), mainKey());
+    return (
+      <section
+        class={[
+          "sidebar-agent-roster__group",
+          {
+            "sidebar-agent-roster__group--windowed": position() !== undefined,
+          },
+        ]}
+        style={{
+          position: position() !== undefined ? "absolute" : undefined,
+          "inset-inline": position() !== undefined ? "0" : undefined,
+          top: position(),
+        }}
+        onFocusIn={() => rosterWindow.focus(card().id)}
+        data-agent-group={card().id}
+        aria-label={card().name}
+      >
+        <div
+          class={[
+            "sidebar-agent-roster__header session-row-host",
+            {
+              "sidebar-agent-roster__header--current": active(),
+              "sidebar-agent-roster__header--sessions": section() !== undefined,
+            },
+          ]}
+          onContextMenu={(event) => openContextMenu(card().id, event)}
+          onKeyDown={(event) => openContextMenu(card().id, event)}
+        >
+          <a
+            ref={linkRef}
+            class="sidebar-agent-roster__row"
+            data-agent-id={card().id}
+            href={card().target.href}
+            aria-current={active() ? "page" : undefined}
+            onClick={(event: MouseEvent) =>
+              handleNavigationClick(event, () => host().openMainSession(card().id))
+            }
+          >
+            <span class="sidebar-agent-roster__avatar" aria-hidden="true">
+              <Show
+                when={isDeleting(card().id)}
+                fallback={
+                  <SessionGlyph
+                    circular
+                    content={<AgentIdentityAvatar agent={card()} />}
+                    running={card().activeNow}
+                  />
+                }
+              >
+                <span class="btn__spinner" />
+              </Show>
+            </span>
+            <span class="sidebar-agent-roster__copy">
+              <span class="sidebar-agent-roster__name">{card().name}</span>
+              <Show when={card().assistantPreview}>
+                <span class="sidebar-agent-roster__preview">{card().assistantPreview}</span>
+              </Show>
+              <Show when={card().activeNow}>
+                <span class="sr-only">{t("agentsHome.working")}</span>
+              </Show>
+            </span>
+          </a>
+          <span class="sidebar-agent-roster__signals">
+            <TeamSessionSlots {...headerSummary()} />
+          </span>
+          <span class="sidebar-agent-roster__actions">
+            {agentMenu(card)}
+            <Show when={section()}>
+              {(current) => (
+                <button
+                  type="button"
+                  class="sidebar-agent-roster__action"
+                  aria-label={t("chat.sidebar.agentSessions", { agent: card().name })}
+                  aria-expanded={collapsed() ? "false" : "true"}
+                  onClick={() => host().toggleSection(current().id)}
+                >
+                  <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
+                </button>
+              )}
+            </Show>
+          </span>
+        </div>
+        <Show when={section()}>
+          {(current) => (
+            <SessionSection host={host()} section={current()} personHeaders={undefined} />
+          )}
+        </Show>
+      </section>
+    );
+  }
 }
 
 declare module "@solidjs/web" {
@@ -430,22 +492,4 @@ declare module "@solidjs/web" {
       "openclaw-sidebar-agent-roster": HTMLAttributes<HTMLElement>;
     }
   }
-}
-
-export function renderSidebarPinnedSession(host: RosterHost, session: () => SidebarRecentSession) {
-  const agentId = createMemo(() => host.sessionNavigationAgentId(session()));
-  const card = createMemo(() => {
-    const cards =
-      cachedRosterCards(host) ??
-      (host.sessionDataContext ? rosterActivityStore(host.sessionDataContext).snapshot.cards : []);
-    return cards.find((agent) => agent.id === agentId());
-  });
-  return (
-    <SessionTree
-      host={host}
-      session={session()}
-      listItem={false}
-      icon={<AgentIdentityAvatar agent={card() ?? { id: agentId() }} />}
-    />
-  );
 }

@@ -1,31 +1,21 @@
-// QA Lab proof: models the ChatGPT account lists run on the default Codex harness, exactly as the
-// picker offers them. Catalog rows come only from fixture HTTP and app-server responses.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createJsonlRequestTailer } from "../../../../scripts/e2e/lib/codex-media-path/jsonl-request-tail.mts";
 import { closeOpenClawAgentDatabasesForTest } from "../../../../src/state/openclaw-agent-db.js";
-import { loadBundledPluginFacade } from "../../../../src/test-utils/bundled-plugin-public-surface.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../../../helpers/fixture-receipts.js";
+import type { FixtureReceiptChannel } from "../../../helpers/fixture-receipts.js";
 import { connectGatewayStatusClient } from "../../../helpers/gateway-e2e-harness.js";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../helpers/openclaw-test-instance.js";
+import type { OpenClawTestInstance } from "../../../helpers/openclaw-test-instance.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
+import {
+  createCodexProductInstance,
+  createCodexReceiptClient,
+} from "./codex-product.test-support.js";
 
-/** Listed by the account only; absent from every static OpenAI route list. */
 const ACCOUNT_ONLY_MODEL = "gpt-account-only-fixture";
-/** The manifest names only its Platform row; the account lists the ChatGPT row. */
 const DAYBREAK_MODEL = "gpt-daybreak-blue-latest";
-/** Known dual-route control. */
 const DUAL_ROUTE_MODEL = "gpt-6-sol";
 const ACCOUNT_MODELS = [ACCOUNT_ONLY_MODEL, DAYBREAK_MODEL, DUAL_ROUTE_MODEL];
 const PLATFORM_MODELS = [DAYBREAK_MODEL, DUAL_ROUTE_MODEL];
@@ -53,15 +43,9 @@ let receiptClientUrl: string;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-  const clientPath = path.join(tempDirs.make("codex-route-receipts-"), "client.mjs");
-  await fs.writeFile(
-    clientPath,
-    `${fixtureReceiptClientSource(receipts.endpoint)}
-export { sendReceipt };
-`,
-  );
-  receiptClientUrl = pathToFileURL(clientPath).href;
+  ({ receipts, receiptClientUrl } = await createCodexReceiptClient(
+    tempDirs.make("codex-route-receipts-"),
+  ));
 });
 
 afterAll(async () => {
@@ -74,7 +58,6 @@ afterEach(async () => {
   instance = undefined;
 });
 
-/** Serves the ChatGPT and Platform model lists the preload routes to this loopback origin. */
 async function startModelListFixture() {
   const server = createServer((request, response) => {
     const requestPath = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -120,63 +103,23 @@ async function startModelListFixture() {
 }
 
 async function startRouteGateway(credentials: Credentials) {
-  const { CODEX_APP_SERVER_VERSION } = await loadBundledPluginFacade<{
-    CODEX_APP_SERVER_VERSION: string;
-  }>({ pluginId: "codex", artifactBasename: "test-api.js" });
   const modelLists = await startModelListFixture();
   const root = tempDirs.make("codex-route-");
   const clockFile = path.join(root, "clock-offset");
   await fs.writeFile(clockFile, "0");
-  // Routes the real openai catalog hook, including inside the catalog worker, to the fixture.
   const preload = new URL("./quota-reset-preload.mjs", import.meta.url);
   preload.searchParams.set("fixture", modelLists.baseUrl);
   preload.searchParams.set("clock", clockFile);
   preload.searchParams.set("catalog", "1");
   preload.searchParams.set("platformCatalog", "1");
-  const appServerFixture = fileURLToPath(
-    new URL("./codex-auth-app-server.fixture.mjs", import.meta.url),
-  );
-  const gateway = await createOpenClawTestInstance({
+  const gateway = await createCodexProductInstance({
     name: `qa-codex-account-model-route-${credentials.replace("+", "-")}`,
+    receiptClientUrl,
+    model: `openai/${DUAL_ROUTE_MODEL}`,
+    openaiCatalog: true,
     gatewayCommandPrefix: [process.execPath, "--import", preload.href],
     startTimeoutMs: 120_000,
-    env: {
-      OPENCLAW_AGENT_HARNESS_FALLBACK: "none",
-      OPENCLAW_QA_CODEX_APP_SERVER_VERSION: CODEX_APP_SERVER_VERSION,
-      OPENCLAW_QA_CODEX_AUTH_APP_SERVER_MODELS: ACCOUNT_MODELS.join(","),
-      OPENCLAW_SKIP_PROVIDERS: undefined,
-      OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-    },
-    config: {
-      plugins: {
-        enabled: true,
-        allow: ["codex", "openai"],
-        entries: {
-          openai: { enabled: true },
-          codex: {
-            enabled: true,
-            config: {
-              appServer: {
-                mode: "yolo",
-                command: process.execPath,
-                args: [appServerFixture, receiptClientUrl],
-                requestTimeoutMs: REQUEST_TIMEOUT_MS,
-              },
-            },
-          },
-        },
-      },
-      agents: {
-        defaults: {
-          // No agentRuntime override: these turns take the default runtime.
-          model: { primary: `openai/${DUAL_ROUTE_MODEL}`, fallbacks: [] },
-          workspace: "~/workspace",
-          skipBootstrap: true,
-          timeoutSeconds: 60,
-          sandbox: { mode: "off" },
-        },
-      },
-    },
+    env: { OPENCLAW_QA_CODEX_AUTH_APP_SERVER_MODELS: ACCOUNT_MODELS.join(",") },
   });
   instance = gateway;
   const stopModelLists = modelLists.close;
@@ -202,7 +145,6 @@ async function startRouteGateway(credentials: Credentials) {
   if (credentials !== "chatgpt") {
     profiles[API_KEY_PROFILE_ID] = { type: "api_key", provider: "openai", key: API_KEY };
   }
-  // Like a fresh sign-in: stored profiles, no explicit auth order.
   await gateway.state.writeAuthProfiles({ version: 1, profiles });
   await gateway.startGateway();
   return {
@@ -220,7 +162,6 @@ async function runRouteTurns(params: {
   const { gateway, appServerLog } = await startRouteGateway(params.credentials);
   const client = await connectGatewayStatusClient(gateway);
   try {
-    // The picker path publishes the account catalog; turns admit against what it showed.
     const listed = await client.request<{
       models?: Array<{ id?: string; provider?: string; available?: boolean }>;
     }>("models.list", { agentId: "main", refresh: true }, { timeoutMs: REQUEST_TIMEOUT_MS });

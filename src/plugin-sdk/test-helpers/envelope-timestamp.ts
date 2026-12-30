@@ -1,6 +1,3 @@
-/**
- * Shared helpers for asserting envelope timestamp normalization in channel tests.
- */
 import {
   formatUtcTimestamp,
   formatZonedTimestamp,
@@ -43,8 +40,4 @@ export function formatEnvelopeTimestamp(date: Date, zone: EnvelopeTimestampZone 
     formatZonedTimestamp(date, { timeZone: trimmedZone, displaySeconds: true }) ??
     formatUtcTimestamp(date, { displaySeconds: true });
   return weekday ? `${weekday} ${ts}` : ts;
-}
-
-export function formatLocalEnvelopeTimestamp(date: Date): string {
-  return formatEnvelopeTimestamp(date, "local");
 }

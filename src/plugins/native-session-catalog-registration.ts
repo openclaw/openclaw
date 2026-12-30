@@ -20,7 +20,6 @@ function hasReadableNativeCatalogConfig(): boolean {
     fs.accessSync(configPath, fs.constants.R_OK);
     return true;
   } catch {
-    // Missing, unreadable, and dangling paths cannot establish the legacy default.
     return false;
   }
 }
@@ -47,9 +46,6 @@ function guardCatalogListOperation(
       return step;
     },
     close() {
-      if (closed) {
-        return;
-      }
       closed = true;
       const closing = operation;
       operation = undefined;
@@ -103,10 +99,7 @@ export function createNativeSessionCatalogGate(params: {
                 ),
             }
           : {}),
-        read: async (request) => {
-          assertEnabled();
-          return provider.read(request);
-        },
+        read: guard(provider.read),
         ...(continueSession
           ? {
               continueSession: guard(continueSession),

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Sourced by trusted CI steps; native check owners still run every command.
+
 ci_static_kind="$1"
 case "$ci_static_kind" in
   tsgo|oxlint) ;;
@@ -17,7 +17,7 @@ run_static_check() {
   else
     child_exit=$?
   fi
-  # Timeouts and cancellation deliberately stop admitting new work.
+
   if [ "$child_exit" = 124 ] || [ "$child_exit" -ge 128 ]; then
     exit "$child_exit"
   fi

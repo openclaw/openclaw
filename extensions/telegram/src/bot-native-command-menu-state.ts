@@ -1,4 +1,3 @@
-// Owns Telegram command-menu identity and durable locale state.
 import type { LanguageCode } from "grammy/types";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -12,7 +11,6 @@ import {
 const TELEGRAM_MENU_LOCALE_LEDGER_VERSION = 1;
 const TELEGRAM_MENU_LOCALE_LEDGER_NAMESPACE = "telegram.command-menu-locales";
 const TELEGRAM_MENU_LOCALE_LEDGER_MAX_ENTRIES = 1_000;
-// Record exhaustiveness makes grammY language-code additions or removals fail typecheck.
 const TELEGRAM_MENU_LANGUAGE_CODE_RECORD = {
   ab: true,
   aa: true,
@@ -242,7 +240,7 @@ function isTelegramMenuLanguageCode(languageCode: string): languageCode is Langu
   return Object.hasOwn(TELEGRAM_MENU_LANGUAGE_CODE_RECORD, languageCode);
 }
 
-export function normalizeTelegramMenuLanguageCode(languageCode: string): LanguageCode | null {
+function normalizeTelegramMenuLanguageCode(languageCode: string): LanguageCode | null {
   const normalized = languageCode.trim().toLowerCase();
   return isTelegramMenuLanguageCode(normalized) ? normalized : null;
 }
@@ -290,7 +288,6 @@ export async function readTelegramMenuLocaleLedger(params: {
         }),
       ),
     ].toSorted();
-    // Old malformed cache rows are read best effort; normal publication owns the next write.
     return { store, value: { version: TELEGRAM_MENU_LOCALE_LEDGER_VERSION, languageCodes } };
   } catch (error) {
     params.runtime.error?.(
@@ -316,7 +313,6 @@ export async function persistTelegramMenuLocaleLedger(params: {
     await params.read.store.delete(params.botId);
     return;
   }
-  // Record locale intent before publishing so partial writes remain cleanup-visible.
   await params.read.store.register(params.botId, {
     version: TELEGRAM_MENU_LOCALE_LEDGER_VERSION,
     languageCodes: params.languageCodes,

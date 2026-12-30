@@ -1,6 +1,7 @@
 import {
+  BLOCKQUOTE_MARKERS_ONLY_LINE,
   projectOffset,
-  type MarkdownIRWithBlockMetadata,
+  type MarkdownIRWithMetadata,
   type StructuralStyle,
   type TextEdit,
 } from "./text-styles-shared.js";
@@ -8,7 +9,7 @@ import type { MarkdownSource } from "./text-styles-source-spans.js";
 import { TextStyle, type Style } from "./zca-constants.js";
 
 export function collectStructuralStyles(
-  ir: MarkdownIRWithBlockMetadata,
+  ir: MarkdownIRWithMetadata,
   offsets: number[],
   projectedText: string,
 ): StructuralStyle[] {
@@ -352,7 +353,7 @@ export function restoreTrailingNewlines(
         lastContentLine < (block.sourceEndLine ?? 0),
     ) &&
     (/^[ \t]*$/u.test(sourceLines[lastContentLine] ?? "") ||
-      /^(?: {0,3}>[ \t]?)+[ \t]*$/u.test(sourceLines[lastContentLine] ?? ""))
+      BLOCKQUOTE_MARKERS_ONLY_LINE.test(sourceLines[lastContentLine] ?? ""))
   ) {
     lastContentLine -= 1;
   }

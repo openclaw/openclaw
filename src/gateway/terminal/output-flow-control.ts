@@ -17,7 +17,6 @@ type TerminalOutputControllerOptions = {
   emit: (connIds: readonly string[], data: string, seq: number) => void;
 };
 
-/** Couples PTY output batching to the live recipient WebSockets' send pressure. */
 export class TerminalOutputController {
   private chunks: string[] = [];
   private bufferedBytes = 0;
@@ -28,11 +27,8 @@ export class TerminalOutputController {
   private desiredPaused = false;
   private reassertTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly options: TerminalOutputControllerOptions) {
-    this.options = { ...options };
-  }
+  constructor(private readonly options: TerminalOutputControllerOptions) {}
 
-  /** Cumulative UTF-16 end offset across streamed and detached output. */
   get endOffset(): number {
     return this.endOffsetValue;
   }
@@ -67,8 +63,10 @@ export class TerminalOutputController {
     if (interactive) {
       this.flush();
     } else if (!this.coalesceTimer && this.chunks.length > 0) {
-      this.coalesceTimer = setTimeout(() => this.flush(), TERMINAL_OUTPUT_COALESCE_WINDOW_MS);
-      this.coalesceTimer.unref?.();
+      this.coalesceTimer = setTimeout(
+        () => this.flush(),
+        TERMINAL_OUTPUT_COALESCE_WINDOW_MS,
+      ).unref();
     }
   }
 
@@ -76,12 +74,10 @@ export class TerminalOutputController {
     this.lastInputAtMs = Date.now();
   }
 
-  /** Reassesses flow control immediately when the live recipient set changes. */
   reconcileRecipients(): void {
     this.reconcile(this.options.getConnIds());
   }
 
-  /** Flushes existing viewers, then aligns live frames after the attach snapshot. */
   prepareViewerAttach(): void {
     this.flush();
     this.emittedOffset = this.endOffsetValue;
@@ -89,8 +85,6 @@ export class TerminalOutputController {
 
   resetOwnership(): void {
     this.clear();
-    // Cleared bytes remain in the attach snapshot; the next live frame starts
-    // after that authoritative replay high-water mark.
     this.emittedOffset = this.endOffsetValue;
     this.lastInputAtMs = Number.NEGATIVE_INFINITY;
     if (this.reassertTimer) {
@@ -99,12 +93,8 @@ export class TerminalOutputController {
     }
   }
 
-  dispose(opts?: { flush?: boolean }): void {
-    if (opts?.flush) {
-      this.flush();
-    } else {
-      this.clear();
-    }
+  dispose(): void {
+    this.clear();
     if (this.reassertTimer) {
       clearInterval(this.reassertTimer);
       this.reassertTimer = null;
@@ -152,7 +142,6 @@ export class TerminalOutputController {
     } else if (bufferedAmount <= TERMINAL_OUTPUT_LOW_WATER_BYTES) {
       this.desiredPaused = false;
     }
-    // Periodic probes reassert both states so a missed native resume cannot wedge the shell.
     if (reassert || previous !== this.desiredPaused) {
       this.applyFlowControl();
     }
@@ -165,8 +154,7 @@ export class TerminalOutputController {
     this.reassertTimer = setInterval(
       () => this.reconcile(this.options.getConnIds(), true),
       TERMINAL_OUTPUT_REASSERT_MS,
-    );
-    this.reassertTimer.unref?.();
+    ).unref();
   }
 
   private maxBufferedAmount(connIds: readonly string[]): number | undefined {
@@ -183,8 +171,6 @@ export class TerminalOutputController {
   private applyFlowControl(): void {
     try {
       this.options.backend[this.desiredPaused ? "pause" : "resume"]();
-    } catch {
-      // The failsafe timer reasserts the desired state after native failures.
-    }
+    } catch {}
   }
 }

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasNodeErrorCode, pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { assertNoSymlinkParents } from "openclaw/plugin-sdk/security-runtime";
 import {
   MantisCommandCleanupError,
@@ -21,10 +22,9 @@ type MantisCleanupDeadline = {
 };
 
 class MantisCleanupDeadlineError extends Error {
-  constructor(deadline: MantisCleanupDeadline, operation: string, cause?: unknown) {
+  constructor(deadline: MantisCleanupDeadline, operation: string) {
     super(
       `${deadline.lane} worktree cleanup exceeded its total ${deadline.timeoutMs}ms deadline while ${operation}`,
-      cause === undefined ? undefined : { cause },
     );
     this.name = "MantisCleanupDeadlineError";
   }
@@ -45,7 +45,6 @@ function resolveMantisCleanupRemainingMs(
   deadline: MantisCleanupDeadline,
   operation: string,
 ): number {
-  // Bound Git commands; local filesystem operations are not cancellable.
   const remainingMs = deadline.expiresAtMs - Date.now();
   if (remainingMs <= 0) {
     throw new MantisCleanupDeadlineError(deadline, operation);
@@ -59,25 +58,9 @@ function rethrowMantisCleanupBoundaryError(error: unknown): void {
   }
 }
 
-function isNotFoundError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
 function isPathWithinOrEqual(parentPath: string, childPath: string): boolean {
   const relative = path.relative(parentPath, childPath);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
-async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.lstat(filePath);
-    return true;
-  } catch (error) {
-    if (isNotFoundError(error)) {
-      return false;
-    }
-    throw error;
-  }
 }
 
 async function verifyMantisDirectoryOwnership(params: {
@@ -98,7 +81,7 @@ async function verifyMantisDirectoryOwnership(params: {
     try {
       stat = await fs.lstat(directory, { bigint: true });
     } catch (error) {
-      if (isNotFoundError(error)) {
+      if (hasNodeErrorCode(error, "ENOENT")) {
         return false;
       }
       throw error;
@@ -116,7 +99,7 @@ async function normalizeWorktreePath(filePath: string, repoRoot: string): Promis
   try {
     return await fs.realpath(resolvedPath);
   } catch (error) {
-    if (!isNotFoundError(error)) {
+    if (!hasNodeErrorCode(error, "ENOENT")) {
       throw error;
     }
   }
@@ -150,8 +133,6 @@ async function listRegisteredWorktreePaths(params: {
     listResult = await list(true);
   } catch (nulListError) {
     rethrowMantisCleanupBoundaryError(nulListError);
-    // Git gained `worktree list -z` in 2.36. Older porcelain is safe for the
-    // generated path unless an ancestor contains a newline.
     if (params.worktreeDir.includes("\n")) {
       throw new Error(
         `${params.lane} worktree cleanup cannot verify a newline-containing path with legacy Git`,
@@ -194,7 +175,7 @@ function createCleanupVerificationAggregate(params: {
 type RemoveMantisWorktreeParams = {
   commandTimeouts: MantisCommandTimeouts;
   lane: "baseline" | "candidate";
-  ownership?: MantisDirectoryOwnership;
+  ownership: MantisDirectoryOwnership;
   repoRoot: string;
   runner: MantisCommandRunner;
   worktreeDir: string;
@@ -220,20 +201,6 @@ async function removeMantisWorktreeBeforeDeadline(
   const listRegisteredPaths = () =>
     listRegisteredWorktreePaths({ ...params, createExecution: createCleanupExecution });
 
-  if (!ownership) {
-    const registeredWorktreePaths = await listRegisteredPaths();
-    if (!registeredWorktreePaths.includes(normalizedWorktreeDir)) {
-      if (await pathExists(params.worktreeDir)) {
-        throw retainedDirectoryError(
-          new Error("the failed worktree add did not yield an ownership receipt"),
-        );
-      }
-      return;
-    }
-    throw new Error(`${params.lane} worktree cleanup left registered path ${params.worktreeDir}`, {
-      cause: new Error("Mantis cannot prove ownership without a directory receipt"),
-    });
-  }
   const verifyOwnership = () =>
     verifyMantisDirectoryOwnership({
       ownership,
@@ -252,9 +219,6 @@ async function removeMantisWorktreeBeforeDeadline(
 
   let removeError: unknown;
   try {
-    // The helper binds cwd before checking the receipt, then Git resolves `.`
-    // through that pinned cwd. A pathname replacement is preserved or makes
-    // Git fail; it is never selected as the removal target.
     await runMantisCommand({
       command: "git",
       args: ["worktree", "remove", "--force", "--", "."],
@@ -291,18 +255,14 @@ async function removeMantisWorktreeBeforeDeadline(
     });
   }
 
-  if (await pathExists(params.worktreeDir)) {
+  if (await pathEntryExists(params.worktreeDir)) {
     try {
       const stillOwned = await verifyOwnership();
       const entries = stillOwned ? await fs.readdir(params.worktreeDir) : undefined;
       if (entries?.length === 0) {
-        // Git no longer owns this unique prepared directory. Keep the empty
-        // inode rather than deleting through a pathname race.
         return;
       }
-    } catch {
-      // The retained-path error below reports the safe fail-closed outcome.
-    }
+    } catch {}
     throw retainedDirectoryError(
       removeError ?? new Error("Git reported success but left the directory"),
     );
@@ -334,7 +294,7 @@ export async function removeLegacyMantisWorktrees(params: {
     stage: "worktree-cleanup",
     timeoutMs: resolveMantisCleanupRemainingMs(deadline, "listing legacy worktrees"),
   });
-  if (!(await pathExists(legacyRoot))) {
+  if (!(await pathEntryExists(legacyRoot))) {
     return;
   }
   const normalizedLegacyRoot = await normalizeWorktreePath(legacyRoot, params.repoRoot);
@@ -346,14 +306,12 @@ export async function removeLegacyMantisWorktrees(params: {
     worktreeDir: legacyRoot,
   });
   for (const lane of ["baseline", "candidate"] as const) {
-    // Share the absolute expiry while attributing any timeout to the lane that
-    // was active when the remaining budget ran out.
     const laneDeadline = { ...deadline, lane };
     const worktreeDir = path.join(legacyRoot, lane);
     if (!registeredPaths.includes(path.join(normalizedLegacyRoot, lane))) {
       continue;
     }
-    if (!(await pathExists(worktreeDir))) {
+    if (!(await pathEntryExists(worktreeDir))) {
       throw new Error(`${lane} legacy worktree cleanup left registered path ${worktreeDir}`, {
         cause: new Error("the historical Mantis worktree path is missing"),
       });

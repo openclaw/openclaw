@@ -27,9 +27,6 @@ export async function readGeneratedHtmlProvenance(
     { context, current: true },
   );
   context.admission.assertCurrent();
-  if (!reply) {
-    return undefined;
-  }
   return reply;
 }
 
@@ -58,7 +55,6 @@ export async function writeGeneratedHtmlProvenance(
     ) {
       return receipt.facts.result;
     }
-    // Unknown outcomes retain their original error and are never replayed.
     throw error;
   }
 }
@@ -93,9 +89,8 @@ export async function pruneGeneratedHtmlProvenance(
   if (stale.length === 0) {
     return;
   }
-  const removed = await writeGeneratedHtmlProvenance(context, {
+  await writeGeneratedHtmlProvenance(context, {
     type: "generatedHtmlProvenance.prune",
     input: stale,
   });
-  logVerbose(`trusted-html prune removed ${removed} stale marker(s)`);
 }

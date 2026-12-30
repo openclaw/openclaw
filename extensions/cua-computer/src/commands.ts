@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  COMPUTER_USE_V2_ACTION_NAMES,
   parseComputerActParamsJSON,
   parseScreenSnapshotParamsJSON,
   type ComputerActParams,
@@ -14,7 +13,7 @@ import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { createRastermill } from "rastermill";
 import { z } from "zod";
 import type { CuaComputerActParams } from "./action-targets.js";
-import { normalizeModifiers, parseKeyChord, scalePoint } from "./actions.js";
+import { CLICK_ACTIONS, normalizeModifiers, parseKeyChord, scalePoint } from "./actions.js";
 import {
   ClickButton,
   ScrollDirection,
@@ -22,7 +21,12 @@ import {
   type CuaDriverSession,
   type CuaToolResult,
 } from "./driver-client.js";
-import { actionEnvelope, platformActions, projectedToolDetails } from "./driver-result.js";
+import {
+  actionEnvelope,
+  CUA_WIRE_ACTION_NAMES,
+  platformActions,
+  projectedToolDetails,
+} from "./driver-result.js";
 import { createLazyCuaExecutionResources } from "./execution-resources.js";
 import type { CuaExecutionState } from "./execution-state.js";
 import {
@@ -39,10 +43,6 @@ import { closeRecordingExecution } from "./recording-actions.js";
 import { handleWindowAct } from "./window-actions.js";
 
 const AVAILABILITY_POLL_MS = 5_000;
-const CUA_WIRE_ACTION_NAMES = COMPUTER_USE_V2_ACTION_NAMES.slice(1, 14);
-// Rastermill enforces inputPixels before resizing, so this must clear the native
-// capture, not the delivered frame. 8K (7680x4320 = ~33.2M) is a valid primary
-// display; budget above it so full-resolution snapshots reach the downscaler.
 const MAX_IMAGE_PIXELS = 40_000_000;
 const CUA_DRIVER_ENDPOINT_ENV = "OPENCLAW_CUA_DRIVER_ENDPOINT";
 
@@ -67,27 +67,6 @@ const ScreenSizeSchema = z.object({
   height: z.number().int().positive(),
   scale_factor: z.number().positive(),
 });
-
-type ImageProcessor = {
-  encode(
-    input: Buffer,
-    options: {
-      format: "jpeg" | "png";
-      quality?: number;
-      resize?: { maxSide: number; enlarge: false };
-    },
-  ): Promise<{ data: Buffer; width: number; height: number }>;
-};
-
-type CuaComputerProviderOptions = {
-  platform?: NodeJS.Platform;
-  env?: NodeJS.ProcessEnv;
-  driver?: CuaDriverSession;
-  createDriver?: () => CuaDriverSession;
-  imageProcessor?: ImageProcessor;
-  setInterval?: typeof setInterval;
-  clearInterval?: typeof clearInterval;
-};
 
 function resolveMacOsMcpEndpoint(
   env: NodeJS.ProcessEnv,
@@ -191,15 +170,13 @@ function resolveImageCommand(command: string, env: NodeJS.ProcessEnv): string | 
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
         return candidate;
-      } catch {
-        // Continue through PATH.
-      }
+      } catch {}
     }
   }
   return null;
 }
 
-function createImageProcessor(env: NodeJS.ProcessEnv): ImageProcessor {
+function createImageProcessor(env: NodeJS.ProcessEnv) {
   return createRastermill({
     execution: "auto",
     limits: { inputPixels: MAX_IMAGE_PIXELS, outputPixels: MAX_IMAGE_PIXELS },
@@ -212,7 +189,7 @@ function clickArgs(
   platform: NodeJS.Platform,
   frame: CuaLastFrame,
   params: CuaComputerActParams,
-  button: ClickButton,
+  button: "left" | "right" | "middle",
   count: 1 | 2 | 3,
 ) {
   const point = scalePoint(frame, params.x, params.y, params.action);
@@ -224,7 +201,9 @@ function clickArgs(
   }
   return {
     ...point,
-    button,
+    button: { left: ClickButton.Left, right: ClickButton.Right, middle: ClickButton.Middle }[
+      button
+    ],
     count,
   };
 }
@@ -250,7 +229,6 @@ async function handleDesktopAct(
   params: ComputerActParams,
   signal?: AbortSignal,
 ): Promise<string> {
-  // `wait` is local pacing in core and never reaches the native wire.
   if (!(CUA_WIRE_ACTION_NAMES as readonly string[]).includes(params.action)) {
     throw new Error(`COMPUTER_UNSUPPORTED_ACTION: ${params.action}`);
   }
@@ -268,10 +246,6 @@ async function handleDesktopAct(
     );
   }
 
-  // Every action targets the primary desktop, a global SendInput/XTest/wayland_desktop
-  // injection that is inherently foreground and ignores delivery_mode (that
-  // background-vs-foreground contract is window-targeted only). We deliberately
-  // never send delivery_mode.
   let result: CuaToolResult;
   switch (desktopParams.action) {
     case "type": {
@@ -282,9 +256,6 @@ async function handleDesktopAct(
       break;
     }
     case "key": {
-      // press_key applies the modifier array on every backend: X11 via XTest,
-      // and native Wayland by internally promoting a modifier chord to
-      // hotkey_focused. No separate hotkey call is needed for chords.
       const chord = parseKeyChord(desktopParams.keys, platform);
       result = assertToolSuccess(await driver.pressKey(chord, signal), "press_key");
       break;
@@ -298,10 +269,6 @@ async function handleDesktopAct(
           "COMPUTER_UNSUPPORTED_ACTION: modifier-held scroll is unsupported by cua-driver",
         );
       }
-      // Desktop-scope scroll requires explicit coordinates, and they must be
-      // frame-authorized like clicks. We deliberately do not synthesize a point
-      // from get_cursor_position: that mixes cursor and capture coordinate
-      // spaces across X11/Wayland/Windows and would scroll an unverified target.
       const frame = await currentFrame(driver, frameState, desktopParams, signal);
       const point = scalePoint(frame, desktopParams.x, desktopParams.y, desktopParams.action);
       const direction = {
@@ -314,7 +281,6 @@ async function handleDesktopAct(
         await driver.scroll(
           {
             direction,
-            // Schema guarantees a positive amount; cap at the driver's max of 50.
             amount: BigInt(Math.min(50, desktopParams.scrollAmount ?? 3)),
             ...point,
           },
@@ -332,18 +298,7 @@ async function handleDesktopAct(
         case "middle_click":
         case "double_click":
         case "triple_click": {
-          const button =
-            desktopParams.action === "right_click"
-              ? ClickButton.Right
-              : desktopParams.action === "middle_click"
-                ? ClickButton.Middle
-                : ClickButton.Left;
-          const count =
-            desktopParams.action === "double_click"
-              ? 2
-              : desktopParams.action === "triple_click"
-                ? 3
-                : 1;
+          const { button, count } = CLICK_ACTIONS[desktopParams.action];
           result = assertToolSuccess(
             await driver.click(clickArgs(platform, frame, desktopParams, button, count), signal),
             "click",
@@ -365,8 +320,6 @@ async function handleDesktopAct(
                 fromY: from.y,
                 toX: to.x,
                 toY: to.y,
-                // CUA caps desktop drag duration at 10 seconds; clamp rather than
-                // rejecting a valid computer.act request at the SDK boundary.
                 ...(desktopParams.durationMs === undefined
                   ? {}
                   : { durationMs: BigInt(Math.min(10_000, desktopParams.durationMs)) }),
@@ -390,43 +343,34 @@ async function handleDesktopAct(
   );
 }
 
-export function createCuaComputerProvider(
-  options: CuaComputerProviderOptions = {},
-): ComputerUseProvider {
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
+export function createCuaComputerProvider(): ComputerUseProvider {
+  const platform = process.platform;
+  const env = process.env;
   const macOsEndpoint = platform === "darwin" ? resolveMacOsMcpEndpoint(env) : undefined;
   const generation = `cua-computer-v2:${randomUUID()}`;
   let ownedAvailabilityDriver: CuaDriverSession | undefined;
   let availabilityDisposal: Promise<void> | undefined;
   let stopped = false;
-  const createDriver =
-    options.createDriver ??
-    (macOsEndpoint ? () => createCuaMcpDriver({ ...macOsEndpoint, env }) : createCuaDriver);
+  const createDriver = macOsEndpoint
+    ? () => createCuaMcpDriver({ ...macOsEndpoint, env })
+    : createCuaDriver;
   const availabilityDriver = () => {
     if (stopped) {
       throw new Error("COMPUTER_DRIVER_UNAVAILABLE: cua-computer is stopping");
     }
-    return options.driver ?? (ownedAvailabilityDriver ??= createDriver());
+    return (ownedAvailabilityDriver ??= createDriver());
   };
   const disposeAvailabilityDriver = () => {
     stopped = true;
-    // Driver disposal is terminal; every stop must observe its actual result.
     return (availabilityDisposal ??= Promise.resolve().then(async () => {
       const current = ownedAvailabilityDriver;
       ownedAvailabilityDriver = undefined;
       await current?.dispose();
     }));
   };
-  const imageProcessor = options.imageProcessor ?? createImageProcessor(env);
-  const interval = options.setInterval ?? setInterval;
-  const clear = options.clearInterval ?? clearInterval;
+  const imageProcessor = createImageProcessor(env);
   const isSupportedPlatform =
     platform === "linux" || platform === "win32" || macOsEndpoint !== undefined;
-  // The app injects the endpoint only after the host-owned daemon socket is
-  // accepting connections. Node-host manifests are one-shot, so the validated
-  // endpoint is the synchronous macOS readiness lease; invocation still
-  // awaits the MCP initialize handshake and fails visibly if it cannot attach.
   const isAvailable = () =>
     macOsEndpoint !== undefined || (isSupportedPlatform && availabilityDriver().isAvailable());
 
@@ -454,7 +398,7 @@ export function createCuaComputerProvider(
     },
     watchAvailability: (_context, onChange) => {
       let knownAvailable = isAvailable();
-      const timer = interval(() => {
+      const timer = setInterval(() => {
         availabilityDriver().resetAvailabilityCache();
         const available = isAvailable();
         if (available !== knownAvailable) {
@@ -464,7 +408,7 @@ export function createCuaComputerProvider(
       }, AVAILABILITY_POLL_MS);
       timer.unref?.();
       return () => {
-        clear(timer);
+        clearInterval(timer);
         return disposeAvailabilityDriver();
       };
     },
@@ -472,7 +416,7 @@ export function createCuaComputerProvider(
       if (stopped) {
         throw new Error("COMPUTER_DRIVER_UNAVAILABLE: cua-computer is stopping");
       }
-      const executionDriver = options.driver ?? createDriver();
+      const executionDriver = createDriver();
       const resources = createLazyCuaExecutionResources();
       const executionState: CuaExecutionState = { resources, recording: {} };
       const queue = new KeyedAsyncQueue();
@@ -486,14 +430,11 @@ export function createCuaComputerProvider(
         try {
           await executionDriver.prepareExecution?.(signal, assertAuthority);
         } finally {
-          // Released recording ownership must not survive an interrupted renewal.
           if (frameState.generation !== executionDriver.generation) {
             executionState.recording.active = undefined;
           }
         }
-        // Close/cancellation can arrive while the native health call is pending.
         assertAuthority();
-        // Renewal revokes refs before action validation, not after dispatch.
         adoptGeneration(frameState, executionDriver.generation);
       };
       let closing = false;
@@ -522,10 +463,6 @@ export function createCuaComputerProvider(
             const quality = Math.min(1, Math.max(0.05, params.quality ?? 0.72));
             const desktop = await executionDriver.getDesktopState(signal);
             const geometry = desktopGeometry(desktop);
-            // Windows and Linux report capture and input geometry in the same
-            // physical-pixel space. macOS intentionally reports logical screen
-            // points plus native Retina pixels; its desktop tools consume the
-            // native screenshot coordinates and undo that scale internally.
             if (
               platform !== "darwin" &&
               (geometry.screenWidth !== geometry.screenshotWidth ||

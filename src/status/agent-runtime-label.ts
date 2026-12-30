@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-// Agent runtime label helpers format provider, model, and runtime labels.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -14,8 +13,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 
-// Status runtime labels turn harness/provider/session state into a short
-// operator-facing name, sanitizing any persisted ACP/backend text.
 const AGENT_RUNTIME_LABELS: Readonly<Record<string, string>> = {
   openclaw: "OpenClaw Default",
   codex: "OpenAI Codex",
@@ -24,14 +21,13 @@ const AGENT_RUNTIME_LABELS: Readonly<Record<string, string>> = {
   "google-gemini-cli": "Gemini CLI",
 };
 
-/** Operator-facing name for a runtime id; a plugin-declared label wins over the raw id. */
 export function formatAgentRuntimeName(runtime: string, pluginLabel?: string): string {
   const id = runtime.trim().toLowerCase();
   const label = normalizeOptionalString(pluginLabel);
   return AGENT_RUNTIME_LABELS[id] ?? sanitizeTerminalText(label ?? runtime.trim());
 }
 
-type AgentRuntimeLabelArgs = {
+export function resolveAgentRuntimeLabel(args: {
   config?: OpenClawConfig;
   sessionEntry?: Pick<
     SessionEntry,
@@ -46,13 +42,9 @@ type AgentRuntimeLabelArgs = {
   resolvedHarness?: string;
   fallbackProvider?: string;
   classifyCliProvider?: CliProviderClassifier;
-};
-
-export function resolveAgentRuntimeLabel(args: AgentRuntimeLabelArgs): string {
+}): string {
   const acpAgentRaw = normalizeOptionalString(args.sessionEntry?.acp?.agent);
   const acpAgent = acpAgentRaw ? sanitizeTerminalText(acpAgentRaw) : undefined;
-  // ACP sessions own their displayed runtime because the backend can differ
-  // from the normal model/provider selection path.
   if (acpAgent) {
     const backendRaw = normalizeOptionalString(args.sessionEntry?.acp?.backend);
     const backend = backendRaw ? sanitizeTerminalText(backendRaw) : undefined;
@@ -82,7 +74,6 @@ export function resolveAgentRuntimeLabel(args: AgentRuntimeLabelArgs): string {
   }
 
   const recordedRuntime = normalizeOptionalAgentRuntimeId(args.sessionEntry?.agentHarnessId);
-  // Unlocked harness ids describe transcript history; locked ids describe an active pin.
   const recordedLabel = recordedRuntime ? formatAgentRuntimeName(recordedRuntime) : undefined;
   if (!recordedRuntime || isDefaultAgentRuntimeId(recordedRuntime) || recordedLabel === label) {
     return label;

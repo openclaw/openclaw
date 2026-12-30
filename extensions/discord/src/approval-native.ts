@@ -1,4 +1,4 @@
-import { createApproverRestrictedNativeApprovalCapability } from "openclaw/plugin-sdk/approval-delivery-runtime";
+import { createApproverRestrictedNativeApprovalCapabilityAsync } from "openclaw/plugin-sdk/approval-delivery-runtime";
 import { createLazyChannelApprovalNativeRuntimeAdapterAsync } from "openclaw/plugin-sdk/approval-handler-adapter-runtime";
 import {
   createChannelApproverDmTargetResolverAsync,
@@ -18,14 +18,12 @@ import {
   isDiscordExecApprovalApprover,
   isDiscordExecApprovalClientEnabled,
 } from "./exec-approvals.js";
+import { resolveDiscordDirectTarget } from "./target-parsing.js";
 
 function extractDiscordSessionKind(sessionKey?: string | null): "channel" | "group" | "dm" | null {
   if (!sessionKey) {
     return null;
   }
-  // DM session keys use the `direct` peer kind in the normalized form
-  // (`agent:<id>:discord[:account]:direct:<userId>`); legacy keys may still use
-  // `dm`. Treat both as the same logical kind for downstream comparisons.
   const raw = sessionKey.match(/discord:(?:[^:]+:)?(channel|group|dm|direct):/)?.[1];
   if (raw === "direct") {
     return "dm";
@@ -113,8 +111,8 @@ function createDiscordOriginTargetResolver() {
   });
 }
 
-function createDiscordApprovalCapability() {
-  return createApproverRestrictedNativeApprovalCapability({
+export function getDiscordApprovalCapability() {
+  return createApproverRestrictedNativeApprovalCapabilityAsync({
     channel: "discord",
     channelLabel: "Discord",
     describeExecApprovalSetup: ({
@@ -131,7 +129,7 @@ function createDiscordApprovalCapability() {
       getDiscordExecApprovalApprovers({ cfg, accountId }).length > 0,
     isExecAuthorizedSender: ({ cfg, accountId, senderId }) =>
       isDiscordExecApprovalApprover({ cfg, accountId, senderId }),
-    isNativeDeliveryEnabled: ({ cfg, accountId }) =>
+    isNativeDeliveryEnabled: async ({ cfg, accountId }) =>
       isDiscordExecApprovalClientEnabled({ cfg, accountId }),
     resolveNativeDeliveryMode: ({ cfg, accountId }) =>
       resolveDiscordAccount({ cfg, accountId }).config.execApprovals?.target ?? "dm",
@@ -139,7 +137,10 @@ function createDiscordApprovalCapability() {
     resolveApproverDmTargets: createChannelApproverDmTargetResolverAsync({
       shouldHandleRequest: shouldHandleDiscordApprovalRequest,
       resolveApprovers: ({ cfg, accountId }) => getDiscordExecApprovalApprovers({ cfg, accountId }),
-      mapApprover: (approver) => ({ to: approver }),
+      mapApprover: (approver) => {
+        const target = resolveDiscordDirectTarget({ senderId: approver });
+        return target?.kind === "direct" ? { to: target.to } : null;
+      },
     }),
     notifyOriginWhenDmOnly: true,
     nativeRuntimeAsync: createLazyChannelApprovalNativeRuntimeAdapterAsync({
@@ -151,11 +152,4 @@ function createDiscordApprovalCapability() {
         (await import("./approval-handler.runtime.js")).discordApprovalNativeRuntime,
     }),
   });
-}
-
-let cachedDiscordApprovalCapability: ReturnType<typeof createDiscordApprovalCapability> | undefined;
-
-export function getDiscordApprovalCapability() {
-  cachedDiscordApprovalCapability ??= createDiscordApprovalCapability();
-  return cachedDiscordApprovalCapability;
 }

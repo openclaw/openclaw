@@ -40,11 +40,28 @@ def preflight_testflight!(app:, expected_group_id: nil)
   group
 end
 
-def testflight_train_builds(app:, short_version:)
+def testflight_train_builds(app:, short_version: nil)
   Spaceship::ConnectAPI::Build.all(
     app_id: app.id, version: short_version, platform: Spaceship::ConnectAPI::Platform::IOS,
     includes: "preReleaseVersion,buildBetaDetail", limit: 200
   ).select { |build| build.processing_state == "VALID" && build.expired == false }
+end
+
+def saved_testflight_version
+  path = ENV["OPENCLAW_IOS_RELEASE_PLAN"].to_s
+  JSON.parse(File.read(path)).fetch("appStoreVersion") unless path.empty?
+end
+
+def testflight_review_facts(app:, short_versions:, public_version:)
+  open_versions = short_versions.uniq.select { |version| Gem::Version.new(version) > Gem::Version.new(public_version || "0") }
+  facts = open_versions.flat_map { |version| testflight_train_builds(app: app, short_version: version) }.map do |build|
+    { shortVersion: build.app_version, externalState: build.build_beta_detail&.external_build_state }
+  end.uniq
+  FastlaneCore::UI.message("Open TestFlight versions: #{facts.map { |fact| fact.values.join(" ") }.join(", ")}")
+  if open_versions.any? && facts.none? { |fact| fact[:externalState] }
+    warn "#{"::warning::" if ENV["GITHUB_ACTIONS"] == "true"}App Store Connect returned no TestFlight review states for #{open_versions.join(", ")}. Planning from the package version."
+  end
+  facts
 end
 
 def testflight_build_facts(build, group_build_ids, store_build_ids)
@@ -136,11 +153,23 @@ def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes
     expire_previous_builds: false,
     uses_non_exempt_encryption: false
   )
-  saved_build = Spaceship::ConnectAPI::Build.get(build_id: build.id, includes: "preReleaseVersion,buildBetaDetail")
-  saved_notes = saved_build.get_beta_build_localizations.select { |localization| localization.locale == "en-US" }
-  unless group.fetch_builds.any? { |candidate| candidate.id == build.id } && saved_build.build_beta_detail&.auto_notify_enabled == true &&
-      saved_notes.length == 1 && saved_notes.first.whats_new == expected_notes
-    FastlaneCore::UI.user_error!("TestFlight distribution readback did not match the group, automatic notification, and saved notes; retry staging without uploading again.")
+  # Apple's distribution writes can succeed before all read endpoints agree.
+  # Repeat only reads; never resubmit or notify testers again while waiting.
+  saved_build = nil
+  mismatches = []
+  12.times do |attempt|
+    saved_build = Spaceship::ConnectAPI::Build.get(build_id: build.id, includes: "preReleaseVersion,buildBetaDetail")
+    saved_notes = saved_build.get_beta_build_localizations.select { |localization| localization.locale == "en-US" }
+    mismatches = []
+    mismatches << "group membership" unless group.fetch_builds.any? { |candidate| candidate.id == build.id }
+    mismatches << "automatic notification" unless saved_build.build_beta_detail&.auto_notify_enabled == true
+    mismatches << "saved notes" unless saved_notes.length == 1 && saved_notes.first.whats_new == expected_notes
+    break if mismatches.empty?
+    FastlaneCore::UI.message("TestFlight distribution readback #{attempt + 1}/12 is waiting for: #{mismatches.join(', ')}.")
+    sleep(10) if attempt < 11
+  end
+  unless mismatches.empty?
+    FastlaneCore::UI.user_error!("TestFlight distribution readback did not match #{mismatches.join(', ')} after 12 checks; retry staging without uploading again.")
   end
   state = saved_build.build_beta_detail.external_build_state
   outcome = if TESTFLIGHT_REVIEW_STATES.include?(state)

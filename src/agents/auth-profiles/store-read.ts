@@ -1,4 +1,3 @@
-/** Shared auth-store read policy with synchronous and captured-worker adapters. */
 import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@openclaw/normalization-core/result";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -10,17 +9,26 @@ import {
   loadInheritedAuthProfileStore,
   readRuntimeAuthProfileStoreFromSnapshots,
 } from "./inherited-store.js";
-import { prepareSharedAuthStoreOwnership, resolveSharedAuthStorePath } from "./path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { resolveNativeSharedAuthStorePath } from "./path-resolve.native.js";
 import { mergeAuthProfileStores } from "./persisted.js";
 import { materializePersonalAuthProfile } from "./personal-profiles.js";
 import { mergeRuntimeExternalProfileReferences } from "./runtime-external-profile-references.js";
 import {
   resolveExternalCliOverlayOptions,
+  resolveRuntimeAuthProfileLoadOptions,
   type createAuthProfileStoreRuntimeReader,
   type LoadAuthProfileStoreOptions,
   type PreparedAuthProfileStoreReads,
 } from "./runtime-read.js";
+import {
+  captureAuthProfileStoreScope,
+  getScopedAuthProfileEnv,
+  getScopedSharedAuthStore,
+  isEnvOnlyAuthProfileRuntime,
+  resolveRuntimeAuthProfileAgentDir,
+} from "./runtime-scope.js";
 import {
   createEmptyAuthProfileStore,
   listRuntimeLocalProfileIds,
@@ -31,8 +39,9 @@ import {
 } from "./runtime-snapshot-owner.js";
 import {
   getPreparedRuntimeAuthProfileStoreSnapshotCore,
-  type setRuntimeAuthProfileStoreSnapshot as SetRuntimeAuthProfileStoreSnapshot,
-  type updateRuntimeAuthProfileStoreSnapshot as UpdateRuntimeAuthProfileStoreSnapshot,
+  getRuntimeAuthProfileStoreSnapshotCore,
+  setRuntimeAuthProfileStoreSnapshot,
+  updateRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
 import {
   resolveAuthProfileDatabasePath as resolveAgentAuthPath,
@@ -54,16 +63,11 @@ type EnsureAuthProfileStoreOptions = Pick<
   | "readOnly"
   | "syncExternalCli"
 >;
-type StoreReadHost = Pick<
-  RuntimeReadHost,
-  | "isEnvOnlyAuthProfileRuntime"
-  | "getScopedAuthProfileEnv"
-  | "resolveRuntimeAuthProfileAgentDir"
-  | "resolveRuntimeAuthProfileLoadOptions"
-  | "loadAuthProfileStoreForAgent"
-  | "captureScope"
-> & {
-  getScopedSharedAuthStore: () => AuthProfileStore | undefined;
+type StoreReadHost = Pick<RuntimeReadHost, "loadAuthProfileStoreForAgent"> & {
+  findPersistedAuthProfileCredentialAsync: (params: {
+    agentDir?: string;
+    profileId: string;
+  }) => Promise<AuthProfileStore["profiles"][string] | undefined>;
   resolvePersistedLoadOptions: (
     options: Pick<LoadAuthProfileStoreOptions, "allowKeychainPrompt" | "database"> | undefined,
   ) => { allowKeychainPrompt?: boolean; database?: AuthProfileDatabase };
@@ -73,8 +77,9 @@ type StoreReadHost = Pick<
   overlayExternalAuthProfiles: ReturnType<
     typeof createExternalAuthRuntime
   >["overlayExternalAuthProfiles"];
-  setRuntimeAuthProfileStoreSnapshot: typeof SetRuntimeAuthProfileStoreSnapshot;
-  updateRuntimeAuthProfileStoreSnapshot: typeof UpdateRuntimeAuthProfileStoreSnapshot;
+  withPreparedExternalAuthProfiles: ReturnType<
+    typeof createExternalAuthRuntime
+  >["withPreparedExternalAuthProfiles"];
 };
 
 function hasScopedExternalCliOverlay(options: ExternalCliOverlayOptions): boolean {
@@ -121,18 +126,11 @@ function* readSharedAuthPath(): AuthProfileStoreReadSequence<string> {
 
 export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
   const {
-    isEnvOnlyAuthProfileRuntime,
-    getScopedAuthProfileEnv,
-    getScopedSharedAuthStore,
-    resolveRuntimeAuthProfileAgentDir,
-    resolveRuntimeAuthProfileLoadOptions,
     resolvePersistedLoadOptions,
     loadAuthProfileStoreForAgent,
-    captureScope,
     withPreparedAuthProfileStoreReads,
     overlayExternalAuthProfiles,
-    setRuntimeAuthProfileStoreSnapshot,
-    updateRuntimeAuthProfileStoreSnapshot,
+    withPreparedExternalAuthProfiles,
   } = host;
 
   function readAuthProfileStoreSynchronously(
@@ -166,7 +164,7 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
       }
       step = reads.next(result);
     }
-    return profileId && !captureScope().isolated
+    return profileId && !captureAuthProfileStoreScope().isolated
       ? materializePersonalAuthProfile(step.value, profileId)
       : step.value;
   }
@@ -217,17 +215,30 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     ) => AuthProfileStoreReadSequence,
     agentDir?: string,
     options?: EnsureAuthProfileStoreOptions,
+    withExternalProfiles = false,
   ): Promise<AuthProfileStore> {
     if (isEnvOnlyAuthProfileRuntime()) {
       return Promise.resolve(createEmptyAuthProfileStore());
     }
     return withPreparedAuthProfileStoreReads(agentDir, options, async (prepared) => {
-      const store = await readAuthProfileStoreAsynchronously(
-        prepared,
-        (directory, preparedOptions, env) =>
-          createReads(directory, { ...preparedOptions, profileId: undefined }, env),
-      );
-      return prepared.materializePersonalProfile(store);
+      const read = async () => {
+        prepared.assertCurrent();
+        const store = await readAuthProfileStoreAsynchronously(
+          prepared,
+          (directory, preparedOptions, env) =>
+            createReads(directory, { ...preparedOptions, profileId: undefined }, env),
+        );
+        return prepared.materializePersonalProfile(store);
+      };
+      return withExternalProfiles
+        ? withPreparedExternalAuthProfiles(
+            {
+              config: resolveExternalCliOverlayOptions(prepared.options).config,
+              env: prepared.env,
+            },
+            read,
+          )
+        : read();
     });
   }
 
@@ -256,8 +267,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     >,
     env?: NodeJS.ProcessEnv,
   ): AuthProfileStoreReadSequence<AuthProfileStore | null> {
-    // Ambient snapshots may include non-portable shared profiles. A bounded exec
-    // scope composes its view from the actual local store and its filtered base.
     if (getScopedSharedAuthStore()) {
       return null;
     }
@@ -318,7 +327,7 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     return stripRuntimeExternalProfileMetadata(mergeAuthProfileStores(persistedStore, localStore));
   }
 
-  /** @deprecated Use loadAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. */
+  /** @deprecated Use loadAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   function loadAuthProfileStoreWithoutExternalProfiles(
     agentDir?: string,
     loadOptions?: Pick<
@@ -337,7 +346,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     );
   }
 
-  /** Read persisted auth profiles off-thread without runtime external profiles. */
   async function loadAuthProfileStoreWithoutExternalProfilesAsync(
     agentDir?: string,
     options?: Parameters<typeof loadAuthProfileStoreWithoutExternalProfiles>[1],
@@ -349,7 +357,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     );
   }
 
-  /** Catalog labels use the same persisted-source selection as the credential read. */
   async function loadAuthProfileStoreForCatalogAsync(
     agentDir: string,
     options?: Parameters<typeof loadAuthProfileStoreWithoutExternalProfiles>[1],
@@ -401,7 +408,7 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     return yield* readAuthProfileStoreFromSources(effectiveAgentDir, options, env, true);
   }
 
-  /** @deprecated Use ensureAuthProfileStoreAsync. Supported through 2026-12-31. */
+  /** @deprecated Use ensureAuthProfileStoreAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   function ensureAuthProfileStore(
     agentDir?: string,
     options?: EnsureAuthProfileStoreOptions,
@@ -417,12 +424,11 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     );
   }
 
-  /** Read canonical auth facts off-thread, including runtime and external profile overlays. */
   async function ensureAuthProfileStoreAsync(
     agentDir?: string,
     options?: Parameters<typeof ensureAuthProfileStore>[1],
   ): Promise<AuthProfileStore> {
-    return readPreparedAuthProfileStore(ensureAuthProfileStoreReads, agentDir, options);
+    return readPreparedAuthProfileStore(ensureAuthProfileStoreReads, agentDir, options, true);
   }
 
   function* ensureAuthProfileStoreReads(
@@ -469,9 +475,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
       externalRefresh: true,
     });
     if (hasScopedExternalCliOverlay(externalCli)) {
-      // Scoped turn/control-plane resolution returns only the requested overlay, but the lifecycle
-      // snapshot must retain unrelated external profiles. Publish the merged owner fact so prepared
-      // model and chat metadata generations converge without reopening credential sources.
       if (!isDeepStrictEqual(materialized, runtimeStore)) {
         updateRuntimeAuthProfileStoreSnapshot(materialized, effectiveAgentDir);
       }
@@ -480,7 +483,7 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     return materialized;
   }
 
-  /** @deprecated Use ensureAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. */
+  /** @deprecated Use ensureAuthProfileStoreWithoutExternalProfilesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   function ensureAuthProfileStoreWithoutExternalProfiles(
     agentDir?: string,
     options?: Omit<
@@ -499,7 +502,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     );
   }
 
-  /** Read canonical auth facts off-thread without external profile overlays. */
   async function ensureAuthProfileStoreWithoutExternalProfilesAsync(
     agentDir?: string,
     options?: Parameters<typeof ensureAuthProfileStoreWithoutExternalProfiles>[1],
@@ -568,7 +570,7 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
         );
   }
 
-  /** @deprecated Use ensureAuthProfileStoreForLocalUpdateAsync. Supported through 2026-12-31. */
+  /** @deprecated Use ensureAuthProfileStoreForLocalUpdateAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   function ensureAuthProfileStoreForLocalUpdate(agentDir?: string): AuthProfileStore {
     warnPluginSdkDeprecation({
       family: "auth-profiles",
@@ -618,7 +620,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     options: { config: OpenClawConfig; inheritedAuthDir?: string; skipCredentials?: boolean },
     env: NodeJS.ProcessEnv,
   ): AuthProfileStoreReadSequence<AuthProfileStore | undefined> {
-    // The shared-owner decision is itself a captured read, before selecting published facts.
     if (!options.inheritedAuthDir) {
       yield* readSharedAuthPath();
     }
@@ -652,6 +653,19 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
       { ...readOptions, config: options.config },
       env,
     );
+  }
+
+  async function prepareAuthProfileProvider(params: {
+    agentDir: string;
+    profileId: string;
+  }): Promise<{ provider: string | undefined }> {
+    const provider = getRuntimeAuthProfileStoreSnapshotCore(params.agentDir)?.profiles[
+      params.profileId
+    ]?.provider;
+    if (provider || isEnvOnlyAuthProfileRuntime()) {
+      return { provider };
+    }
+    return { provider: (await host.findPersistedAuthProfileCredentialAsync(params))?.provider };
   }
 
   async function prepareAuthProfileStoreForModelRuntime(
@@ -698,5 +712,6 @@ export function createAuthProfileStoreReadRuntime(host: StoreReadHost) {
     ensureAuthProfileStoreForLocalUpdate,
     ensureAuthProfileStoreForLocalUpdateAsync,
     prepareAuthProfileStoreForModelRuntime,
+    prepareAuthProfileProvider,
   };
 }

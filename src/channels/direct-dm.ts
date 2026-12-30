@@ -51,17 +51,12 @@ type DispatchInboundDirectDmParams = {
   timestamp?: number;
   commandAuthorized?: boolean;
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
-  /** Shipped SDK callers may omit provenance; bundled callers must classify it explicitly. */
   channelIngress?: ResolvedChannelMessageIngress | "unsupported";
-  /** Resolve the exact admitted result after this helper owns the final route. */
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  /** Opaque record-scoped runtime injected by a registered native channel. */
   channelRuntime?: { inbound?: { buildContext?: unknown } };
-  /** Set only after the channel's sender/pairing guard admits this event. */
   inboundAccessAuthorized?: boolean;
-  /** Recheck channel-owned live authority after preparation and at effect initiation. */
   assertAuthority?: () => void;
   bodyForAgent?: string;
   commandBody?: string;
@@ -74,59 +69,6 @@ type DispatchInboundDirectDmParams = {
   onRecordError: (err: unknown) => void;
   onDispatchError: (err: unknown, info: { kind: string }) => void;
 };
-
-async function buildDirectDmContext(
-  params: DispatchInboundDirectDmParams,
-  route: DirectDmRoute,
-  body: string,
-): Promise<FinalizedMsgContext> {
-  const accountId = route.accountId ?? params.accountId;
-  const injectedBuilder = params.channelRuntime?.inbound?.buildContext;
-  const buildContext =
-    typeof injectedBuilder === "function"
-      ? (injectedBuilder as typeof buildChannelInboundEventContext)
-      : buildChannelInboundEventContext;
-  return buildContext({
-    channel: params.channel,
-    accountId,
-    provider: params.provider,
-    surface: params.surface,
-    messageId: params.messageId,
-    messageIdFull: params.messageId,
-    timestamp: params.timestamp,
-    from: params.senderAddress,
-    sender: { id: params.senderId, name: params.conversationLabel },
-    conversation: {
-      kind: "direct",
-      id: params.peer.id,
-      routePeer: params.peer,
-      label: params.conversationLabel,
-    },
-    route: {
-      agentId: route.agentId,
-      accountId: route.accountId,
-      routeSessionKey: route.sessionKey,
-      dispatchSessionKey: route.sessionKey,
-    },
-    reply: {
-      to: params.recipientAddress,
-      originatingTo: params.originatingTo ?? params.senderAddress,
-    },
-    message: {
-      body,
-      bodyForAgent: params.bodyForAgent ?? params.rawBody,
-      rawBody: params.rawBody,
-      commandBody: params.commandBody ?? params.rawBody,
-    },
-    access: { commands: { authorized: params.commandAuthorized === true } },
-    channelIngress: params.channelIngress,
-    extra: {
-      NativeDirectUserId: params.peer.id,
-      OriginatingChannel: params.originatingChannel ?? params.channel,
-      ...params.extraContext,
-    },
-  });
-}
 
 export async function dispatchInboundDirectDm(params: DispatchInboundDirectDmParams): Promise<{
   route: DirectDmRoute;
@@ -149,14 +91,57 @@ export async function dispatchInboundDirectDm(params: DispatchInboundDirectDmPar
   const boundParams =
     channelIngress === params.channelIngress ? params : { ...params, channelIngress };
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: params.cfg, route });
-  const ctxPayload = await buildDirectDmContext(
-    boundParams,
-    route,
-    buildEnvelope({
-      channel: params.channelLabel,
-      from: params.conversationLabel,
-      body: params.rawBody,
+  const body = buildEnvelope({
+    channel: params.channelLabel,
+    from: params.conversationLabel,
+    body: params.rawBody,
+    timestamp: params.timestamp,
+  });
+  const injectedBuilder = params.channelRuntime?.inbound?.buildContext;
+  const buildContext =
+    typeof injectedBuilder === "function"
+      ? (injectedBuilder as typeof buildChannelInboundEventContext)
+      : buildChannelInboundEventContext;
+  const ctxPayload = await Promise.resolve(
+    buildContext({
+      channel: params.channel,
+      accountId: route.accountId,
+      provider: params.provider,
+      surface: params.surface,
+      messageId: params.messageId,
+      messageIdFull: params.messageId,
       timestamp: params.timestamp,
+      from: params.senderAddress,
+      sender: { id: params.senderId, name: params.conversationLabel },
+      conversation: {
+        kind: "direct",
+        id: params.peer.id,
+        routePeer: params.peer,
+        label: params.conversationLabel,
+      },
+      route: {
+        agentId: route.agentId,
+        accountId: route.accountId,
+        routeSessionKey: route.sessionKey,
+        dispatchSessionKey: route.sessionKey,
+      },
+      reply: {
+        to: params.recipientAddress,
+        originatingTo: params.originatingTo ?? params.senderAddress,
+      },
+      message: {
+        body,
+        bodyForAgent: params.bodyForAgent ?? params.rawBody,
+        rawBody: params.rawBody,
+        commandBody: params.commandBody ?? params.rawBody,
+      },
+      access: { commands: { authorized: params.commandAuthorized === true } },
+      channelIngress: boundParams.channelIngress,
+      extra: {
+        NativeDirectUserId: params.peer.id,
+        OriginatingChannel: params.originatingChannel ?? params.channel,
+        ...params.extraContext,
+      },
     }),
   );
   await dispatchRoutedChannelTurn(buildDirectDmTurnPlan(boundParams, route, ctxPayload));
@@ -200,7 +185,7 @@ function buildDirectDmTurnPlan(
   };
 }
 
-/** @deprecated Use dispatchInboundDirectDm. Final compatibility day: 2026-12-31. */
+/** @deprecated Use dispatchInboundDirectDm. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export async function dispatchInboundDirectDmWithRuntime(
   params: Omit<DispatchInboundDirectDmParams, "resolveChannelIngress"> & {
     runtime: PluginRuntime;

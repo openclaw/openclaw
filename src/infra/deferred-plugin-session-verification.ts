@@ -29,12 +29,9 @@ import {
   readOnlySqliteValidationSnapshot,
 } from "./session-sqlite-migration-readers.js";
 import { verifyCanonicalSessionTranscriptSources } from "./session-sqlite-transcript-verification.js";
-import {
-  databaseFileIdentityKey,
-  readDatabaseIdentityBirthtime,
-} from "./sqlite-worker-identity.js";
+import { runSqliteReadOnlyOperation } from "./sqlite-readonly-worker.js";
+import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
-/** Capture originals before deferral; settlement may only archive these verified identities. */
 export function captureDeferredPluginSessionSources(params: {
   storePath: string;
   indexIdentity?: MigrationArtifactIdentity;
@@ -70,7 +67,14 @@ export function captureDeferredPluginSessionSources(params: {
   return [...sources].map(([sourcePath, identity]) => ({ path: sourcePath, identity }));
 }
 
-/** A replaced database cannot inherit completed-import authority from an old inode. */
+export function deferredSessionDatabaseIntegrityOk(
+  target: Parameters<typeof readOnlySqliteDbStats>[0],
+  check: "quick" | "full",
+): boolean {
+  const stats = readOnlySqliteDbStats(target, check);
+  return stats.ok && stats.stats.integrityCheck === "ok";
+}
+
 export async function verifyDeferredSessionDatabase(params: {
   cfg: OpenClawConfig;
   target: LegacySessionStoreTarget;
@@ -81,13 +85,13 @@ export async function verifyDeferredSessionDatabase(params: {
   verifiedSourcePaths?: ReadonlySet<string>;
   onEmptySource?: (sourcePath: string, reason: string) => void;
   assertCurrent: () => void;
+  integrityOk: boolean;
 }): Promise<void> {
   const target = { ...params.target, sqlitePath: params.sqlitePath };
   const snapshot = readOnlySqliteValidationSnapshot(target);
-  const stats = readOnlySqliteDbStats(target);
-  if (!snapshot.ok || !stats.ok || stats.stats.integrityCheck !== "ok") {
+  if (!snapshot.ok || !params.integrityOk) {
     throw new Error(
-      `Cannot verify retained session history against ${params.sqlitePath}; inspect SQLite integrity with openclaw doctor --session-sqlite validate. Sources remain protected.`,
+      `Cannot verify retained session history against ${params.sqlitePath}; inspect SQLite integrity with ${formatCliCommand("openclaw doctor --session-sqlite validate", params.env)}. Sources remain protected.`,
     );
   }
   const resolved = new Map(params.sources.map((source) => [source.originalPath, source.path]));
@@ -120,7 +124,7 @@ export async function verifyDeferredSessionDatabase(params: {
       snapshot.snapshot.sessionKeysBySessionId.get(record.entry.sessionId) !== record.sessionKey
     ) {
       throw new Error(
-        `Retained session ${record.sessionKey} is not present in ${params.sqlitePath}; sources remain protected. Preserve ${record.transcriptPath ?? target.storePath} and its backups. Restore the intended session from a verified backup to ${params.sqlitePath}, then run openclaw doctor --session-sqlite recover --session-sqlite-all-agents against the same state directory. Canonical edits and deletions were not replayed.`,
+        `Retained session ${record.sessionKey} is not present in ${params.sqlitePath}; sources remain protected. Preserve ${record.transcriptPath ?? target.storePath} and its backups. Restore the intended session from a verified backup to ${params.sqlitePath}, then run ${formatCliCommand("openclaw doctor --session-sqlite recover --session-sqlite-all-agents", params.env)} against the same state directory. Canonical edits and deletions were not replayed.`,
       );
     }
   }
@@ -175,7 +179,6 @@ export async function verifyDeferredSessionDatabase(params: {
   }
 }
 
-/** Old receipts bind bytes, not row identities; only a proven original JSON value can rebind. */
 export function preservesRecordedIndexValue(
   bytes: Buffer,
   identity: MigrationArtifactIdentity,
@@ -197,25 +200,29 @@ export function preservesRecordedIndexValue(
   );
 }
 
-export function databaseIdentity(
-  sqlitePath: string,
-  kind: "receipt" | "physical" = "receipt",
-): string {
-  const file = fs.lstatSync(sqlitePath, { bigint: true, throwIfNoEntry: false });
-  if (!file?.isFile()) {
-    throw new Error(
-      `The imported session database is missing or no longer a regular file: ${sqlitePath}. Run ${formatCliCommand("openclaw doctor --session-sqlite recover --session-sqlite-all-agents")} against the same state/config before retrying repair.`,
-    );
+export async function verifyMissingDeferredSessionTranscript(params: {
+  target: { agentId: string; sqlitePath: string };
+  sessionId: string;
+  identity: MigrationArtifactIdentity;
+  env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  if (params.identity.size === 0) {
+    return false;
   }
-  // Device numbers can change after a VM reboot; durable receipts bind file creation instead.
-  return kind === "physical"
-    ? databaseFileIdentityKey(file)
-    : `inode:${file.ino}:birthtime:${readDatabaseIdentityBirthtime(file)}`;
-}
-
-export function sameSourceContent(
-  left: MigrationArtifactIdentity,
-  right: MigrationArtifactIdentity,
-) {
-  return left.sha256 === right.sha256 && left.size === right.size;
+  return await runSqliteReadOnlyOperation(
+    params.target.sqlitePath,
+    {
+      type: "deferredSessionImport.verifyMissingTranscript",
+      input: {
+        sessionId: params.sessionId,
+        identity: params.identity,
+      },
+    },
+    {
+      source: "canonical",
+      expectedIdentity: readDatabasePathIdentitySync(params.target.sqlitePath).key,
+      artifactPreserving: true,
+      env: params.env,
+    },
+  );
 }

@@ -15,6 +15,9 @@ type HostCapabilities = EmbeddedRunAttemptParams["hostCapabilities"];
 const authStorage = AuthStorage.inMemory();
 const model = createCodexTestModel("openai");
 const modelRegistry = ModelRegistry.inMemory(authStorage);
+const networkAmendment = (action: "allow" | "deny"): JsonValue => ({
+  applyNetworkPolicyAmendment: { network_policy_amendment: { host: "registry.npmjs.org", action } },
+});
 
 function createParams(overrides: Partial<HostCapabilities> = {}): EmbeddedRunAttemptParams {
   return {
@@ -51,6 +54,7 @@ async function requestCommandApproval(options: {
   decision?: ExecApprovalDecision;
   autoApprove?: boolean;
   network?: boolean;
+  cwd?: string;
 }) {
   const requestApproval = vi.fn<HostCapabilities["requestApproval"]>(async () => ({
     id: "plugin:approval-scope",
@@ -68,6 +72,7 @@ async function requestCommandApproval(options: {
       ...codexTestTurnIds(),
       itemId: "command-scope",
       command: "node --version",
+      ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.network
         ? { networkApprovalContext: { host: "registry.npmjs.org", protocol: "https" } }
         : {}),
@@ -75,6 +80,7 @@ async function requestCommandApproval(options: {
     },
     paramsForRun: params,
     ...codexTestTurnIds(),
+    defaultCwd: "/tmp/openclaw-approval-scope",
     autoApprove: options.autoApprove,
   });
   return {
@@ -119,21 +125,9 @@ describe("Codex native command approval scopes", () => {
   });
 
   it("describes operator-selected network amendments as persistent native policy", async () => {
-    const decision: JsonValue = {
-      applyNetworkPolicyAmendment: {
-        network_policy_amendment: { host: "registry.npmjs.org", action: "allow" },
-      },
-    };
+    const decision = networkAmendment("allow");
     const { result, request, resolved } = await requestCommandApproval({
-      availableDecisions: [
-        {
-          applyNetworkPolicyAmendment: {
-            network_policy_amendment: { host: "registry.npmjs.org", action: "deny" },
-          },
-        },
-        decision,
-        "cancel",
-      ],
+      availableDecisions: [networkAmendment("deny"), decision, "cancel"],
       decision: "allow-always",
       network: true,
     });
@@ -159,6 +153,37 @@ describe("Codex native command approval scopes", () => {
     expect(request?.allowedDecisions).toEqual(["allow-once", "deny"]);
     expect(result).toEqual({ decision: "accept" });
     expect(resolved?.message).toContain("for this turn");
+  });
+
+  it("keeps both ends of a long command directory next to a maximum persistent target", async () => {
+    // "Command prefix: " plus this JSON array is the 256-character persistent target limit.
+    const prefix = ["node", "x".repeat(229)];
+    const { request } = await requestCommandApproval({
+      availableDecisions: [
+        "accept",
+        { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } },
+        "cancel",
+      ],
+      decision: "allow-always",
+      cwd: `/srv/${"nested/".repeat(30)}billing`,
+    });
+    const lines = request?.description.split("\n") ?? [];
+    expect(lines[1]).toBe(`Command prefix: ${JSON.stringify(prefix)}`);
+    expect(lines[2]).toMatch(/^CWD: \/srv\/nested\/.*\.\.\..*\/nested\/billing$/);
+    expect(lines[2]?.length).toBeLessThanOrEqual(85);
+    expect(lines[3]).toBe("Command: node --version");
+  });
+
+  it("escapes wide spaces in a command directory before applying its length cap", async () => {
+    const { request } = await requestCommandApproval({
+      availableDecisions: ["accept", "cancel"],
+      cwd: `/srv/a${"\u2002".repeat(65)}b`,
+    });
+    const [cwdLine, commandLine] = request?.description.split("\n") ?? [];
+    expect(cwdLine).toMatch(/^CWD: "\/srv\/a(\\u\{2002\})+.*\.\.\..*\\u\{2002\}b"$/);
+    expect(cwdLine).toMatch(/^[\x20-\x7e]+$/);
+    expect(cwdLine?.length).toBeLessThanOrEqual(85);
+    expect(commandLine).toBe("Command: node --version");
   });
 });
 
@@ -196,6 +221,7 @@ describe("Codex approval request lifetime", () => {
         requestParams: { ...codexTestTurnIds(), itemId: "patch-resolved" },
         paramsForRun: params,
         ...codexTestTurnIds(),
+        defaultCwd: "/tmp/openclaw-approval-scope",
         signal: controller.signal,
         onNativeToolFailureDisposition,
       });
@@ -223,6 +249,7 @@ describe("Codex approval request lifetime", () => {
       requestParams: { ...codexTestTurnIds(), itemId: "patch-cancelled" },
       paramsForRun: params,
       ...codexTestTurnIds(),
+      defaultCwd: "/tmp/openclaw-approval-scope",
       signal: controller.signal,
       onNativeToolFailureDisposition,
     });

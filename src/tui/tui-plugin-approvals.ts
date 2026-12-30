@@ -2,12 +2,9 @@ import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tu
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX } from "../infra/plugin-approvals.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
-import {
-  TuiChoicePrompt,
-  createTuiChoiceSelector,
-  type TuiChoiceSelector,
-} from "./components/choice-prompt.js";
+import { TuiChoicePrompt, createTuiChoiceSelector } from "./components/choice-prompt.js";
 import { tuiTheme as theme } from "./theme/theme.js";
 import type { TuiApprovalDecision, TuiBackend, TuiPluginApproval } from "./tui-backend.js";
 import { sanitizeRenderableText } from "./tui-formatters.js";
@@ -16,35 +13,26 @@ import { TuiSnapshotJournal } from "./tui-snapshot-journal.js";
 
 const APPROVAL_BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
+const APPROVAL_ARGUMENT_ESCAPE_RE = new RegExp(
+  String.raw`[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffd]`,
+  "gu",
+);
+
 function sanitizeApprovalText(text: string): string {
   const flattened = text.replace(APPROVAL_BIDI_CONTROL_RE, "").replace(/\s+/g, " ").trim();
   return sanitizeRenderableText(flattened);
 }
 
-function createApprovalPrompt(approval: TuiPluginApproval, selector: TuiChoiceSelector) {
-  const title = sanitizeApprovalText(approval.request.title);
-  const description = sanitizeApprovalText(approval.request.description ?? "");
-  const severity = approval.request.severity ?? "warning";
-  const metadata = [
-    `Severity: ${severity === "critical" ? "Critical" : severity === "info" ? "Info" : "Warning"}`,
-    ...(approval.request.toolName
-      ? [`Tool: ${sanitizeApprovalText(approval.request.toolName)}`]
-      : []),
-    ...(approval.request.pluginId
-      ? [`Plugin: ${sanitizeApprovalText(approval.request.pluginId)}`]
-      : []),
-  ];
-  return new TuiChoicePrompt(
-    theme.header(`plugin approval: ${title}`),
-    [
-      theme.dim(metadata.join("\n")),
-      { text: theme.system(description ? `Request: ${description}` : ""), optional: true },
-    ],
-    selector,
+function renderApprovalArguments(text: string): string {
+  return sanitizeRenderableText(
+    text.replace(
+      APPROVAL_ARGUMENT_ESCAPE_RE,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    ),
   );
 }
 
-type ApprovalTimer = number | NodeJS.Timeout;
+type ApprovalTimer = ReturnType<typeof setTimeout>;
 
 type TuiPluginApprovalControllerDeps = {
   client: Pick<TuiBackend, "listPluginApprovals" | "resolvePluginApproval">;
@@ -56,10 +44,6 @@ type TuiPluginApprovalControllerDeps = {
   openOverlay: (component: Component) => OverlayHandle;
   closeOverlay: (handle: OverlayHandle) => void;
   requestRender: () => void;
-  createSelector?: (items: SelectItem[]) => TuiChoiceSelector;
-  nowMs?: () => number;
-  setTimeoutFn?: (callback: () => void, delayMs: number) => ApprovalTimer;
-  clearTimeoutFn?: (timer: ApprovalTimer) => void;
 };
 
 const DEFAULT_DECISIONS: readonly TuiApprovalDecision[] = ["allow-once", "allow-always", "deny"];
@@ -122,6 +106,9 @@ function parseTuiPluginApproval(payload: unknown): TuiPluginApproval | null {
     request: {
       title,
       description: typeof request.description === "string" ? request.description : null,
+      detail: typeof request.detail === "string" ? request.detail : null,
+      hasReviewEvidence: request.hasReviewEvidence === true,
+      sessionGrant: asOptionalObjectRecord(request.scope)?.kind === "participant-session-grant",
       pluginId: typeof request.pluginId === "string" ? request.pluginId : null,
       severity: parseSeverity(request.severity),
       toolName: typeof request.toolName === "string" ? request.toolName : null,
@@ -134,21 +121,7 @@ function parseTuiPluginApproval(payload: unknown): TuiPluginApproval | null {
   };
 }
 
-function decisionLabel(decision: TuiApprovalDecision): string {
-  if (decision === "allow-once") {
-    return "allowed once";
-  }
-  if (decision === "allow-always") {
-    return "always allowed";
-  }
-  return "denied";
-}
-
 export function createTuiPluginApprovalController(deps: TuiPluginApprovalControllerDeps) {
-  const createSelector = deps.createSelector ?? createTuiChoiceSelector;
-  const nowMs = deps.nowMs ?? Date.now;
-  const setTimeoutFn = deps.setTimeoutFn ?? setTimeout;
-  const clearTimeoutFn = deps.clearTimeoutFn ?? clearTimeout;
   let queue = new Map<string, TuiPluginApproval>();
   type Presentation = { id: string; overlay?: OverlayHandle; timer?: ApprovalTimer };
   let active: Presentation | null = null;
@@ -161,7 +134,7 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
   const closeActiveOverlay = () => {
     const previous = active;
     if (previous?.timer !== undefined) {
-      clearTimeoutFn(previous.timer);
+      clearTimeout(previous.timer);
     }
     active = null;
     if (previous?.overlay) {
@@ -182,7 +155,7 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
     if (disposed || active) {
       return;
     }
-    const now = nowMs();
+    const now = Date.now();
     for (const approval of queue.values()) {
       if (approval.expiresAtMs <= now) {
         remove(approval.id);
@@ -203,10 +176,47 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
     active = presentation;
     const surfaceLabel = "plugin approval";
 
+    const truncated =
+      approval.request.hasReviewEvidence === true &&
+      approval.request.detail?.endsWith(PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX) === true;
     const decisions = approval.request.allowedDecisions ?? DEFAULT_DECISIONS;
-    const selector = createSelector(decisions.map((decision) => DECISION_ITEMS[decision]));
+    const sessionGrant = approval.request.sessionGrant === true;
+    const selector = createTuiChoiceSelector(
+      decisions.map((decision) =>
+        sessionGrant && decision === "allow-always"
+          ? {
+              value: "allow-always",
+              label: "Allow for this session",
+              description: "Allow this tool on the participant's later messages in this session",
+            }
+          : DECISION_ITEMS[decision],
+      ),
+    );
     let allowDecisionArmed = false;
-    const prompt = createApprovalPrompt(approval, selector);
+    const title = sanitizeApprovalText(approval.request.title);
+    const description = sanitizeApprovalText(approval.request.description ?? "");
+    const detail = renderApprovalArguments(approval.request.detail ?? "");
+    const severity = approval.request.severity ?? "warning";
+    const metadata = [
+      `Severity: ${severity === "critical" ? "Critical" : severity === "info" ? "Info" : "Warning"}`,
+      ...(approval.request.toolName
+        ? [`Tool: ${sanitizeApprovalText(approval.request.toolName)}`]
+        : []),
+      ...(approval.request.pluginId
+        ? [`Plugin: ${sanitizeApprovalText(approval.request.pluginId)}`]
+        : []),
+    ];
+    const prompt = new TuiChoicePrompt(
+      theme.header(`plugin approval: ${title}`),
+      [
+        theme.dim(metadata.join("\n")),
+        { text: theme.system(description ? `Request: ${description}` : ""), optional: true },
+        ...(detail ? [theme.system(`Arguments:\n${detail}`)] : []),
+        ...(truncated ? [theme.dim("Full arguments in the Control UI.")] : []),
+      ],
+      selector,
+      { lines: 12, titleLines: 2, requestRender: deps.requestRender },
+    );
     const denyIndex = decisions.indexOf("deny");
     let selectedDecision = denyIndex >= 0 ? decisions[denyIndex] : decisions[0];
     if (denyIndex >= 0) {
@@ -242,7 +252,15 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
           stale = true;
         } else {
           remove(approval.id);
-          deps.chatLog.addSystem(`${surfaceLabel}: ${decisionLabel(decision)}`);
+          const label =
+            decision === "allow-once"
+              ? "allowed once"
+              : decision === "allow-always"
+                ? sessionGrant
+                  ? "allowed for this session"
+                  : "always allowed"
+                : "denied";
+          deps.chatLog.addSystem(`${surfaceLabel}: ${label}`);
         }
       } catch (error) {
         if (disposed) {
@@ -297,7 +315,7 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
       presentNext();
       deps.requestRender();
     };
-    const timer = setTimeoutFn(
+    const timer = setTimeout(
       () => {
         if (active?.id !== approval.id) {
           return;
@@ -309,12 +327,10 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
         presentNext();
         deps.requestRender();
       },
-      Math.max(1, approval.expiresAtMs - nowMs()),
+      Math.max(1, approval.expiresAtMs - Date.now()),
     );
     presentation.timer = timer;
-    if (typeof timer !== "number") {
-      timer.unref?.();
-    }
+    timer.unref();
     presentation.overlay = deps.openOverlay(prompt);
     deps.requestRender();
   };

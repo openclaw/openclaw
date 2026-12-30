@@ -2,25 +2,40 @@
 import AVFAudio
 import Foundation
 
-/// The lock guards playback/generation state; backend closures run on backendQueue without it.
-/// Completion callbacks are queued, including callbacks invoked synchronously by node.stop.
+struct RealtimePCMLoudness {
+    static let gain: Float = 2.82
+    static let ceiling: Float = 29204
+    private static let release: Float = 1.12
+    private var current = Self.gain
+
+    mutating func apply(to frame: Data) -> Data {
+        var samples = frame.withUnsafeBytes { raw in
+            stride(from: 0, to: raw.count - 1, by: 2).map { raw.loadUnaligned(fromByteOffset: $0, as: Int16.self) }
+        }
+        let peak = samples.reduce(Float(1)) { max($0, abs(Float($1))) }
+        let previous = self.current
+        self.current = min(Self.gain, Self.ceiling / peak, previous * Self.release)
+        let start = min(previous, self.current)
+        let step = (self.current - start) / Float(max(samples.count, 1))
+        for index in samples.indices {
+            samples[index] = Int16((Float(samples[index]) * (start + step * Float(index))).rounded())
+        }
+        return samples.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+}
+
 public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudioPlaying,
     @unchecked Sendable
 {
     private let lock = NSLock()
-    /// Backend operations never hold the state lock or block a relay control. Ordering on this
-    /// queue ensures a retired generation's stop precedes preparation of its replacement.
     private let backendQueue = DispatchQueue(label: "ai.openclaw.realtime-playback", qos: .userInitiated)
     static let frameDurationSeconds = 0.020
-    /// Bound scheduled audio to the relay's 60 s reply limit; completions refill off-main.
     static let maxScheduledBuffers = 3000
 
     typealias Completion = @Sendable () -> Void
     private let preparePlayback: (Double) throws -> Void
     private let scheduleFrame: (Data, Double, @escaping Completion) throws -> Void
     private let startPlayback: () -> Void
-    /// Frames queued before the node starts: 300 ms of cushion so the first seconds of a reply,
-    /// which arrive while the UI is busy, don't underrun.
     static let prebufferFrames = 15
     private var playbackStarted = false
     private let stopPlayback: () -> Void
@@ -38,9 +53,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         self.init(engine: AVAudioEngine(), ownsEngine: true)
     }
 
-    /// Plays through an engine whose I/O another owner runs, such as a voice-processing capture
-    /// engine: echo cancellation only removes output rendered by its own I/O unit. That owner
-    /// starts and restarts the engine; playback only connects and stops its own node.
     public convenience init(sharedEngine engine: AVAudioEngine) {
         self.init(engine: engine, ownsEngine: false)
     }
@@ -48,16 +60,16 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     private convenience init(engine: AVAudioEngine, ownsEngine: Bool) {
         let node = AVAudioPlayerNode()
         engine.attach(node)
-        // Relay audio arrives as PCM16, but connecting an Int16 player node raises on iOS (on owned
-        // and shared voice-processing engines alike), so those render Float32 and convert frames.
         #if os(iOS)
         let commonFormat = AVAudioCommonFormat.pcmFormatFloat32
         #else
         let commonFormat: AVAudioCommonFormat = ownsEngine ? .pcmFormatInt16 : .pcmFormatFloat32
         #endif
         var format: AVAudioFormat?
+        var loudness = RealtimePCMLoudness()
         self.init(
             preparePlayback: { sampleRate in
+                loudness = RealtimePCMLoudness()
                 node.stop()
                 if ownsEngine { engine.stop() }
                 engine.disconnectNodeOutput(node)
@@ -71,13 +83,10 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
                 }
                 format = nextFormat
                 engine.connect(node, to: engine.mainMixerNode, format: nextFormat)
-                // A shared engine may be mid-reconfiguration here; its owner restarts it and then
-                // resumes this node through resumePlaybackAfterEngineRestart().
                 if ownsEngine {
                     engine.prepare()
                     try engine.start()
                 }
-                // Preserve the device-startup cushion before the first audible frames.
                 let padFrames = AVAudioFrameCount(sampleRate * 0.3)
                 if let pad = AVAudioPCMBuffer(pcmFormat: nextFormat, frameCapacity: padFrames) {
                     pad.frameLength = padFrames
@@ -86,10 +95,11 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
                     node.scheduleBuffer(pad)
                 }
             },
-            scheduleFrame: { data, _, completion in
+            scheduleFrame: { frame, _, completion in
                 guard let format else {
                     throw NSError(domain: "RealtimePCMStreamingAudioPlayer", code: 2)
                 }
+                let data = loudness.apply(to: frame)
                 let frames = AVAudioFrameCount(data.count / MemoryLayout<Int16>.size)
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
                     throw NSError(domain: "RealtimePCMStreamingAudioPlayer", code: 3)
@@ -117,8 +127,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
                     completionCallbackType: .dataPlayedBack)
                 { _ in completion() }
             },
-            // A shared engine can be stopped by its owner for a reconfiguration; starting a node
-            // on a stopped engine raises, so resumePlaybackAfterEngineRestart() starts it later.
             startPlayback: { if engine.isRunning { node.play() } },
             stopPlayback: {
                 node.stop()
@@ -153,7 +161,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         await self.beginPlayback(stream: stream, sampleRate: sampleRate).value
     }
 
-    /// Register synchronously so relay controls can retire playback before its task runs.
     func beginPlayback(
         stream: AsyncThrowingStream<Data, Error>,
         sampleRate: Double) -> Task<StreamingPlaybackResult, Never>
@@ -175,7 +182,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
             let generation = self.generation
             self.playbackStarted = false
             self.playbackContinuation = results.continuation
-            // Registration and queue submission are atomic with stop; engine work is not.
             self.backendQueue.async { [weak self] in
                 guard let self, self.isCurrent(generation) else { return }
                 do {
@@ -195,7 +201,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
     }
 
     public func stop() -> Double? {
-        // AVAudioPlayerNode's render-time query is thread-safe and does not wait for preparation.
         let interruptedAt = self.playbackTime()
         self.lock.withLock {
             self.finish(StreamingPlaybackResult(finished: false, interruptedAt: interruptedAt), cancelInput: true)
@@ -203,7 +208,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         return interruptedAt
     }
 
-    /// Called by a shared engine's owner after it restarts the engine, which stops attached nodes.
     public func resumePlaybackAfterEngineRestart() {
         self.backendQueue.async { [weak self] in
             guard let self else { return }
@@ -304,7 +308,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         }
     }
 
-    /// Called only on backendQueue. A concurrently retired generation is stopped next on that queue.
     private func startPlaybackOnce(generation: UInt64) {
         let start = self.lock.withLock {
             guard self.generation == generation, !self.playbackStarted else { return false }
@@ -332,7 +335,6 @@ public final nonisolated class RealtimePCMStreamingAudioPlayer: PCMStreamingAudi
         self.finish(StreamingPlaybackResult(finished: finished, interruptedAt: nil))
     }
 
-    /// State-only retirement. Even synchronous backend stop callbacks cannot re-enter this lock.
     private func finish(_ result: StreamingPlaybackResult, cancelInput: Bool = false) {
         self.generation &+= 1
         if cancelInput { self.inputTask?.cancel() }

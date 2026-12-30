@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/delivery-result.js";
 import { createDirectPendingFinalCustody } from "../../channels/turn/direct-delivery-custody.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -25,6 +25,7 @@ import {
 import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { pendingFinalSessionEntry } from "./dispatch-from-config.session-fixtures.test-support.js";
 import { sendReplyWithTranscriptMirror } from "./dispatch-from-config.transcript.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import {
@@ -68,23 +69,22 @@ function sendFinal(
     : dispatcher.sendPreparedReply("final", planReply(payload));
 }
 
+async function cleanupPendingFinal(tmpDir: string) {
+  await closeOpenClawAgentDatabasesAsync(tmpDir);
+  closeOpenClawAgentDatabasesForTest(tmpDir);
+  await fs.rm(tmpDir, { recursive: true, force: true });
+}
+
 async function makePendingFinalFixture() {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-dispatcher-pending-final-"));
   const storePath = path.join(tmpDir, "sessions.json");
   const sessionKey = "agent:main:telegram:direct:123";
   await replaceSessionEntry(
     { sessionKey, storePath },
-    {
-      sessionId: "session-1",
-      updatedAt: Date.now(),
-      pendingFinalDelivery: {
-        kind: "replayable",
-        text: "final answer",
-        createdAt: Date.now(),
-        intentId: "intent-1",
-        deliveries: [{ id: "delivery-1", state: "prepared" }],
-      },
-    },
+    pendingFinalSessionEntry(
+      { sessionId: "session-1", intentId: "intent-1", deliveryId: "delivery-1" },
+      "final answer",
+    ),
   );
   const payload = setReplyPayloadMetadata(
     { text: "final answer" },
@@ -412,9 +412,7 @@ describe("beforeDeliver in reply dispatcher", () => {
         await replay.waitForIdle();
         expect(deliver).toHaveBeenCalledOnce();
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
@@ -641,12 +639,8 @@ describe("beforeDeliver in reply dispatcher", () => {
     "records custody before waiting for the %s",
     async (stage) => {
       const fixture = await makePendingFinalFixture();
-      const entered = createDeferred();
-      const release = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const pause = enteredGate.wait;
       const suppressed = stage === "cancellation observer";
       try {
         const dispatcher = createReplyDispatcher({
@@ -657,22 +651,20 @@ describe("beforeDeliver in reply dispatcher", () => {
 
         dispatcher.sendFinalReply(fixture.payload);
         dispatcher.markComplete();
-        await entered.promise;
+        await enteredGate.entered;
 
         expect(
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: suppressed ? "suppressed" : "queued" }]);
 
-        release.resolve();
+        enteredGate.release();
         await dispatcher.waitForIdle();
         expect(
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: suppressed ? "suppressed" : "delivered" }]);
       } finally {
-        release.resolve();
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        enteredGate.release();
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
@@ -790,12 +782,56 @@ describe("beforeDeliver in reply dispatcher", () => {
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: expected }]);
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
+
+  const rejected = () =>
+    new PlatformMessageNotDispatchedError("rejected", { cause: undefined, retryable: false });
+  it.each([
+    {
+      name: "rejected block",
+      kind: "block",
+      error: rejected,
+      outcome: "failed-before-deliver",
+      pending: false,
+    },
+    {
+      name: "partly sent block",
+      kind: "block",
+      error: () => createChannelPartialDeliveryError(rejected(), { visibleReplySent: true }),
+      outcome: "failed-deliver",
+      pending: true,
+    },
+    {
+      name: "unclear block",
+      kind: "block",
+      error: () => new Error("send outcome unknown"),
+      outcome: "failed-deliver",
+      pending: true,
+    },
+    {
+      name: "rejected final",
+      kind: "final",
+      error: rejected,
+      outcome: "failed-deliver",
+      pending: false,
+    },
+  ] as const)("records $outcome for a $name", async ({ kind, error, outcome, pending }) => {
+    const payload = { text: "Answer" };
+    const dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        throw error();
+      },
+    });
+    const capture = captureReplyDispatchDeliveryOutcome(payload);
+    dispatcher[kind === "block" ? "sendBlockReply" : "sendFinalReply"](payload);
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+    await expect(capture.promise).resolves.toBe(outcome);
+    expect(capture.hasPendingDelivery()).toBe(pending);
+  });
 
   it.each(
     (["raw", "prepared"] as const).flatMap((operation) => [
@@ -837,9 +873,7 @@ describe("beforeDeliver in reply dispatcher", () => {
         expect(deliver).toHaveBeenCalledTimes(replaced ? 0 : 1);
         expect(receipt?.counts.final.cancelled).toBe(1);
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );

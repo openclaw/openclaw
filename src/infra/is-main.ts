@@ -2,17 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { tryProcessCwd } from "./safe-cwd.js";
 
-type IsMainModuleOptions = {
-  currentFile: string;
-  argv?: string[];
-  env?: NodeJS.ProcessEnv;
-  cwd?: string;
-  wrapperEntryPairs?: Array<{
-    wrapperBasename: string;
-    entryBasename: string;
-  }>;
-};
-
 function normalizePathCandidate(candidate: string | undefined, cwd: string): string | undefined {
   if (!candidate) {
     return undefined;
@@ -20,22 +9,27 @@ function normalizePathCandidate(candidate: string | undefined, cwd: string): str
 
   const resolved = path.resolve(cwd, candidate);
   try {
-    // Compare real paths so symlinked package bins and resolved entry files still match.
     return fs.realpathSync.native(resolved);
   } catch {
     return resolved;
   }
 }
 
-/** Detects whether a module is executing as the process entrypoint, including wrapper launches. */
 export function isMainModule({
   currentFile,
   argv = process.argv,
   env = process.env,
-  cwd,
   wrapperEntryPairs = [],
-}: IsMainModuleOptions): boolean {
-  const resolvedCwd = cwd ?? tryProcessCwd() ?? path.dirname(currentFile);
+}: {
+  currentFile: string;
+  argv?: string[];
+  env?: NodeJS.ProcessEnv;
+  wrapperEntryPairs?: Array<{
+    wrapperBasename: string;
+    entryBasename: string;
+  }>;
+}): boolean {
+  const resolvedCwd = tryProcessCwd() ?? path.dirname(currentFile);
   const normalizedCurrent = normalizePathCandidate(currentFile, resolvedCwd);
   const normalizedArgv1 = normalizePathCandidate(argv[1], resolvedCwd);
 
@@ -43,14 +37,11 @@ export function isMainModule({
     return true;
   }
 
-  // PM2 runs the script via an internal wrapper; `argv[1]` points at the wrapper.
-  // PM2 exposes the actual script path in `pm_exec_path`.
   const normalizedPmExecPath = normalizePathCandidate(env.pm_exec_path, resolvedCwd);
   if (normalizedCurrent && normalizedPmExecPath && normalizedCurrent === normalizedPmExecPath) {
     return true;
   }
 
-  // Optional wrapper->entry mapping for wrapper launchers that import the real entry.
   if (normalizedCurrent && normalizedArgv1 && wrapperEntryPairs.length > 0) {
     const currentBase = path.basename(normalizedCurrent);
     const argvBase = path.basename(normalizedArgv1);

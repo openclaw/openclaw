@@ -1,6 +1,7 @@
-// Tests how session delivery preserves previous channel and target routing state.
 import { describe, expect, it } from "vitest";
 import { resolveSessionDeliveryRoute } from "./session-delivery.js";
+
+const mainRoute = { sessionKey: "agent:samantha:main", isInterSession: true };
 
 describe("inter-session lastRoute preservation (fixes #54441)", () => {
   it("inter-session message does NOT overwrite established Discord lastChannel", () => {
@@ -22,8 +23,7 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
         toRaw: "session:somekey",
         persistedLastTo: "channel:1234567890",
         persistedLastChannel: "discord",
-        sessionKey: "agent:samantha:main",
-        isInterSession: true,
+        ...mainRoute,
       }).to,
     ).toBe("channel:1234567890");
   });
@@ -32,7 +32,7 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
     expect(
       resolveSessionDeliveryRoute({
         originatingChannelRaw: "discord",
-        persistedLastChannel: "discord",
+        persistedLastChannel: "telegram",
         sessionKey: "agent:main:discord:channel:123",
         isInterSession: false,
       }).channel,
@@ -40,15 +40,11 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
   });
 
   it("inter-session on a NEW session (no persisted external route) may set webchat", () => {
-    // When there is no established external route, inter-session should not
-    // forcefully block the update — the session has no external route to protect.
     const result = resolveSessionDeliveryRoute({
+      ...mainRoute,
       originatingChannelRaw: "webchat",
       persistedLastChannel: undefined,
-      sessionKey: "agent:samantha:main",
-      isInterSession: true,
     }).channel;
-    // No external route existed — falls through to normal resolution (webchat or undefined).
     expect(["webchat", undefined]).toContain(result);
   });
 
@@ -62,7 +58,6 @@ describe("inter-session lastRoute preservation (fixes #54441)", () => {
       sessionKey: "agent:samantha:main",
       isInterSession: true,
     }).to;
-    // No external route — falls through to normal resolution
     expect(["session:somekey", undefined]).toContain(result);
   });
 });
@@ -71,8 +66,6 @@ describe("session delivery direct-session routing overrides", () => {
   it.each(["agent:main:direct:user-1", "agent:main:telegram:account-a:direct:123456:topic:ops"])(
     "preserves persisted external route when webchat accesses channel-peer session %s (fixes #47745)",
     (sessionKey) => {
-      // Webchat/dashboard viewing an external-channel session must not overwrite
-      // the delivery route — subagents must still deliver to the original channel.
       expect(
         resolveSessionDeliveryRoute({
           originatingChannelRaw: "webchat",

@@ -3,7 +3,6 @@ import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { resolveMatrixStateLayoutChildDepth } from "../storage-paths.js";
 
-/** Traverse only shipped Matrix layouts; archives and unrelated descendants stay unopened. */
 export async function walkMatrixStateFiles(
   stateDir: string,
   includeFile: (name: string, layoutDepth: number) => boolean,

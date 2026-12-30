@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-// Ensures webhook handlers authenticate before reading request bodies.
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { bundledPluginCallsite, bundledPluginFile } from "./lib/bundled-plugin-paths.mjs";
 import { runCallsiteGuard } from "./lib/callsite-guard.mts";
 import {
@@ -19,7 +18,6 @@ const enforcedFiles = new Set([
 ]);
 const blockedCallees = new Set(["readJsonBodyWithLimit", "readRequestBodyWithLimit"]);
 const allowedCallsites = new Set([
-  // Feishu signs the exact wire body, so this handler must read raw bytes before parsing JSON.
   bundledPluginCallsite("feishu", "src/monitor.transport.ts", 199),
 ]);
 

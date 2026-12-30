@@ -23,8 +23,6 @@ export function createOnboardingRecommendationsStore(params: {
   workspaceDir: string;
   database?: Pick<OpenClawStateDatabaseOptions, "path" | "env">;
 }) {
-  // Doctor owns the one-time `primary` migration; a runtime fallback would recreate
-  // cross-workspace reads. Every operation stays bound to one canonical workspace key.
   const { workspaceKey } = resolveWorkspaceStateIdentity(params.workspaceDir);
   const configKey = `${ONBOARDING_RECOMMENDATIONS_STATE_KEY_PREFIX}${workspaceKey}`;
   const database = params.database ?? {};
@@ -49,7 +47,7 @@ export function createOnboardingRecommendationsStore(params: {
     },
     acknowledge: (options: AcknowledgeOnboardingRecommendationsParams = {}) => {
       const context = captureOpenClawStateWorkerContext(database);
-      const captured = structuredClone({ ...options, nowMs: options.nowMs ?? Date.now() });
+      const captured = { ...options, nowMs: options.nowMs ?? Date.now() };
       return executeOpenClawStateWorker(context, {
         type: "onboardingRecommendations.acknowledge",
         input: { workspaceKey, params: captured },
@@ -65,10 +63,9 @@ export function createOnboardingRecommendationsStore(params: {
     },
     clearPending: (options: ClearPendingOnboardingRecommendationsParams) => {
       const context = captureOpenClawStateWorkerContext(database);
-      const captured = structuredClone(options);
       return executeOpenClawStateWorker(context, {
         type: "onboardingRecommendations.clearPending",
-        input: { workspaceKey, params: captured },
+        input: { workspaceKey, params: options },
       });
     },
     clear: () => {

@@ -6,8 +6,11 @@ import type {
   GatewayClientOptions as BaseGatewayClientOptions,
   GatewayClientRequestOptions,
 } from "../../packages/gateway-client/src/client.js";
-import { markGatewayConnectAssemblyError } from "../../packages/gateway-client/src/request-error.js";
-import { resolveGatewayWebSocketTransport } from "../../packages/gateway-client/src/websocket-transport.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  GATEWAY_CLIENT_MODES,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   clearDeviceAuthToken,
   clearOriginDeviceToken,
@@ -15,7 +18,6 @@ import {
   loadDeviceAuthTokenReadOnly,
   loadOriginDeviceToken,
   loadOriginDeviceTokenReadOnly,
-  prepareDeviceAuthStore,
   storeDeviceAuthToken,
   storeOriginDeviceToken,
 } from "../infra/device-auth-store.js";
@@ -23,7 +25,10 @@ import {
   loadDeviceIdentityIfPresentAsync,
   loadOrCreateDeviceIdentityAsync,
 } from "../infra/device-identity-async.js";
-import { publicKeyRawBase64UrlFromPem, signDevicePayload } from "../infra/device-identity.js";
+import {
+  publicKeyRawBase64UrlFromEd25519Pem as publicKeyRawBase64UrlFromPem,
+  signEd25519Payload as signDevicePayload,
+} from "../infra/ed25519-signature.js";
 import {
   ensureInheritedManagedProxyRoutingActive,
   registerManagedProxyGatewayLoopbackBypass,
@@ -35,6 +40,7 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { type DeviceAuthEntry, normalizeDeviceAuthRole } from "../shared/device-auth.js";
 import { resolveGatewayClientPlatformIdentity } from "../shared/gateway-client-platform.js";
 import { VERSION } from "../version.js";
+import { cliGatewayTraceOptions, getCliGatewayTrace } from "./cli-trace.js";
 import type { GatewaySshRoute } from "./connection-details.js";
 
 export {
@@ -49,20 +55,14 @@ export type {
 } from "../../packages/gateway-client/src/client.js";
 
 export type GatewayClientOptions = BaseGatewayClientOptions & {
-  /** Exact normalized remote gateway scope for origin-bound device credentials. */
   deviceAuthScope?: string;
-  /** Prevent this client lifecycle from creating or mutating shared state. */
   sharedStateMode?: "read-only";
-  /** Auth already resolved and validated by the one-shot call owner. */
   preparedDeviceAuth?: DeviceAuthEntry;
-  /** Selected remote route; this client owns its SSH transport lifetime. */
   sshTunnel?: GatewaySshRoute;
-  /** Transfer a tunnel already opened for the same selected route. */
   preparedSshTunnel?: SshTunnel;
 };
 
 function shouldSuppressStoredDeviceAuth(opts: GatewayClientOptions): boolean {
-  // Password-only read-only clients cannot use stored tokens for auth, retry, or persistence.
   return (
     Boolean(opts.deviceAuthScope && (opts.token?.trim() || opts.password?.trim())) ||
     (!opts.deviceAuthScope &&
@@ -75,49 +75,6 @@ function shouldSuppressStoredDeviceAuth(opts: GatewayClientOptions): boolean {
       !opts.agentRuntimeIdentityToken?.trim() &&
       !opts.preferBootstrapToken)
   );
-}
-
-/** Prepare storage before the one-shot RPC budget; connection loads still observe current rows. */
-export async function prepareGatewayClientDeviceAuth(
-  opts: GatewayClientOptions & {
-    url: string;
-    deviceIdentity: NonNullable<GatewayClientOptions["deviceIdentity"]> | null;
-  },
-  signal?: AbortSignal,
-): Promise<void> {
-  signal?.throwIfAborted();
-  if (
-    opts.deviceIdentity === null ||
-    opts.preparedDeviceAuth ||
-    (opts.sharedStateMode === "read-only" && shouldSuppressStoredDeviceAuth(opts))
-  ) {
-    return;
-  }
-  // Leave transport rejection with the client, before it can open token storage.
-  try {
-    if (Object.keys(opts.edgeAuthHeaders ?? {}).length && new URL(opts.url).protocol !== "wss:") {
-      return;
-    }
-    resolveGatewayWebSocketTransport({
-      url: opts.url,
-      tlsFingerprint: opts.tlsFingerprint,
-      env: opts.env,
-      options: {},
-    });
-  } catch {
-    return;
-  }
-  try {
-    await prepareDeviceAuthStore({
-      env: opts.env,
-      signal,
-      readOnly: opts.sharedStateMode === "read-only",
-    });
-  } catch (error) {
-    throw markGatewayConnectAssemblyError(
-      error instanceof Error ? error : new Error(String(error)),
-    );
-  }
 }
 
 export class GatewayClient {
@@ -166,8 +123,6 @@ export class GatewayClient {
       registerSecretValueForRedaction(value);
     }
     const readOnly = sharedStateMode === "read-only";
-    // Prepared auth is immutable request input. Any later durable mutation must
-    // still match this token so a stale request cannot undo a concurrent rotation.
     const rotationFence = preparedDeviceAuth
       ? { expectedToken: preparedDeviceAuth.token }
       : undefined;
@@ -190,7 +145,6 @@ export class GatewayClient {
       if (rotationFence) {
         return rotationFence;
       }
-      // Each connection's accepted writes settle before its successor loads another observation.
       const observed = observedFor(params);
       return observed ? { expectedToken: observed.expectedToken } : undefined;
     };
@@ -220,7 +174,7 @@ export class GatewayClient {
               gatewayScope: deviceAuthScope,
               onSnapshot: observe(params),
             });
-            return suppressStoredAuth ? null : load;
+            return load && suppressStoredAuth ? { ...load, persistenceOnly: true } : load;
           }
         : readOnly
           ? suppressStoredAuth
@@ -248,8 +202,6 @@ export class GatewayClient {
       ? { ...deviceAuthDeps, loadDeviceAuthToken: () => preparedDeviceAuth }
       : deviceAuthDeps;
     const hostDeps: GatewayClientHostDeps = {
-      // This wrapper is the only place the package reaches into OpenClaw runtime
-      // state. Keep device identity, token storage, proxy, and redaction here.
       signDevicePayload,
       publicKeyRawBase64UrlFromPem,
       ...preparedDeviceAuthDeps,
@@ -257,12 +209,11 @@ export class GatewayClient {
       registerGatewayLoopbackBypass: registerManagedProxyGatewayLoopbackBypass,
       logDebug,
       logError,
-      redactForLog: redactToolPayloadText,
+      redactForLog: (message) =>
+        redactToolPayloadText(sanitizeTerminalText(redactToolPayloadText(message))),
       ...baseOptions.hostDeps,
       ...(readOnly
         ? {
-            // Read-only is an authoritative lifecycle policy: caller overrides
-            // must not restore identity creation or token writes behind it.
             loadOrCreateDeviceIdentity: () => undefined,
             ...preparedDeviceAuthDeps,
           }
@@ -279,6 +230,16 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
+      traceRequest:
+        baseOptions.traceRequest ??
+        (baseOptions.mode === GATEWAY_CLIENT_MODES.CLI
+          ? cliGatewayTraceOptions(baseOptions.env).traceRequest
+          : getCliGatewayTrace()),
+      ...((baseOptions.role ?? "operator") === "operator" &&
+        !baseOptions.onEvent &&
+        !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {
+          caps: [...(baseOptions.caps ?? []), GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
+        }),
       url,
       ...(tlsServerName ? { tlsServerName } : {}),
       clientVersion: baseOptions.clientVersion ?? VERSION,
@@ -310,8 +271,6 @@ export class GatewayClient {
 
   private async startPreparedClient(): Promise<void> {
     if (this.needsDeviceIdentity()) {
-      // The owner captures the physical store before yielding. Accepted identity
-      // creation settles even when this client's transport lifetime ends.
       const options = { env: this.#options.env };
       const deviceIdentity =
         this.#options.sharedStateMode === "read-only"
@@ -353,7 +312,6 @@ export class GatewayClient {
     if (!this.#tunnel.isActive()) {
       throw new Error("Gateway SSH tunnel closed before connection");
     }
-    // A released local port must never become a reconnect target for this route.
     void this.#tunnel.closed.then(() => {
       if (!this.#lifetime.signal.aborted) {
         this.stop();
@@ -412,8 +370,6 @@ export class GatewayClient {
       : Promise.reject(new Error("Gateway connection has not started"));
   }
 
-  /** Current transport state, including CLOSING before the close callback fires.
-   * This is not authentication or readiness evidence on its own. */
   get connected(): boolean {
     return this.#client?.connected ?? false;
   }

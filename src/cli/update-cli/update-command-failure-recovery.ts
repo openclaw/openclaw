@@ -28,13 +28,13 @@ import {
   verifyUpdatedGateway,
 } from "./update-command-verification.js";
 
-/** Restore an owned stopped service after writers settle, then verify its installed runtime. */
 export async function verifyUpdateFailureRecovery(params: {
   result: UpdateRunResult;
   root: string;
   opts: UpdateCommandOptions;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  mutationStarted?: boolean;
   serviceStopped?: boolean;
   gatewayStartAttempted?: "install" | "restart";
   definitionRecovery?: UpdateServiceDefinitionRecovery;
@@ -98,9 +98,15 @@ export async function verifyUpdateFailureRecovery(params: {
   let restartAttempted = false;
   try {
     await withCommandProcessScope(async () => {
-      // Package rollback restores files even on a headless install. Its original
-      // service observation cannot become a request to wait for a new Gateway.
-      if (params.serviceUpdateVerdict?.kind === "absent") {
+      const untouched =
+        ((params.mutationStarted === false && !dataAtRisk) ||
+          ["managed-service-preflight", "gateway-stop-unverified"].includes(result.reason ?? "")) &&
+        !params.serviceStopped &&
+        !params.preManagedServiceStop?.stopped &&
+        !params.gatewayStartAttempted &&
+        !params.definitionRecovery?.backup &&
+        !params.definitionRecovery?.unverified;
+      if (untouched || params.serviceUpdateVerdict?.kind === "absent") {
         result.steps.push({
           name: "gateway recovery observation",
           command: "gateway verification",
@@ -108,7 +114,9 @@ export async function verifyUpdateFailureRecovery(params: {
           durationMs: 0,
           exitCode: 0,
           diagnostics: [
-            "Gateway readiness was not checked: no Gateway service or listener was present before maintenance.",
+            untouched
+              ? `No recovery needed; ${params.preManagedServiceStop?.running ? "still serving" : "installation unchanged at"} ${result.before?.version ?? recorded?.before.version ?? "the previous version"}. No service was stopped or started.`
+              : "Gateway readiness was not checked: no Gateway service or listener was present before maintenance.",
           ],
         });
         return;
@@ -136,9 +144,9 @@ export async function verifyUpdateFailureRecovery(params: {
         try {
           result.verification = {
             ...(await readFailedUpdateGatewayState(params.opts.run, env)),
-            // Native process identity alone cannot reconfirm earlier readiness.
             versionMatch: undefined,
             readyz: false,
+            coreReady: false,
             settled: false,
             channelsReady: false,
           };
@@ -165,7 +173,6 @@ export async function verifyUpdateFailureRecovery(params: {
         }));
       params.assertCurrent?.();
       if (
-        // An unverified installer receipt does not prove a start; never repeat a restart.
         params.gatewayStartAttempted !== "restart" &&
         (!params.gatewayStartAttempted || params.definitionRecovery?.unverified) &&
         params.opts.restart !== false &&
@@ -200,7 +207,6 @@ export async function verifyUpdateFailureRecovery(params: {
       });
       params.assertCurrent?.();
       Object.assign(result, appendPluginUpdateWarnings(result, validation.pluginWarnings ?? []));
-      // Observed health cannot override an owner's unsafe restart verdict.
       const restartUnsafe = previousRecovery?.serviceRestartSafe === false && !restartAttempted;
       result.recovery =
         validation.ok && !restartUnsafe
@@ -229,9 +235,7 @@ export async function verifyUpdateFailureRecovery(params: {
           result.status = "ok";
         }
         if (run) {
-          recordUpdateRunDiagnostics(run.runId, { recovery: result.recovery }, warnRecording, {
-            env: run.env,
-          });
+          recordUpdateRunDiagnostics(run.runId, { recovery: result.recovery }, warnRecording, run);
         }
       }
     });
@@ -270,9 +274,8 @@ export async function verifyUpdateFailureRecovery(params: {
         return result;
       },
       warnRecording,
-      { env: run.env },
+      run,
     );
-    // Unread history may still prohibit restart until the atomic merge confirms it.
     result.recovery =
       saved?.verification.recovery ??
       (!recorded && result.recovery?.serviceRestartSafe ? undefined : result.recovery);

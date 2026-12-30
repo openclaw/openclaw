@@ -4,20 +4,17 @@ import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
-import { isManagedSandboxSkillsPath } from "../../shared/sandbox-workspace-paths.js";
 import { MAX_WORKSPACE_INVENTORY_ENTRIES } from "./workspace-inventory-limits.js";
-import {
-  hasPathAncestor,
-  manifestNodes,
-  sameEntry,
-  type WorkspaceNode,
-} from "./workspace-manifest-comparison.js";
+import { hasPathAncestor, sameEntry, type WorkspaceNode } from "./workspace-manifest-comparison.js";
 import type {
   WorkspaceManifestValueInputs,
   WorkspaceManifestValueOutputs,
 } from "./workspace-manifest-computation.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
-import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
+import {
+  isDerivedWorkspacePath,
+  isRuntimeOwnedWorkspacePath,
+} from "./workspace-path-exclusions.js";
 import {
   directoryContainsOnlyWorkspaceEntries,
   localPath,
@@ -31,6 +28,7 @@ async function localWorkspaceDescendantPaths(
   entryPaths: readonly string[],
   isRetainedInput: ReturnType<typeof createStagedInputPathMatcher>,
   nonDirectoryReplacements: ReadonlySet<string>,
+  excludeBuildCaches: boolean,
 ): Promise<string[]> {
   const paths: string[] = [];
   const pending = [...entryPaths];
@@ -52,15 +50,13 @@ async function localWorkspaceDescendantPaths(
       if (pathBytes > MAX_RECONCILIATION_PATH_BYTES) {
         throw new Error("Gateway workspace manifest paths exceed their byte limit");
       }
-      if (isManagedSandboxSkillsPath(childPath)) {
-        // Runtime projections are excluded edits, not disposable cache children.
-        // Surface their presence as a conflict before replacing an ancestor.
+      if (isRuntimeOwnedWorkspacePath(childPath)) {
         if (hasPathAncestor(nonDirectoryReplacements, childPath)) {
           paths.push(childPath);
         }
         continue;
       }
-      if (isDerivedWorkspacePath(childPath, await isRetainedInput(childPath))) {
+      if (isDerivedWorkspacePath(childPath, await isRetainedInput(childPath), excludeBuildCaches)) {
         continue;
       }
       paths.push(childPath);
@@ -76,15 +72,14 @@ async function localWorkspaceDescendantPaths(
 export async function preflightWorkspaceApplyImpl(
   params: Omit<WorkspaceManifestValueInputs["workspace.reconcile.preflight"], "hashes">,
 ): Promise<WorkspaceManifestValueOutputs["workspace.reconcile.preflight"]["value"]> {
-  const isRetainedInput = createStagedInputPathMatcher(await openFsSafeRoot(params.root));
-  const baseNodes = manifestNodes(params.base);
-  const currentNodes = manifestNodes(params.current);
-  const manifestPaths = [...new Set([...baseNodes.keys(), ...currentNodes.keys()])];
-  const changed = new Set(
-    manifestPaths.filter(
-      (entryPath) => !sameEntry(baseNodes.get(entryPath), currentNodes.get(entryPath)),
-    ),
-  );
+  const excludeBuildCaches = params.buildCacheInputs !== undefined;
+  const staged = createStagedInputPathMatcher(await openFsSafeRoot(params.root));
+  const retained = new Set(params.buildCacheInputs);
+  const isRetainedInput = async (entryPath: string) =>
+    retained.has(entryPath) || (await staged(entryPath));
+  const baseNodes = new Map(params.baseNodes);
+  const currentNodes = new Map(params.currentNodes);
+  const changed = new Set(params.changedPaths);
   const structurallyReplacedDirectories = new Set(
     [...changed].filter(
       (entryPath) =>
@@ -102,20 +97,17 @@ export async function preflightWorkspaceApplyImpl(
       localStructuralRoots.push(entryPath);
     }
   }
-  // Traverse disjoint replacement roots once with one shared budget. A manifest
-  // lists every nested directory, so walking from each changed path is quadratic.
   const localStructuralPaths = await localWorkspaceDescendantPaths(
     params.root,
     localStructuralRoots,
     isRetainedInput,
     new Set(structuralRoots.filter((entryPath) => currentNodes.has(entryPath))),
+    excludeBuildCaches,
   );
   const paths = [...new Set([...changed, ...localStructuralPaths])].toSorted();
   const applyPaths = new Set<string>();
   const conflicts = new Set<string>();
   const blockingConflicts = new Set<string>();
-  // Node snapshots may be shared only inside this pass. Separate preflight
-  // calls are concurrency fences and must stat paths again.
   const localNodes = new Map<string, Promise<WorkspaceNode>>();
   const localNode = (entryPath: string): Promise<WorkspaceNode> =>
     getOrCreatePromise(localNodes, entryPath, () => localWorkspaceNode(params.root, entryPath));
@@ -125,8 +117,6 @@ export async function preflightWorkspaceApplyImpl(
     }
     const currentNode = currentNodes.get(entryPath);
     if (currentNode === undefined) {
-      // This preflight runs in a Git worker. Avoid a threadpool round trip for
-      // every already-absent deletion without caching facts across passes.
       try {
         if (!lstatSync(localPath(params.root, entryPath), { throwIfNoEntry: false })) {
           continue;
@@ -179,9 +169,16 @@ export async function preflightWorkspaceApplyImpl(
       local = await localNode(entryPath);
       if (
         local?.type === "directory" &&
+        !isRuntimeOwnedWorkspacePath(entryPath) &&
         (!baseNodes.has(entryPath) || !currentNodes.has(entryPath)) &&
         currentNodes.get(entryPath)?.type !== "directory" &&
-        (await directoryContainsOnlyWorkspaceEntries(params.root, entryPath, isRetainedInput))
+        (await directoryContainsOnlyWorkspaceEntries(
+          params.root,
+          entryPath,
+          isRetainedInput,
+          undefined,
+          excludeBuildCaches,
+        ))
       ) {
         local = undefined;
       }
@@ -201,7 +198,6 @@ export async function preflightWorkspaceApplyImpl(
       }
     }
   }
-  // Lift descendant conflicts before a file/symlink replacement can erase them.
   const conflictsBeforeLifting = [...conflicts];
   for (const conflictPath of conflictsBeforeLifting) {
     for (const ancestor of workspacePathAncestors(conflictPath)) {

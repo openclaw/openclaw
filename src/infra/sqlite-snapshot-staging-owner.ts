@@ -11,12 +11,14 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "./runtime-worker-generation.js";
-import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
+import {
+  createSqliteLifecycleAggregateError,
+  SqliteSnapshotCleanupError,
+} from "./sqlite-lifecycle-errors.js";
 import {
   registerRetainedSnapshotTempDirectory,
   startRemoveTempDirectory,
   sealRetainedSnapshotTempDirectory,
-  SqliteSnapshotCleanupError,
 } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteReadOnlyNativeResourceConnection } from "./sqlite-readonly-native-resource.client.js";
 import { SQLITE_NATIVE_RESOURCE_PORT } from "./sqlite-readonly-native-resource.types.js";
@@ -38,7 +40,6 @@ import {
   DEFAULT_WORKER_PENDING_TASKS,
 } from "./worker-task-capacity.js";
 import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
-import type { RetainedWorkerTask } from "./worker-task-pool.types.js";
 
 type SuccessfulReply = Exclude<SqliteSnapshotStagingReply, { type: "failed" }>;
 
@@ -48,7 +49,6 @@ function completed(): RetainedOperation<void> {
   return retained.operation;
 }
 
-/** The existing staging owner retains its child; this transport only moves its event loop. */
 function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSource) {
   const nativeResource = nativeSource.captureResource(
     resolveRuntimeProcessEntrypointUrl("sqliteReadOnlyNativeResource"),
@@ -79,6 +79,7 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
     number,
     {
       directories: Set<string>;
+      abort(): void;
       startClose(): RetainedOperation<void>;
       serviceClose(): void;
       releaseIfComplete(): void;
@@ -115,7 +116,6 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
       onFailure(error) {
         unavailable ??= { error };
       },
-      onDispose() {},
     });
   }
 
@@ -125,7 +125,6 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
     }
     servicingRequests = true;
     try {
-      // A later caller must advance earlier custody through release of the shared slot.
       for (const request of activeRequests) {
         request.service();
       }
@@ -214,6 +213,11 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
     let pendingClose: RetainedOperation<void> | undefined;
     const preparation = {
       directories: new Set<string>(),
+      abort() {
+        if (task.read().status === "pending") {
+          abort();
+        }
+      },
       startClose,
       serviceClose: () => pendingClose?.service(),
       releaseIfComplete() {
@@ -223,24 +227,17 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
       },
     };
     preparations.set(preparationId, preparation);
-    let task: RetainedWorkerTask<SqliteSnapshotStagingReply>;
-    try {
-      task = pool.startTask(
-        () => {
-          if (unavailable !== undefined) {
-            throw unavailable.error;
-          }
-          signal?.throwIfAborted();
-          signal?.addEventListener("abort", abort, { once: true });
-          return input;
-        },
-        { inputBytes, transferList: () => (cancellation ? [cancellation.port2] : []) },
-      );
-    } catch (error) {
-      const refused = createRetainedOperation<SqliteSnapshotStagingReply>(() => {});
-      refused.reject(error);
-      task = { ...refused.operation, release: completed };
-    }
+    const task = pool.startTask(
+      () => {
+        if (unavailable !== undefined) {
+          throw unavailable.error;
+        }
+        signal?.throwIfAborted();
+        signal?.addEventListener("abort", abort, { once: true });
+        return input;
+      },
+      { inputBytes, transferList: () => (cancellation ? [cancellation.port2] : []) },
+    );
     let release: RetainedOperation<void> | undefined;
     const result = mapRetainedOperation(task, (reply) => {
       if (reply.type === "failed") {
@@ -273,7 +270,7 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
       if (pendingClose?.read().status === "pending") {
         return pendingClose;
       }
-      let removals: Array<[string, RetainedOperation<boolean>]> | undefined;
+      let removals: Array<[string, RetainedOperation<boolean>, ErrorOptions]> | undefined;
       let servicing = false;
       const closing = createRetainedOperation<void>(() => {
         if (servicing || closing.operation.read().status !== "pending") {
@@ -287,16 +284,19 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
             return;
           }
           removals ??= [...preparation.directories].map(
-            (directory): [string, RetainedOperation<boolean>] => {
-              const removal = startRemoveTempDirectory(directory);
+            (directory): [string, RetainedOperation<boolean>, ErrorOptions] => {
+              const failure: ErrorOptions = {};
+              const removal = startRemoveTempDirectory(directory, (cause) => {
+                failure.cause = cause;
+              });
               void removal.result.then(
                 () => closing.operation.service(),
                 () => closing.operation.service(),
               );
-              return [directory, removal];
+              return [directory, removal, failure];
             },
           );
-          for (const [directory, removal] of removals) {
+          for (const [directory, removal, failure] of removals) {
             removal.service();
             const outcome = removal.read();
             if (outcome.status === "pending") {
@@ -308,6 +308,7 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
             if (!outcome.value) {
               throw new SqliteSnapshotCleanupError(
                 `SQLite staging preparation cleanup failed: ${directory}`,
+                failure,
               );
             }
           }
@@ -351,6 +352,9 @@ function createStagingOwner(workerUrl: URL, nativeSource: RetainedNativeWorkerSo
   };
   nativeSource.retain(owner, async () => {
     admissionClosed = true;
+    for (const preparation of preparations.values()) {
+      preparation.abort();
+    }
     await Promise.allSettled([...activeRequests].map((request) => request.result));
     const closures = Array.from(preparations.values()).map((preparation) =>
       preparation.startClose(),

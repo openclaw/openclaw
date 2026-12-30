@@ -1,4 +1,3 @@
-/** Applies migration plans with backup, filtering, reporting, and progress output. */
 import fs from "node:fs/promises";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { exitCliAfterOutput } from "../../cli/one-shot-exit.js";
@@ -16,8 +15,10 @@ import { buildMigrationProviderOptions } from "./providers.js";
 import { applyMigrationSelections } from "./selection.js";
 import type { MigrateApplyOptions } from "./types.js";
 
-/** Creates a verified pre-migration backup, treating absent local state as empty. */
-async function createPreMigrationBackup(output: string | undefined): Promise<string | undefined> {
+async function createPreMigrationBackup(
+  output: string | undefined,
+  preferHomeOutput: boolean | undefined,
+): Promise<string | undefined> {
   try {
     const result = await backupCreateCommand(
       {
@@ -29,6 +30,7 @@ async function createPreMigrationBackup(output: string | undefined): Promise<str
       },
       {
         output,
+        preferHomeOutput,
         verify: true,
       },
     );
@@ -45,7 +47,6 @@ async function createPreMigrationBackup(output: string | undefined): Promise<str
   }
 }
 
-/** Applies the selected migration provider plan and writes the final result. */
 export async function runMigrationApply(params: {
   runtime: RuntimeEnv;
   opts: MigrateApplyOptions;
@@ -84,8 +85,6 @@ export async function runMigrationApply(params: {
         }
         assertCurrent();
         const selectedPlan = applyMigrationSelections(preflightPlan, params.opts);
-        // Selection is applied before conflict checks so deselected conflicting items
-        // cannot block an otherwise safe migration.
         assertConflictFreePlan(selectedPlan, params.providerId);
         const stateDir = resolveStateDir();
         const reportDir = buildMigrationReportDir(params.providerId, stateDir);
@@ -97,7 +96,10 @@ export async function runMigrationApply(params: {
           }
           const backupPath = params.opts.noBackup
             ? undefined
-            : await createPreMigrationBackup(params.opts.backupOutput);
+            : await createPreMigrationBackup(
+                params.opts.backupOutput,
+                params.opts.preferHomeBackupOutput,
+              );
           if (!params.opts.noBackup) {
             tick();
           }
@@ -133,8 +135,6 @@ export async function runMigrationApply(params: {
         try {
           assertApplySucceeded(withBackup);
         } catch (error) {
-          // The JSON result already describes partial failure; a generic error would
-          // append a second document and make stdout impossible to parse as JSON.
           if (params.opts.json) {
             exitCliAfterOutput(params.runtime, 1);
           }

@@ -70,13 +70,16 @@ struct ShareAttachmentSummary: Equatable {
 }
 
 enum ShareAttachmentBlockReason: Equatable {
+    case documentTooLarge
     case imageProcessingFailed
     case omitted(String)
 
     static func resolve(
         hasImageProcessingError: Bool,
+        documentTooLarge: Bool = false,
         summary: ShareAttachmentSummary) -> Self?
     {
+        if documentTooLarge { return .documentTooLarge }
         if hasImageProcessingError {
             return .imageProcessingFailed
         }

@@ -24,12 +24,6 @@ type UpgradeOperation = {
   requestId?: string;
 };
 
-type UpgradeRequester = (
-  method: string,
-  params?: unknown,
-  options?: GatewayProtocolRequestOptions,
-) => Promise<unknown>;
-
 function readRequestId(value: unknown): string {
   const requestId =
     value && typeof value === "object" && "requestId" in value
@@ -74,13 +68,16 @@ function readUpgradeResult(value: unknown, requestId: string): ScopeUpgradeResul
   return { status: "approved", requestId, deviceToken, scopes };
 }
 
-/** Runs one browser device scope upgrade and owns rotated-token persistence. */
 export class GatewayScopeUpgrade {
   private active?: UpgradeOperation;
 
   constructor(
     private readonly deps: {
-      request: UpgradeRequester;
+      request: (
+        method: string,
+        params?: unknown,
+        options?: GatewayProtocolRequestOptions,
+      ) => Promise<unknown>;
       tokenStore: GatewayBrowserDeviceTokenStore;
       reconnect: () => void;
     },
@@ -137,8 +134,6 @@ export class GatewayScopeUpgrade {
       this.assertCurrent(operation);
       return result;
     }
-    // Approval has already rotated the token. Persist the received receipt even
-    // after local cancellation; only the active operation may reconnect.
     await this.deps.tokenStore.store({
       clientId: options.binding.clientId,
       deviceId: options.binding.deviceId,

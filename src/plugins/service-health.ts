@@ -1,4 +1,3 @@
-/** Health belongs to the exact service instance, including across registry publications. */
 import { formatErrorMessage } from "../infra/errors.js";
 import type { OpenClawPluginServiceHealth } from "./plugin-registration.types.js";
 import type { PluginServiceRegistration, PluginRegistry } from "./registry-types.js";
@@ -19,11 +18,10 @@ export function createPluginServiceHealthReporter(service: PluginServiceRegistra
   const state: { failure?: PluginServiceHealthFailure } = {};
   states.set(service, state);
   let active = true;
-  const canReport = () => active && states.get(service) === state;
   return {
     health: {
       reportFailure: (error) => {
-        if (canReport()) {
+        if (active) {
           state.failure = {
             pluginId: service.pluginId,
             serviceId: service.id,
@@ -33,7 +31,7 @@ export function createPluginServiceHealthReporter(service: PluginServiceRegistra
         }
       },
       clearFailure: () => {
-        if (canReport()) {
+        if (active) {
           delete state.failure;
         }
       },

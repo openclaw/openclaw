@@ -1,7 +1,6 @@
 import "./test-helpers.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   monitorWebChannelWithCapture,
@@ -15,8 +14,10 @@ import {
   sendWebGroupInboundMessage,
   setLoadConfigMock,
 } from "./auto-reply.test-harness.js";
-import { maybeBroadcastMessage } from "./auto-reply/monitor/broadcast.js";
-import { createTestWebAudioInboundMessage } from "./inbound/test-message.test-helper.js";
+import {
+  createTestWebAudioInboundMessage,
+  createTestWebInboundMessage,
+} from "./inbound/test-message.test-helper.js";
 
 installWebAutoReplyTestHomeHooks();
 
@@ -57,30 +58,26 @@ describe("broadcast groups", () => {
     expect(seen[0]).toContain("agent:alfred:");
   });
 
-  it("keeps caption mentions when selecting participants for transcribed audio", async () => {
+  it("keeps audio caption mentions when selecting broadcast participants", async () => {
     const mentioned = (id: string) => ({ groupChat: { mentionPatterns: [`@${id}\\b`] } });
-    const peer = { kind: "direct", id: "+15550000002" } as const;
-    const cfg: OpenClawConfig = {
+    setLoadConfigMock({
+      channels: { whatsapp: { allowFrom: ["*"] } },
       agents: { entries: { alfred: mentioned("alfred"), carla: mentioned("carla") } },
       bindings: [{ agentId: "alfred", match: { channel: "whatsapp", accountId: "default" } }],
       broadcast: { "whatsapp:+15550000002": { agents: ["alfred", "carla"] } },
-    };
+    } satisfies OpenClawConfig);
     const participants: string[] = [];
-    const transcript = "Please review the attached voice note.";
-    await maybeBroadcastMessage({
-      cfg,
-      msg: createTestWebAudioInboundMessage({ payload: { body: "@carla please review" } }),
-      peerId: peer.id,
-      route: resolveAgentRoute({ cfg, channel: "whatsapp", accountId: "default", peer }),
-      groupHistoryKey: "caption-history",
-      groupHistories: new Map(),
-      preflightAudioTranscript: transcript,
-      processMessage: async (_msg, route, _historyKey, opts) => {
-        participants.push(route.agentId);
-        expect(opts?.preflightAudioTranscript).toBe(transcript);
-        return true;
-      },
+    const resolver = vi.fn(async (ctx: { SessionKey?: string }) => {
+      participants.push(String(ctx.SessionKey).split(":")[1] ?? "");
+      return { text: "ok" };
     });
+    const { onMessage } = await monitorWebChannelWithCapture(resolver);
+    await onMessage(
+      createTestWebAudioInboundMessage({
+        payload: { body: "@carla please review" },
+        admission: { conversation: { kind: "direct", id: "+15550000002" } },
+      }),
+    );
     expect(participants).toEqual(["carla"]);
   });
 
@@ -139,7 +136,6 @@ describe("broadcast groups", () => {
           await vi.waitFor(() => expect(peak).toBe(2));
         }
       } finally {
-        // A failed concurrency assertion must release the first recipient before teardown.
         gate.resolve();
         await delivery;
       }
@@ -151,6 +147,45 @@ describe("broadcast groups", () => {
       expect(peak).toBe(phase.strategy === "parallel" ? 2 : 1);
       expect(active).toBe(0);
     }
+  });
+
+  it("replaces pending group text when an injected listener supplies only isEdit", async () => {
+    setLoadConfigMock(broadcastConfig());
+    const resolver = vi.fn(async (_ctx: { Body: string }) => ({ text: "ok" }));
+    const { spies, onMessage } = await monitorWebChannelWithCapture(resolver);
+    const original = createTestWebInboundMessage({
+      event: { id: "g1" },
+      payload: { body: "old draft" },
+      admission: { conversation: { kind: "group", id: "123@g.us" }, sender: { id: "+111" } },
+      platform: {
+        chatJid: "123@g.us",
+        sender: { jid: "111@s.whatsapp.net", e164: "+111", name: "Alice" },
+        selfE164: "+999",
+      },
+    });
+    await onMessage(original);
+    await onMessage({
+      ...original,
+      event: { id: "g1", isEdit: true },
+      payload: { body: "corrected draft" },
+      wasMentioned: false,
+    });
+    expect(resolver).not.toHaveBeenCalled();
+    await sendWebGroupInboundMessage({
+      spies,
+      onMessage,
+      senderName: "Bob",
+      senderE164: "+222",
+      selfE164: "+999",
+      id: "g2",
+      body: "@bot ping",
+      selfJid: "999@s.whatsapp.net",
+      mentionedJids: ["999@s.whatsapp.net"],
+    });
+    expect(resolver).toHaveBeenCalledTimes(1);
+    const body = resolver.mock.calls[0]?.[0].Body;
+    expect(body).toContain("Alice (+111): corrected draft");
+    expect(body).not.toContain("old draft");
   });
 
   it.each(["default", "work"])(

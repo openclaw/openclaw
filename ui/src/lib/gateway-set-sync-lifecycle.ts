@@ -1,6 +1,7 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayRetryOwner } from "./gateway-retry.ts";
+import { listen } from "./reactive/listener.ts";
 
 type SetSyncRequest = {
   hello: ApplicationGateway["snapshot"]["hello"];
@@ -9,7 +10,6 @@ type SetSyncRequest = {
   acknowledged: boolean;
 };
 
-/** Active consumers own registrations; detached sets skip queued work. */
 export function createGatewaySetSyncLifecycle(
   gateway: ApplicationGateway,
   options: {
@@ -25,7 +25,7 @@ export function createGatewaySetSyncLifecycle(
   let scheduled = false;
   let stopSnapshots: (() => void) | null = null;
   let stopEvents: (() => void) | null = null;
-  let visibilityDocument: Document | null = null;
+  let stopVisibility: (() => void) | undefined;
   let request: SetSyncRequest | null = null;
 
   function clearRequest() {
@@ -45,7 +45,6 @@ export function createGatewaySetSyncLifecycle(
       return;
     }
     scheduled = true;
-    // A same-turn reattach may sync twice; consumers deduplicate the current set.
     globalThis.queueMicrotask(sync);
   }
 
@@ -58,9 +57,8 @@ export function createGatewaySetSyncLifecycle(
     get attached() {
       return attached;
     },
-    get retry() {
-      return retry;
-    },
+    resetRetry: retry.reset,
+    scheduleRetry: retry.schedule,
     sync,
     schedule,
     clearRequest,
@@ -92,7 +90,6 @@ export function createGatewaySetSyncLifecycle(
         acknowledged: false,
       };
       request = attempt;
-      // Navigation and reconnects retire the whole attempt, including its callbacks.
       const isCurrent = () => attached && request === attempt;
       retry.cancel();
       void client
@@ -128,8 +125,7 @@ export function createGatewaySetSyncLifecycle(
       stopSnapshots = gateway.subscribe(options.onSnapshot ?? schedule);
       stopEvents = options.onEvent ? gateway.subscribeEvents(options.onEvent) : null;
       if (typeof document !== "undefined") {
-        document.addEventListener("visibilitychange", handleVisibilityChange);
-        visibilityDocument = document;
+        stopVisibility = listen(document, "visibilitychange", handleVisibilityChange);
       }
     },
     detach() {
@@ -142,8 +138,8 @@ export function createGatewaySetSyncLifecycle(
       stopSnapshots = null;
       stopEvents?.();
       stopEvents = null;
-      visibilityDocument?.removeEventListener("visibilitychange", handleVisibilityChange);
-      visibilityDocument = null;
+      stopVisibility?.();
+      stopVisibility = undefined;
       retry.reset();
       scheduled = false;
       options.onDetach?.();

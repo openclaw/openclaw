@@ -9,8 +9,6 @@ const markdown = createDocsMarkdown({ html: false });
 const callouts = new Set(["Note", "Warning", "Tip", "Info", "Check", "Say", "Banner", "Update"]);
 const wrappers = new Set(["AccordionGroup", "Accordion", "details", ...callouts]);
 
-// Reviewed public navigation copy. Only the version varies; the mirror changes
-// this presentation paragraph without rewriting the release story below it.
 export function releaseDocsNavigation(version) {
   requireVersion(version);
   return {
@@ -58,8 +56,6 @@ function readSources(rootDir, sources) {
   });
 }
 
-// Length framing binds exact bytes and order, independently of platform newlines.
-// The marker records provenance only: it is never publication or editorial approval.
 function releaseDocsSourceDigest(entries) {
   const digest = createHash("sha256").update(`${releaseDocsMirrorMarker}\0`);
   for (const { source, bytes } of entries) {
@@ -81,8 +77,6 @@ function docsUrl(href, source) {
   return url.href;
 }
 
-// CommonMark identifies code before any source edits. Inline code is held as well;
-// source prose and Markdown syntax are otherwise retained instead of reserialized.
 function holdInlineCode(line) {
   const held = [];
   let prefix = "OPENCLAWMIRRORLITERAL";
@@ -219,12 +213,12 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
       lines[firstParagraph] = navigation.markdown;
     }
   }
-  const codeLines = new Set();
+  const codeLines = new Map();
   const tokens = markdown.parse(content, {});
   for (const token of tokens) {
     if (["fence", "code_block"].includes(token.type)) {
       for (let line = token.map[0]; line < token.map[1]; line++) {
-        codeLines.add(line);
+        codeLines.set(line, token.type);
       }
     }
   }
@@ -235,6 +229,12 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
   const protectedLines = expandLinks(literal.text, source).split("\n");
   let heading = 3;
   const stack = [];
+  let inlineEnd;
+  const trimBlankOutput = (start = 0) => {
+    while (output.length > start && !output.at(-1).trim()) {
+      output.pop();
+    }
+  };
   const quote = (line) =>
     `${"> ".repeat(stack.filter((entry) => callouts.has(entry.name)).length)}${line}`;
   const fail = (line, reason) => {
@@ -248,7 +248,21 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
   }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    if (inlineEnd !== undefined && line.trim()) {
+      if (!codeLines.has(index) && /^\s*(?:[-+*]|\d+[.)])\s+/.test(line)) {
+        output.splice(inlineEnd);
+      }
+      inlineEnd = undefined;
+    }
     if (codeLines.has(index)) {
+      const entry = stack.at(-1);
+      if (
+        codeLines.get(index) === "code_block" &&
+        entry?.inline &&
+        output.length === entry.contentStart
+      ) {
+        output.push(quote(""));
+      }
       output.push(quote(line));
       continue;
     }
@@ -258,6 +272,9 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
     if (summary) {
       if (stack.at(-1)?.name !== "details") {
         fail(index, "summary outside details");
+      }
+      if (stack.at(-1).inline) {
+        continue;
       }
       output.push(
         "",
@@ -274,7 +291,13 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
         if (stack.at(-1)?.name !== name || rawAttrs.trim()) {
           fail(index, `unbalanced ${name} wrapper`);
         }
-        heading = stack.pop().heading;
+        const entry = stack.pop();
+        heading = entry.heading;
+        if (entry.inline) {
+          trimBlankOutput(entry.contentStart);
+          inlineEnd = output.length;
+          continue;
+        }
       } else {
         if (rawAttrs.trim().endsWith("/")) {
           fail(index, `self-closing ${name} is unsupported`);
@@ -292,7 +315,15 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
         if (Object.keys(attrs).some((key) => !allowed.includes(key))) {
           fail(index, `unsupported ${name} attribute`);
         }
-        stack.push({ name, heading });
+        const inline =
+          name === "details" && attrs.class?.split(/\s+/).includes("release-source-inline");
+        if (inline) {
+          trimBlankOutput();
+        }
+        stack.push({ name, heading, inline, contentStart: output.length });
+        if (inline) {
+          continue;
+        }
         if (name === "Accordion") {
           if (!attrs.title || /[\r\n]/.test(attrs.title)) {
             fail(index, "Accordion needs a literal title");
@@ -313,7 +344,6 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
     if (/^\s*(?:import|export)\s|\{\/\*/.test(text)) {
       fail(index, "unsupported executable MDX construct");
     }
-    // Native inline HTML is retained; URL attributes become portable as well.
     text = expandLinks(text, source);
     text = text.replace(
       /<(\/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^'">])*)>/g,
@@ -348,10 +378,17 @@ export function flattenReleaseDocs(sourceText, source, { version } = {}) {
       heading = Math.min(6, title[1].length + 2);
       text = `${"#".repeat(heading)}${title[2]}`;
     }
+    const entry = stack.at(-1);
+    if (!text.trim() && entry?.inline && output.length === entry.contentStart) {
+      continue;
+    }
     output.push(quote(literal.restore(text)));
   }
   if (stack.length) {
     throw new Error(`${source}: unclosed ${stack.at(-1).name} wrapper`);
+  }
+  if (inlineEnd !== undefined) {
+    output.splice(inlineEnd);
   }
   return `${output.join("\n")}\n`;
 }

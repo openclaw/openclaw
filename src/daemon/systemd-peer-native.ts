@@ -1,4 +1,3 @@
-/** OpenClaw admission and budgets around native-owned systemd connections. */
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import {
   SystemdBus,
@@ -13,8 +12,8 @@ import {
   runServiceInspectionGuard,
 } from "./service-inspection-budget.js";
 import {
-  ServiceInspectionError,
   ServiceOwnershipRefusalError,
+  SystemdInspectionTimeout,
 } from "./service-inspection-error.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { createSystemdPeerQueue } from "./systemd-peer-queue.js";
@@ -24,11 +23,11 @@ const unavailable = () => new Error("Original systemd manager peer inspection is
 const MAX_VALUES = 16384;
 const MAX_STRING_BYTES = 1024 * 1024;
 
-function remaining(deadline: number, now: () => number): number {
+function remaining(deadline: number, now: () => number, check: string): number {
   assertGatewayServiceUpdateCurrent();
   const timeoutMs = deadline - now();
   if (timeoutMs <= 0) {
-    throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+    throw new SystemdInspectionTimeout(check);
   }
   return timeoutMs;
 }
@@ -59,7 +58,6 @@ function signature(value: string | undefined): SystemdSignature {
   }
 }
 
-/** Methods, unlike properties, carry their own wire signature in the reply. */
 function matchesReply(value: unknown, expected: string): boolean {
   if (expected.startsWith("a")) {
     return Array.isArray(value) && value.every((entry) => matchesReply(entry, expected.slice(1)));
@@ -95,7 +93,7 @@ function matchesReply(value: unknown, expected: string): boolean {
   }
 }
 
-function translateFailure(error: unknown): never {
+function translateFailure(error: unknown, check: string): never {
   if (
     error instanceof ProcSafeError &&
     error.code === "access-denied" &&
@@ -104,12 +102,11 @@ function translateFailure(error: unknown): never {
     throw new ServiceOwnershipRefusalError("systemd-manager-changed");
   }
   if (error instanceof ProcSafeError && error.code === "timeout") {
-    throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+    throw new SystemdInspectionTimeout(check);
   }
   throw error;
 }
 
-/** The caller already authenticated this exact manager through its selected broker. */
 export async function openSystemdPrivatePeer(
   address: string,
   expected: SystemdPeerIdentity,
@@ -122,7 +119,6 @@ export async function openSystemdPrivatePeer(
   );
 }
 
-/** One broker connection: unique names never cross a reconnect or route fallback. */
 export async function openSystemdBroker(address: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectBroker(address, { timeoutMs }),
@@ -130,7 +126,6 @@ export async function openSystemdBroker(address: string, deadline: number) {
   );
 }
 
-/** Preserve systemctl's explicit user@ machine route on one broker connection. */
 export async function openSystemdMachineBroker(machine: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectMachineBroker(machine, { timeoutMs }),
@@ -138,7 +133,6 @@ export async function openSystemdMachineBroker(machine: string, deadline: number
   );
 }
 
-/** Ordinary local reads authenticate the connected manager without a session broker. */
 export async function openSystemdUserManager(address: string, deadline: number) {
   return openSystemdConnection(
     (timeoutMs) => SystemdBus.connectUserManager(address, { timeoutMs }),
@@ -153,7 +147,9 @@ async function openSystemdConnection(
 ) {
   const admissionNow = getServiceInspectionClock();
   let identity = expected;
-  const bus = await connect(remaining(deadline, admissionNow)).catch(translateFailure);
+  const bus = await connect(remaining(deadline, admissionNow, "native manager connection")).catch(
+    (error: unknown) => translateFailure(error, "native manager connection"),
+  );
   const peer = "peer" in bus ? bus.peer : undefined;
   let closed = false;
   const queue = createSystemdPeerQueue();
@@ -196,7 +192,7 @@ async function openSystemdConnection(
     verify();
   };
   try {
-    remaining(deadline, admissionNow);
+    remaining(deadline, admissionNow, "native manager connection verification");
     verifyConnection();
   } catch (error) {
     await close();
@@ -212,13 +208,14 @@ async function openSystemdConnection(
     now: () => number,
     mutationTimeoutMs?: number,
   ): Promise<unknown[] | null> => {
+    const phase = `native ${args[0]} ${args.slice(3, 5).join(" ")}`;
     let mutationDeadline: number | undefined;
     const check = () => {
-      remaining(until, now);
+      remaining(until, now, phase);
       runServiceInspectionGuard(assertCurrent);
       verifyConnection();
       if (mutationDeadline !== undefined && performance.now() >= mutationDeadline) {
-        throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+        throw new SystemdInspectionTimeout(phase);
       }
     };
     const [operation, destination, path, iface, member] = args;
@@ -244,7 +241,7 @@ async function openSystemdConnection(
       }
     };
     const options = () => ({
-      timeoutMs: remaining(until, now),
+      timeoutMs: remaining(until, now, phase),
       replyBudgetBytes: MAX_STRING_BYTES + MAX_VALUES * 8,
     });
     check();
@@ -262,7 +259,7 @@ async function openSystemdConnection(
         check();
         const value = await bus
           .getProperty({ ...target, member: property }, expectedSignature, options())
-          .catch(translateFailure);
+          .catch((error: unknown) => translateFailure(error, `native property ${property}`));
         check();
         account(value);
         result.push(value);
@@ -311,7 +308,7 @@ async function openSystemdConnection(
       ) {
         return null;
       }
-      translateFailure(error);
+      translateFailure(error, phase);
     }
     check();
     if (

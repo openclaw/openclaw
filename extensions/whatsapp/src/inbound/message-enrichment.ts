@@ -3,8 +3,7 @@ import {
   formatInboundMediaUnavailableText,
   formatLocationText,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { getStatusCode } from "../session-errors.js";
 import {
@@ -15,25 +14,13 @@ import {
   extractMediaKind,
   extractMentionedJids,
   extractText,
+  isForwardedMessage,
   projectWhatsAppInboundMessage,
 } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
 import { downloadInboundMedia, downloadQuotedInboundMedia } from "./media.js";
 
 const inboundMediaLogger = createSubsystemLogger("gateway/channels/whatsapp").child("inbound");
-const MAX_MEDIA_ERROR_MESSAGE_CHARS = 256;
-
-function sanitizeMediaErrorMessage(error: unknown): string {
-  const rawMessage = error instanceof Error ? error.message : String(error);
-  const redacted = redactToolPayloadText(rawMessage)
-    .replace(/https?:\/\/\S+/giu, "[redacted-url]")
-    .replace(/\b[^@\s]+@[a-z][a-z\d.-]*\b/giu, "[redacted-jid]")
-    .replace(/\+?\d[\d ().-]{6,}\d/gu, "[redacted-phone]");
-  return truncateUtf16Safe(
-    redacted.split("\n", 1)[0]?.trim() || "unknown error",
-    MAX_MEDIA_ERROR_MESSAGE_CHARS,
-  );
-}
 
 function logMediaMaterializationFailure(params: {
   messageId?: string | null;
@@ -42,18 +29,19 @@ function logMediaMaterializationFailure(params: {
   failureStage: "direct" | "quoted";
   error: unknown;
 }): void {
+  const errorName = params.error instanceof Error ? params.error.name : undefined;
   const errorClass =
-    params.error instanceof Error && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(params.error.name)
-      ? params.error.name
+    errorName &&
+    ["AbortError", "TimeoutError", "TypeError", "RangeError", "SyntaxError"].includes(errorName)
+      ? errorName
       : "Error";
   const statusCode = getStatusCode(params.error);
-  const errorMessage = sanitizeMediaErrorMessage(params.error);
   const failureDetails = [
     `stage=${params.failureStage}`,
+    `class=${errorClass}`,
     ...(params.mediaKind ? [`kind=${params.mediaKind}`] : []),
     ...(typeof statusCode === "number" ? [`status=${statusCode}`] : []),
   ].join(" ");
-  // One subsystem event keeps the Gateway console and structured file log in sync.
   inboundMediaLogger.warn("WhatsApp inbound media materialization failed", {
     channel: "whatsapp",
     messageId: params.messageId ?? undefined,
@@ -62,22 +50,18 @@ function logMediaMaterializationFailure(params: {
     failureStage: params.failureStage,
     errorClass,
     ...(typeof statusCode === "number" ? { statusCode } : {}),
-    errorMessage,
-    consoleMessage: `WhatsApp inbound media materialization failed (${failureDetails}): ${errorMessage}`,
+    consoleMessage: `WhatsApp inbound media materialization failed (${failureDetails})`,
   });
 }
 
-export type WhatsAppEnrichedInboundMessage = NonNullable<
-  Awaited<ReturnType<typeof enrichWhatsAppInboundMessage>>
->;
-
 export async function enrichWhatsAppInboundMessage(params: {
   msg: WAMessage;
+  revoke?: boolean;
   sock: WASocket;
   mediaMaxMb?: number;
-  logVerbose: (message: string) => void;
+  authDir?: string;
 }) {
-  const { msg, sock } = params;
+  const { msg, sock, authDir } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
   const location = extractLocationData(messageProjection);
   const locationText = location ? formatLocationText(location) : undefined;
@@ -88,12 +72,12 @@ export async function enrichWhatsAppInboundMessage(params: {
   if (locationText) {
     body = [body, locationText].filter(Boolean).join("\n").trim();
   }
-  if (!body && !mediaKind) {
+  if (!body && !mediaKind && !params.revoke) {
     return null;
   }
   body = body ?? "";
   const commandBody = body;
-  const replyContext = describeReplyContext(messageProjection);
+  const replyContext = describeReplyContext(messageProjection, { authDir });
 
   let mediaPath: string | undefined;
   let mediaType = mediaKind
@@ -113,8 +97,6 @@ export async function enrichWhatsAppInboundMessage(params: {
     savedContentType = inboundMedia.saved.contentType;
   };
   try {
-    // Entry zero is exactly the Baileys normalization that downloadInboundMedia performed here
-    // previously; later projection entries are extraction-only future-proof payloads.
     saveInboundMedia(
       await downloadInboundMedia(
         msg as proto.IWebMessageInfo,
@@ -131,7 +113,6 @@ export async function enrichWhatsAppInboundMessage(params: {
       failureStage: "direct",
       error,
     });
-    params.logVerbose(`Inbound media download failed: ${String(error)}`);
     body = formatInboundMediaUnavailableText({
       body,
       notice: "[whatsapp attachment unavailable]",
@@ -152,7 +133,6 @@ export async function enrichWhatsAppInboundMessage(params: {
         failureStage: "quoted",
         error,
       });
-      params.logVerbose(`Quoted media download failed: ${String(error)}`);
       body = formatInboundMediaUnavailableText({
         body,
         notice: "[whatsapp quoted attachment unavailable]",
@@ -171,6 +151,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     contactContext,
     externalAdReplyContext,
     replyContext,
+    forwarded: isForwardedMessage(messageProjection),
     mediaPath,
     mediaType,
     mediaFileName,

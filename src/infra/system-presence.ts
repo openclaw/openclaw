@@ -1,6 +1,6 @@
-// Ephemeral connection presence and observed activity, shared by Gateway readers.
 import { randomUUID } from "node:crypto";
 import os from "node:os";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -24,9 +24,10 @@ type StoredPresence = {
   pending: boolean;
 };
 
-// The gateway owns a private key; caller-supplied string identities remain peers.
 const SELF_KEY = Symbol("system-presence-self");
 const entries = new Map<string | symbol, StoredPresence>();
+const presenceKeys = new WeakMap<SystemPresence, string>();
+let nextWireKey = 0;
 const TTL_MS = 5 * 60 * 1000;
 const MAX_ENTRIES = 200;
 const SELF_INSTANCE_ID = randomUUID();
@@ -36,7 +37,23 @@ function setPresence(
   presence: SystemPresence,
   pending = entries.get(key)?.pending ?? false,
 ) {
+  const existing = entries.get(key)?.presence;
+  const wireKey = (existing && presenceKeys.get(existing)) ?? (++nextWireKey).toString(36);
+  if (presence.lastInputSeconds !== undefined) {
+    presence.lastInputSeconds = asSafeIntegerInRange(Math.floor(presence.lastInputSeconds), {
+      min: 0,
+    });
+  }
+  presenceKeys.set(presence, wireKey);
   entries.set(key, { presence, pending });
+}
+
+export function getSystemPresenceKey(presence: SystemPresence): string {
+  const key = presenceKeys.get(presence);
+  if (key === undefined) {
+    throw new Error("presence row has no owner key");
+  }
+  return key;
 }
 
 function initSelfPresence() {
@@ -73,15 +90,6 @@ function initSelfPresence() {
   setPresence(SELF_KEY, selfEntry);
 }
 
-function touchStoredPresence(key: string | symbol): boolean {
-  const existing = entries.get(key)?.presence;
-  if (!existing) {
-    return false;
-  }
-  setPresence(key, { ...existing, ts: Date.now() });
-  return true;
-}
-
 initSelfPresence();
 
 function parsePresence(text: string): SystemPresence {
@@ -92,26 +100,15 @@ function parsePresence(text: string): SystemPresence {
   if (!match) {
     return { text: trimmed, ts: Date.now() };
   }
-  const [, host, ip, version, lastInputStr, mode, reasonRaw] = match;
-  if (
-    host === undefined ||
-    ip === undefined ||
-    version === undefined ||
-    lastInputStr === undefined ||
-    mode === undefined ||
-    reasonRaw === undefined
-  ) {
-    return { text: trimmed, ts: Date.now() };
-  }
-  const lastInputSeconds = Number.parseInt(lastInputStr, 10);
-  const reason = reasonRaw.trim();
+  const [, host, ip, version, lastInputStr, mode, reason] = match;
+  const lastInputSeconds = Number.parseInt(lastInputStr!, 10);
   return {
-    host: host.trim(),
-    ip: ip.trim(),
-    version: version.trim(),
+    host: host!.trim(),
+    ip: ip!.trim(),
+    version: version!.trim(),
     lastInputSeconds: Number.isFinite(lastInputSeconds) ? lastInputSeconds : undefined,
-    mode: mode.trim(),
-    reason,
+    mode: mode!.trim(),
+    reason: reason!.trim(),
     text: trimmed,
     ts: Date.now(),
   };
@@ -138,6 +135,17 @@ type SystemPresencePayload = {
 function mergeStringList(...values: Array<string[] | undefined>): string[] | undefined {
   const merged = normalizeUniqueTrimmedStringList(values.flat());
   return merged.length > 0 ? merged : undefined;
+}
+
+function operatorPresenceIdentity(presence: SystemPresence): string | undefined {
+  if (!presence.roles?.includes("operator") || presence.roles.includes("node")) {
+    return undefined;
+  }
+  return (
+    normalizeOptionalLowercaseString(presence.deviceId) ??
+    normalizeOptionalLowercaseString(presence.instanceId) ??
+    normalizeOptionalLowercaseString(presence.connectionId)
+  );
 }
 
 export function updateSystemPresence(payload: SystemPresencePayload) {
@@ -205,10 +213,29 @@ export function upsertPresence(
         presence.mode ?? existing.mode ?? "unknown"
       }`,
   };
+  if (presence.reason === "connect" || presence.reason === "disconnect") {
+    const identity = operatorPresenceIdentity(merged);
+    if (identity) {
+      let hasLivePeer = false;
+      for (const [peerKey, { presence: peer }] of entries) {
+        if (peerKey === normalizedKey || operatorPresenceIdentity(peer) !== identity) {
+          continue;
+        }
+        if (peer.reason === "disconnect") {
+          entries.delete(peerKey);
+        } else {
+          hasLivePeer = true;
+        }
+      }
+      if (presence.reason === "disconnect" && hasLivePeer) {
+        entries.delete(normalizedKey);
+        return;
+      }
+    }
+  }
   setPresence(normalizedKey, merged, options?.pending);
 }
 
-/** Only the connection that staged a row may make it visible to other readers. */
 export function commitPresence(key: string, connectionId: string): void {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   const entry = normalizedKey ? entries.get(normalizedKey) : undefined;
@@ -217,20 +244,21 @@ export function commitPresence(key: string, connectionId: string): void {
   }
 }
 
-/** Renews an existing connection-owned presence row without recreating expired metadata. */
 export function touchPresence(key: string): boolean {
   const normalizedKey = normalizeOptionalLowercaseString(key);
   if (!normalizedKey) {
     return false;
   }
-  return touchStoredPresence(normalizedKey);
+  const existing = entries.get(normalizedKey)?.presence;
+  if (!existing) {
+    return false;
+  }
+  setPresence(normalizedKey, { ...existing, ts: Date.now() });
+  return true;
 }
 
 export function listSystemPresence(options?: { includeConnectionId?: string }): SystemPresence[] {
-  if (!touchStoredPresence(SELF_KEY)) {
-    initSelfPresence();
-  }
-  // Presence is ephemeral; clock corrections use best-effort wall-time expiry.
+  setPresence(SELF_KEY, { ...entries.get(SELF_KEY)!.presence, ts: Date.now() });
   const now = Date.now();
   for (const [key, entry] of entries) {
     if (key !== SELF_KEY && now - entry.presence.ts > TTL_MS) {
@@ -240,19 +268,23 @@ export function listSystemPresence(options?: { includeConnectionId?: string }): 
   if (entries.size > MAX_ENTRIES) {
     const sorted = [...entries.entries()]
       .filter(([key]) => key !== SELF_KEY)
-      .toSorted((a, b) => a[1].presence.ts - b[1].presence.ts);
+      // oxlint-disable-next-line unicorn/no-array-sort -- filter created a private array.
+      .sort((a, b) => a[1].presence.ts - b[1].presence.ts);
     const toDrop = entries.size - MAX_ENTRIES;
     for (const [key] of sorted.slice(0, toDrop)) {
       entries.delete(key);
     }
   }
-  return [...entries.values()]
-    .filter(
-      (entry) =>
-        !entry.pending ||
-        (options?.includeConnectionId !== undefined &&
-          entry.presence.connectionId === options.includeConnectionId),
-    )
-    .map((entry) => entry.presence)
-    .toSorted((a, b) => b.ts - a.ts);
+  return (
+    [...entries.values()]
+      .filter(
+        (entry) =>
+          !entry.pending ||
+          (options?.includeConnectionId !== undefined &&
+            entry.presence.connectionId === options.includeConnectionId),
+      )
+      .map((entry) => entry.presence)
+      // oxlint-disable-next-line unicorn/no-array-sort -- map created a private array.
+      .sort((a, b) => b.ts - a.ts)
+  );
 }

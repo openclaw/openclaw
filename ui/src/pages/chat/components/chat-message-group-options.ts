@@ -1,9 +1,8 @@
-import type { BrowserTabSelection } from "../../../components/browser/browser-target.ts";
+import type { JSX } from "@solidjs/web";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import type { ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
-import type { TurnRecap } from "../chat-progress.ts";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import type { MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { MessageReactionOptions } from "./chat-message-reaction-model.ts";
@@ -15,21 +14,11 @@ import type { SidebarContent, SidebarFullMessageLoader } from "./chat-sidebar-co
 
 export type RenderMessageGroupOptions = Omit<
   GroupedMessageOptions,
-  | "isStreaming"
-  | "duplicateCount"
-  | "assistantMessageDisclosure"
-  | "messageActions"
-  | "entryId"
-  | "entryRef"
-  | "replyLine"
+  "isStreaming" | "assistantMessageDisclosure" | "messageActions" | "entryId" | "replyLine"
 > &
   ChatSendStatusActions &
   ForwardedAvatarOptions & {
-    /** A run frame's line, from its final answer; other groups resolve their own. */
     frameReplyLine?: ReplyLine;
-    entryRefFor?: (key: string) => ((element?: Element) => void) | undefined;
-    latestBrowserTabs?: ReadonlyMap<string, BrowserTabSelection>;
-    /** Configured main-session key; an agent's main source labels as the agent. */
     mainKey?: string;
     basePath?: string;
     onOpenSidebar?: (content: SidebarContent) => void;
@@ -38,10 +27,8 @@ export type RenderMessageGroupOptions = Omit<
       messageId: string,
     ) => AssistantMessageExpansionState | undefined;
     onToggleAssistantMessageExpanded?: (messageId: string) => void;
-    userId?: string | null;
     userName?: string | null;
     showOwnSenderName?: boolean;
-    /** Routing for peer sender names; absent leaves them plain text. */
     personActivity?: PersonActivityRouting;
     userAvatar?: string | null;
     channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
@@ -53,14 +40,62 @@ export type RenderMessageGroupOptions = Omit<
     onRewind?: () => void;
     rewindDisabled?: boolean;
     activeContinuation?: { parts: StreamGroupPart[]; options: StreamGroupOptions };
-    /** Only this run may supply live copy for an activity disclosure. */
     activityRunId?: string | null;
-    activityGroupKey?: string;
-    turnRecap?: TurnRecap;
-    /** Frame bodies are pre-rendered by the frame owner; ordinary groups omit them. */
+    activityGroupKey?: string | null;
+    bubbleActivityGroupKey?: string;
+    turnDurations?: ReadonlyMap<string, number>;
     frameContent?: readonly unknown[];
     frameActionOwner?: MessageGroup["messages"][number] | null;
     latestAssistant?: boolean;
-    /** Rendered as a transcript search result, outside its turn. */
-    searchResult?: boolean;
   } & MessageReactionOptions;
+
+export type NativeMessageGroupOptions = Omit<RenderMessageGroupOptions, "frameContent"> & {
+  frameContent?: JSX.Element[];
+  frameOutcome?: JSX.Element;
+  frameHeader?: boolean;
+  frameFooter?: boolean;
+};
+
+export function resolveFileLinkOwnerOptions(
+  group: MessageGroup,
+  options: NativeMessageGroupOptions,
+  entryId?: string,
+) {
+  const sourceSessionKey = group.senderSession?.sessionKey;
+  const owned: NativeMessageGroupOptions = sourceSessionKey
+    ? {
+        ...options,
+        fileLinkSessionKey: sourceSessionKey,
+        onOpenWorkspaceFile:
+          options.onOpenWorkspaceFile &&
+          ((target) => {
+            const ownedTarget = { ...target, sessionKey: sourceSessionKey };
+            options.onOpenWorkspaceFile?.(ownedTarget);
+          }),
+        onOpenSidebar:
+          options.onOpenSidebar &&
+          ((content) =>
+            options.onOpenSidebar?.(
+              content.kind === "markdown"
+                ? { ...content, fileLinkSessionKey: sourceSessionKey }
+                : content,
+            )),
+      }
+    : entryId && options.onOpenWorkspaceFile
+      ? {
+          ...options,
+          onOpenWorkspaceFile: (target) => {
+            const ownedTarget = { ...target, messageEntryId: entryId };
+            options.onOpenWorkspaceFile?.(ownedTarget);
+          },
+        }
+      : options;
+  if (
+    group.senderSession &&
+    (sourceSessionKey !== options.sessionKey ||
+      (group.senderSession.agentId && group.senderSession.agentId !== options.agentId))
+  ) {
+    return { ...owned, onFindWorkspaceFile: undefined };
+  }
+  return owned;
+}

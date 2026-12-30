@@ -3,14 +3,11 @@ import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OutboundMediaAccess, OutboundMediaReadFile } from "openclaw/plugin-sdk/media-runtime";
 import type { RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
-import type { RequestClient } from "./internal/discord.js";
+import type { RequestClient } from "./internal/rest.js";
 
 export class DiscordSendError extends Error {
-  kind?: "missing-permissions" | "dm-blocked";
-  channelId?: string;
-  missingPermissions?: string[];
-  discordCode?: number;
   status?: number;
+  discordCode?: number;
 
   constructor(message: string, opts?: Partial<DiscordSendError>) {
     super(message);
@@ -38,10 +35,6 @@ export type DiscordRuntimeAccountContext = {
   accountId: string;
 };
 
-/**
- * Sender-scoped media read policy. Guild media actions must carry it end to end so the sender's
- * allowed roots and host read capability still bound the file the loader opens.
- */
 export type DiscordOutboundMediaOpts = {
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
@@ -56,6 +49,7 @@ export type DiscordReactOpts = {
   verbose?: boolean;
   retry?: RetryConfig;
   signal?: AbortSignal;
+  callerSignal?: AbortSignal;
   timeoutMs?: number;
 };
 
@@ -80,6 +74,12 @@ export type DiscordReactionSummary = {
 export type DiscordPermissionsSummary = {
   channelId: string;
   guildId?: string;
+  channelName?: string;
+  guildName?: string;
+  parentId?: string;
+  parentName?: string;
+  threadOwnerId?: string;
+  botId?: string;
   permissions: string[];
   raw: string;
   isDm: boolean;
@@ -96,7 +96,6 @@ export type DiscordMessageQuery = {
 export type DiscordMessageEdit = {
   content?: string;
   flags?: number;
-  /** Maps to Discord's allowed_mentions; omission sends no field and preserves existing edit behavior. */
   allowedMentions?: APIAllowedMentions;
 };
 
@@ -105,9 +104,7 @@ export type DiscordThreadCreate = {
   name: string;
   autoArchiveMinutes?: number;
   content?: string;
-  /** Discord thread type (default: PublicThread for standalone threads). */
   type?: number;
-  /** Tag IDs to apply when creating a forum/media thread (Discord `applied_tags`). */
   appliedTags?: string[];
 };
 
@@ -189,6 +186,7 @@ export type DiscordChannelEdit = {
   locked?: boolean;
   autoArchiveDuration?: number;
   availableTags?: DiscordForumTag[];
+  appliedTags?: string[];
 };
 
 export type DiscordChannelMove = {

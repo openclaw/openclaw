@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 
-/** Retain the agent connection, but release its writer queue between staging batches. */
 export async function withPostgresMemoryReindex<T>(
   published: MemoryIndexDatabase,
   run: (stage: MemoryIndexDatabase) => Promise<T>,
@@ -24,7 +23,7 @@ export async function withPostgresMemoryReindex<T>(
   Object.assign(stage.vector, published.vector);
   Object.assign(stage.fts, published.fts);
   try {
-    await stage.retryPublication(() =>
+    await stage.settlePublication(() =>
       stage.executePublication({ type: "database.stage.start", input: undefined }, assertCurrent),
     );
     return await run(stage);
@@ -44,19 +43,22 @@ export async function publishPostgresMemoryStage(
   stage: MemoryIndexDatabase,
   expectedRevision: number,
   vectorIndexComplete: boolean,
+  preserveSessions: boolean,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ) {
   const stageId = stage.postgresStageId;
   if (!stageId) {
     throw new Error("Memory reindex has no PostgreSQL stage");
   }
-  await published.retryPublication(() =>
+  await published.settlePublication(() =>
     published.executePublication(
       {
         type: "database.stage.publish",
-        input: { stageId, expectedRevision, vectorIndexComplete },
+        input: { stageId, expectedRevision, vectorIndexComplete, preserveSessions },
       },
       assertCurrent,
+      signal ? { signal } : undefined,
     ),
   );
 }

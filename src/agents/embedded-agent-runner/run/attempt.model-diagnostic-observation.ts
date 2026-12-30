@@ -1,7 +1,9 @@
+import type { ProviderRequestObservation } from "@openclaw/ai/internal/shared";
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
+import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isOwnedTranscriptPayload } from "../../../config/sessions/transcript-json.js";
 import type {
   DiagnosticEventInput,
   DiagnosticModelCallContent,
@@ -11,7 +13,15 @@ import {
   type DiagnosticModelContentCapturePolicy,
 } from "../../../infra/diagnostic-llm-content.js";
 import { emitCoreSemanticRunProgressDiagnosticEvent } from "../../../infra/diagnostic-semantic-run-progress.js";
+import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
+import type { StreamFn } from "../../runtime/index.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../../usage.js";
+import {
+  ModelToolPreviews,
+  isNormalizedToolCall,
+} from "./attempt.model-diagnostic-tool-previews.js";
+
+type ModelCallRequestContext = Partial<Parameters<StreamFn>[1]>;
 
 export type ModelCallEventBase = Omit<
   Extract<DiagnosticEventInput, { type: "model.call.started" }>,
@@ -23,16 +33,70 @@ type ModelCallPromptStats = NonNullable<
 type ModelCallUsage = NonNullable<
   Extract<DiagnosticEventInput, { type: "model.call.completed" }>["usage"]
 >;
+type OutputArrival = {
+  elapsed: number;
+  buffered: boolean;
+  order?: number;
+  delivery?: number;
+  snapshotsSeen?: number;
+  ordinal?: number;
+  pendingSnapshotAtMs?: number;
+};
+function earlierOutput(current: OutputArrival | undefined, next: OutputArrival): OutputArrival {
+  if (!current || next.elapsed < current.elapsed) {
+    return next;
+  }
+  if (next.ordinal !== undefined && current.snapshotsSeen !== undefined) {
+    if (next.ordinal > current.snapshotsSeen) {
+      return current;
+    }
+    return next.elapsed === current.elapsed ? next : { ...next, elapsed: current.elapsed };
+  }
+  if (next.elapsed > current.elapsed) {
+    return current;
+  }
+  if (current.ordinal !== undefined && next.snapshotsSeen !== undefined) {
+    return current.ordinal <= next.snapshotsSeen ? current : next;
+  }
+  if (next.order !== undefined && current.order !== undefined && next.order !== current.order) {
+    return next.order < current.order ? next : current;
+  }
+  if (next.delivery !== undefined && next.delivery === current.delivery && next.buffered) {
+    return next;
+  }
+  return (next.delivery ?? Infinity) < (current.delivery ?? Infinity) ? next : current;
+}
+
 type ModelCallObservationState = {
   requestPayloadBytes?: number;
   providerAcceptanceKind?: ProviderAcceptance["kind"];
   responseStatus?: number;
   responseStreamBytes: number;
-  /** Observed provider callbacks/chunks, not recovery or visible-content progress. */
   lastProviderActivityAtMs?: number;
+  producerStopAtMs?: number;
   terminalReason?: "stop" | "length" | "toolUse" | "error" | "aborted";
   timeToFirstByteMs?: number;
+  firstOutput?: OutputArrival;
+  chunkSnapshot?: OutputArrival;
+  pendingOutput?: OutputArrival;
+  delivery: number;
+  retainedTools?: Map<number, string>;
+  previews?: ModelToolPreviews;
+  resultObserved?: boolean;
+  terminalBoundMs?: number;
+  completionTerminal?: { output: unknown; elapsed: number };
+  pendingTools?: Array<
+    OutputArrival & {
+      acceptance: { confirmed?: boolean };
+      contentIndex: number;
+      implicit: boolean;
+      id?: string;
+      name?: string;
+    }
+  >;
   providerProcessingMs?: number;
+  responseModel?: string;
+  reasoningSuppressed?: boolean;
   modelContent?: DiagnosticModelCallContent;
   outputMessages?: unknown[];
   usage?: ModelCallUsage;
@@ -46,8 +110,12 @@ type ModelCallObservationState = {
 
 const MODEL_CALL_SEMANTIC_PROGRESS_REASON = "model_call:semantic_result";
 
-type PromptStringLengths = WeakMap<object, Map<string, { text: string; chars: number }>>;
-type PromptStringLengthPass = { previous: PromptStringLengths; current: PromptStringLengths };
+type PromptStringLengths = Map<string, WeakMap<object, { text: string; chars: number }>>;
+type PromptStringLengthPass = {
+  previous: PromptStringLengths;
+  current: PromptStringLengths;
+  owned: WeakMap<object, number>;
+};
 
 function jsonLength(
   value: unknown,
@@ -55,30 +123,42 @@ function jsonLength(
   promptStringLengths?: PromptStringLengthPass,
 ): number | undefined {
   try {
-    let stringLengths = 0;
+    let omittedChars = 0;
     const serialized = JSON.stringify(value, function (this: object, key, part: unknown) {
+      if (
+        !utf8 &&
+        promptStringLengths &&
+        part !== null &&
+        typeof part === "object" &&
+        isOwnedTranscriptPayload(part)
+      ) {
+        const chars = promptStringLengths.owned.get(part) ?? jsonLength(part, false);
+        if (chars !== undefined) {
+          promptStringLengths.owned.set(part, chars);
+          omittedChars += chars - 2;
+          return "";
+        }
+      }
       if (typeof part !== "string" || part.length < 4096) {
         return part;
       }
-      const cached = !utf8 ? promptStringLengths?.previous.get(this)?.get(key) : undefined;
-      // Keep large strings out of the combined JSON allocation. Native encoding
-      // still owns escaping, surrogate handling, toJSON, and container semantics.
+      const cached = !utf8 ? promptStringLengths?.previous.get(key)?.get(this) : undefined;
       let chars = cached?.text === part ? cached.chars : undefined;
       if (chars === undefined) {
         const encoded = JSON.stringify(part);
         chars = (utf8 ? Buffer.byteLength(encoded, "utf8") : encoded.length) - 2;
       }
       if (!utf8 && promptStringLengths) {
-        const fields = promptStringLengths.current.get(this) ?? new Map();
-        fields.set(key, { text: part, chars });
-        promptStringLengths.current.set(this, fields);
+        const holders = promptStringLengths.current.get(key) ?? new WeakMap();
+        holders.set(this, cached?.text === part ? cached : { text: part, chars });
+        promptStringLengths.current.set(key, holders);
       }
-      stringLengths += chars;
+      omittedChars += chars;
       return "";
     });
     return serialized === undefined
       ? undefined
-      : stringLengths + (utf8 ? Buffer.byteLength(serialized, "utf8") : serialized.length);
+      : omittedChars + (utf8 ? Buffer.byteLength(serialized, "utf8") : serialized.length);
   } catch {
     return undefined;
   }
@@ -96,12 +176,10 @@ function responseStreamChunkByteLength(chunk: unknown): number | undefined {
     ) {
       return Buffer.byteLength(chunk.delta, "utf8");
     }
-    if (!("partial" in chunk)) {
+    if (!("partial" in chunk) && !("buffered" in chunk)) {
       return jsonLength(chunk, true);
     }
-    // Plain stream deltas can carry an accumulated partial snapshot. Byte metrics
-    // count the new stream payload, not the answer-so-far replay.
-    const { partial: _partial, ...snapshotlessChunk } = chunk;
+    const { partial: _partial, buffered: _buffered, ...snapshotlessChunk } = chunk;
     return jsonLength(snapshotlessChunk, true);
   } catch {
     return undefined;
@@ -110,19 +188,19 @@ function responseStreamChunkByteLength(chunk: unknown): number | undefined {
 
 function streamContextModelContentFields(
   policy: DiagnosticModelContentCapturePolicy | undefined,
-  streamContext: unknown,
+  streamContext: ModelCallRequestContext,
 ): DiagnosticModelCallContent | undefined {
-  if (!policy?.anyModelContent || !isRecord(streamContext)) {
+  if (!policy?.anyModelContent) {
     return undefined;
   }
   const content = {
-    ...(policy.inputMessages && Array.isArray(streamContext.messages)
+    ...(policy.inputMessages && streamContext.messages
       ? { inputMessages: cloneDiagnosticContentValue(streamContext.messages) }
       : {}),
-    ...(policy.systemPrompt && typeof streamContext.systemPrompt === "string"
+    ...(policy.systemPrompt && streamContext.systemPrompt !== undefined
       ? { systemPrompt: streamContext.systemPrompt }
       : {}),
-    ...(policy.toolDefinitions && Array.isArray(streamContext.tools)
+    ...(policy.toolDefinitions && streamContext.tools
       ? { toolDefinitions: cloneDiagnosticContentValue(streamContext.tools) }
       : {}),
   };
@@ -130,29 +208,21 @@ function streamContextModelContentFields(
 }
 
 export function createModelPromptStats() {
-  // The attempt owns this cache; each field's exact text is its revision. Keep
-  // walking containers so compaction and in-place hook edits retain JSON semantics.
-  let previous: PromptStringLengths = new WeakMap();
-  return (streamContext: unknown) => {
-    const current: PromptStringLengths = new WeakMap();
-    const stats = streamContextModelPromptStats(streamContext, { previous, current });
-    // Drop deleted fields and compacted history even if their holders remain alive.
+  let previous: PromptStringLengths = new Map();
+  const owned = new WeakMap<object, number>();
+  return (streamContext: ModelCallRequestContext) => {
+    const current: PromptStringLengths = new Map();
+    const stats = streamContextModelPromptStats(streamContext, { previous, current, owned });
     previous = current;
     return stats;
   };
 }
 
 function streamContextModelPromptStats(
-  streamContext: unknown,
+  streamContext: ModelCallRequestContext,
   promptStringLengths?: PromptStringLengthPass,
 ): ModelCallPromptStats | undefined {
-  if (!isRecord(streamContext)) {
-    return undefined;
-  }
-  const messages = Array.isArray(streamContext.messages) ? streamContext.messages : undefined;
-  const tools = Array.isArray(streamContext.tools) ? streamContext.tools : undefined;
-  const systemPrompt =
-    typeof streamContext.systemPrompt === "string" ? streamContext.systemPrompt : undefined;
+  const { messages, tools, systemPrompt } = streamContext;
   const inputMessagesChars = messages
     ? jsonLength(messages, false, promptStringLengths)
     : undefined;
@@ -173,13 +243,31 @@ function streamContextModelPromptStats(
   };
 }
 
-function observeModelCallTerminalMessage(state: ModelCallObservationState, value: unknown): void {
+function isSuccessfulModelStop(reason: unknown): reason is "stop" | "length" | "toolUse" {
+  return reason === "stop" || reason === "length" || reason === "toolUse";
+}
+
+function observeModelCallTerminalMessage(
+  state: ModelCallObservationState,
+  value: unknown,
+  observeTiming: boolean,
+): void {
   if (!isRecord(value)) {
     return;
   }
   let rawUsage: unknown;
   try {
     rawUsage = value.usage;
+    const responseModel = value.responseModel;
+    if (typeof responseModel === "string" && responseModel.trim()) {
+      state.responseModel = responseModel.trim();
+    }
+    state.reasoningSuppressed ||=
+      value.role === "assistant" &&
+      Array.isArray(value.diagnostics) &&
+      value.diagnostics.some(
+        (entry: unknown) => isRecord(entry) && entry.type === "reasoning_suppressed",
+      );
     const timing = Array.isArray(value.diagnostics)
       ? value.diagnostics.findLast(
           (entry: unknown) => isRecord(entry) && entry.type === "provider_timing",
@@ -189,16 +277,32 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       state.providerProcessingMs = asNonNegativeFiniteNumber(timing.details.processingMs);
     }
     const stopReason = value.stopReason;
-    if (
-      value.role === "assistant" &&
-      (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse")
-    ) {
+    state.previews?.retain(value);
+    state.retainedTools = undefined;
+    if (value.role === "assistant" && isSuccessfulModelStop(stopReason)) {
       state.terminalSucceeded = true;
       state.terminalReason = stopReason;
     }
-    // The stream contract returns failed assistant messages without throwing.
-    // Keep their terminal fact for both iterator and result-only completion.
-    // Abort state takes precedence over transport errors raised during cancellation.
+    if (
+      observeTiming &&
+      value.role === "assistant" &&
+      Array.isArray(value.content) &&
+      (stopReason === "length" || (stopReason === "stop" && state.pendingTools))
+    ) {
+      const retained = new Map<number, string>();
+      let hasTools = false;
+      for (const [index, item] of value.content.entries()) {
+        if (isRecord(item) && item.type === "toolCall") {
+          hasTools = true;
+          if (item.async === true && typeof item.id === "string") {
+            retained.set(index, item.id);
+          }
+        }
+      }
+      if (stopReason === "length" || hasTools) {
+        state.retainedTools = retained;
+      }
+    }
     if (value.role === "assistant" && (stopReason === "error" || stopReason === "aborted")) {
       state.terminalReason = stopReason;
       state.terminalError ??= Object.assign(
@@ -216,25 +320,127 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
   }
 }
 
-function observeOutputMessageContent(state: ModelCallObservationState, chunk: unknown): void {
+function isRedactedThinkingEvent(chunk: Record<string, unknown>): boolean {
+  const partial = chunk.partial;
+  if (
+    !isRecord(partial) ||
+    !Array.isArray(partial.content) ||
+    typeof chunk.contentIndex !== "number"
+  ) {
+    return false;
+  }
+  const block: unknown = partial.content[chunk.contentIndex];
+  return isRecord(block) && block.type === "thinking" && block.redacted === true;
+}
+
+function observeOutputMessageContent(
+  state: ModelCallObservationState,
+  chunk: unknown,
+  elapsed: number,
+  observeTiming: boolean,
+  deferredTools?: ReadonlySet<number>,
+): void {
   if (!isRecord(chunk)) {
     return;
   }
   let message: unknown;
   try {
     const type = chunk.type;
+    if (
+      observeTiming &&
+      (type === "text_end" || (type === "thinking_end" && !isRedactedThinkingEvent(chunk))) &&
+      typeof chunk.content === "string" &&
+      chunk.content.trim().length > 0
+    ) {
+      state.firstOutput = earlierOutput(state.firstOutput, {
+        elapsed,
+        buffered: true,
+        order: getAssistantEventTimes(chunk)?.order,
+        delivery: state.delivery,
+      });
+    }
     message = type === "done" ? chunk.message : type === "error" ? chunk.error : undefined;
   } catch {
     return;
   }
-  // Terminal events carry the final AssistantMessage with usage — `done` for
-  // success, `error` for aborted/error streams. Capture usage from either so
-  // iterated error-terminated calls still report the per-call usage that the
-  // model.call.error event and its OTel span already expose.
   if (message !== undefined) {
-    observeModelCallTerminalMessage(state, message);
+    observeModelCallTerminalMessage(state, message, observeTiming);
+    if (observeTiming && !state.firstOutput && modelCallResultOutput(message, deferredTools)) {
+      state.terminalBoundMs = elapsed;
+    }
     if (state.contentCapture?.outputMessages) {
       state.outputMessages = [cloneDiagnosticContentValue(message)];
+    }
+  }
+}
+
+function observeToolArrival(
+  state: ModelCallObservationState,
+  startedAt: number,
+  toolIndex: number,
+  value: Record<string, unknown>,
+  timing: ReturnType<typeof getAssistantEventTimes>,
+  elapsed: number,
+) {
+  const decision =
+    typeof timing?.pendingOutput === "object"
+      ? timing.pendingOutput
+      : (state.previews ??= new ModelToolPreviews()).observe(value, toolIndex, timing?.toolPreview);
+  const toolSnapshot =
+    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
+      ? timing.snapshotAt
+      : undefined;
+  const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
+  if (
+    decision &&
+    ((value.type === "toolcall_delta" &&
+      typeof value.delta === "string" &&
+      value.delta.trim().length > 0) ||
+      (value.type === "toolcall_start" && value.buffered === true) ||
+      (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
+  ) {
+    const tools = (state.pendingTools ??= []);
+    const previous = tools.at(-1);
+    const implicit = typeof timing?.pendingOutput !== "object";
+    const captured = timing?.toolPreview;
+    const partial =
+      implicit || captured !== undefined || value.type === "toolcall_end"
+        ? undefined
+        : value.partial;
+    const block: unknown =
+      captured !== undefined
+        ? captured
+        : value.type === "toolcall_end"
+          ? value.toolCall
+          : isRecord(partial) && Array.isArray(partial.content)
+            ? partial.content[toolIndex]
+            : undefined;
+    const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
+    const candidate = {
+      acceptance: decision,
+      elapsed: arrival,
+      order: timing?.order,
+      delivery: state.delivery,
+      buffered:
+        toolSnapshot !== undefined || value.type !== "toolcall_delta" || value.buffered === true,
+      snapshotsSeen: timing?.snapshotsSeen,
+      contentIndex: toolIndex,
+      implicit,
+      id: identity?.id,
+      name: identity?.name,
+    };
+    if (
+      previous &&
+      previous.acceptance === decision &&
+      previous.contentIndex === toolIndex &&
+      previous.id === candidate.id &&
+      previous.name === candidate.name
+    ) {
+      if (earlierOutput(previous, candidate) === candidate) {
+        tools[tools.length - 1] = candidate;
+      }
+    } else {
+      tools.push(candidate);
     }
   }
 }
@@ -244,44 +450,132 @@ function observeModelResponse(
   startedAt: number,
   value: unknown,
   kind: "chunk" | "result",
-): void {
-  // A result decorator can settle long after the terminal stream chunk. Do not
-  // label that bookkeeping delay as new provider activity. Result-only adapters
-  // still have an observed response when their result first arrives.
-  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
-    state.lastProviderActivityAtMs = Date.now();
+  captureByteStats: boolean,
+  observeTiming = false,
+  deferredTools?: ReadonlySet<number>,
+  timing?: ReturnType<typeof getAssistantEventTimes>,
+  isolated = false,
+): number {
+  const now = Date.now();
+  const elapsed = Math.max(0, (timing?.first ?? now) - startedAt);
+  const toolIndex =
+    kind === "chunk" &&
+    isRecord(value) &&
+    typeof value.contentIndex === "number" &&
+    (value.type === "toolcall_start" ||
+      value.type === "toolcall_delta" ||
+      value.type === "toolcall_end")
+      ? value.contentIndex
+      : undefined;
+  const snapshotAt =
+    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
+      ? timing.snapshotAt
+      : undefined;
+  if (kind === "chunk" && !state.terminalEventEmitted) {
+    if (
+      observeTiming &&
+      isRecord(value) &&
+      value.type === "done" &&
+      isRecord(value.message) &&
+      isSuccessfulModelStop(value.message.stopReason)
+    ) {
+      state.producerStopAtMs = timing?.last ?? (isolated ? undefined : now);
+      if (isolated && modelCallResultOutput(value.message, deferredTools)) {
+        state.completionTerminal = { output: value.message, elapsed };
+      }
+    }
+    state.delivery++;
+    if (
+      timing?.pendingSnapshotAt !== undefined &&
+      timing.pendingSnapshotAt >= startedAt &&
+      timing.pendingSnapshotAt <= timing.first
+    ) {
+      state.pendingOutput = earlierOutput(state.pendingOutput, {
+        elapsed: timing.pendingSnapshotAt - startedAt,
+        buffered: true,
+        order: timing.order,
+        delivery: state.delivery,
+      });
+    }
+    if (toolIndex === undefined && snapshotAt !== undefined && snapshotAt >= startedAt) {
+      state.chunkSnapshot = earlierOutput(state.chunkSnapshot, {
+        elapsed: snapshotAt - startedAt,
+        buffered: true,
+        order: timing?.order,
+        delivery: state.delivery,
+      });
+    }
   }
-  state.timeToFirstByteMs ??= Math.max(0, Date.now() - startedAt);
+  if (!state.terminalEventEmitted && (kind === "chunk" || state.terminalReason === undefined)) {
+    state.lastProviderActivityAtMs = now;
+  }
+  if (!isolated) {
+    state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
+  }
   if (kind === "chunk") {
-    observeOutputMessageContent(state, value);
+    if (state.previews && isRecord(value) && value.type === "start") {
+      state.previews.reset();
+    }
+    if (toolIndex !== undefined && isRecord(value)) {
+      if (observeTiming) {
+        const parts = timing?.toolArrivals;
+        if (
+          parts?.length &&
+          value.type === "toolcall_delta" &&
+          typeof value.delta === "string" &&
+          parts.at(-1)?.end === value.delta.length
+        ) {
+          for (const part of parts) {
+            observeToolArrival(
+              state,
+              startedAt,
+              toolIndex,
+              {
+                type: value.type,
+                delta: value.delta.slice(part.start, part.end),
+                buffered: part.buffered,
+              },
+              part.timing,
+              Math.max(0, part.timing.first - startedAt),
+            );
+          }
+        } else {
+          observeToolArrival(state, startedAt, toolIndex, value, timing, elapsed);
+        }
+      }
+    } else if (timing?.pendingOutput && isRecord(value)) {
+      const text = value.type === "text_end" ? value.content : value.delta;
+      if (typeof text === "string" && text.trim()) {
+        state.pendingOutput = earlierOutput(state.pendingOutput, {
+          elapsed,
+          buffered: true,
+          order: timing?.order,
+          delivery: state.delivery,
+        });
+      }
+    } else if (!isolated || !isRecord(value) || (value.type !== "done" && value.type !== "error")) {
+      observeOutputMessageContent(state, value, elapsed, observeTiming, deferredTools);
+    }
   } else {
-    observeModelCallTerminalMessage(state, value);
+    observeModelCallTerminalMessage(state, value, observeTiming);
     if (state.contentCapture?.outputMessages && state.outputMessages === undefined) {
       state.outputMessages = [cloneDiagnosticContentValue(value)];
     }
   }
-  if (kind === "chunk" || state.responseStreamBytes === 0) {
+  if (!isolated && captureByteStats && (kind === "chunk" || state.responseStreamBytes === 0)) {
     const bytes = kind === "chunk" ? responseStreamChunkByteLength(value) : jsonLength(value, true);
     if (bytes !== undefined) {
       state.responseStreamBytes += bytes;
     }
   }
+  return elapsed;
 }
 
-function isNormalizedToolCall(value: unknown): boolean {
-  if (!isRecord(value) || value.type !== "toolCall") {
-    return false;
-  }
-  return (
-    typeof value.id === "string" &&
-    value.id.trim().length > 0 &&
-    typeof value.name === "string" &&
-    value.name.trim().length > 0 &&
-    isRecord(value.arguments)
-  );
-}
-
-function isSemanticModelCallResult(result: unknown): boolean {
+function modelCallResultOutput(
+  result: unknown,
+  deferredTools?: ReadonlySet<number>,
+  observeTiming = true,
+): "semantic" | "reasoning" | "async-tool" | undefined {
   try {
     if (
       !isRecord(result) ||
@@ -290,11 +584,14 @@ function isSemanticModelCallResult(result: unknown): boolean {
       result.stopReason === "aborted" ||
       !Array.isArray(result.content)
     ) {
-      return false;
+      return undefined;
     }
     const hasExecutableToolCall =
-      result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
-    return (
+      result.stopReason === "toolUse" &&
+      result.content.some(
+        (item: unknown, index: number) => !deferredTools?.has(index) && isNormalizedToolCall(item),
+      );
+    if (
       hasExecutableToolCall ||
       result.content.some(
         (item) =>
@@ -303,18 +600,45 @@ function isSemanticModelCallResult(result: unknown): boolean {
           typeof item.text === "string" &&
           item.text.trim().length > 0,
       )
-    );
+    ) {
+      return "semantic";
+    }
+    if (!observeTiming) {
+      return undefined;
+    }
+    if (
+      result.content.some(
+        (item: unknown, index: number) =>
+          !deferredTools?.has(index) &&
+          isRecord(item) &&
+          item.async === true &&
+          isNormalizedToolCall(item),
+      )
+    ) {
+      return "async-tool";
+    }
+    return result.content.some(
+      (item) =>
+        isRecord(item) &&
+        item.type === "thinking" &&
+        item.redacted !== true &&
+        typeof item.thinking === "string" &&
+        item.thinking.trim().length > 0,
+    )
+      ? "reasoning"
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 export function createModelObserver(params: {
-  config?: OpenClawConfig;
-  streamContext: unknown;
+  diagnosticOwner?: DiagnosticEmbeddedRunOwner;
+  streamContext: ModelCallRequestContext;
   contentCapture?: DiagnosticModelContentCapturePolicy;
   suppressPluginHooks?: boolean;
   capturePromptStats: boolean;
+  captureByteStats: boolean;
   measurePromptStats?: ReturnType<typeof createModelPromptStats>;
 }) {
   const modelContent = streamContextModelContentFields(params.contentCapture, params.streamContext);
@@ -323,35 +647,119 @@ export function createModelObserver(params: {
     : undefined;
   const state: ModelCallObservationState = {
     responseStreamBytes: 0,
+    delivery: 0,
     modelContent,
     contentCapture: params.contentCapture,
     suppressPluginHooks: params.suppressPluginHooks,
   };
+  const request: ProviderRequestObservation = {};
   return {
     state,
+    request,
     promptStats,
     modelContent,
     assignRequestPayloadBytes(payload: unknown) {
-      const bytes = jsonLength(payload, true);
+      const bytes = params.captureByteStats ? jsonLength(payload, true) : undefined;
       if (bytes !== undefined) {
         state.requestPayloadBytes = bytes;
       }
     },
-    observeResponseChunk(startedAt: number, chunk: unknown) {
-      observeModelResponse(state, startedAt, chunk, "chunk");
+    observeResponseChunk(
+      startedAt: number,
+      chunk: unknown,
+      output: boolean,
+      observeTiming: boolean,
+    ) {
+      const text =
+        observeTiming && isRecord(chunk)
+          ? chunk.type === "text_delta"
+            ? chunk.delta
+            : chunk.type === "text_end"
+              ? chunk.content
+              : undefined
+          : undefined;
+      const blank = typeof text === "string" && !/\S/u.test(text);
+      const timing =
+        !blank && isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        chunk,
+        "chunk",
+        params.captureByteStats,
+        observeTiming,
+        request.deferredToolIndices,
+        timing,
+        Boolean(request.onCompletionChunk),
+      );
+      if (
+        !observeTiming ||
+        !output ||
+        blank ||
+        (isRecord(chunk) && chunk.type === "toolcall_delta") ||
+        (isRecord(chunk) &&
+          chunk.type === "thinking_delta" &&
+          (isRedactedThinkingEvent(chunk) ||
+            (typeof chunk.delta === "string" && !chunk.delta.trim()))) ||
+        state.terminalEventEmitted
+      ) {
+        return;
+      }
+      const live = timing?.settledText;
+      if (timing?.pendingOutput && !live) {
+        return;
+      }
+      state.firstOutput = earlierOutput(state.firstOutput, {
+        elapsed: live ? Math.max(0, live.first - startedAt) : elapsed,
+        order: live?.order ?? timing?.order,
+        delivery: state.delivery,
+        buffered: live
+          ? live.unverifiedText === true || live.buffered === true
+          : timing?.unverifiedText === true ||
+            (timing?.buffered ?? (isRecord(chunk) && chunk.buffered === true)),
+        snapshotsSeen: live?.snapshotsSeen ?? timing?.snapshotsSeen,
+        pendingSnapshotAtMs:
+          timing?.provisional &&
+          timing.snapshotsSeen === undefined &&
+          timing.snapshotAt !== undefined &&
+          timing.snapshotAt <= timing.first
+            ? timing.snapshotAt
+            : undefined,
+      });
     },
     observeFinalResult(eventBase: ModelCallEventBase, startedAt: number, result: unknown) {
-      observeModelResponse(state, startedAt, result, "result");
-      // Queue semantic progress beside model lifecycle events so request starts,
-      // progress, and the next request retain their authoritative FIFO ordering.
-      if (!state.semanticProgressEmitted && isSemanticModelCallResult(result)) {
+      const observeTiming = request.observeOutputTiming === true;
+      const elapsed = observeModelResponse(
+        state,
+        startedAt,
+        result,
+        "result",
+        params.captureByteStats,
+        observeTiming,
+      );
+      const output = modelCallResultOutput(result, undefined, observeTiming);
+      state.resultObserved = true;
+      if (observeTiming) {
+        const independent = request.deferredToolIndices
+          ? modelCallResultOutput(result, request.deferredToolIndices)
+          : output;
+        const resultTime =
+          state.completionTerminal && state.completionTerminal.output === result
+            ? state.completionTerminal.elapsed
+            : elapsed;
+        state.terminalBoundMs = independent ? (state.terminalBoundMs ?? resultTime) : undefined;
+      }
+      if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
-        emitCoreSemanticRunProgressDiagnosticEvent({
-          runId: eventBase.runId,
-          ...(eventBase.sessionKey ? { sessionKey: eventBase.sessionKey } : {}),
-          ...(eventBase.sessionId ? { sessionId: eventBase.sessionId } : {}),
-          reason: MODEL_CALL_SEMANTIC_PROGRESS_REASON,
-        });
+        emitCoreSemanticRunProgressDiagnosticEvent(
+          {
+            runId: eventBase.runId,
+            ...(eventBase.sessionKey ? { sessionKey: eventBase.sessionKey } : {}),
+            ...(eventBase.sessionId ? { sessionId: eventBase.sessionId } : {}),
+            reason: MODEL_CALL_SEMANTIC_PROGRESS_REASON,
+          },
+          params.diagnosticOwner,
+        );
       }
     },
     sizeTimingFields() {
@@ -375,8 +783,123 @@ export function createModelObserver(params: {
           }
         : undefined;
     },
-    usageField() {
-      return state.usage ? { usage: state.usage } : {};
+    terminalFields(startedAt: number, completed: boolean) {
+      const settled = completed && state.terminalSucceeded;
+      state.previews?.settle(request.admittedToolAt);
+      state.previews = undefined;
+      let selected = state.firstOutput;
+      if (!settled && state.pendingOutput) {
+        selected = earlierOutput(selected, state.pendingOutput);
+      }
+      const eligible = (index: number | undefined) => {
+        if (index === undefined) {
+          return true;
+        }
+        if (request.deferredToolIndices?.has(index)) {
+          return (
+            request.allowsToolTiming?.(index) ??
+            (settled && (state.retainedTools?.has(index) ?? true))
+          );
+        }
+        if (!settled && request.requireToolAdmission) {
+          return request.allowsToolTiming?.(index) === true;
+        }
+        if (!state.retainedTools) {
+          return true;
+        }
+        const id = state.retainedTools.get(index);
+        return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
+      };
+      for (const candidate of state.pendingTools ?? []) {
+        const admitted = request.admittedToolAt?.(candidate.contentIndex);
+        if (
+          admitted &&
+          !candidate.implicit &&
+          (candidate.id !== admitted.id || candidate.name !== admitted.name)
+        ) {
+          continue;
+        }
+        if (!admitted && !eligible(candidate.contentIndex)) {
+          continue;
+        }
+        if (
+          candidate.acceptance.confirmed === false ||
+          (settled && !candidate.acceptance.confirmed)
+        ) {
+          continue;
+        }
+        selected = earlierOutput(
+          selected,
+          !settled || (candidate.implicit && !state.resultObserved)
+            ? { ...candidate, buffered: true }
+            : candidate,
+        );
+      }
+      if (state.terminalBoundMs !== undefined) {
+        selected = earlierOutput(selected, { elapsed: state.terminalBoundMs, buffered: true });
+      }
+      const confirmed = !settled ? request.confirmedSnapshot : undefined;
+      const snapshot =
+        confirmed ??
+        (settled && request.retainedTextEndAt !== undefined
+          ? { kind: "subsequent", timestamp: request.retainedTextEndAt }
+          : request.snapshot?.contentIndex === undefined &&
+              (settled || !request.snapshot?.projected)
+            ? request.snapshot
+            : undefined);
+      const snapshotOrdinal = confirmed?.ordinal ?? request.snapshotOrdinal;
+      const considerSnapshot = (
+        timestamp: number,
+        ordinal?: number,
+        delivery?: number,
+        order?: number,
+      ) => {
+        if (timestamp >= startedAt && timestamp <= Date.now()) {
+          selected = earlierOutput(selected, {
+            elapsed: timestamp - startedAt,
+            buffered: true,
+            ordinal,
+            delivery,
+            order,
+          });
+        }
+      };
+      if (state.chunkSnapshot) {
+        const chunk = state.chunkSnapshot;
+        const timestamp = startedAt + chunk.elapsed;
+        considerSnapshot(
+          timestamp,
+          snapshot?.timestamp === timestamp ? snapshotOrdinal : undefined,
+          chunk.delivery,
+          chunk.order,
+        );
+      }
+      if (snapshot && (snapshot.kind !== "buffered" || selected)) {
+        considerSnapshot(
+          snapshot.timestamp,
+          snapshotOrdinal,
+          snapshot.kind !== "subsequent" || snapshot.timestamp === selected?.pendingSnapshotAtMs
+            ? 0
+            : undefined,
+        );
+      }
+      for (const tool of request.toolSnapshots ?? []) {
+        if (eligible(tool.contentIndex)) {
+          considerSnapshot(tool.timestamp, tool.ordinal);
+        }
+      }
+      const first = selected?.buffered ? undefined : selected?.elapsed;
+      const upperBound = selected?.buffered ? selected.elapsed : undefined;
+      const endedAt = state.producerStopAtMs ?? request.completionEndAt;
+      return {
+        ...(first !== undefined ? { timeToFirstTokenMs: first } : {}),
+        ...(first !== undefined && settled && endedAt !== undefined
+          ? { generationDurationMs: Math.max(0, endedAt - startedAt - first) }
+          : {}),
+        ...(upperBound !== undefined ? { timeToFirstTokenUpperBoundMs: upperBound } : {}),
+        ...(state.usage ? { usage: state.usage } : {}),
+        ...(state.responseModel ? { responseModel: state.responseModel } : {}),
+      };
     },
   };
 }

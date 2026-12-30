@@ -6,9 +6,9 @@ import type {
   NodeBootstrapArtifact,
   NodeBootstrapArtifactOptions,
 } from "./node-bootstrap-artifact-contract.js";
-import { prepareNodeBootstrapArtifactInWorker } from "./node-bootstrap-artifact-worker.js";
+import { prepareNodeArtifactInWorker } from "./node-bootstrap-artifact-worker.js";
+import { prepareNodeBootstrapInstallLock } from "./node-bootstrap-install-lock.js";
 
-/** Owns one immutable deployment artifact for this Gateway process, never the live installation. */
 export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifactOptions) {
   let prepared: Promise<NodeBootstrapArtifact> | undefined;
   let temporaryRoot: string | undefined;
@@ -19,13 +19,20 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
       if (closed) {
         throw new Error("Node bootstrap artifact provider is closed");
       }
-      // Assign the shared promise before synchronous scratch-root failures can clear it.
       prepared ??= Promise.resolve().then(async () => {
         try {
           temporaryRoot = await fs.mkdtemp(
             path.join(resolvePreferredOpenClawTmpDir(), "openclaw-node-runtime-"),
           );
-          return await prepareNodeBootstrapArtifactInWorker(options, temporaryRoot);
+          const artifact = await prepareNodeArtifactInWorker("bootstrap", {
+            options,
+            temporaryRoot,
+          });
+          return {
+            ...artifact,
+            installLock:
+              artifact.install === "npm" ? prepareNodeBootstrapInstallLock(artifact) : undefined,
+          };
         } catch (error) {
           if (temporaryRoot) {
             await fs.rm(temporaryRoot, { recursive: true, force: true });
@@ -35,13 +42,12 @@ export function createNodeBootstrapArtifactProvider(options: NodeBootstrapArtifa
           throw error;
         }
       });
-      // Cancellation releases this consumer; process shutdown still drains the shared producer.
       return racePromiseWithAbortSignal(prepared, signal);
     },
     async close(): Promise<void> {
       closed = true;
-      await prepared?.catch(() => undefined);
-      // Enrollment overlapping a plugin reload may retry with the new producer.
+      const artifact = await prepared?.catch(() => undefined);
+      await artifact?.installLock;
       if (temporaryRoot) {
         await fs.rm(temporaryRoot, { recursive: true, force: true });
         temporaryRoot = undefined;

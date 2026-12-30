@@ -20,12 +20,11 @@ Install the external
 [`@poolside/openclaw-provider` plugin](https://hub.openclaw.ai/poolside/plugins/openclaw-provider):
 
 ```bash
-openclaw plugins install clawhub:@poolside/openclaw-provider
+openclaw plugins install @poolside/openclaw-provider
 ```
 
 Follow [Poolside's OpenClaw guide](https://docs.poolside.ai/tools/openclaw) for
-authentication, model selection, and hosted or self-managed endpoints. The plugin
-owns Poolside's model catalog and request compatibility.
+authentication, model selection, and hosted or self-managed endpoints.
 
 If you use `POOLSIDE_API_KEY`, make it available to the **Gateway process** before
 restarting the Gateway. For a managed service, put it in the global runtime

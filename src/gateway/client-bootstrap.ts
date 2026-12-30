@@ -1,5 +1,3 @@
-// Gateway client bootstrap resolver.
-// Collects URL, auth, and handshake settings before constructing a GatewayClient.
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -20,6 +18,7 @@ import {
   type ExplicitGatewayAuth,
   type GatewayCredentialMode,
 } from "./credentials.js";
+import { gatewayEdgeAuthValueForTarget } from "./edge-auth.js";
 import { resolveGatewayConnectionTlsFingerprint } from "./tls-fingerprint.js";
 
 export class GatewayExplicitAuthRequiredError extends Error {
@@ -80,7 +79,6 @@ type ConfiguredGatewayTargetIdentity = {
   tlsSource?: "local loopback" | "config gateway.remote.url";
 };
 
-/** Resolve the only URL overrides allowed to displace configured Gateway targets. */
 export function resolveGatewayUrlOverride(params: {
   gatewayUrl?: string;
   env?: NodeJS.ProcessEnv;
@@ -98,18 +96,13 @@ export function resolveGatewayUrlOverride(params: {
   return envUrl ? { url: envUrl, source: "env" } : {};
 }
 
-/**
- * Resolves the URL, auth material, and handshake tuning needed to start a GatewayClient.
- */
 export async function resolveGatewayClientBootstrap(params: {
   config: OpenClawConfig;
   gatewayUrl?: string;
   explicitAuth?: ExplicitGatewayAuth;
   env?: NodeJS.ProcessEnv;
   authPolicy?: GatewayClientBootstrapAuthPolicy;
-  /** Permit current-profile auth only after bootstrap proves an exact configured target match. */
   allowConfiguredAuthForExactTarget?: boolean;
-  /** Ignore ambient shared-auth fallback while still resolving configured SecretRefs. */
   suppressEnvAuthFallback?: boolean;
   modeOverride?: GatewayCredentialMode;
   ignoreEnvUrlOverride?: boolean;
@@ -190,7 +183,6 @@ export async function resolveGatewayClientBootstrap(params: {
           : {}),
       }).url;
       const basePath = normalizeControlUiBasePath(params.config.gateway?.controlUi?.basePath ?? "");
-      // Prefer the direct listener's TLS identity when publicOrigin names the same URL.
       if (`${localUrl}${basePath}` === connection.url) {
         configuredTarget = { authSurface: "local", tlsSource: "local loopback" };
       } else {
@@ -200,7 +192,6 @@ export async function resolveGatewayClientBootstrap(params: {
           `${publicOrigin.replace(/^https:/u, "wss:").replace(/^http:/u, "ws:")}${basePath}` ===
             connection.url
         ) {
-          // A reverse proxy can terminate a different certificate than the local listener.
           configuredTarget = { authSurface: "local" };
         }
       }
@@ -213,8 +204,6 @@ export async function resolveGatewayClientBootstrap(params: {
     urlSource: tlsUrlSource,
     explicitTlsFingerprint: params.explicitTlsFingerprint,
   });
-  // Only direct CLI/env URL overrides should constrain token/password fallback. Config-derived
-  // remote URLs are canonical config, not a caller override.
   const surface =
     configuredTarget?.authSurface ??
     params.modeOverride ??
@@ -266,7 +255,10 @@ export async function resolveGatewayClientBootstrap(params: {
       configuredTarget?.authSurface === "remote",
     tlsFingerprint,
   });
-  if (params.overrideAuthErrorHint && !configuredTarget) {
+  const edgeAuthTarget =
+    gatewayEdgeAuthValueForTarget({ config: params.config, targetUrl: connection.url }) !==
+    undefined;
+  if (params.overrideAuthErrorHint && !configuredTarget && !edgeAuthTarget) {
     await ensureExplicitGatewayAuth({
       urlOverride: urlOverrideSource ? connection.url : undefined,
       urlOverrideSource,

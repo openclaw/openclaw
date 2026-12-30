@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
+import { bundledModuleRegions } from "./bundled-module-regions.mjs";
 import type { NativeTypeScriptParser } from "./native-typescript.mts";
 import { isUpdateConfigRuntimeAlias } from "./update-config-runtime-compat.mts";
 
@@ -31,6 +32,21 @@ function namedBinding(node: ts.BindingName): string[] {
   );
 }
 
+export function moduleSourceRegions(sourceFile: ts.SourceFile) {
+  const regions: Array<{ index: number; owner: string | undefined }> = [];
+  for (const statement of sourceFile.statements) {
+    for (const comment of ts.getLeadingCommentRanges(sourceFile.text, statement.pos) ?? []) {
+      if (comment.kind !== ts.SyntaxKind.SingleLineCommentTrivia) {
+        continue;
+      }
+      for (const marker of bundledModuleRegions(sourceFile.text.slice(comment.pos, comment.end))) {
+        regions.push({ index: comment.pos + marker.index, owner: marker[1] });
+      }
+    }
+  }
+  return regions;
+}
+
 function inspectModule(file: string, sourceFile: ts.SourceFile, sourceModule?: string): ModuleInfo {
   const info: ModuleInfo = {
     imports: new Map(),
@@ -51,7 +67,7 @@ function inspectModule(file: string, sourceFile: ts.SourceFile, sourceModule?: s
     const resolvedFile = target(specifier);
     return resolvedFile ? { file: resolvedFile, symbol } : { external: specifier, symbol };
   };
-  const regions = [...sourceFile.text.matchAll(/^\/\/#region (.+)$/gm)];
+  const regions = moduleSourceRegions(sourceFile);
   let regionIndex = 0;
   let regionOwner: string | undefined;
   for (const statement of sourceFile.statements) {
@@ -117,7 +133,7 @@ function inspectModule(file: string, sourceFile: ts.SourceFile, sourceModule?: s
       if (!region || region.index >= statement.getStart()) {
         break;
       }
-      regionOwner = region[1];
+      regionOwner = region.owner;
       regionIndex += 1;
     }
     const owner = sourceModule ?? regionOwner;
@@ -180,8 +196,6 @@ export class ModuleGraph {
       ) {
         const targetFile = path.join(path.dirname(file), delegatedTarget);
         const targetSource = fs.readFileSync(targetFile, "utf8");
-        // Only the complete generated read contract proves delegation. Unknown wrappers
-        // must still fail provenance tracing; never execute a release to discover exports.
         if (
           isUpdateConfigRuntimeAlias(
             source,
@@ -267,7 +281,6 @@ export class ModuleGraph {
     const matches = new Map<string, ModuleBinding>();
     for (const star of info.stars) {
       for (const resolved of this.resolveExport(star, symbol, next)) {
-        // ESM compares declaration bindings, not their source-map annotations.
         matches.set(moduleBindingKey(resolved), resolved);
       }
     }

@@ -26,13 +26,9 @@ import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-ope
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
 import { withSqliteSessionDeletionWorkerParticipant } from "./session-accessor.sqlite-deletion.js";
-import { collectLifecycleIdentityChanges } from "./session-accessor.sqlite-identity.js";
-import {
-  collectReclamationChangedSessionKeys,
-  collectReclamationDeletionEntries,
-} from "./session-accessor.sqlite-reclamation-publication.js";
+import { collectReclamationEntryReplacement } from "./session-accessor.sqlite-reclamation-publication.js";
 import { reclaimSqliteSessionInTransaction } from "./session-accessor.sqlite-reclamation.js";
-import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-state.js";
+import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import type { SessionEntryPatchReceipt } from "./session-entry-patch.types.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
 import type {
@@ -76,42 +72,18 @@ export function deleteSessionWithNativeBindings(
       ) {
         throw new Error("Native binding deletion returned another reclamation operation");
       }
-      const changedKeys =
-        result.kind === "entry" && !result.value.deleted
-          ? []
-          : collectReclamationChangedSessionKeys(input.plan, result);
-      const removedEntries = collectReclamationDeletionEntries(input.plan, result);
-      const identities =
-        input.plan.kind === "lifecycle-projection-commit" &&
-        result.kind === "lifecycle-projection-commit"
-          ? collectLifecycleIdentityChanges(
-              input.plan.input.projected,
-              result.value.removedSessionKeys,
-            )
-          : {
-              previous: new Map(removedEntries.map(({ sessionKey, entry }) => [sessionKey, entry])),
-              current: new Map<string, SessionEntry>(),
-            };
-      const publication =
-        changedKeys.length > 0
-          ? prepareSessionEntryReplacementPublication(
-              {
-                ...identities,
-                pendingArchiveRecovery:
-                  result.kind === "lifecycle-projection-commit"
-                    ? result.value.pendingArchives
-                    : false,
-                membershipInvalidatedKeys: changedKeys,
-                maintenancePlans:
-                  result.kind === "lifecycle-projection-commit"
-                    ? result.value.maintenancePlans
-                    : [],
-              },
-              current,
-            )
-          : undefined;
+      const replacement = collectReclamationEntryReplacement(input.plan, result);
+      const publication = replacement
+        ? prepareSessionEntryReplacementPublication(replacement, current)
+        : undefined;
       if (publication) {
-        publication.changedKeys = changedKeys;
+        publication.changedKeys = publication.membershipInvalidatedKeys;
+        if (
+          result.kind === "lifecycle-projection-commit" &&
+          result.value.transcriptInventoryUnchanged
+        ) {
+          publication.transcriptInventoryUnchanged = true;
+        }
       }
       const candidate: SessionNativeBindingCandidate = {
         kind: "session-native-binding-deletion",
@@ -130,7 +102,6 @@ export function deleteSessionWithNativeBindings(
   );
 }
 
-/** The caller's whole A transaction retains the same reversible S veto and settlement owner. */
 export function runSessionNativeBindingTransaction(
   input: SessionNativeBindingParticipants,
   context: AgentWorkerOperationContext,
@@ -211,12 +182,10 @@ export function runSessionNativeBindingTransaction(
     };
     const anchor = sqlPublicationAnchor(shared.db);
     stageSqliteTransactionState(anchor, {
-      stage() {},
       commit: () => {
         bindings = nextBindings;
         pluginState = nextPluginState;
       },
-      rollback() {},
     });
     deferSqliteWorkerCommitReceipt(anchor, receipt(agent, nextBindings, nextPluginState));
   };
@@ -283,12 +252,10 @@ export function runSessionNativeBindingTransaction(
     return withSqliteSessionDeletionWorkerParticipant(commitParticipant, () =>
       context.writeTransaction(operationLabel, owner, (current) => {
         stageSqliteTransactionState(sqlPublicationAnchor(current.db), {
-          stage() {},
           commit: () => {
             agent = "committed";
             agentCommitted = true;
           },
-          rollback() {},
         });
         return mutate(current, (transferred) => ({
           ...receipt("committed"),
@@ -325,8 +292,8 @@ export function runSessionNativeBindingTransaction(
       }
       const plan = input.participants[index]!.binding!;
       try {
+        admitShared(index, "restore", "transaction");
         const restored = writeShared("register", (shared) => {
-          admitShared(index, "restore", "transaction");
           const applied = restorePluginStateNativeBinding(shared, plan, value);
           const next = [...bindings];
           if (applied) {
@@ -342,15 +309,14 @@ export function runSessionNativeBindingTransaction(
         failures.push(failure);
       }
     }
-    // Even a failed predicate needs a separate, acknowledged A-rollback fact.
     if (failures.length > 1) {
-      // Admission retains the original host error; the receipt also retains reverse-settlement failures.
       compensationFailure = encodeOpenClawStateWorkerError(
         new AggregateError(failures.slice(1), "Native binding compensation failed"),
         { includeOrdinary: true },
       );
     }
     try {
+      context.admit("transaction");
       writeShared("register", () => ({ value: undefined, bindings }));
     } catch (failure) {
       failures.push(failure);

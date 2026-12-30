@@ -8,7 +8,7 @@ import {
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
-import type { Model } from "../llm/types.js";
+import type { Model, ModelRequestHeaders } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
 import { resolvePluginOwnedProviderAuth } from "../plugins/provider-runtime.js";
@@ -46,7 +46,10 @@ function resolvePluginOwnedAuthMode(
   provider: string,
   cfg?: OpenClawConfig,
   workspaceDir?: string,
-): ModelAuthMode {
+): ModelAuthMode | null {
+  if (resolveProviderAuthScope({ provider, config: cfg, workspaceDir }) !== "plugin") {
+    return null;
+  }
   try {
     return resolvePluginOwnedProviderAuth({ provider, config: cfg, workspaceDir }).mode;
   } catch {
@@ -54,7 +57,7 @@ function resolvePluginOwnedAuthMode(
   }
 }
 
-/** @deprecated Use resolveModelAuthModeAsync. Supported through 2026-12-31. */
+/** @deprecated Use resolveModelAuthModeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveModelAuthMode(
   provider?: string,
   cfg?: OpenClawConfig,
@@ -65,14 +68,9 @@ export function resolveModelAuthMode(
   if (!resolved) {
     return undefined;
   }
-  if (
-    resolveProviderAuthScope({
-      provider: resolved,
-      config: cfg,
-      workspaceDir: options?.workspaceDir,
-    }) === "plugin"
-  ) {
-    return resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
+  const pluginAuthMode = resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
+  if (pluginAuthMode !== null) {
+    return pluginAuthMode;
   }
 
   const authOverride = authConfig.resolveProviderAuthOverride(cfg, resolved);
@@ -106,14 +104,9 @@ export async function resolveModelAuthModeAsync(
   if (!resolved) {
     return undefined;
   }
-  if (
-    resolveProviderAuthScope({
-      provider: resolved,
-      config: cfg,
-      workspaceDir: options?.workspaceDir,
-    }) === "plugin"
-  ) {
-    return resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
+  const pluginAuthMode = resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
+  if (pluginAuthMode !== null) {
+    return pluginAuthMode;
   }
   if (authConfig.resolveProviderAuthOverride(cfg, resolved) === "aws-sdk") {
     return "aws-sdk";
@@ -200,9 +193,6 @@ export async function hasAvailableAuthForProvider(params: {
       provider,
       preferredProfile,
     }));
-  // An inline provider key inside its billing/auth cooldown is not available
-  // auth: the resolver refuses to hand it back, so reporting it as available
-  // would strand callers on a credential they cannot use.
   const inlineUnusableUntil = authConfig.resolveInlineProviderApiKeyCooldownUntil(store, provider);
   const inlineProviderApiKeyUsable =
     typeof inlineUnusableUntil !== "number" || inlineUnusableUntil <= Date.now();
@@ -303,6 +293,11 @@ export async function getApiKeyForModelCore(params: {
   workspaceDir?: string;
   lockedProfile?: boolean;
   forceRefresh?: boolean;
+  signal?: AbortSignal;
+  assertRefreshAdmission?: () => void;
+  validateOAuthCredential?: Parameters<
+    typeof resolveApiKeyForProfile
+  >[0]["validateOAuthCredential"];
   credentialPrecedence?: ProviderCredentialPrecedence;
   allowAuthProfileFallback?: boolean;
   skipSetupProviderFallback?: boolean;
@@ -320,7 +315,7 @@ export async function getApiKeyForModelCore(params: {
 
 export { applyLocalNoAuthHeaderOverride } from "./model-auth-markers.js";
 
-export function applySecretRefHeaderSentinels<T extends Model>(
+export function applySecretRefHeaderSentinels<T extends Pick<Model, "provider" | "headers">>(
   model: T,
   cfg: OpenClawConfig | undefined,
 ): T {
@@ -376,7 +371,7 @@ export function applySecretRefHeaderSentinels<T extends Model>(
   const runtimeAuth = runtimeProvider?.request?.auth;
   const attachedRequest = getModelProviderRequestTransport(model);
   let protectedRequest = attachedRequest;
-  let protectedRequestHeaders: Record<string, string> | undefined;
+  let protectedRequestHeaders: ModelRequestHeaders | undefined;
   for (const [name, sourceValue] of Object.entries(sourceProvider?.request?.headers ?? {})) {
     if (!isManagedSecret(sourceValue)) {
       continue;
@@ -398,7 +393,10 @@ export function applySecretRefHeaderSentinels<T extends Model>(
   ) {
     const token = normalizeOptionalSecretInput(runtimeAuth.token)?.trim();
     if (token) {
-      if (attachedRequest?.auth?.mode === "authorization-bearer") {
+      if (
+        attachedRequest?.auth?.mode === "authorization-bearer" &&
+        attachedRequest.auth.token === token
+      ) {
         protectedRequest = {
           ...protectedRequest,
           auth: {
@@ -418,7 +416,7 @@ export function applySecretRefHeaderSentinels<T extends Model>(
     const headerName = runtimeAuth.headerName.trim();
     const prefix = runtimeAuth.prefix?.trim() ?? "";
     if (headerName && value) {
-      if (attachedRequest?.auth?.mode === "header") {
+      if (attachedRequest?.auth?.mode === "header" && attachedRequest.auth.value === value) {
         protectedRequest = {
           ...protectedRequest,
           auth: {
@@ -430,7 +428,7 @@ export function applySecretRefHeaderSentinels<T extends Model>(
       addReplacement(headerName, `${prefix}${value}`, `${prefix}${sentinelize(value)}`);
     }
   }
-  let headers: Record<string, string> | undefined;
+  let headers: ModelRequestHeaders | undefined;
   for (const [name, value] of Object.entries(model.headers)) {
     const replacement = replacements.get(name.trim().toLowerCase());
     if (replacement?.value !== value) {
@@ -445,24 +443,26 @@ export function applySecretRefHeaderSentinels<T extends Model>(
     : protectedModel;
 }
 
-/** Uses the configured standard bearer header for SDKs with vendor-specific auth defaults. */
-export function applyAuthHeaderOverride<T extends Model>(
+export function applyAuthHeaderOverride<T extends Pick<Model, "provider" | "headers">>(
   model: T,
   auth: ResolvedProviderAuth | null | undefined,
   cfg: OpenClawConfig | undefined,
 ): T {
   const sentinelModel = applySecretRefHeaderSentinels(model, cfg);
-  if (!auth?.apiKey || isNonSecretApiKeyMarker(auth.apiKey)) {
+  if (!auth?.apiKey) {
     return sentinelModel;
   }
   const providerConfig = resolveMergedModelProviderConfig(cfg, sentinelModel.provider);
-  if (!providerConfig?.authHeader) {
+  if (!providerConfig?.authHeader || isNonSecretApiKeyMarker(auth.apiKey)) {
+    return sentinelModel;
+  }
+  const request = getModelProviderRequestTransport(sentinelModel);
+  const requestAuth = request?.auth;
+  if (requestAuth && requestAuth.mode !== "provider-default") {
     return sentinelModel;
   }
 
-  // Strip any existing authorization header (case-insensitive) before
-  // injecting the canonical one so we don't produce a comma-joined value.
-  const headers: Record<string, string> = {};
+  const headers: ModelRequestHeaders = {};
   if (sentinelModel.headers) {
     for (const [key, value] of Object.entries(sentinelModel.headers)) {
       if (normalizeOptionalLowercaseString(key) !== "authorization") {
@@ -472,8 +472,8 @@ export function applyAuthHeaderOverride<T extends Model>(
   }
   headers.Authorization = `Bearer ${auth.apiKey}`;
 
-  return {
-    ...sentinelModel,
-    headers,
-  };
+  return attachModelProviderRequestTransport(
+    { ...sentinelModel, headers },
+    request ? { ...request, headers } : undefined,
+  );
 }

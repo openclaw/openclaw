@@ -7,11 +7,37 @@ import {
 } from "./service-constants.js";
 
 const DEFAULT_METRIC_NAME_PREFIX = "openclaw.";
+type SessionRowSelectionBaseline = {
+  selections: Map<string, { calls: number; rows: number }>;
+  resets: number;
+};
+const sessionRowSelectionBaselines = new WeakMap<Meter, Map<string, SessionRowSelectionBaseline>>();
+const auditHealthBaselines = new WeakMap<Meter, Map<string, Map<string, number>>>();
 
 export function createDiagnosticsMetrics(
   meter: Meter,
   metricNamePrefix = DEFAULT_METRIC_NAME_PREFIX,
 ) {
+  let meterBaselines = sessionRowSelectionBaselines.get(meter);
+  if (!meterBaselines) {
+    sessionRowSelectionBaselines.set(meter, (meterBaselines = new Map()));
+  }
+  let sessionRowSelectionBaseline = meterBaselines.get(metricNamePrefix);
+  if (!sessionRowSelectionBaseline) {
+    sessionRowSelectionBaseline = { selections: new Map(), resets: 0 };
+    meterBaselines.set(metricNamePrefix, sessionRowSelectionBaseline);
+  }
+  let auditMeterBaselines = auditHealthBaselines.get(meter);
+  if (!auditMeterBaselines) {
+    auditHealthBaselines.set(meter, (auditMeterBaselines = new Map()));
+  }
+  let auditHealthBaseline = auditMeterBaselines.get(metricNamePrefix);
+  if (!auditHealthBaseline) {
+    auditHealthBaseline = new Map();
+    auditMeterBaselines.set(metricNamePrefix, auditHealthBaseline);
+  }
+  const createGauge = (name: string, description: string, unit = "1") =>
+    meter.createGauge(`${metricNamePrefix}${name}`, { unit, description });
   const createCounter = (name: string, description: string, unit = "1") =>
     meter.createCounter(`${metricNamePrefix}${name}`, { unit, description });
   const createHistogram = (
@@ -29,6 +55,67 @@ export function createDiagnosticsMetrics(
     createHistogram(name, description, "ms", AGENT_DURATION_MS_BUCKETS);
 
   return {
+    auditHealthBaseline,
+    auditWriterRowsCounter: createCounter(
+      "audit.writer.rows",
+      "Process audit writer row units by queue disposition; not persisted or lost database rows",
+    ),
+    auditWriterRetriesCounter: createCounter(
+      "audit.writer.retries",
+      "Audit writer backoff schedules, including maintenance",
+    ),
+    auditWriterUnknownOutcomesCounter: createCounter(
+      "audit.writer.unknown_outcomes",
+      "Audit worker attempts with an unknown outcome; not lost records",
+    ),
+    auditWriterMaintenanceErrorsCounter: createCounter(
+      "audit.writer.maintenance_errors",
+      "Reported audit maintenance errors",
+    ),
+    auditWritersGauge: createGauge("audit.writers", "Current audit writers in this process"),
+    auditWriterPendingRequestsGauge: createGauge(
+      "audit.writer.pending_requests",
+      "Audit writer requests awaiting a terminal disposition, including in-flight work",
+    ),
+    auditWriterPendingRowsGauge: createGauge(
+      "audit.writer.pending_rows",
+      "Audit writer row units awaiting a terminal disposition, including in-flight work",
+    ),
+    auditWriterInFlightRowsGauge: createGauge(
+      "audit.writer.in_flight_rows",
+      "Audit row units in a worker operation awaiting its result",
+    ),
+    auditWriterRetryingGauge: createGauge(
+      "audit.writer.retrying",
+      "Audit writers waiting for retry backoff",
+    ),
+    auditBufferedRunStartsGauge: createGauge(
+      "audit.buffered_run_starts",
+      "Buffered run starts not yet accepted by the audit writer",
+    ),
+    auditPendingRunTerminalsGauge: createGauge(
+      "audit.pending_run_terminals",
+      "Run terminals awaiting audit outcome settlement",
+    ),
+    auditWriterOldestPendingGauge: createGauge(
+      "audit.writer.oldest_pending_ms",
+      "Oldest unresolved audit queue admission age; not database persistence latency",
+      "ms",
+    ),
+    auditOldestBufferedStartGauge: createGauge(
+      "audit.oldest_buffered_start_ms",
+      "Oldest buffered run start age; a long-running run is not necessarily an audit failure",
+      "ms",
+    ),
+    sessionRowSelectionBaseline,
+    sessionsListBaselineRetirementsCounter: createCounter(
+      "sessions.list.baseline_retirements",
+      "Session list baseline retirement events by cause, not rows or views retired",
+    ),
+    sessionsListBaseMissesCounter: createCounter(
+      "sessions.list.base_misses",
+      "Successful full sidebar responses with a supplied base, by miss reason",
+    ),
     gcDurationHistogram: createDurationHistogram(
       "gc.duration_ms",
       "Elapsed garbage collection duration for the hosting JavaScript isolate",
@@ -45,6 +132,100 @@ export function createDiagnosticsMetrics(
     gatewayRpcRequestsCounter: createCounter(
       "gateway.rpc.requests",
       "Authenticated Gateway WebSocket requests received",
+    ),
+    gatewayWsSessionEventFramesCounter: createCounter(
+      "gateway.ws.session_event_frames",
+      "Outbound session event frames by reason and exact message subscription per socket",
+    ),
+    gatewayWsSessionEventBytesCounter: createCounter(
+      "gateway.ws.session_event_bytes",
+      "Encoded outbound session event bytes by reason and exact message subscription per socket",
+      "By",
+    ),
+    gatewayWsPresenceFramesCounter: createCounter(
+      "gateway.ws.presence_frames",
+      "Outbound presence frames accepted by the sender per socket, by delivery mode",
+    ),
+    gatewayWsPresenceBytesCounter: createCounter(
+      "gateway.ws.presence_bytes",
+      "Encoded outbound presence bytes before framing or compression per socket, by delivery mode",
+      "By",
+    ),
+    gatewayWsEventsCounter: createCounter(
+      "gateway.ws.events",
+      "Outbound Gateway WebSocket event frames accepted by the sender per socket",
+    ),
+    gatewayWsEventBytesCounter: createCounter(
+      "gateway.ws.event_bytes",
+      "Encoded outbound Gateway WebSocket event bytes before framing or compression per socket",
+      "By",
+    ),
+    gatewayWsEventWireBytesCounter: createCounter(
+      "gateway.ws.event_wire_bytes",
+      "Outbound Gateway WebSocket payload bytes after compression per socket, excluding framing",
+      "By",
+    ),
+    gatewayWsEventFrameBytesCounter: createCounter(
+      "gateway.ws.event_frame_bytes",
+      "Cumulative counts of accepted raw Gateway event frames by byte-size upper bound",
+    ),
+    gatewayWsOperatorConnectionsGauge: meter.createGauge(
+      `${metricNamePrefix}gateway.ws.operator_connections`,
+      { unit: "1", description: "Connected authenticated Gateway operator WebSockets" },
+    ),
+    sessionsListRetainedViewsGauge: meter.createGauge(
+      `${metricNamePrefix}sessions.list.retained_views`,
+      { unit: "1", description: "Retained session-list views across all publications" },
+    ),
+    sessionsListRetainedRefsGauge: meter.createGauge(
+      `${metricNamePrefix}sessions.list.retained_refs`,
+      {
+        unit: "1",
+        description: "Row references and selection entries retained by session-list views",
+      },
+    ),
+    sessionsListRetainedBytesGauge: meter.createGauge(
+      `${metricNamePrefix}sessions.list.retained_bytes`,
+      { unit: "By", description: "Estimated memory retained by session-list views" },
+    ),
+    sessionProjectionOwnersGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_owners`,
+      { unit: "1", description: "Live resident session-row projections" },
+    ),
+    sessionProjectionRowsRetainedEntriesGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_retained_entries`,
+      { unit: "1", description: "Resident entries in session-row projection maps" },
+    ),
+    sessionProjectionRowsRetainedBytesGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_retained_bytes`,
+      {
+        unit: "By",
+        description:
+          "Bounded estimate of data reachable from resident session-row maps; excludes closure and native storage",
+      },
+    ),
+    sessionProjectionRowsEstimateTruncatedGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_estimate_truncated`,
+      {
+        unit: "1",
+        description:
+          "Projections whose retained-data estimate reached a bound or unsupported value",
+      },
+    ),
+    sessionEventRowsRetainedEntriesGauge: meter.createGauge(
+      `${metricNamePrefix}session_event_rows_retained_entries`,
+      {
+        unit: "1",
+        description: "Session-event field-hash vectors retained across all connections",
+      },
+    ),
+    sessionEventRowsResetCounter: createCounter(
+      "session_event_rows_reset",
+      "Retained session-event wire baselines retired by cause",
+    ),
+    sessionEventRowsRetainedBytesGauge: meter.createGauge(
+      `${metricNamePrefix}session_event_rows_retained_bytes`,
+      { unit: "By", description: "Estimated memory retained by session-event field-hash vectors" },
     ),
     gatewayRpcOutcomesCounter: createCounter(
       "gateway.rpc.outcomes",
@@ -111,7 +292,10 @@ export function createDiagnosticsMetrics(
       "Inbound message dispatch duration",
     ),
     messageProcessedCounter: createCounter("message.processed", "Messages processed by outcome"),
-    messageDurationHistogram: createHistogram("message.duration_ms", "Message processing duration"),
+    messageDurationHistogram: createDurationHistogram(
+      "message.duration_ms",
+      "Message processing duration",
+    ),
     messageDeliveryStartedCounter: createCounter(
       "message.delivery.started",
       "Outbound message delivery attempts started",
@@ -207,6 +391,18 @@ export function createDiagnosticsMetrics(
       "By",
     ),
     memoryPressureCounter: createCounter("memory.pressure", "Diagnostic memory pressure events"),
+    sessionRowSelectionsCounter: createCounter(
+      "session.row.selections",
+      "Successful resident session-row selections by query shape and enclosing task",
+    ),
+    sessionRowSelectionRowsCounter: createCounter(
+      "session.row.selection.rows",
+      "Resident session rows selected before federation and visibility filtering",
+    ),
+    sessionRowSelectionResetsCounter: createCounter(
+      "session.row.selection.resets",
+      "Broad session-row selection invalidations, including topology replacement and disposal",
+    ),
     asyncQueueDroppedCounter: createCounter(
       "diagnostic.async_queue.dropped",
       "Async diagnostic queue drops by dropped event class",

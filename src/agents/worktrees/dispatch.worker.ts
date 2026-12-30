@@ -1,27 +1,15 @@
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import type {
   WorkerOperationHandlers,
   WorkerOperations,
   WorkerWriteOperationContext,
 } from "../../state/worker-operation-registry.js";
 import {
-  readPendingWorktreesInDatabase,
   reservePendingWorktreeInDatabase,
   releasePendingWorktreeInDatabase,
-  readWorktreeSlotCountInDatabase,
 } from "./pending-slots.worker.js";
 import { writeProvisionedSnapshotInDatabase } from "./provisioned-snapshot.worker.js";
 import { withWorktreeRegistryWorkerReceipt } from "./registry-publication.js";
-import {
-  findLiveRegistryWorktreeByOwnerInDatabase,
-  findLiveRegistryWorktreeByPathInDatabase,
-  getRegistryWorktreeInDatabase,
-  getRegistryWorktreeProvisionedChunkInDatabase,
-  getRegistryWorktreeProvisionedPathsInDatabase,
-  getRegistryWorktreeProvisionedStateInDatabase,
-  listLiveRegistryWorktreeIdsInDatabase,
-  listRegistryWorktreesInDatabase,
-  type WorktreeRegistryListOptions,
-} from "./registry-read.kernel.js";
 import {
   retireMissingWorktreeInWorker,
   deferWorktreeCleanupInWorker,
@@ -42,7 +30,7 @@ import {
   releaseWorktreeRunLeaseInDatabase,
   type WorktreeRunLeaseRowInput,
 } from "./run-lease-store.kernel.js";
-import type { ManagedWorktreeOwnerKind, WorktreeRegistryPredicate } from "./types.js";
+import type { WorktreeRegistryPredicate } from "./types.js";
 
 export const worktreeOperations = {
   "worktrees.assertPredicates": (
@@ -50,10 +38,6 @@ export const worktreeOperations = {
     { open },
   ) => assertWorktreeRegistryPredicates(open().db, predicates),
   "worktrees.delete": worktreeRunEndMutation("worktrees.delete", deleteRegistryWorktreeInDatabase),
-  "worktrees.slotCount": (_input: undefined, { open }) =>
-    readWorktreeSlotCountInDatabase(open().db),
-  "worktrees.pendingSlots": (_input: undefined, { open }) =>
-    readPendingWorktreesInDatabase(open().db),
   "worktrees.reservePending": worktreeRunEndMutation(
     "worktrees.reservePending",
     reservePendingWorktreeInDatabase,
@@ -76,40 +60,10 @@ export const worktreeOperations = {
     "worktrees.abortRemoval",
     abortWorktreeRemovalInDatabase,
   ),
-  "worktrees.findLiveByOwner": (
-    { ownerKind, ownerId }: { ownerKind: ManagedWorktreeOwnerKind; ownerId: string },
-    { open },
-  ) => findLiveRegistryWorktreeByOwnerInDatabase(open().db, ownerKind, ownerId),
-  "worktrees.get": ({ id }: { id: string }, { open }) =>
-    getRegistryWorktreeInDatabase(open().db, id),
-  "worktrees.sessionBinding": (
-    { boundId, ownerId }: { boundId?: string; ownerId: string },
-    { open },
-  ) => {
-    const { db } = open();
-    const bound = boundId ? getRegistryWorktreeInDatabase(db, boundId) : undefined;
-    if (bound && bound.removedAt === undefined) {
-      return bound;
-    }
-    return findLiveRegistryWorktreeByOwnerInDatabase(db, "session", ownerId);
-  },
-  "worktrees.findLiveByPath": ({ path }: { path: string }, { open }) =>
-    findLiveRegistryWorktreeByPathInDatabase(open().db, path),
-  "worktrees.list": (input: WorktreeRegistryListOptions, { open }) =>
-    listRegistryWorktreesInDatabase(open().db, input),
-  "worktrees.liveIds": (_input: undefined, { open }) =>
-    listLiveRegistryWorktreeIdsInDatabase(open().db),
-  "worktrees.provisionedPaths": ({ id }: { id: string }, { open }) =>
-    getRegistryWorktreeProvisionedPathsInDatabase(open().db, id),
-  "worktrees.provisionedState": ({ id }: { id: string }, { open }) =>
-    getRegistryWorktreeProvisionedStateInDatabase(open().db, id),
-  "worktrees.provisionedChunk": (
-    input: Parameters<typeof getRegistryWorktreeProvisionedChunkInDatabase>[1],
-    { open },
-  ) => getRegistryWorktreeProvisionedChunkInDatabase(open().db, input),
   "worktrees.writeProvisionedSnapshot": worktreeRunEndMutation(
     "worktrees.writeProvisionedSnapshot",
     writeProvisionedSnapshotInDatabase,
+    { retryBusyBegin: true },
   ),
   "worktrees.retireMissing": (
     input: Parameters<typeof retireMissingWorktreeInWorker>[0],
@@ -119,13 +73,16 @@ export const worktreeOperations = {
     input: Parameters<typeof deferWorktreeCleanupInWorker>[0],
     { open, stateOptions },
   ) => deferWorktreeCleanupInWorker(input, { ...stateOptions(), database: open() }),
-  "worktrees.admitRunLease": (input: WorktreeRunLeaseRowInput, { writeAdmitted }) =>
-    writeAdmitted(
+  "worktrees.admitRunLease": (input: WorktreeRunLeaseRowInput, { open, writeAdmitted }) =>
+    retryBusyWorkerBegin(
+      open(),
       ({ db }) =>
         withWorktreeRegistryWorkerReceipt(db, () => admitWorktreeRunLeaseInDatabase(db, input)),
-      {
-        operationLabel: "worktrees.admitRunLease",
-      },
+      (operation, busyTimeoutMs) =>
+        writeAdmitted(operation, {
+          operationLabel: "worktrees.admitRunLease",
+          busyTimeoutMs,
+        }),
     ),
   "worktrees.releaseRunLease": (
     { worktreeId, token }: { worktreeId: string; token: string },

@@ -10,19 +10,12 @@ import {
 import { resolveExecApprovalSessionTarget } from "./exec-approval-session-target.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Incognito approval routing opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Incognito approval routing allocated a worker");
-  }),
-}));
-const authority = { assertCurrent() {}, authorize() {} };
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Incognito approval routing opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Incognito approval routing allocated a worker"));
+const authority = { assertCurrent() {}, assertReadable() {}, authorize() {} };
 afterEach(() => memorySessionActorOwners.reset());
 
 function request(sessionKey: string): ExecApprovalRequest {
@@ -48,13 +41,7 @@ async function fixture() {
     env: { OPENCLAW_STATE_DIR: "/synthetic/approval" },
   });
   const owner = memorySessionActorOwners.get({ agentId: "main", path });
-  const actor = await owner.acquire(
-    { database: owner.identity, sessionKey },
-    {
-      assertCurrent() {},
-      assertReadable() {},
-    },
-  );
+  const actor = await owner.acquire({ database: owner.identity, sessionKey }, authority);
   const created = await actor.storage!.mutate(
     {
       type: "session.entry.create",

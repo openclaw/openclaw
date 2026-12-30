@@ -6,12 +6,15 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { requestSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { assertOpenClawStateLeasesWorkerOwnedInTransaction } from "../../state/openclaw-state-lease-worker.js";
 import type { OpenClawStateLeaseIdentity } from "../../state/openclaw-state-lease.types.js";
 import type { WorkerOperationContext } from "../../state/worker-operation-registry.js";
+import { assertSandboxStateOwnerPathCurrent } from "../sandbox/state-owner-path.js";
+import { assertWorkspaceFilesystemEvidence } from "../workspace-state-guard.js";
 import {
   SessionWorktreeLifecycleError,
   SessionWorktreeSourceChangedError,
@@ -30,6 +33,7 @@ import {
   findLiveRegistryWorktreeByOwnerInDatabase,
   getRegistryWorktreeInDatabase,
   rowToRecord,
+  WORKTREE_RECORD_COLUMNS,
 } from "./registry-read.kernel.js";
 import {
   assertRegistryMutationCustody,
@@ -41,10 +45,23 @@ import type {
   ManagedWorktreeRecord,
   ProvisionedFileState,
   WorktreeRegistryPredicate,
+  WorktreeWorkerAuthority,
 } from "./types.js";
 
 const query = (db: EngineConnection) =>
   getNodeSqliteKysely<Pick<DB, "worktrees" | "state_leases">>(db);
+
+const BINDING_FIELDS = [
+  "path",
+  "repoRoot",
+  "repoFingerprint",
+  "branch",
+  "ownerKind",
+  "ownerId",
+  "createdAt",
+  "lastActiveAt",
+  "removedAt",
+] as const;
 
 export type WorktreeRegistryPatch = Partial<
   Pick<ManagedWorktreeRecord, "lastActiveAt" | "removedAt" | "runEndCleanup" | "snapshotRef">
@@ -93,7 +110,7 @@ export function insertRegistryWorktreeInDatabase(
         run_end_cleanup_json:
           record.runEndCleanup === undefined ? null : JSON.stringify(record.runEndCleanup),
       })
-      .returningAll(),
+      .returning(WORKTREE_RECORD_COLUMNS),
   ).rows;
   worktreeRegistryPublication.rows(db, inserted);
 }
@@ -106,9 +123,23 @@ export function updateRegistryWorktreeInDatabase(
     onlyIfLive?: boolean;
     onlyIfActiveAt?: number;
     removalToken?: string;
+    pendingId?: string;
   },
+  leases?: readonly OpenClawStateLeaseIdentity[],
 ): void {
   const { id, patch } = input;
+  if (input.pendingId !== undefined) {
+    const record = getRegistryWorktreeInDatabase(db, id);
+    if (
+      !record ||
+      input.pendingId !== id ||
+      !("removedAt" in patch) ||
+      patch.removedAt !== undefined
+    ) {
+      throw new Error("Pending restore must publish its original worktree");
+    }
+    publishPendingWorktreeInDatabase(db, id, record, leases);
+  }
   const values: Partial<Selectable<DB["worktrees"]>> = {};
   if (patch.lastActiveAt !== undefined) {
     values.last_active_at = patch.lastActiveAt;
@@ -133,18 +164,41 @@ export function updateRegistryWorktreeInDatabase(
     values.provisioned_paths_json = JSON.stringify(patch.provisionedPaths);
   }
   assertRegistryMutationCustody(db, query(db), id, input.removalToken);
-  let update = query(db).updateTable("worktrees").set(values).where("id", "=", id);
-  // Retained/failed outcomes belong only to the observed live lifecycle.
+  const changedColumns = (
+    [
+      "last_active_at",
+      "removed_at",
+      "snapshot_ref",
+      "run_end_cleanup_json",
+      "repo_root",
+      "repo_fingerprint",
+      "provisioned_paths_json",
+    ] as const
+  ).filter((column) => values[column] !== undefined);
+  if (changedColumns.length === 0) {
+    return;
+  }
+  let update = query(db)
+    .updateTable("worktrees")
+    .set(values)
+    .where("id", "=", id)
+    .where((eb) =>
+      eb.or(changedColumns.map((column) => eb(column, "is distinct from", values[column]!))),
+    );
   if (input.onlyIfLive) {
     update = update.where("removed_at", "is", null);
   }
   if (input.onlyIfActiveAt !== undefined) {
     update = update.where("last_active_at", "=", input.onlyIfActiveAt);
   }
-  worktreeRegistryPublication.rows(db, executeSqliteQuerySync(db, update.returningAll()).rows);
+  const rows = executeSqliteQuerySync(db, update.returning(WORKTREE_RECORD_COLUMNS)).rows;
+  worktreeRegistryPublication.rows(db, rows);
 }
 
-export type WorktreeRunEndInput<T> = {
+export type WorktreeRunEndInput<T> = Pick<
+  WorktreeWorkerAuthority,
+  "workspaceEvidence" | "stateOwnerPath"
+> & {
   value: T;
   receipt: string;
   leases?: readonly OpenClawStateLeaseIdentity[];
@@ -212,7 +266,7 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
         )
       ) {
         throw new SessionWorktreeLifecycleError(
-          "Managed worktree binding authority changed.",
+          "Managed worktree binding changed.",
           "owner-mismatch",
         );
       }
@@ -232,22 +286,13 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
       }
       return;
     case "binding":
+    case "exact-snapshot":
       if (
         !current ||
-        (
-          [
-            "path",
-            "repoRoot",
-            "repoFingerprint",
-            "branch",
-            "baseRef",
-            "ownerKind",
-            "ownerId",
-            "createdAt",
-            "lastActiveAt",
-            "removedAt",
-          ] as const
-        ).some((key) => current[key] !== predicate.record[key])
+        BINDING_FIELDS.some((key) => current[key] !== predicate.record[key]) ||
+        (predicate.kind === "binding"
+          ? current.baseRef !== predicate.record.baseRef
+          : current.snapshotRef !== predicate.record.snapshotRef)
       ) {
         throw registryAuthorityChanged(predicate.kind);
       }
@@ -262,25 +307,6 @@ function assertPredicate(db: EngineConnection, predicate: WorktreeRegistryPredic
         throw registryAuthorityChanged(predicate.kind);
       }
       return;
-    case "exact-snapshot": {
-      const record = predicate.record;
-      if (
-        !current ||
-        current.ownerKind !== record.ownerKind ||
-        current.ownerId !== record.ownerId ||
-        current.createdAt !== record.createdAt ||
-        current.lastActiveAt !== record.lastActiveAt ||
-        current.removedAt !== record.removedAt ||
-        current.path !== record.path ||
-        current.repoRoot !== record.repoRoot ||
-        current.repoFingerprint !== record.repoFingerprint ||
-        current.branch !== record.branch ||
-        current.snapshotRef !== record.snapshotRef
-      ) {
-        throw registryAuthorityChanged(predicate.kind);
-      }
-      return;
-    }
     case "exact-owner": {
       const record = predicate.record;
       if (
@@ -342,7 +368,6 @@ export function assertWorktreeRegistryPredicates(
   }
 }
 
-/** Git equality cannot release provisioned bytes or a live lifecycle's recovery custody. */
 function assertSnapshotRetirementInDatabase(
   db: EngineConnection,
   observed: ManagedWorktreeRecord,
@@ -419,32 +444,43 @@ export function worktreeRunEndMutation<Input>(
     input: Input,
     leases?: readonly OpenClawStateLeaseIdentity[],
   ) => void,
+  options?: { retryBusyBegin: true },
 ) {
-  return (input: WorktreeRunEndInput<Input>, context: WorkerOperationContext): void => {
+  return (input: WorktreeRunEndInput<Input>, context: WorkerOperationContext) => {
     const database = context.open();
-    runOpenClawStateWriteTransaction(
-      ({ db }) => {
-        const admit = (stage: "transaction" | "commit") => {
-          if (input.leases) {
-            assertOpenClawStateLeasesWorkerOwnedInTransaction(db, input.leases, stage);
-          } else {
-            requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
-          }
-        };
-        admit("transaction");
-        assertWorktreeRegistryPredicates(db, input.predicates);
-        withWorktreeRegistryWorkerReceipt(
-          db,
-          () => {
-            mutate(db, input.value, input.leases);
-            admit("commit");
-          },
-          input.receipt,
-        );
-      },
-      { ...context.stateOptions(), database },
-      { operationLabel },
-    );
+    const write = ({ db }: typeof database) => {
+      const admit = (stage: "transaction" | "commit") => {
+        for (const evidence of input.workspaceEvidence ?? []) {
+          assertWorkspaceFilesystemEvidence(evidence);
+        }
+        if (input.stateOwnerPath) {
+          assertSandboxStateOwnerPathCurrent(input.stateOwnerPath);
+        }
+        if (input.leases) {
+          assertOpenClawStateLeasesWorkerOwnedInTransaction(db, input.leases, stage);
+        } else {
+          requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
+        }
+      };
+      admit("transaction");
+      assertWorktreeRegistryPredicates(db, input.predicates);
+      return withWorktreeRegistryWorkerReceipt(
+        db,
+        () => {
+          mutate(db, input.value, input.leases);
+          admit("commit");
+          return input.workspaceEvidence;
+        },
+        input.receipt,
+      );
+    };
+    const run = (operation: typeof write, busyTimeoutMs?: number) =>
+      runOpenClawStateWriteTransaction(
+        operation,
+        { ...context.stateOptions(), database },
+        { operationLabel, busyTimeoutMs },
+      );
+    return options?.retryBusyBegin ? retryBusyWorkerBegin(database, write, run) : run(write);
   };
 }
 
@@ -479,7 +515,10 @@ export function claimWorktreeRemovalInDatabase(
     !record ||
     (params.retiredRemoval
       ? record.removed_at == null ||
-        record.snapshot_ref !== `refs/openclaw/snapshots/${params.worktreeId}`
+        ![
+          `refs/openclaw/snapshots/${params.worktreeId}`,
+          `refs/openclaw/snapshots/clean-v1/${params.worktreeId}`,
+        ].includes(record.snapshot_ref ?? "")
       : params.retiredExact
         ? record.removed_at == null ||
           !record.snapshot_ref?.startsWith("refs/openclaw/snapshots/exact-")

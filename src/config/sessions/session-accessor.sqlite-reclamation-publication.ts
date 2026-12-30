@@ -11,7 +11,6 @@ import type {
 import type { SessionNativeBindingDeletion } from "./session-native-binding.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Native ownership follows actual removed rows, including maintenance's optimistic skips. */
 export function collectReclamationDeletionEntries(
   plan: SessionNativeBindingDeletion["plan"],
   result?: SqliteSessionReclamationResult,
@@ -39,6 +38,34 @@ export function collectReclamationDeletionEntries(
   return entries.flatMap(({ sessionKey, expectedEntry: entry }) =>
     entry && (!removed || removed.has(sessionKey)) ? [{ sessionKey, entry }] : [],
   );
+}
+
+export function collectReclamationEntryReplacement(
+  plan: SessionNativeBindingDeletion["plan"],
+  result: SqliteSessionReclamationResult,
+) {
+  const changedKeys =
+    result.kind === "entry" && !result.value.deleted
+      ? []
+      : collectReclamationChangedSessionKeys(plan, result);
+  const removedEntries = collectReclamationDeletionEntries(plan, result);
+  const identities =
+    plan.kind === "lifecycle-projection-commit" && result.kind === "lifecycle-projection-commit"
+      ? collectLifecycleIdentityChanges(plan.input.projected, result.value.removedSessionKeys)
+      : {
+          previous: new Map(removedEntries.map(({ sessionKey, entry }) => [sessionKey, entry])),
+          current: new Map<string, SessionEntry>(),
+        };
+  return changedKeys.length > 0
+    ? {
+        ...identities,
+        pendingArchiveRecovery:
+          result.kind === "lifecycle-projection-commit" ? result.value.pendingArchives : false,
+        membershipInvalidatedKeys: changedKeys,
+        maintenancePlans:
+          result.kind === "lifecycle-projection-commit" ? result.value.maintenancePlans : [],
+      }
+    : undefined;
 }
 
 export function prepareReclamationPublication(
@@ -86,7 +113,6 @@ export function collectReclamationChangedSessionKeys(
           maintenance.archivedEntries.map(({ sessionKey }) => sessionKey),
         ),
       ];
-    case "deletion-plan":
     case "lifecycle-projection-plan":
       return [];
     case "maintenance-plan":

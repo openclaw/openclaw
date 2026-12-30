@@ -2,11 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { formatServiceLabel } from "./runtime-format.js";
 import { resolveStartupEntryPath } from "./schtasks-layout.js";
 import {
   isScheduledTaskDefinitelyNotRunning,
   isScheduledTaskInstalled,
   readScheduledTaskRuntime,
+  waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
 } from "./schtasks-runtime.js";
 import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
@@ -15,10 +18,17 @@ import { readGatewayServiceLoadState } from "./service-load-state.js";
 const spawnSync = vi.hoisted(() => vi.fn());
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-vi.mock("node:child_process", async () => ({
-  ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
-  spawnSync,
-}));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawnSync: (...args: Parameters<typeof actual.spawnSync>) =>
+      path.win32.basename(args[0]).toLowerCase() === "powershell.exe" &&
+      args[1]?.includes("-EncodedCommand")
+        ? spawnSync(...args)
+        : actual.spawnSync(...args),
+  };
+});
 
 vi.mock("./gateway-service-probe-hosts.js", () => ({
   resolveGatewayServiceProbeHosts: async () => ["127.0.0.1"],
@@ -57,6 +67,7 @@ describe("scheduled task runtime derivation", () => {
         status: 0,
         stdout: JSON.stringify({
           state,
+          enabled: false,
           lastRunResult: result,
           lastRunTime: false,
           taskPath: "OpenClaw Gateway",
@@ -70,7 +81,9 @@ describe("scheduled task runtime derivation", () => {
           ],
         }),
       });
-      await expect(readRuntime()).resolves.toMatchObject({
+      const runtime = await readRuntime();
+      expect(runtime).not.toHaveProperty("enabled");
+      expect(runtime).toMatchObject({
         status,
         state: name,
         lastRunResult: typeof result === "number" ? String(result) : undefined,
@@ -105,6 +118,37 @@ describe("scheduled task runtime derivation", () => {
         });
       }
       expect(probeScheduledTaskExists("OpenClaw Gateway")).toBe(missing ? false : null);
+    },
+  );
+
+  it.each(["sqlite-maintenance", "agent-embedded"] as const)(
+    "distinguishes the inspecting maintenance scope from a live %s owner of a Ready task",
+    async (role) => {
+      const env = { OPENCLAW_STATE_DIR: tempDirs.make("schtasks-maintenance-") };
+      const lock = await acquireGatewayLock({ env, role, allowInTests: true });
+      if (!lock) {
+        throw new Error("Expected state custody");
+      }
+      try {
+        spawnSync.mockReturnValue({ status: 0, stdout: JSON.stringify({ state: 3 }) });
+        const inspect = () =>
+          readScheduledTaskRuntime(env, {
+            commandInspection: {
+              kind: "present",
+              command: {
+                programArguments: [process.execPath, "gateway", "--port", "18789"],
+                environment: env,
+              },
+            },
+          });
+        await expect(inspect()).resolves.toMatchObject({ status: "unknown", state: "Ready" });
+        await expect(lock.run(inspect)).resolves.toMatchObject({
+          status: role === "sqlite-maintenance" ? "stopped" : "unknown",
+          state: "Ready",
+        });
+      } finally {
+        await lock.release();
+      }
     },
   );
 
@@ -144,14 +188,49 @@ describe("scheduled task runtime derivation", () => {
   });
 
   it.each([
+    { name: "Scheduler evidence", budgetMs: 15_000 },
+    { name: "Startup reprobe", budgetMs: 5_000 },
+  ])("bounds $name after the wall clock rewinds", async ({ name, budgetMs }) => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const wallStart = Date.now();
+    spawnSync.mockReturnValue({ status: 0, stdout: JSON.stringify({ state: 3 }) });
+    const settled = vi.fn();
+    const wait = (
+      name === "Scheduler evidence"
+        ? waitForScheduledTaskRunningEvidence({})
+        : waitForFallbackTakeoverRuntime(
+            { OPENCLAW_SERVICE_KIND: "node", OPENCLAW_GATEWAY_PORT: "19011" },
+            null,
+            { status: "unknown" },
+            { status: "stopped" },
+          )
+    ).then(settled);
+    try {
+      await vi.advanceTimersByTimeAsync(250);
+      vi.setSystemTime(Date.now() - 600_000);
+      await vi.advanceTimersByTimeAsync(budgetMs - 251);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toHaveBeenCalledWith(
+        name === "Scheduler evidence" ? false : expect.objectContaining({ status: "stopped" }),
+      );
+    } finally {
+      vi.setSystemTime(wallStart + 20_000);
+      await vi.advanceTimersByTimeAsync(250);
+      await wait;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
     { name: "hung probe", elapsedMs: undefined, expected: false },
     { name: "running before deadline", elapsedMs: 14_999, expected: true },
     { name: "running at deadline", elapsedMs: 15_000, expected: false },
   ])("bounds Scheduler takeover evidence for $name", async (task) => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
     spawnSync.mockImplementation((_command, _args, options) => {
-      vi.setSystemTime(Date.now() + (task.elapsedMs ?? options.timeout));
+      now += task.elapsedMs ?? options.timeout;
       return task.elapsedMs === undefined
         ? {
             status: null,
@@ -163,11 +242,26 @@ describe("scheduled task runtime derivation", () => {
     });
     try {
       await expect(waitForScheduledTaskRunningEvidence({})).resolves.toBe(task.expected);
-      expect(Date.now()).toBe(task.elapsedMs ?? 15_000);
+      expect(now).toBe(task.elapsedMs ?? 15_000);
       expect(spawnSync).toHaveBeenCalledOnce();
     } finally {
-      vi.useRealTimers();
+      clock.mockRestore();
     }
+  });
+
+  it("names a Startup-folder login item instead of the missing Scheduled Task", async () => {
+    const env = {
+      USERPROFILE: tempDirs.make("schtasks-startup-home-"),
+      APPDATA: tempDirs.make("schtasks-startup-appdata-"),
+      OPENCLAW_WINDOWS_TASK_NAME: "Startup Fixture",
+    };
+    const startupPath = resolveStartupEntryPath(env);
+    await fs.mkdir(path.dirname(startupPath), { recursive: true });
+    await fs.writeFile(startupPath, "@rem synthetic Startup entry; never executed\r\n");
+    spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
+    const runtime = await readScheduledTaskRuntime(env);
+    expect(runtime).toMatchObject({ windowsStartupEntry: true });
+    expect(formatServiceLabel("Scheduled Task", runtime)).toBe("Startup-folder login item");
   });
 });
 

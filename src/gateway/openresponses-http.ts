@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isClientToolNameConflictError } from "../agents/agent-tool-definition-adapter.js";
 import type { ClientToolDefinition } from "../agents/command/shared-types.js";
 import type { ImageContent } from "../agents/command/types.js";
+import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
 import { toOpenAiResponsesUsage } from "../agents/usage.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { GatewayHttpResponsesConfig } from "../config/types.gateway.js";
@@ -16,14 +16,14 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
-import { sendInvalidRequest, sendJson, sendUnauthorized, setSseHeaders } from "./http-common.js";
-import { assertGatewayHttpRequestCurrent } from "./http-request-authority.js";
+import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
   authorizeOpenAiCompatibleHttpSession,
-  getBearerToken,
   getHeader,
   isGatewayAgentRequestError,
   isGatewayRequestContextError,
@@ -61,6 +61,7 @@ import {
 } from "./openresponses-shape.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
+import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
 function resolveResponseSessionAuthSubject(params: {
   req: IncomingMessage;
@@ -68,11 +69,11 @@ function resolveResponseSessionAuthSubject(params: {
   requestAuth: AuthorizedGatewayHttpRequest;
   resolveGatewayContext?: GatewayContextResolver;
 }): string {
-  // Proxy-verified identity owns continuation; forwarded bearers are unverified.
   if (params.requestAuth.authMethod === "trusted-proxy") {
     return `trusted-proxy:${params.requestAuth.user}`;
   }
-  const bearer = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  const bearer = selected.ok ? selected.token : undefined;
   if (bearer) {
     const projector = params.resolveGatewayContext?.()?.configRevisionProjector;
     if (!projector) {
@@ -109,7 +110,7 @@ export async function handleOpenResponsesHttpRequest(
   if (!handled) {
     return handled !== false;
   }
-  const { payload, abortController, senderIsOwner } = handled;
+  const { payload, abortController } = handled;
   const hasMedia =
     Array.isArray(payload.input) &&
     payload.input.some(
@@ -136,9 +137,11 @@ export async function handleOpenResponsesHttpRequest(
   }
   const creationAuth = authorizeGatewaySessionCreation({
     cfg: getRuntimeConfig(),
-    ...(handled.requestAuth.operatorRoleActor
-      ? { actor: handled.requestAuth.operatorRoleActor }
-      : { profileId: handled.requestAuth.authenticatedUserProfile?.profileId }),
+    client: createSyntheticPluginRuntimeClient({
+      authenticatedUserProfile: handled.requestAuth.authenticatedUserProfile,
+      operatorRoleActor: handled.requestAuth.operatorRoleActor,
+      openclawIdPrincipal: handled.requestAuth.openclawIdPrincipal,
+    }),
     agentId,
   });
   if (creationAuth) {
@@ -159,7 +162,6 @@ export async function handleOpenResponsesHttpRequest(
 
   const prompt = buildAgentPrompt(payload.input);
 
-  // Count URL sources request-wide, but replay media only from the current user turn.
   let images: ImageContent[] = [];
   const fileContexts: string[] = [];
   let urlParts = 0;
@@ -180,7 +182,6 @@ export async function handleOpenResponsesHttpRequest(
             if (part.type !== "input_image" && part.type !== "input_file") {
               continue;
             }
-            assertGatewayHttpRequestCurrent(handled.requestAuth);
             if (rejectDisabledGatewayUpload(res, hasMedia)) {
               return true;
             }
@@ -216,7 +217,11 @@ export async function handleOpenResponsesHttpRequest(
               signal: abortController.signal,
             });
             const outcome = resolveFileExtractionOutcome(file);
-            const content = renderFileAttachmentOutcome(outcome);
+            const rendered = renderFileAttachmentOutcome(outcome);
+            const content =
+              rendered !== null && source.type === "url" && outcome.kind === "extracted"
+                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                : rendered;
             if (content !== null) {
               fileContexts.push(
                 renderFileContextBlock({
@@ -237,10 +242,6 @@ export async function handleOpenResponsesHttpRequest(
     if (abortController.signal.aborted) {
       return true;
     }
-    if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-      sendUnauthorized(res);
-      return true;
-    }
     if (rejectDisabledGatewayUpload(res, hasMedia)) {
       return true;
     }
@@ -249,7 +250,6 @@ export async function handleOpenResponsesHttpRequest(
     return true;
   }
 
-  // Preparation can yield across a runtime policy publication, including the last file.
   if (rejectDisabledGatewayUpload(res, hasMedia)) {
     return true;
   }
@@ -295,18 +295,12 @@ export async function handleOpenResponsesHttpRequest(
     agentId: resolved.agentId,
     requestedSessionKey: getHeader(req, "x-openclaw-session-key")?.trim() || undefined,
   };
-  // Resolve session key: reuse previous_response_id only when it matches the
-  // same auth-subject/agent/requested-session scope as the current request.
   const previousSessionKey = payload.previous_response_id
     ? await lookupResponseSession({
         ...responseSessionScope,
         responseId: payload.previous_response_id,
       })
     : undefined;
-  if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-    sendUnauthorized(res);
-    return true;
-  }
   if (payload.previous_response_id !== undefined && !previousSessionKey) {
     sendInvalidRequest(
       res,
@@ -320,7 +314,7 @@ export async function handleOpenResponsesHttpRequest(
     agentId: resolved.agentId,
     sessionKey,
     requestAuth: handled.requestAuth,
-    senderIsOwner,
+    senderIsOwner: handled.grant.owner,
   });
   if (!sessionAuth.allowed) {
     sendJson(res, 403, { error: { message: sessionAuth.message, type: "forbidden" } });
@@ -346,22 +340,36 @@ export async function handleOpenResponsesHttpRequest(
 
   const responseId = `resp_${randomUUID()}`;
   const responseIdentity = { id: responseId, createdAt: Math.floor(Date.now() / 1000) };
+  const outputItemId = `msg_${randomUUID()}`;
   const createFailedResponse = (
     error: { code: string; message: string },
     usage?: Usage,
+    incompleteTurnText?: string,
   ): ResponseResource =>
     createResponseResource({
       ...responseIdentity,
       model,
       status: "failed",
-      output: [],
+      output:
+        incompleteTurnText === undefined
+          ? []
+          : [
+              createAssistantOutputItem({
+                id: outputItemId,
+                text: incompleteTurnText,
+                phase: "final_answer",
+                status: "incomplete",
+              }),
+            ],
       error,
       usage,
     });
   const rememberSession = () =>
-    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey }, () =>
-      assertGatewayHttpRequestCurrent(handled.requestAuth),
-    );
+    rememberResponseSession({
+      ...responseSessionScope,
+      responseId,
+      sessionKey: sessionAuth.sessionKey,
+    });
   const rememberSessionAfterFailure = async () => {
     try {
       await rememberSession();
@@ -371,7 +379,6 @@ export async function handleOpenResponsesHttpRequest(
       );
     }
   };
-  const outputItemId = `msg_${randomUUID()}`;
   const streamParams = resolveOpenAiStreamParams({
     maxTokens: payload.max_output_tokens,
     temperature: payload.temperature,
@@ -387,10 +394,10 @@ export async function handleOpenResponsesHttpRequest(
         extraSystemPrompt,
         modelOverride,
         streamParams,
-        sessionKey,
+        agentId: resolved.agentId,
+        sessionKey: sessionAuth.sessionKey,
         runId: responseId,
         messageChannel,
-        senderIsOwner,
         requestAuth: handled.requestAuth,
         operatorScopes: handled.operatorScopes,
         resolveGatewayContext: opts.resolveGatewayContext,
@@ -407,9 +414,6 @@ export async function handleOpenResponsesHttpRequest(
     if (abortController.signal.aborted) {
       return result;
     }
-    // Commit continuity before either JSON or SSE can publish a terminal response.
-    // A failed run keeps its own error response; only a successful run fails on persistence,
-    // so it reports HTTP 500 / response.failed instead of an uncontinuable success.
     if (readOpenAiHttpRunTerminal(result).runFailed) {
       await rememberSessionAfterFailure();
     } else {
@@ -472,11 +476,21 @@ export async function handleOpenResponsesHttpRequest(
 
         sendJson(res, 200, response);
       },
-      fail: (mapped) =>
+      fail: (mapped, result, incompleteTurnText) =>
         sendJson(
           res,
           mapped.status,
-          createFailedResponse({ code: mapped.error.type, message: mapped.error.message }),
+          createFailedResponse(
+            {
+              code:
+                incompleteTurnText === undefined
+                  ? (mapped.error.code ?? mapped.error.type)
+                  : "incomplete_turn",
+              message: mapped.error.message,
+            },
+            result === undefined ? undefined : extractUsageFromResult(result),
+            incompleteTurnText,
+          ),
         ),
     });
   }
@@ -493,7 +507,6 @@ export async function handleOpenResponsesHttpRequest(
   writeSseEvent(res, { type: "response.created", response: initialResponse });
   writeSseEvent(res, { type: "response.in_progress", response: initialResponse });
 
-  // Start empty because content_part.added owns appending content index 0.
   const outputItem = createAssistantOutputItem({
     id: outputItemId,
     text: "",
@@ -624,12 +637,16 @@ export async function handleOpenResponsesHttpRequest(
         response: finalResponse,
       });
     },
-    fail: (error, result) =>
+    fail: (error, result, incompleteTurnText) =>
       writeSseEvent(res, {
         type: "response.failed",
         response: createFailedResponse(
-          { code: error.type, message: error.message },
+          {
+            code: incompleteTurnText === undefined ? (error.code ?? error.type) : "incomplete_turn",
+            message: error.message,
+          },
           result === undefined ? undefined : extractUsageFromResult(result),
+          incompleteTurnText,
         ),
       }),
   });

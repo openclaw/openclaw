@@ -9,6 +9,7 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../../infra/sqlite-worker-operation-settlement.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
   createKeyedStateDomainPublication,
@@ -35,7 +36,6 @@ const publication = createKeyedStateDomainPublication<RegistryRow>({
   changedOwnerMessage: "Sandbox registry commit receipt is invalid",
 });
 
-/** Typed kernels publish rows; raw SQL/trigger writers remain incomplete and retain live guards. */
 export const sandboxRegistryPublication = {
   subscribeFacts(listener: (change: FactChange) => void) {
     return publication.subscribeFacts((change) =>
@@ -55,10 +55,8 @@ export const sandboxRegistryPublication = {
   },
 };
 
-/** Capture the same postimages for native installation and transport, including no-op settlement. */
 export function withSandboxRegistryWorkerReceipt<T>(database: EngineConnection, write: () => T): T {
   const { result, receipt } = publication.capture(database, write);
-  // A large postimage cannot make a committed command replayable after transport rejection.
   deferSqliteWorkerCommitReceipt(
     database,
     serialize(receipt).byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
@@ -69,7 +67,6 @@ export function withSandboxRegistryWorkerReceipt<T>(database: EngineConnection, 
   return result;
 }
 
-/** Native settlement owns pending facts even when the ordinary worker reply is lost. */
 export function withSandboxRegistryPublication(
   factory: SqliteWorkerAdmissionFactory,
   identity: () => string,
@@ -84,14 +81,9 @@ export function withSandboxRegistryPublication(
       pending.finish(false);
       throw error;
     }
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        pending.finish(owner.admission.settlement?.kind === "completed");
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      pending.finish(owner.admission.settlement?.kind === "completed");
+    });
     observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => pending.committed(facts));
     return owner;
   };

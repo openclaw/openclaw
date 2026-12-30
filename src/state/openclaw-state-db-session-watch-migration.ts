@@ -1,4 +1,3 @@
-// Schema-v4 migration for legacy ambient session-watch sentinel rows.
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -14,7 +13,6 @@ import {
 
 const SESSION_WATCH_PROVENANCE_SCHEMA_VERSION = 4;
 const LEGACY_AMBIENT_GROUP_WATCH_MARKER_PREFIX = "ambient-group-watch:";
-// The legacy writer used this exact lowercase prefix; binary bounds use the cursor primary key.
 const LEGACY_AMBIENT_GROUP_WATCH_MARKER_END = "ambient-group-watch;";
 const SESSION_WATCH_PROVENANCE_COLUMN_SQL =
   `provenance TEXT NOT NULL DEFAULT '${SESSION_WATCH_PROVENANCE_EXPLICIT}' ` +
@@ -23,7 +21,6 @@ const SESSION_WATCH_PROVENANCE_COLUMN_SQL =
 type SessionWatchCursorDatabase = Pick<OpenClawStateKyselyDatabase, "session_watch_cursors">;
 
 type SessionWatchCursorProvenanceMigrationResult = {
-  addedColumn: boolean;
   migratedAmbientWatches: number;
   removedLegacySentinels: number;
 };
@@ -78,14 +75,10 @@ export function migrateSessionWatchCursorProvenance(
   db: DatabaseSync,
 ): SessionWatchCursorProvenanceMigrationResult {
   if (!tableExists(db, "session_watch_cursors")) {
-    return { addedColumn: false, migratedAmbientWatches: 0, removedLegacySentinels: 0 };
+    return { migratedAmbientWatches: 0, removedLegacySentinels: 0 };
   }
 
-  const addedColumn = ensureColumn(
-    db,
-    "session_watch_cursors",
-    SESSION_WATCH_PROVENANCE_COLUMN_SQL,
-  );
+  ensureColumn(db, "session_watch_cursors", SESSION_WATCH_PROVENANCE_COLUMN_SQL);
   const kysely = getSessionWatchCursorKysely(db);
   const legacyMarkers = executeSqliteQuerySync(
     db,
@@ -99,8 +92,6 @@ export function migrateSessionWatchCursorProvenance(
   for (const marker of legacyMarkers) {
     const watcherSessionKey = decodeLegacyAmbientWatchMarkerKey(marker.watcher_session_key);
     if (watcherSessionKey) {
-      // Startup and doctor callers hold BEGIN IMMEDIATE across this migration,
-      // so the paired timestamp read and update cannot lose a concurrent write.
       const watch = executeSqliteQueryTakeFirstSync(
         db,
         kysely
@@ -133,7 +124,6 @@ export function migrateSessionWatchCursorProvenance(
     );
   }
   return {
-    addedColumn,
     migratedAmbientWatches,
     removedLegacySentinels: legacyMarkers.length,
   };

@@ -3,8 +3,8 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
+  stripImplicitReplyToId,
 } from "../../auto-reply/reply-payload.js";
-// Finalizes outbound modifying policy before durable queue custody is created.
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -13,14 +13,18 @@ import { throwIfAborted } from "./abort.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import { applyMessageSendingHook, applyReplyPayloadSendingHook } from "./deliver-hooks.js";
+import { stripInternalRuntimeScaffoldingFromPayload } from "./deliver-payload-normalize.js";
 import {
   buildPayloadSummary,
   normalizePayloadsForChannelDelivery,
   normalizeTransformedPayloadForDelivery,
   resolveChannelHandlerParams,
-  stripInternalRuntimeScaffoldingFromPayload,
 } from "./deliver-payload.js";
-import { createOutboundPayloadPlan, createStructuredOutboundPayloadPlan } from "./payloads.js";
+import {
+  createOutboundPayloadPlan,
+  createOutboundPayloadPlanWithAdmittedReasoning,
+  createStructuredOutboundPayloadPlan,
+} from "./payloads.js";
 import {
   PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION,
   type PreparedOutboundBatch,
@@ -30,26 +34,17 @@ import type { OutboundPayloadPlan } from "./reply-payload-parts.js";
 import { createReplyToDeliveryPolicy, normalizeOutboundReplyFacts } from "./reply-policy.js";
 
 class OutboundPayloadPreparationError extends Error {
-  readonly sourceIndex: number;
-  readonly payload: ReplyPayload;
-
-  constructor(error: unknown, sourceIndex: number, payload: ReplyPayload) {
+  constructor(error: unknown) {
     super(error instanceof Error ? error.message : String(error), { cause: error });
     this.name = "OutboundPayloadPreparationError";
-    this.sourceIndex = sourceIndex;
-    this.payload = payload;
   }
 }
 
-function throwIfPreparationAborted(
-  signal: AbortSignal | undefined,
-  sourceIndex: number,
-  payload: ReplyPayload,
-): void {
+function throwIfPreparationAborted(signal: AbortSignal | undefined): void {
   try {
     throwIfAborted(signal);
   } catch (error) {
-    throw new OutboundPayloadPreparationError(error, sourceIndex, payload);
+    throw new OutboundPayloadPreparationError(error);
   }
 }
 
@@ -88,7 +83,6 @@ function preserveTransformedPayloadMetadata(
 ): ReplyPayload {
   const transformedMetadata = getReplyPayloadMetadata(payload);
   copyReplyPayloadMetadata(source, payload);
-  // The transform may have explicitly updated or cleared an owner-held fact.
   return transformedMetadata ? setReplyPayloadMetadata(payload, transformedMetadata) : payload;
 }
 
@@ -102,7 +96,6 @@ function projectMarkdownImages(payload: ReplyPayload): ReplyPayload {
   if (!images.mediaUrls?.length) {
     return payload;
   }
-  // Preserve attachment associations without reapplying reply-lane policy to hook output.
   const [mediaPlan] = createStructuredOutboundPayloadPlan([
     {
       mediaUrl: payload.mediaUrl ?? images.mediaUrls[0],
@@ -125,40 +118,31 @@ function projectMarkdownImages(payload: ReplyPayload): ReplyPayload {
 }
 
 type OutboundPayloadPreparationOptions = {
+  admittedReasoning?: true;
   onBeforeFirstModifier?: () => Promise<void>;
   hookRunner?: HookRunner;
 };
 
-/**
- * Runs each modifier exactly once and returns the sole payload representation
- * eligible for durable persistence or provider delivery.
- */
 export async function prepareOutboundPayloadBatch(
   params: DeliverOutboundPayloadsParams,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
-  return await prepareOutboundPlan(params, undefined, options);
+  return await prepareStructuredOutboundPayloadBatch(params, undefined, options);
 }
 
 export async function prepareStructuredOutboundPayloadBatch(
   params: DeliverOutboundPayloadsParams,
-  plan: readonly OutboundPayloadPlan[],
-  options?: OutboundPayloadPreparationOptions,
-): Promise<PreparedOutboundBatch> {
-  return await prepareOutboundPlan(params, plan, options);
-}
-
-async function prepareOutboundPlan(
-  params: DeliverOutboundPayloadsParams,
   structuredPlan: readonly OutboundPayloadPlan[] | undefined,
   options?: OutboundPayloadPreparationOptions,
 ): Promise<PreparedOutboundBatch> {
-  const handler = await createChannelHandler(
-    resolveChannelHandlerParams(params, normalizeOutboundReplyFacts(params), []),
-  );
+  const reply = normalizeOutboundReplyFacts(params);
+  const handler = await createChannelHandler(resolveChannelHandlerParams(params, reply, []));
+  const createPlan = options?.admittedReasoning
+    ? createOutboundPayloadPlanWithAdmittedReasoning
+    : createOutboundPayloadPlan;
   let plan =
     structuredPlan ??
-    createOutboundPayloadPlan(params.payloads, {
+    createPlan(params.payloads, {
       extractMarkdownImages: handler.extractMarkdownImages,
     });
   if (structuredPlan && handler.extractMarkdownImages) {
@@ -189,7 +173,7 @@ async function prepareOutboundPlan(
   const hasMessageSendingHooks = hookRunner?.hasHooks("message_sending") ?? false;
   const hasModifyingHooks = hasReplyPayloadSendingHooks || hasMessageSendingHooks;
   const { resolveCurrentReplyTo } = createReplyToDeliveryPolicy(params);
-  const sessionKeyForHooks = params.mirror?.sessionKey ?? params.session?.key;
+  const sessionKeyForHooks = params.session?.key;
   const modifiers = [
     {
       changedKey: "replyHookChanged",
@@ -218,10 +202,10 @@ async function prepareOutboundPlan(
   let modifierBoundaryEntered = false;
 
   payloads: for (const { index: sourceIndex, payload } of normalized) {
-    throwIfPreparationAborted(params.abortSignal, sourceIndex, payload);
+    throwIfPreparationAborted(params.abortSignal);
     if (hasModifyingHooks && !modifierBoundaryEntered) {
       await options?.onBeforeFirstModifier?.();
-      throwIfPreparationAborted(params.abortSignal, sourceIndex, payload);
+      throwIfPreparationAborted(params.abortSignal);
       modifierBoundaryEntered = true;
     }
     const changes = { replyHookChanged: false, messageHookChanged: false };
@@ -231,12 +215,10 @@ async function prepareOutboundPlan(
       try {
         result = await modifier.apply(postHookPayload);
       } catch (error) {
-        // Modifier handlers are fail-open. Only a host invariant failure can
-        // escape here, and atomic preparation must attribute it before aborting.
-        throw new OutboundPayloadPreparationError(error, sourceIndex, postHookPayload);
+        throw new OutboundPayloadPreparationError(error);
       }
       postHookPayload = copyMetadata(postHookPayload, result.payload);
-      throwIfPreparationAborted(params.abortSignal, sourceIndex, postHookPayload);
+      throwIfPreparationAborted(params.abortSignal);
       if (result.cancelled) {
         entries.push({
           sourceIndex,
@@ -252,8 +234,9 @@ async function prepareOutboundPlan(
         postHookPayload = projectMarkdownImages(postHookPayload);
       }
     }
-    // Adapter normalization may project visible text into transport fields. Re-run it
-    // after policy so durable custody cannot retain a stale pre-rewrite projection.
+    if (reply && postHookPayload.replyToId === reply.replyToId) {
+      postHookPayload = stripImplicitReplyToId(postHookPayload);
+    }
     const preparedPayload = normalizeTransformedPayloadForDelivery(
       postHookPayload,
       handler,

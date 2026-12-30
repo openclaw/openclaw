@@ -22,9 +22,7 @@ function legacyDockWasOpen(storage: Storage, storageKey: string): boolean {
 function markMigrationComplete(storage: Storage): void {
   try {
     storage.setItem(MIGRATION_MARKER_KEY, "1");
-  } catch {
-    // Best effort: a persisted session layout still prevents duplicate migration.
-  }
+  } catch {}
 }
 
 function migrationIsComplete(storage: Storage): boolean {
@@ -35,20 +33,14 @@ function migrationIsComplete(storage: Storage): boolean {
   }
 }
 
-/**
- * Move the shipped global Browser/Desktop visibility into the current session
- * once. A marker prevents that global preference from opening unrelated future
- * sessions, while an existing per-session layout always wins unchanged.
- */
 export function migrateLegacyDockVisibility(params: {
   settings: UiSettings;
   sessionKey: string;
   browserAvailable: boolean;
   desktopAvailable: boolean;
-  storage?: Storage | null;
 }): UiSettings {
   const sessionKey = params.sessionKey.trim();
-  const storage = params.storage === undefined ? getSafeLocalStorage() : params.storage;
+  const storage = getSafeLocalStorage();
   if (!sessionKey || !storage || migrationIsComplete(storage)) {
     return params.settings;
   }

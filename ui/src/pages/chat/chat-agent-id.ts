@@ -1,15 +1,42 @@
-import { scopedAgentParamsForSession } from "../../lib/sessions/index.ts";
+import type { ApplicationContext } from "../../app/context.ts";
+import { resolveAgentIdentity } from "../../lib/agents/display.ts";
+import type { AgentIdentity } from "../../lib/identity-avatar-view.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
   normalizeAgentId,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
+  resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+
+type ChatAgentIdentityState = ChatState & {
+  assistantName: string;
+  assistantAvatar: string | null;
+};
+
+export function selectedGlobalEventAgentId(state: ChatState, agentId: string | null): string {
+  return agentId ? normalizeAgentId(agentId) : resolveUiDefaultAgentId(state);
+}
 
 export function resolveChatAgentId(state: ChatState) {
   return normalizeAgentId(
     parseAgentSessionKey(state.sessionKey)?.agentId ??
       scopedAgentParamsForSession(state, state.sessionKey).agentId ??
       resolveUiSelectedGlobalAgentId(state),
+  );
+}
+
+export function resolveChatAgentIdentity(
+  state: ChatAgentIdentityState,
+  context: Pick<ApplicationContext, "agents" | "agentIdentity">,
+): AgentIdentity & { name: string } {
+  const id = resolveChatAgentId(state);
+  return resolveAgentIdentity(
+    context,
+    id,
+    state.assistantAgentId === id && state.assistantName
+      ? { agentId: id, name: state.assistantName, avatar: state.assistantAvatar ?? undefined }
+      : undefined,
   );
 }

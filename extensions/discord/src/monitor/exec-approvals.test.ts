@@ -1,13 +1,9 @@
-// Discord tests cover exec approvals plugin behavior.
 import type { ApprovalResolveResult } from "openclaw/plugin-sdk/approval-gateway-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildExecApprovalCustomId, parseExecApprovalData } from "../approval-custom-id.js";
-import {
-  parseCustomId,
-  type BaseComponentInteraction,
-  type ComponentData,
-} from "../internal/discord.js";
+import { parseCustomId } from "../internal/components.base.js";
+import type { BaseComponentInteraction, ComponentData } from "../internal/discord.js";
 
 const resolveApprovalOverGatewayMock = vi.hoisted(() => vi.fn());
 
@@ -45,7 +41,7 @@ function createInteraction(
 ): BaseComponentInteraction {
   return {
     userId: "123",
-    reply: vi.fn(),
+    reply: vi.fn(async () => undefined),
     acknowledge: vi.fn(),
     message: { id: "message-1" },
     fetchReply: vi.fn(async () => ({
@@ -327,7 +323,7 @@ describe("discord exec approval monitor helpers", () => {
     });
   });
 
-  it("shows a follow-up for already-resolved approval clicks", async () => {
+  it("claims no cause when the Gateway does not resolve the clicked approval", async () => {
     const interaction = createInteraction();
     const button = createExecApprovalButton({
       getApprovers: () => ["123"],
@@ -339,7 +335,7 @@ describe("discord exec approval monitor helpers", () => {
     expect(interaction["acknowledge"]).toHaveBeenCalled();
     expect(interaction["followUp"]).toHaveBeenCalledWith({
       content:
-        "That approval request is no longer pending. It may have expired or already been resolved.",
+        "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals.",
       ephemeral: true,
     });
   });
@@ -354,7 +350,6 @@ describe("discord exec approval monitor helpers", () => {
         cfg,
         accountId: "default",
         config: { enabled: true, approvers: ["123"] },
-        gatewayUrl: "ws://127.0.0.1:18789",
       });
 
       expect(ctx.getApprovers()).toEqual(["123"]);
@@ -370,7 +365,6 @@ describe("discord exec approval monitor helpers", () => {
         channel: "discord",
         accountId: "default",
         senderId: "123",
-        gatewayUrl: "ws://127.0.0.1:18789",
       });
     },
   );

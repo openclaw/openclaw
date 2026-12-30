@@ -3,14 +3,12 @@ import {
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "@openclaw/normalization-core/number-coercion";
-/** systemd service enabled-state and runtime inspection. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { formatErrorMessage } from "../infra/errors.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
+  assertServiceInspectionFallbackAllowed,
   sanitizeServiceInspectionError,
-  ServiceInspectionError,
 } from "./service-inspection-error.js";
 import {
   createServiceRuntimeInspectionFailure,
@@ -78,6 +76,9 @@ export async function readSystemdServiceRuntime(
     );
   }
   const timeoutMs = opts?.timeoutMs;
+  if (opts?.commandInspection?.kind === "unavailable") {
+    assertServiceInspectionFallbackAllowed(opts.commandInspection.error);
+  }
   let commandInspectionFailure =
     opts?.commandInspection?.kind === "unavailable"
       ? createServiceRuntimeInspectionFailure(
@@ -88,11 +89,10 @@ export async function readSystemdServiceRuntime(
     try {
       await assertSystemdAvailable(env, timeoutMs);
     } catch (err) {
+      assertServiceInspectionFallbackAllowed(err);
       return {
         ...commandInspectionFailure,
-        status: "unknown",
-        detail: formatErrorMessage(err),
-        ...(err instanceof ServiceInspectionError ? { inspectionReason: err.reason } : {}),
+        ...createServiceRuntimeInspectionFailure(err),
       };
     }
     const inspection: GatewayServiceCommandInspection =
@@ -104,6 +104,7 @@ export async function readSystemdServiceRuntime(
             (error: unknown) => ({ kind: "unavailable", error }) as const,
           ));
     if (inspection.kind === "unavailable") {
+      assertServiceInspectionFallbackAllowed(inspection.error);
       commandInspectionFailure = createServiceRuntimeInspectionFailure(
         sanitizeServiceInspectionError(inspection.error),
       );
@@ -137,10 +138,8 @@ export async function readSystemdServiceRuntime(
     const error = systemdInspectionError(res, detail, installed?.scope);
     return {
       ...commandInspectionFailure,
-      status: "unknown",
-      ...(detail ? { detail } : {}),
+      ...createServiceRuntimeInspectionFailure(error),
       missingUnit: false,
-      ...(error instanceof ServiceInspectionError ? { inspectionReason: error.reason } : {}),
     };
   }
   const entries = parseKeyValueOutput(res.stdout || "", "=");
@@ -169,8 +168,6 @@ export async function readSystemdServiceRuntime(
           : `Unit ${unitName} has an unverified systemd load state.`),
     };
   }
-  // Restart and shutdown transitions can still own or respawn the process.
-  // Only terminal native states establish that offline maintenance is safe.
   const status =
     activeState === "active"
       ? "running"
@@ -184,8 +181,9 @@ export async function readSystemdServiceRuntime(
     state: entries.activestate || undefined,
     subState: entries.substate || undefined,
     pid: parseStrictPositiveInteger(entries.mainpid),
-    lastExitStatus: parseStrictInteger(entries.execmainstatus),
-    lastExitReason: entries.execmaincode || undefined,
+    lastExitStatus:
+      entries.execmaincode === "0" ? undefined : parseStrictInteger(entries.execmainstatus),
+    lastExitReason: entries.execmaincode === "0" ? undefined : entries.execmaincode || undefined,
     systemd: {
       scope: installed?.scope ?? "user",
       transport: installed?.scope === "system" ? undefined : await readSystemdUserTransport(env),

@@ -1,14 +1,11 @@
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
+import { shellEscapeBackslash as quote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { assertCrabboxLeaseId } from "./crabbox-worker-profile.js";
 
 export const CRABBOX_MACOS_APP_PATH = "/Applications/OpenClawCloudWorker.app";
 const CRABBOX_MACOS_HOST_VERSION = 1;
 const MACOS_DESKTOP_ROOT = "/var/db/crabbox/openclaw-workers";
 const MACOS_CDP_PORT = 9222;
-
-function quote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 export function crabboxMacosDesktopDirectory(leaseId: string): string {
   assertCrabboxLeaseId(leaseId);
@@ -30,7 +27,6 @@ worker_uid=$(/usr/bin/id -u)
 /bin/launchctl print "gui/$worker_uid" >/dev/null 2>&1 || { echo 'The worker macOS GUI session is unavailable; sign in before dispatch' >&2; exit 1; }`;
 }
 
-/** SSH needs root to adopt another audit session; GUI commands still run as the lease account. */
 export function createCrabboxMacosGuiLaunchScript(): string {
   return `set -euo pipefail
 worker_uid=$(/usr/bin/id -u)

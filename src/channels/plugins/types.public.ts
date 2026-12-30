@@ -5,10 +5,11 @@ export type {
   ChannelAccountSnapshot,
   ChannelAgentTool,
   ChannelCapabilities,
+  ChannelDisplayMention,
+  ChannelMentionAdapter,
   ChannelDirectoryEntry,
   ChannelDirectoryEntryKind,
   ChannelGroupContext,
-  ChannelHeartbeatDeps,
   ChannelId,
   ChannelLogSink,
   ChannelMessageActionAdapter,
@@ -41,5 +42,4 @@ export type {
 export type { ChannelMessageCapability } from "./message-capabilities.js";
 export type { ChannelPlugin } from "./types.plugin.js";
 
-/** Stable message action name union derived from the registered action list. */
 export type { ChannelMessageActionName } from "./message-action-names.js";

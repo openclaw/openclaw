@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -13,8 +13,8 @@ FUNCTIONAL_IMAGE="$(docker_e2e_resolve_image \
   "openclaw-sandbox-browser-sidecar-functional:local" \
   OPENCLAW_SANDBOX_BROWSER_SIDECAR_FUNCTIONAL_IMAGE)"
 RUNNER_IMAGE="${OPENCLAW_SANDBOX_BROWSER_SIDECAR_RUNNER_IMAGE:-openclaw-sandbox-browser-sidecar-e2e:${OPENCLAW_DOCKER_ALL_LANE_NAME:-local}}"
-SANDBOX_IMAGE="${OPENCLAW_SANDBOX_IMAGE:-openclaw-sandbox:bookworm-slim}"
-BROWSER_IMAGE="${OPENCLAW_SANDBOX_BROWSER_IMAGE:-openclaw-sandbox-browser:bookworm-slim}"
+SANDBOX_IMAGE="${OPENCLAW_SANDBOX_IMAGE:-openclaw-sandbox:trixie-slim}"
+BROWSER_IMAGE="${OPENCLAW_SANDBOX_BROWSER_IMAGE:-openclaw-sandbox-browser:trixie-slim}"
 RUN_ID="$$-$(date +%s)"
 SANDBOX_PREFIX="openclaw-e2e-sbx-${RUN_ID}-"
 BROWSER_PREFIX="openclaw-e2e-browser-${RUN_ID}-"
@@ -38,8 +38,8 @@ docker_socket_gid() {
 
 remove_task_containers() {
   local access scope_key name
-  # Retry leftovers from every mode, without matching another run that uses the
-  # same Gateway workspace path and therefore the same workspace hash.
+
+
   for access in none ro rw; do
     scope_key="${BASE_SESSION_KEY}:$access:workspace:${WORKSPACE_HASH}"
     while IFS= read -r name; do
@@ -64,9 +64,9 @@ if [ ! -S "$DOCKER_SOCKET" ]; then
   exit 1
 fi
 
-# Deliberately distinct host/Gateway paths expose Docker-outside-Docker mistakes.
-# The nested workspace bind also proves longest-prefix mapping instead of relying
-# on the state directory's broader bind.
+
+
+
 chmod 0777 "$SCENARIO_ROOT"
 
 docker_e2e_build_or_reuse \
@@ -91,7 +91,7 @@ ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends docker.io \
+ && apt-get install -y --no-install-recommends docker.io docker-cli \
  && rm -rf /var/lib/apt/lists/*
 USER appuser
 EOF
@@ -102,8 +102,8 @@ docker_build_run sandbox-browser-sidecar-runner-build \
   -f "$BUILD_DIR/Dockerfile" \
   "$BUILD_DIR"
 
-# Default sandbox user inference follows workspace ownership. Create bind sources
-# as the Gateway image user so private sandbox writes stay readable by that user.
+
+
 DOCKER_COMMAND_TIMEOUT=60s docker_e2e_docker_cmd run --rm --network none \
   -v "$SCENARIO_ROOT:/fixture" \
   "$RUNNER_IMAGE" \

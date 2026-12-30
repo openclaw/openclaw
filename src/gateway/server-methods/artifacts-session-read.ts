@@ -1,4 +1,3 @@
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   ArtifactSessionResolutionError,
@@ -7,7 +6,6 @@ import {
   prepareArtifactSessionResolution,
 } from "./artifacts-session-resolution.js";
 
-/** Authorization and transcript reads retain the same selected physical target. */
 export async function prepareArtifactSessionRead(
   query: ArtifactQuery,
   access: ArtifactSessionAccess,
@@ -31,13 +29,7 @@ export async function prepareArtifactSessionRead(
       current.target?.entry.sessionId !== sessionId ||
       current.target?.entry.lifecycleRevision !== lifecycleRevision
     ) {
-      throw new ArtifactSessionResolutionError(
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          "session changed while reading artifact; reload the conversation",
-          { retryable: true },
-        ),
-      );
+      throw new ArtifactSessionResolutionError();
     }
   };
   if (!sessionId || !storePath) {

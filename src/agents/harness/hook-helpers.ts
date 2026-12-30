@@ -1,15 +1,13 @@
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { cloneHookIsolationValue } from "../../plugins/hook-isolation.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { applyTranscriptSenderIdentityToWrite } from "../../sessions/user-turn-transcript.metadata.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
-import { consumeAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
+import { consumeAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.state.js";
 import type { AgentMessage } from "../runtime/index.js";
 
 const log = createSubsystemLogger("agents/harness");
 
-/** Runs best-effort after-tool-call hooks for a completed tool invocation. */
 export async function runAgentHarnessAfterToolCallHook(params: {
   toolName: string;
   toolCallId: string;
@@ -24,7 +22,6 @@ export async function runAgentHarnessAfterToolCallHook(params: {
   startedAt?: number;
 }): Promise<void> {
   const adjustedArgs = consumeAdjustedParamsForToolCall(params.toolCallId, params.runId);
-  // Hooks should see adjusted tool params when before_tool_call rewrote them.
   const resolvedArgs =
     adjustedArgs && typeof adjustedArgs === "object"
       ? (adjustedArgs as Record<string, unknown>)
@@ -34,15 +31,13 @@ export async function runAgentHarnessAfterToolCallHook(params: {
     return;
   }
   try {
-    const eventArgs = structuredClone(resolvedArgs);
-    const eventResult = cloneHookIsolationValue("after_tool_call", params.result);
     await hookRunner.runAfterToolCall(
       {
         toolName: params.toolName,
-        params: eventArgs,
+        params: structuredClone(resolvedArgs),
         ...(params.runId ? { runId: params.runId } : {}),
         toolCallId: params.toolCallId,
-        ...(eventResult ? { result: eventResult } : {}),
+        ...(params.result ? { result: params.result } : {}),
         ...(params.error ? { error: params.error } : {}),
         ...(params.startedAt != null ? { durationMs: Date.now() - params.startedAt } : {}),
       },
@@ -61,7 +56,6 @@ export async function runAgentHarnessAfterToolCallHook(params: {
   }
 }
 
-/** Runs before-message-write hooks and returns the possibly rewritten message. */
 export function runAgentHarnessBeforeMessageWriteHook(params: {
   message: AgentMessage;
   agentId?: string;
@@ -69,8 +63,6 @@ export function runAgentHarnessBeforeMessageWriteHook(params: {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   skipBeforeMessageWriteHooks?: boolean;
 }): AgentMessage | null {
-  // A hook can mutate the original object or replace it. Only the runtime's
-  // original reply belongs to delivery; newly inserted references remain prose.
   const sourceText =
     params.prepareAssistantTranscriptMessage &&
     params.message.role === "assistant" &&

@@ -24,7 +24,7 @@ type DiscordThreadBindingLookupRecord = {
   accountId: string;
   channelId: string;
   threadId: string;
-  agentId: string;
+  agentId?: string;
   label?: string;
   webhookId?: string;
   webhookToken?: string;
@@ -92,18 +92,19 @@ function resolveBindingIdentity(
     return undefined;
   }
   const baseLabel = binding.label?.trim() || binding.agentId;
+  if (!baseLabel) {
+    return undefined;
+  }
   const displayName = `🤖 ${baseLabel}`.trim();
   const identity: OutboundIdentity = {
     name: truncateUtf16Safe(displayName, 80),
   };
   try {
-    const avatar = resolveAgentAvatar(cfg, binding.agentId);
-    if (avatar.kind === "remote") {
+    const avatar = binding.agentId ? resolveAgentAvatar(cfg, binding.agentId) : undefined;
+    if (avatar?.kind === "remote") {
       identity.avatarUrl = avatar.url;
     }
-  } catch {
-    // Avatar is cosmetic; delivery should not depend on local identity config.
-  }
+  } catch {}
   return identity;
 }
 
@@ -176,8 +177,6 @@ export async function deliverDiscordReply(params: {
     onPlatformSendDispatch: params.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.assertPlatformSendAuthorized,
     deps: {
-      // Discord webhooks default to user-only parsing; bot messages need this
-      // explicit policy to prevent a fresh preview final from broadcasting.
       discord: (recipient: string, text: string, opts?: Parameters<typeof sendMessageDiscord>[2]) =>
         sendMessageDiscord(recipient, text, {
           ...opts,
@@ -233,7 +232,6 @@ export async function deliverDiscordReply(params: {
     visibleReplySent: true as const,
   };
   if (send.status === "partial_failed") {
-    // Accepted receipts must survive failure so dispatch never replays visible chunks.
     throw createChannelPartialDeliveryError(send.error, deliveryResult);
   }
   return deliveryResult;

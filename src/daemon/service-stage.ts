@@ -1,14 +1,13 @@
-/** Native writer facts are evidence, never serialized lifecycle authority. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import type { SystemdUserUnitIdentity } from "../infra/gateway-supervision.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 
-// Numbers retain legacy provenance; only newly observed IDs become exact strings.
 const identityField = z.union([
   z.string().regex(/^(0|-?[1-9][0-9]*)$/),
   z.number().nonnegative().refine(Number.isInteger),
@@ -47,6 +46,8 @@ export type GatewayServiceDefinitionBackupReceipt = z.infer<
 >;
 export type GatewayServiceDefinitionTransactionHooks = {
   preservePolicy?: readonly string[];
+  execStartOnly?: boolean;
+  systemdUserUnit?: SystemdUserUnitIdentity;
   assertCurrent: () => void;
   beforeWrite: () => Promise<void>;
   filePrepared: (sourcePath: string, temporaryPath: string | null) => Promise<void>;
@@ -56,7 +57,6 @@ export type GatewayServiceDefinitionTransactionHooks = {
 };
 type GatewayServiceFileState = z.infer<typeof fileState>;
 
-/** Rename can change ctime; the staged inode and payload identify the publication. */
 export function matchesServiceFilePublication(
   current: GatewayServiceFileState | null,
   prepared: GatewayServiceFileState,
@@ -66,16 +66,13 @@ export function matchesServiceFilePublication(
     (["dev", "ino"] as const).every((key) => {
       const retained = prepared[key];
       const observed = current[key];
-      // Numeric stats exposed unsigned IDs; Node's bigint stats can be signed.
-      // Legacy writers lost these bits: a same-double replacement is undetectable
-      // until a successful observation/publication upgrades the receipt.
       return typeof retained === "number"
         ? (typeof observed === "number"
             ? observed
             : Number(BigInt.asUintN(64, BigInt(observed)))) === retained
         : observed === retained;
     }) &&
-    (["sha256", "mode", "size", "mtimeMs"] as const).every((key) => current[key] === prepared[key])
+    (["sha256", "mode", "size"] as const).every((key) => current[key] === prepared[key])
   );
 }
 
@@ -85,10 +82,11 @@ export function matchesServiceFileState(
 ): boolean {
   return retained === null
     ? current === null
-    : matchesServiceFilePublication(current, retained) && current.ctimeMs === retained.ctimeMs;
+    : matchesServiceFilePublication(current, retained) &&
+        current.mtimeMs === retained.mtimeMs &&
+        current.ctimeMs === retained.ctimeMs;
 }
 
-/** Keep the live file runnable until a complete replacement is ready. */
 export async function publishServiceFile(params: {
   filePath: string;
   contents: string | Uint8Array;
@@ -108,7 +106,6 @@ export async function publishServiceFile(params: {
     tempPrefix: `.${path.basename(params.filePath)}.openclaw`,
     syncTempFile: true,
     syncParentDir: true,
-    // Windows sharing violations must preserve the old launcher, never copy over it.
     copyFallbackOnPermissionError: false,
     fileSystem: {
       promises: {
@@ -128,14 +125,50 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
-/** Read one regular file; publication owners compare it to retained write facts. */
+export async function removeReconcileBackups(primary: string): Promise<void> {
+  const base = path.basename(primary);
+  const names = await fs.readdir(path.dirname(primary)).catch(() => []);
+  const ids = new Set(
+    names.flatMap(
+      (name) =>
+        /^\.reconcile-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\.receipt)?\.bak$/u.exec(
+          name.startsWith(`${base}.`) ? name.slice(base.length) : "",
+        )?.[1] ?? [],
+    ),
+  );
+  for (const id of ids) {
+    const receiptFile = `${primary}.reconcile-${id}.receipt.bak`;
+    try {
+      const text = await fs.readFile(receiptFile, "utf8").catch(ignoreMissingPath);
+      const receipt =
+        text === undefined
+          ? undefined
+          : GatewayServiceDefinitionBackupReceiptSchema.parse(JSON.parse(text));
+      if (receipt && (receipt.id !== id || receipt.files[0]?.sourcePath !== primary)) {
+        continue;
+      }
+      const sources = [
+        ...(receipt?.files.slice(1).map((source) => source.sourcePath) ?? []),
+        ...(receipt?.task ? [`${primary}.task.xml`] : []),
+        primary,
+      ];
+      for (const source of sources) {
+        await fs.unlink(`${source}.reconcile-${id}.bak`).catch(ignoreMissingPath);
+      }
+      await fs.unlink(receiptFile).catch(ignoreMissingPath);
+    } catch {}
+  }
+}
+
+export async function resolveServiceInputPath(file: string): Promise<string> {
+  const dropIn = file.endsWith(".conf") && path.basename(path.dirname(file)).endsWith("service.d");
+  return dropIn ? await fs.realpath(file).catch(() => file) : file;
+}
+
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
-  const before = await fs.lstat(file, { bigint: true }).catch((error: unknown) => {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
-  });
+  const before = await fs
+    .lstat(file, { bigint: true })
+    .catch((error: unknown) => ignoreMissingPath(error) ?? null);
   if (!before) {
     return null;
   }

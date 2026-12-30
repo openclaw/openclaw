@@ -35,7 +35,7 @@ export function createPluginSubagentRequesterContext(params: {
   }
   return Object.freeze({
     sessionKey,
-    origin: Object.freeze({ ...origin }),
+    origin: Object.freeze(origin),
   });
 }
 
@@ -48,7 +48,6 @@ export async function withPluginSubagentRequesterContext<T>(
     try {
       return await run();
     } finally {
-      // Detached hook work must not retain requester authority after the invocation ends.
       scope.active = false;
     }
   });

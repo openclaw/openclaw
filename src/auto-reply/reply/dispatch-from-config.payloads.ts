@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
@@ -21,6 +20,12 @@ const ttsRuntimeLoader = createLazyImportLoader(() => import("../../tts/tts.runt
 
 export const QUEUE_CAP_REJECTION_TEXT =
   "This message was not queued because the session queue is full. Please try again after the current response finishes.";
+
+export const REPLY_RUN_QUEUED_BEHIND_STUCK_RUN_TEXT =
+  "The earlier turn in this session is stuck and could not be stopped. Your message is queued but hasn’t run, and it runs only if that turn is cleared. To continue now, start a new session. Stop removes your queued message but doesn’t clear the stuck turn. Restarting the Gateway clears it.";
+
+export const COLLABORATIVE_STEERING_DISABLED_TEXT =
+  "Someone else’s turn is still running, and collaborative steering is disabled. Your message wasn’t queued. Resend it as /followup <message> to run it afterward.\n\nAdmins can enable collaborative steering with messages.queue.allowCollaborativeSteering: true.";
 
 type SourceReplySuppressionState = {
   ctx: { InboundEventKind?: InboundEventKind };
@@ -45,7 +50,7 @@ export function hasExecApprovalPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApproval);
 }
 
-export function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
+function hasExecApprovalUnavailablePayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.execApprovalUnavailable);
 }
 
@@ -53,13 +58,16 @@ export function hasAskUserPayload(payload: ReplyPayload): boolean {
   return isRecord(payload.channelData?.askUser);
 }
 
-export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+export function isToolResultPrompt(payload: ReplyPayload): boolean {
   return (
-    resolveSendableOutboundReplyParts(payload).hasMedia ||
     hasExecApprovalPayload(payload) ||
     hasExecApprovalUnavailablePayload(payload) ||
     hasAskUserPayload(payload)
   );
+}
+
+export function requiresDurableToolResultDelivery(payload: ReplyPayload): boolean {
+  return resolveSendableOutboundReplyParts(payload).hasMedia || isToolResultPrompt(payload);
 }
 
 export function createFinalDispatchPayloadDedupeKey(payload: ReplyPayload): string {
@@ -104,25 +112,6 @@ export function createFinalDispatchPayloadDedupeKey(payload: ReplyPayload): stri
   });
 }
 
-export function formatSuppressedReplyPayloadForLog(reply: ReplyPayload): string {
-  const metadata = getReplyPayloadMetadata(reply);
-  const text = normalizeOptionalString(reply.text);
-  const sendableParts = resolveSendableOutboundReplyParts(reply);
-  const richParts = [
-    reply.presentation ? "presentation" : undefined,
-    reply.interactive ? "interactive" : undefined,
-    reply.channelData ? "channelData" : undefined,
-  ].filter(Boolean);
-  return [
-    `textChars=${text?.length ?? 0}`,
-    `media=${sendableParts.mediaCount}`,
-    `rich=${richParts.length ? richParts.join("|") : "none"}`,
-    `error=${reply.isError === true}`,
-    `beforeAgentRunBlocked=${metadata?.beforeAgentRunBlocked === true}`,
-    `deliverDespiteSuppression=${metadata?.deliverDespiteSourceReplySuppression === true}`,
-  ].join(" ");
-}
-
 export async function maybeApplyTtsToReplyPayload(
   params: Parameters<
     Awaited<ReturnType<typeof ttsRuntimeLoader.load>>["maybeApplyTtsToPayload"]
@@ -132,14 +121,14 @@ export async function maybeApplyTtsToReplyPayload(
     return params.payload;
   }
   if (
-    !shouldAttemptTtsPayload({
+    !(await shouldAttemptTtsPayload({
       cfg: params.cfg,
       preparedTtsPreferences: params.preparedTtsPreferences,
       ttsAuto: params.ttsAuto,
       agentId: params.agentId,
       channelId: params.channel,
       accountId: params.accountId,
-    })
+    }))
   ) {
     return params.payload;
   }
@@ -150,7 +139,6 @@ export async function maybeApplyTtsToReplyPayload(
     : copyReplyPayloadMetadata(params.payload, ttsPayload);
 }
 
-/** Applies dispatcher normalization before TTS or transcript-visible side effects. */
 export function prepareReplyPayloadForSideEffects(
   dispatcher: ReplyDispatcher,
   kind: ReplyDispatchKind,

@@ -3,7 +3,7 @@ import { readAcpSessionEntry } from "../../acp/runtime/session-meta.js";
 import { seedStaleDeferredPluginSessionImport } from "../../commands/doctor-session-sqlite.deferred-plugin.test-support.js";
 import { noteSessionTranscriptHealth } from "../../commands/doctor-session-transcripts.js";
 import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-read.js";
-import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.session-store.js";
+import { migrateLegacyAcpSessionMetadata } from "../../infra/state-migrations.acp-session-metadata.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../../plugins/legacy-session-surfaces.types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -24,7 +24,6 @@ export function registerStaleSessionReceiptUpdateTest(mocks: {
     await withOpenClawTestState({ label: "update-stale-session-receipt" }, async (state) => {
       const { cfg, scope } = await seedStaleDeferredPluginSessionImport(state);
       const identity = createManagedServiceIdentityFixture(state.home);
-      // v2026.9.5 post-plugin Doctor markers: the updater retains service activation ownership.
       const env = {
         ...state.env,
         OPENCLAW_UPDATE_IN_PROGRESS: "1",

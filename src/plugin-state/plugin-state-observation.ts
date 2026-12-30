@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { createPluginStateError, parseStoredJson } from "./plugin-state-error.js";
 import type { PluginStateReadRow } from "./plugin-state-store.kernel.js";
 import type {
@@ -25,7 +25,7 @@ export function validatePluginStateComparison(
 }
 
 function digest(value: readonly unknown[]): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  return sha256Hex(JSON.stringify(value));
 }
 
 export function pluginStateComparisonScope(
@@ -41,7 +41,6 @@ export function createPluginStateObservation(
   row: PluginStateReadRow | undefined,
   operation: PluginStateStoreOperation,
 ): PluginStateObservation<unknown> {
-  // Preserve the stored JSON image; caller reserialization can change legacy whitespace/key order.
   const image = row ? digest([row.value_json, row.created_at, row.expires_at]) : "-";
   return {
     value: row ? parseStoredJson(row.value_json, operation, databasePath) : undefined,

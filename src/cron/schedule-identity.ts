@@ -1,4 +1,3 @@
-/** Builds stable identities for cron scheduling inputs. */
 import { stableStringify } from "@openclaw/normalization-core";
 import {
   asSafeIntegerInRange,
@@ -8,10 +7,12 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { keepsLearning } from "../agents/knowledge-scribe-scope.js";
 import { parseCronPacingBounds } from "./pacing.js";
 import { coerceFiniteScheduleNumber } from "./schedule-number.js";
 import { isCronEventSchedule } from "./source-schedule.js";
 import { normalizeCronStaggerMs } from "./stagger.js";
+import { parseCronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronSchedule } from "./types.js";
 
 type CronScheduleIdentityInput = { schedule?: unknown; enabled?: unknown } & Record<
@@ -36,8 +37,6 @@ function schedulePayloadFromRecord(schedule: Record<string, unknown>): CronSched
   const tz = normalizeOptionalString(schedule.tz);
   const staggerMs = normalizeCronStaggerMs(schedule.staggerMs);
   const kind =
-    // Infer legacy shorthand schedule shapes when kind is missing so timer
-    // identity remains stable across old persisted jobs and normalized jobs.
     rawKind === "at" ||
     rawKind === "every" ||
     rawKind === "cron" ||
@@ -68,7 +67,7 @@ function schedulePayloadFromRecord(schedule: Record<string, unknown>): CronSched
   if (kind === "on-exit") {
     const command = readNonBlankString(schedule.command);
     return command
-      ? { kind: "on-exit", command, cwd: normalizeOptionalString(schedule.cwd) }
+      ? { kind: "on-exit", command, cwd: readNonBlankString(schedule.cwd) }
       : undefined;
   }
   if (kind === "stream") {
@@ -84,7 +83,7 @@ function schedulePayloadFromRecord(schedule: Record<string, unknown>): CronSched
     return {
       kind: "stream",
       command: [...command],
-      cwd: normalizeOptionalString(schedule.cwd),
+      cwd: readNonBlankString(schedule.cwd),
       mode: mode === "line" || mode === "match" ? mode : undefined,
       match: typeof schedule.match === "string" ? schedule.match : undefined,
       batchMs: readScheduleInteger(schedule, "batchMs"),
@@ -113,14 +112,18 @@ function resolvePacingPayload(
   }
 }
 
-/** Builds a stable scheduling identity for deciding whether stored timer state is still valid. */
 export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string | undefined {
   const schedule =
     job.schedule && typeof job.schedule === "object" && !Array.isArray(job.schedule)
       ? schedulePayloadFromRecord(job.schedule as Record<string, unknown>)
       : undefined;
   const pacing = resolvePacingPayload(job);
-  if (!schedule || pacing === null) {
+  const streamSandbox = parseCronStreamSandboxTarget(job.streamSandbox);
+  if (
+    !schedule ||
+    pacing === null ||
+    (job.streamSandbox !== undefined && (!streamSandbox || schedule.kind !== "stream"))
+  ) {
     return undefined;
   }
   return JSON.stringify({
@@ -128,11 +131,20 @@ export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string 
     enabled: typeof job.enabled === "boolean" ? job.enabled : true,
     schedule: schedule.kind === "event" ? JSON.parse(stableStringify(schedule)) : schedule,
     pacing,
+    ...(keepsLearning(job)
+      ? {
+          learning: [
+            job.sessionTarget,
+            normalizeOptionalString(job.sessionKey),
+            normalizeOptionalString(job.agentId),
+          ],
+        }
+      : {}),
     hasTrigger: job.trigger !== undefined && job.trigger !== null,
+    ...(streamSandbox ? { streamSandbox } : {}),
   });
 }
 
-/** Compares two cron jobs by the normalized inputs that affect next-run computation. */
 export function cronSchedulingInputsEqual(
   previous: CronScheduleIdentityInput,
   next: CronScheduleIdentityInput,
