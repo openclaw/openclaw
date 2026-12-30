@@ -14,17 +14,19 @@ const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.ts
 
 export function ComposerQueue(view: { composer: ChatComposerProps; disabledReasonId?: string }) {
   return (
-    <Show
-      when={
-        view.composer.queue.length ||
-        view.composer.displayQueue?.length ||
-        view.composer.queuedEdit?.source
-      }
-    >
-      <ChatLazyBoundary>
-        <ChatQueue composer={view.composer} disabledReasonId={view.disabledReasonId} />
-      </ChatLazyBoundary>
-    </Show>
+    <div class="chat-queue-live" aria-live="polite">
+      <Show
+        when={
+          view.composer.queue.length ||
+          view.composer.displayQueue?.length ||
+          view.composer.queuedEdit?.source
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatQueue composer={view.composer} disabledReasonId={view.disabledReasonId} />
+        </ChatLazyBoundary>
+      </Show>
+    </div>
   );
 }
 

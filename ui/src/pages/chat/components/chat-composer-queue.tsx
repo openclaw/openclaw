@@ -10,6 +10,7 @@ import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
+  isFollowUpQueueMode,
 } from "../../../lib/chat/chat-queue-order.ts";
 import type {
   ChatQueueItem,
@@ -60,6 +61,7 @@ type ChatQueueProps = ChatQueueControls & {
   disabledReasonId?: string;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
+  onSteerNow?: (runId: string) => void;
   availability?: Pick<
     ChatComposerProps,
     "canSend" | "connected" | "disabledReason" | "providerPaused" | "submitDisabledReason"
@@ -225,9 +227,9 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   const visibleQueue = createMemo(() => {
     const items = (props.displayQueue ?? props.queue).filter(
       (item) =>
-        item.sendState !== "submitting" &&
-        item.sendState !== "sending" &&
-        !shouldRenderQueuedSendInThread(item),
+        !shouldRenderQueuedSendInThread(item) &&
+        (item.waitingForInjection ||
+          (item.sendState !== "submitting" && item.sendState !== "sending")),
     );
     const edit = props.queuedEdit;
     if (
@@ -283,7 +285,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
   return (
     <>
       {visibleQueue().length > 0 ? (
-        <div class="chat-queue" role="status" aria-live="polite">
+        <div class="chat-queue">
           {globalState()?.tone === "paused" ? (
             <div class="chat-queue__paused" data-chat-queue-global-state="paused">
               <span class="chat-queue__leading">
@@ -360,7 +362,10 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
               );
             }}
           >
-            <For each={visibleQueue()} keyed={(item) => item.id}>
+            <For
+              each={visibleQueue()}
+              keyed={(item) => item.sendRunId ?? item.pendingRunId ?? item.id}
+            >
               {(item) => (
                 <ChatQueueItem
                   item={item()}
@@ -457,6 +462,7 @@ export function ComposerChatQueue(view: {
       canRemoveServerQueued={canAct()}
       onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
       onQueueSteer={view.composer.onQueueSteer}
+      onSteerNow={view.composer.onSteerNow}
       availability={view.composer}
       disabledReasonId={view.disabledReasonId}
       onQueueMove={view.composer.onQueueMove}
@@ -503,7 +509,15 @@ function ChatQueueItem(rowProps: {
     rowProps.mixedPause && !paused() && item().queueMode !== "steer"
       ? t("chat.queue.states.followup")
       : null;
+  const steering = () =>
+    item().steering ||
+    (item().waitingForInjection &&
+      !isFollowUpQueueMode(item().queueMode) &&
+      (item().sendState === "submitting" || item().sendState === "sending"));
   const stateLabel = (): string | null => {
+    if (steering()) {
+      return t("chat.pendingInputs.steering");
+    }
     if (item().cancelled) {
       return t("chat.queue.notSent");
     }
@@ -541,7 +555,10 @@ function ChatQueueItem(rowProps: {
     }
   };
   const steered = () => item().queueMode === "steer" && stateLabel() === null;
-  const busy = () => item().sendState === "executing-command";
+  const busy = () =>
+    item().sendState === "executing-command" ||
+    item().sendState === "submitting" ||
+    item().sendState === "sending";
   const editing = () => edit()?.editingId === item().id;
   const editBlockedReason = () =>
     editing() && rowProps.controls.availability?.canSend === false && !edit()?.onEditChange
@@ -888,13 +905,25 @@ function ChatQueueItem(rowProps: {
             </button>
           </>
         ) : null}
-        {busy() || editing() ? null : (
+        {item().sendNow && rowProps.controls.onSteerNow ? (
+          <button
+            class="chat-queue__action chat-queue__steer"
+            type="button"
+            onClick={() => rowProps.controls.onSteerNow?.(item().pendingRunId!)}
+          >
+            <Icon name="arrowUp" />
+            <span>{t("chat.pendingInputs.sendNow")}</span>
+          </button>
+        ) : null}
+        {busy() || editing() || steering() ? null : (
           <button
             class="chat-queue__remove"
             type="button"
             disabled={
               item().removing ||
-              (item().serverQueued && !item().cancelled && !rowProps.controls.canRemoveServerQueued)
+              (item().serverQueued &&
+                !item().cancelled &&
+                (item().unconfirmed || !rowProps.controls.canRemoveServerQueued))
             }
             aria-busy={item().removing ? "true" : undefined}
             aria-label={t("chat.queue.removeQueuedMessage")}

@@ -32,6 +32,13 @@ extension OpenClawChatMessage {
     }
 }
 
+struct ChatLiveWake: Equatable {
+    let id = UUID()
+    let runID: String
+    let source: String
+    let at: Double
+}
+
 /// A line that says what brought work back into the turn: subagents that finished, a Gateway wake,
 /// or the pickup after a `sessions_yield` handoff (web chat-subagent-completion.tsx,
 /// chat-handoff-sessions.tsx). Every fact comes from a recorded row; an interval needs both times.
@@ -57,12 +64,14 @@ struct ChatDelegatedActivity: Hashable {
     /// so nothing before it supplies a time or a handoff.
     static func inserting(
         in rows: [ChatTranscriptRow],
+        liveWake: ChatLiveWake? = nil,
+        isWakeRunning: Bool = false,
         isVisible: (OpenClawChatMessage) -> Bool) -> [ChatTranscriptRow]
     {
-        guard rows.contains(where: { row in
+        guard liveWake != nil || rows.contains(where: { row in
             guard let message = row.workMessage else { return false }
             return message.resumesProjectedTurn || message.subagentCompletionReceipts != nil ||
-                message.hasConfirmedSessionsYield
+                message.hasConfirmedSessionsYield || ChatTaskNotice.finishedChildren(in: message) != nil
         }) else { return rows }
 
         var output: [ChatTranscriptRow] = []
@@ -72,9 +81,52 @@ struct ChatDelegatedActivity: Hashable {
         var lastMark: (run: String?, source: String)?
         // A wake recorded on a row that isn't shown still explains the next row that is.
         var carried: (source: String, at: Double?)?
+        var turnStartedAt: Double?
+        var showsLiveWake = false
+
+        func pickUp(run: String?, source: String?, resumes: Bool, at: Double?, id: UUID, elapsed: Double?) {
+            if let pickup = handoff, resumes {
+                // A command or restart is a separate cause; the pickup line already names the subagents.
+                if let source, source == "exec" || source == "restart" {
+                    output.append(.delegatedActivity(Self(
+                        id: Self.lineID(for: id, salt: 0x40),
+                        runID: run,
+                        timestamp: at,
+                        kind: .wake(source),
+                        elapsed: nil)))
+                }
+                output.append(.delegatedActivity(Self(
+                    id: Self.lineID(for: id),
+                    runID: run,
+                    timestamp: at,
+                    kind: .resumed(yieldedAt: pickup.at, resumedAt: at),
+                    elapsed: Self.interval(from: pickup.at, to: at))))
+                handoff = nil
+            } else if let source {
+                output.append(.delegatedActivity(Self(
+                    id: Self.lineID(for: id),
+                    runID: run,
+                    timestamp: at,
+                    kind: .wake(source),
+                    elapsed: elapsed)))
+            }
+        }
+
+        func showLiveWake(_ wake: ChatLiveWake) {
+            showsLiveWake = true
+            pickUp(
+                run: wake.runID,
+                source: wake.source,
+                resumes: handoff != nil,
+                at: wake.at,
+                id: wake.id,
+                elapsed: Self.interval(from: stoppedAt, to: wake.at))
+        }
+
         for row in rows {
             guard let message = row.workMessage, !row.startsTurn else {
                 if row.startsTurn {
+                    turnStartedAt = row.workMessage?.timestamp
                     stoppedAt = nil
                     handoff = nil
                     lastMark = nil
@@ -83,10 +135,39 @@ struct ChatDelegatedActivity: Hashable {
                 output.append(row)
                 continue
             }
+            if var children = ChatTaskNotice.finishedChildren(in: message) {
+                var earlier: Self?
+                if case let .delegatedActivity(line) = output.last, case let .completion(previous) = line.kind {
+                    func repeats(_ old: ChatSubagentCompletion, _ new: ChatSubagentCompletion) -> Bool {
+                        new.sessionKey == old.sessionKey && (new.runId == old.runId || new.outcome == old.outcome)
+                    }
+                    if line.runID == nil, line.elapsed == nil {
+                        children = previous.filter { old in !children.contains { repeats(old, $0) } } + children
+                        earlier = line
+                        output.removeLast()
+                    } else {
+                        children.removeAll { new in previous.contains { repeats($0, new) } }
+                        if children.isEmpty { continue }
+                    }
+                }
+                output.append(.delegatedActivity(Self(
+                    id: earlier?.id ?? row.id,
+                    runID: nil,
+                    timestamp: message.timestamp,
+                    kind: .completion(children),
+                    elapsed: nil)))
+                continue
+            }
             let receipts = message.subagentCompletionReceipts ?? []
             guard !receipts.isEmpty || isVisible(message) else {
+                let isWoken = liveWake != nil && message.workRunID == liveWake?.runID
+                if let liveWake, isWoken, message.hasConfirmedSessionsYield, !showsLiveWake {
+                    showLiveWake(liveWake)
+                    lastMark = (liveWake.runID, liveWake.source)
+                    carried = nil
+                }
                 output.append(row)
-                if carried == nil, message.resumesProjectedTurn,
+                if carried == nil, !(isWoken && showsLiveWake), message.resumesProjectedTurn,
                    let source = message.sourceMetadata?.continuation?.source
                 {
                     carried = (source, message.timestamp)
@@ -96,8 +177,11 @@ struct ChatDelegatedActivity: Hashable {
             }
             let run = message.workRunID
             let own = message.resumesProjectedTurn ? message.sourceMetadata?.continuation?.source : nil
-            let source = own ?? carried?.source
-            let wokenAt = own == nil ? carried?.at ?? message.timestamp : message.timestamp
+            let isWoken = run != nil && run == liveWake?.runID
+            let live = own == nil && carried == nil && isWoken && !showsLiveWake ? liveWake : nil
+            if isWoken { showsLiveWake = true }
+            let source = own ?? carried?.source ?? live?.source
+            let wokenAt = own == nil ? carried?.at ?? live?.at ?? message.timestamp : message.timestamp
             carried = nil
             // Rows split from one woken message share its mark; only the first says what woke it.
             let opensWake = source.map { source in lastMark?.run != run || lastMark?.source != source } ?? false
@@ -106,31 +190,13 @@ struct ChatDelegatedActivity: Hashable {
                 (source != nil || (run != nil && run != handoff?.run))
             let wakeElapsed = Self.interval(from: stoppedAt, to: wokenAt)
 
-            if let pickup = handoff, resumes {
-                // A command or restart is a separate cause; the pickup line already names the subagents.
-                if opensWake, let source, source == "exec" || source == "restart" {
-                    output.append(.delegatedActivity(Self(
-                        id: Self.lineID(for: row, salt: 0x40),
-                        runID: run,
-                        timestamp: message.timestamp,
-                        kind: .wake(source),
-                        elapsed: nil)))
-                }
-                output.append(.delegatedActivity(Self(
-                    id: Self.lineID(for: row),
-                    runID: run,
-                    timestamp: message.timestamp,
-                    kind: .resumed(yieldedAt: pickup.at, resumedAt: message.timestamp),
-                    elapsed: Self.interval(from: pickup.at, to: message.timestamp))))
-                handoff = nil
-            } else if opensWake, let source, source != "subagent" || receipts.isEmpty {
-                output.append(.delegatedActivity(Self(
-                    id: Self.lineID(for: row),
-                    runID: run,
-                    timestamp: message.timestamp,
-                    kind: .wake(source),
-                    elapsed: wakeElapsed)))
-            }
+            pickUp(
+                run: run,
+                source: opensWake && (resumes || source != "subagent" || receipts.isEmpty) ? source : nil,
+                resumes: resumes,
+                at: live?.at ?? message.timestamp,
+                id: live?.id ?? row.id,
+                elapsed: wakeElapsed)
             if receipts.isEmpty {
                 output.append(row)
             } else {
@@ -142,15 +208,18 @@ struct ChatDelegatedActivity: Hashable {
                     kind: .completion(receipts),
                     elapsed: !resumes && opensWake ? wakeElapsed : nil)))
             }
-            lastMark = source.map { (run, $0) }
+            lastMark = source.map { (run, $0) } ?? (isWoken ? lastMark : nil)
             stoppedAt = message.timestamp
             if message.hasConfirmedSessionsYield { handoff = (run, message.timestamp) }
+        }
+        if let liveWake, isWakeRunning, !showsLiveWake, liveWake.at >= turnStartedAt ?? 0 {
+            showLiveWake(liveWake)
         }
         return output
     }
 
-    private static func lineID(for row: ChatTranscriptRow, salt: UInt8 = 0x80) -> UUID {
-        var bytes = row.id.uuid
+    private static func lineID(for id: UUID, salt: UInt8 = 0x80) -> UUID {
+        var bytes = id.uuid
         bytes.2 ^= salt
         return UUID(uuid: bytes)
     }

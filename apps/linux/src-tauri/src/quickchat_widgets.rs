@@ -377,6 +377,7 @@ impl QuickChatWidgetState {
                         // iframe IPC, so agent-authored scripts must stay in separate child WebViews.
                         let mut builder =
                             WebviewBuilder::new(label.clone(), WebviewUrl::External(url))
+                                .focused(false)
                                 .incognito(true)
                                 .transparent(true)
                                 .on_navigation(move |candidate| {

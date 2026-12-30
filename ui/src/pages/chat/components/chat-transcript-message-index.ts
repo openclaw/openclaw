@@ -21,7 +21,11 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
+import {
+  persistedMessageEntryId,
+  rawMessageTimestamp,
+  readPendingSendStatus,
+} from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -73,8 +77,8 @@ type TranscriptChain = Readonly<{
 type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
-  unpersistedUsers: Readonly<MessageGroup["messages"]>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
+  pendingSends: readonly NonNullable<ReturnType<typeof readPendingSendStatus>>[];
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
   liveItem?: StreamOwner;
@@ -501,8 +505,8 @@ export function projectTranscriptIndex(
       return {
         messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
         transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
-        unpersistedUsers: parts.flatMap((part) => part.unpersistedUsers),
         loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
+        pendingSends: parts.flatMap((part) => part.pendingSends),
         positionIndex: {
           markers: parts.flatMap((part) => part.positionIndex.markers),
           markerIdsByMessageId: joinMaps(
@@ -524,7 +528,7 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
-    const unpersistedUsers: MessageGroup["messages"] = [];
+    const pendingSends: NonNullable<ReturnType<typeof readPendingSendStatus>>[] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const row = (item: ChatRenderItem, key = item.key): TranscriptRow<ChatRenderItem> => {
       if (item.kind === "agent-run-frame" && (item.fragment?.first || item.fragment?.last)) {
@@ -635,7 +639,10 @@ export function projectTranscriptIndex(
                 senderLabel,
               });
             } else if (group.role === "user") {
-              unpersistedUsers.push(source);
+              const pending = readPendingSendStatus(source.message);
+              if (pending) {
+                pendingSends.push(pending);
+              }
             }
           }
         }
@@ -650,8 +657,8 @@ export function projectTranscriptIndex(
     return {
       messageRowKeysById,
       transcriptMessageKeys,
-      unpersistedUsers,
       loadedReplySources,
+      pendingSends,
       positionIndex,
       rows,
       liveItem: chain.live?.item,

@@ -16,6 +16,7 @@ import {
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
 import {
+  connectGatewayClient,
   disconnectGatewayClient,
   startGatewayWithClient,
   waitForTestChatRun,
@@ -148,6 +149,22 @@ export function createChatFixture(
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
       startup.cfg = { ...startup.cfg, ...change };
       await launch();
+    },
+    async reconnectClient() {
+      if (!gateway) {
+        throw new Error("chat fixture has not started");
+      }
+      await disconnectGatewayClient(gateway.client);
+      gateway.client = await connectGatewayClient({
+        url: `ws://127.0.0.1:${gateway.port}`,
+        token: startup.token,
+        clientDisplayName: startup.clientDisplayName,
+        onEvent: options.onEvent,
+        caps: options.caps,
+        clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+        mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+        origin: `http://127.0.0.1:${gateway.port}`,
+      });
     },
     async close() {
       try {

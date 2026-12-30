@@ -751,7 +751,18 @@ describe("hardenApprovedExecutionPaths", () => {
       const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
       for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
         const command = [pattern, ...args];
-        const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+        const argPattern = buildCwdBoundHashedArgPattern(command, cwd);
+        const exact = [{ pattern, argPattern }];
+        const old = { pattern, argPattern: argPattern.replace(":v2:", ":v1:") };
+        expect(
+          await buildSystemRunApprovalPlan({ command, cwd }, true, [
+            { ...old, source: "allow-always" },
+          ]),
+        ).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher.*node account.*interactive/i),
+        });
+        expect((await buildSystemRunApprovalPlan({ command, cwd }, true, [old])).ok).toBe(true);
         expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
           ok: false,
           message: expect.stringMatching(/launcher/i),

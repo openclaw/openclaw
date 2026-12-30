@@ -12,7 +12,6 @@ import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts"
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
 import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
-import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
 import { chatQueueRetryAction } from "../chat-send-presentation.ts";
@@ -30,7 +29,6 @@ import {
 } from "../chat-thread.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
-import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
@@ -163,7 +161,6 @@ export function projectChatTranscript(
     revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
-    runFinishing: props.runFinishing,
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
@@ -189,18 +186,13 @@ export function projectChatTranscript(
   );
   const chatItems = snapshot.items;
   state.transcriptRenderContext.artworkFrame = chatItems;
-  const activeInputRunId =
-    props.runActive && !props.runFinishing
-      ? (props.runId ?? chatItemsInput.soleActiveRunId)
-      : undefined;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const {
     workingIndicator,
     activityRunId,
     activityGroupKey,
     runningActivityGroupKey,
     runOutputTokens,
-  } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
+  } = projectTranscriptActivity(chatItems, props);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
   const transcriptChainOptions = {
@@ -269,8 +261,8 @@ export function projectChatTranscript(
   const {
     messageRowKeysById,
     transcriptMessageKeys,
-    unpersistedUsers,
     loadedReplySources,
+    pendingSends,
     positionIndex,
     rows,
     liveItem,
@@ -368,17 +360,8 @@ export function projectChatTranscript(
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const retryPositions = new Map<string, number>();
-  const pendingDeliveryKeys: string[] = [];
-  for (const { message, key } of unpersistedUsers) {
-    const { pendingDelivery, pendingSend } = userMessageDelivery(
-      message,
-      pendingSteerForMessage,
-      activeInputRunId,
-    );
-    if (pendingDelivery) {
-      pendingDeliveryKeys.push(key);
-    }
-    if (pendingSend && chatQueueRetryAction(pendingSend, props)) {
+  for (const pendingSend of pendingSends) {
+    if (chatQueueRetryAction(pendingSend, props)) {
       retryPositions.set(pendingSend.id, retryPositions.size + 1);
     }
   }
@@ -415,9 +398,6 @@ export function projectChatTranscript(
     return {
       ...sharedMessageRenderOptions,
       pluginToolIcons: props.pluginToolIcons?.forGroup?.(item, chatItems) ?? props.pluginToolIcons,
-      activeInputRunId,
-      pendingSteer: pendingSteerForMessage,
-      onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
       onReact: props.onReact,
       showReasoning,
@@ -449,7 +429,6 @@ export function projectChatTranscript(
       userName: props.userName ?? null,
       showOwnSenderName,
       userAvatar: props.userAvatar ?? null,
-      channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
       editingQueuedMessageId: props.editingQueuedMessageId,
       failedMessageEdit: props.failedMessageEdit,
@@ -521,7 +500,6 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
-    activeInputRunId,
     startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
@@ -566,7 +544,6 @@ export function projectChatTranscript(
     props.failedMessageEdit?.onEdit,
     ...(props.failedMessageEdit?.ids ?? []),
     ...retryPositions.keys(),
-    Boolean(props.onSteerNow),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
     props.queuedMessageAction?.id,
@@ -636,11 +613,6 @@ export function projectChatTranscript(
         liveStatusSignature(item),
         item.kind === "stream" || item.key === liveItem?.key ? resolveLiveStream : undefined,
         ...transcriptContextDependencies(item, loadedReplySources, props, presented),
-        ...(pendingSteerForMessage
-          ? groups.flatMap((group) =>
-              group.messages.map(({ message }) => pendingSteerForMessage(message)),
-            )
-          : []),
         hasQuestions ? asyncQuestions : undefined,
         hasQuestions ? asyncQuestions.drafts : undefined,
         hasQuestions ? asyncQuestionGeneration : undefined,
@@ -771,7 +743,6 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
-    pendingDeliveryKeys,
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }
       : {

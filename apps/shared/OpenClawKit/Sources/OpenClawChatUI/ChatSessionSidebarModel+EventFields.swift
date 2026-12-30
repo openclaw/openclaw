@@ -95,6 +95,7 @@ extension ChatSessionSidebarModel {
         merge("hasActiveRun", \.hasActiveRun)
         merge("activeRunIds", \.activeRunIds)
         merge("lastRunId", \.lastRunId)
+        merge("backgroundProcessCount", \.backgroundProcessCount)
         merge("yieldWaitReasons", \.yieldWaitReasons)
         merge("hasActiveSubagentRun", \.hasActiveSubagentRun)
         merge("subagentRunState", \.subagentRunState)
