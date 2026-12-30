@@ -11,6 +11,7 @@ import {
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import {
@@ -69,18 +70,21 @@ const stale: SubagentRecoveryResult = {
   reason: "The task changed. Check the latest progress.",
 };
 
+function sessionRefusal(error: unknown) {
+  return error instanceof SessionMutationAuthorizationChangedError &&
+    error.error.code === ErrorCodes.FORBIDDEN
+    ? error
+    : undefined;
+}
+
 function recoveryRefusal(error: unknown) {
   if (error instanceof OperatorRefusalError) {
     return operatorRefusalText(error.refusal, "recover this subagent");
   }
-  if (
-    (error instanceof SessionMutationAuthorizationChangedError &&
-      error.error.code === ErrorCodes.FORBIDDEN) ||
-    (isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.FORBIDDEN)
-  ) {
+  if (isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.FORBIDDEN) {
     return error.message;
   }
-  return undefined;
+  return sessionRefusal(error)?.message;
 }
 
 async function recover(
@@ -413,7 +417,24 @@ async function recover(
       return handedBack ? { status: "accepted", actions: [], target, operation: action } : stale;
     }
     const runId = randomUUID();
-    const claim = await claimRecoveryAttempt(run, action, runId, assertCurrent);
+    let claim: Awaited<ReturnType<typeof claimRecoveryAttempt>>;
+    try {
+      claim = await claimRecoveryAttempt(run, action, runId, assertCurrent);
+    } catch (error) {
+      if (!(error instanceof SubagentRegistryWriteError) || error.outcome !== "not-committed") {
+        throw error;
+      }
+      if (sessionRefusal(error.cause)) {
+        throw error.cause;
+      }
+      return {
+        status: "rejected",
+        actions: [],
+        reason:
+          recoveryRefusal(error.cause) ??
+          "The recovery did not start. Check the latest task progress.",
+      };
+    }
     let rejection: "refused" | "preparation-exhausted" | undefined;
     let adopted: SubagentRunRecord | undefined;
     const { authority } = original;
@@ -537,10 +558,7 @@ export const subagentRecoveryHandlers: GatewayRequestHandlers = {
       const result = await recover(options, options.params);
       options.respond(true, result);
     } catch (error) {
-      if (
-        error instanceof SessionMutationAuthorizationChangedError &&
-        error.error.code === ErrorCodes.FORBIDDEN
-      ) {
+      if (sessionRefusal(error)) {
         throw error;
       }
       if (error instanceof OperatorRefusalError) {

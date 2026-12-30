@@ -9,8 +9,10 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { SubagentRegistryWriteError } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import * as recoveryControl from "../agents/subagents/registry/subagent-run-recovery-control.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -264,11 +266,9 @@ it.each([
           state: "cancelled",
           endCause: "failed",
         });
-        const { isUndispatchedFailure } =
-          await import("../agents/subagents/registry/subagent-run-recovery-control.js");
         expect(run.recovery).toBe("undispatched");
         expect(run.delivery?.status).toBe("not_required");
-        expect(isUndispatchedFailure(run)).toBe(true);
+        expect(recoveryControl.isUndispatchedFailure(run)).toBe(true);
         expect(session?.activeWriterRunId).toBeUndefined();
         expect(session?.lastRunId ?? runId).toBe(runId);
         expect(session?.providerOverride + "/" + session?.modelOverride).toBe(run.model);
@@ -282,16 +282,14 @@ it.each([
           maxBytes: 65536,
           maxMessages: 30,
         });
-        const { isRecoverablePause, readRecoveryCheckpoint } =
-          await import("../agents/subagents/registry/subagent-run-recovery-control.js");
         expect(run.recovery).toBe("checkpoint");
-        expect(readRecoveryCheckpoint(run, page)).toEqual({
+        expect(recoveryControl.readRecoveryCheckpoint(run, page)).toEqual({
           acknowledgment: "Release plan reviewed.",
         });
         expect(run.completionRequesterSessionId).toBeTruthy();
         expect(run.completionRequesterLifecycleRevision).toBeTruthy();
         expect(run.controllerStorePath).toBeTruthy();
-        expect(isRecoverablePause(run)).toBe(true);
+        expect(recoveryControl.isRecoverablePause(run)).toBe(true);
       }
       const input = {
         key: childSessionKey,
@@ -324,8 +322,57 @@ it.each([
           target: { ...recovery.target, taskRunId: "older-task" },
         }),
       ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
+      const refusal = "Session access changed. Ask the owner to restore access.";
+      if (scenario === "resume" || scenario === "retry") {
+        const claim = vi.spyOn(recoveryControl, "claimRecoveryAttempt");
+        const failClaim = (error: SubagentRegistryWriteError) => {
+          claim.mockRejectedValueOnce(error);
+          return gateway.client.request("sessions.subagentRecovery", recovery);
+        };
+        const cause = retry
+          ? new OperatorRefusalError("requester-access-ended")
+          : sessionMutationForbiddenError(refusal);
+        try {
+          for (const outcome of ["unknown", "committed"] as const) {
+            await expect(
+              failClaim(new SubagentRegistryWriteError(outcome, cause)),
+            ).rejects.toMatchObject({ gatewayCode: "UNAVAILABLE" });
+          }
+          const request = failClaim(new SubagentRegistryWriteError("not-committed", cause));
+          if (retry) {
+            await expect(request).resolves.toEqual({
+              status: "rejected",
+              actions: [],
+              reason: expect.stringMatching(/access.*Gateway admin/i),
+            });
+          } else {
+            await expect(request).rejects.toMatchObject({
+              gatewayCode: "FORBIDDEN",
+              message: refusal,
+            });
+          }
+          const failedWrite = new SubagentRegistryWriteError(
+            "not-committed",
+            new Error("internal storage detail"),
+          );
+          await expect(failClaim(failedWrite)).resolves.toEqual({
+            status: "rejected",
+            actions: [],
+            reason: "The recovery did not start. Check the latest task progress.",
+          });
+        } finally {
+          claim.mockRestore();
+        }
+        expect(subagentRuns.get(runId)?.recoveryAttempt).toBeUndefined();
+        await expect(
+          gateway.client.request("sessions.subagentRecovery", {
+            ...recovery,
+            action: "inspect",
+            operation: action,
+          }),
+        ).resolves.toMatchObject({ status: "unconfirmed", actions: [] });
+      }
       if (scenario === "resume") {
-        const refusal = "Session access changed. Ask the owner to restore access.";
         vi.spyOn(admission, "prepareSessionSystemTurnAuthority").mockRejectedValueOnce(
           sessionMutationForbiddenError(refusal),
         );
@@ -394,9 +441,8 @@ it.each([
             gateway.client.request("sessions.subagentRecovery", recovery),
           ).resolves.toMatchObject({ status: "rejected", operation: action, actions: [] });
         } else if (scenario === "revoked-caller") {
-          const reason = "Session access changed. Ask the owner to restore access.";
           vi.spyOn(dispatch, "dispatchGatewayMethodInProcess").mockRejectedValueOnce(
-            sessionMutationForbiddenError(reason),
+            sessionMutationForbiddenError(refusal),
           );
           await expect(
             gateway.client.request("sessions.subagentRecovery", recovery),
@@ -405,7 +451,7 @@ it.each([
             actions: [],
             operation: action,
             target: recovery.target,
-            reason,
+            reason: refusal,
           });
         } else {
           const prepare = admission.prepareSessionSystemTurnAuthority;
