@@ -500,6 +500,20 @@ describe("modelsStatusCommand auth overview", () => {
   });
 
   it.each([
+    [undefined, []],
+    ["openai:work,, openai:home,", ["openai:work", "openai:home"]],
+    [
+      ["openai:work", "openai:home"],
+      ["openai:work", "openai:home"],
+    ],
+  ])("probes the profiles named by --probe-profile %j", async (probeProfile, profileIds) => {
+    await jsonStatus({ probe: true, probeProfile });
+    expect(mocks.runAuthProbes).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ options: expect.objectContaining({ profileIds }) }),
+    );
+  });
+
+  it.each([
     {
       name: "expands nested wildcard matches",
       primary: "clawrouter/anthropic/claude-haiku-4-5",

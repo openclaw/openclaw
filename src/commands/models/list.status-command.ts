@@ -176,20 +176,20 @@ function parseProbeOption(
   return parsed;
 }
 
-function assertProbeFiltersNotEmpty(opts: ModelsStatusOptions): void {
-  if (opts.probeProvider !== undefined && opts.probeProvider.trim() === "") {
-    throwExpectedCliError("--probe-provider requires a provider id.");
+function parseProbeProfileIds(probeProfile: ModelsStatusOptions["probeProfile"]): string[] {
+  if (probeProfile === undefined) {
+    return [];
   }
-  if (opts.probeProfile === undefined) {
-    return;
-  }
-  const values = Array.isArray(opts.probeProfile) ? opts.probeProfile : [opts.probeProfile];
-  if (
-    values.length === 0 ||
-    values.some((value) => !(value ?? "").split(",").some((id) => id.trim() !== ""))
-  ) {
+  const occurrences = [probeProfile].flat().map((value) =>
+    (value ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+  if (occurrences.length === 0 || occurrences.some((ids) => ids.length === 0)) {
     throwExpectedCliError("--probe-profile requires at least one auth profile id.");
   }
+  return occurrences.flat();
 }
 
 function syntheticAuthCredential(
@@ -233,7 +233,10 @@ async function runModelsStatusCommand(
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
   }
-  assertProbeFiltersNotEmpty(opts);
+  if (opts.probeProvider !== undefined && opts.probeProvider.trim() === "") {
+    throwExpectedCliError("--probe-provider requires a provider id.");
+  }
+  const probeProfileIds = parseProbeProfileIds(opts.probeProfile);
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
     commandName: "models status",
@@ -955,11 +958,6 @@ async function runModelsStatusCommand(
         )
         .toSorted((a, b) => a.localeCompare(b));
 
-      const probeProfileIds = [opts.probeProfile ?? []]
-        .flat()
-        .flatMap((value) => (value ?? "").split(","))
-        .map((value) => value.trim())
-        .filter(Boolean);
       const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
       const probeConcurrency = parseProbeOption(
         opts.probeConcurrency,
