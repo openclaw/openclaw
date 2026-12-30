@@ -1456,6 +1456,54 @@ test("matches SQLite publication loss to the marker requested by the reader", as
   expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
 });
 
+test("keeps a late physical reader attached to the deferred archive selector", async ({
+  usage: {
+    agentId,
+    files: [selector, physical],
+    request,
+    refresh,
+    event,
+    read,
+  },
+}) => {
+  const warm = await useRealRefresh();
+  await fs.writeFile(physical, usageLine("physical"));
+  await warm({ config, agentId, sessionFiles: [physical] });
+  const retry = event();
+  refresh
+    .mockImplementationOnce(async (batch) => {
+      batch.deferredArchives?.set(selector, physical);
+      batch.onRemaining?.([{ sessionFile: selector, sourcePath: physical, rollupId: physical }]);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async (batch) => {
+      await retry.promise;
+      batch.deferredArchives?.delete(selector);
+      batch.onMissingTranscripts?.([selector]);
+      return "refreshed";
+    })
+    .mockResolvedValue("refreshed");
+  request({ sessionFiles: [selector] });
+  await tick(0, 1);
+  await tick(1, 2);
+  const reading = read(physical);
+  const settled = vi.fn();
+  void reading.then(settled, settled);
+  await tick(1, 2);
+  expect(settled).not.toHaveBeenCalled();
+  retry.resolve();
+  await tick(1, 3);
+  expect(await reading).toMatchObject({
+    summaries: [{ totalTokens: 10, totalCost: 1 }],
+    cacheStatus: { status: "partial" },
+  });
+  expect(refresh.mock.calls.map(([batch]) => batch.sessionFiles)).toEqual([
+    [selector],
+    [selector],
+    undefined,
+  ]);
+});
+
 test("keeps an exact logical-selector read pending across a deferred rebuild", async ({
   usage: { agentId, storePath, refresh, hold, read, request },
 }) => {

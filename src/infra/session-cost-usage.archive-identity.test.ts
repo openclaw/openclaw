@@ -1409,7 +1409,7 @@ describe("usage archive identity", () => {
             fixtures.get(selector),
             "requested archive",
           );
-          expect(item.rollupId).toBe(rollupId);
+          expect(item).toMatchObject({ rollupId, sourcePath });
           await fs.rm(change === "winner" ? sourcePath : selector);
           if (change === "both") {
             await fs.rm(sourcePath);

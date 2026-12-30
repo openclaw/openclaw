@@ -143,6 +143,7 @@ type UsageCostRefreshState = {
     (files: string[], source: UsageCostRefreshState, loss: UsageCostPublicationLoss) => void
   >;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
+  deferredArchives: Map<string, string>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
   storePath: string;
@@ -264,7 +265,7 @@ function collectMissingTranscripts() {
   return { missing, handleMissing, record };
 }
 
-function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"]) {
+function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"], databasePath: string) {
   const groups = new Map<string, string[]>();
   for (const { agentId, storePath, database } of stores) {
     const key = JSON.stringify([agentId, database.path]);
@@ -273,7 +274,7 @@ function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"]) {
     groups.set(key, paths);
     groups.set(JSON.stringify([agentId, storePath]), paths);
   }
-  return (file: string) => {
+  const storeAliases = (file: string) => {
     const marker = parseSqliteSessionFileMarker(file);
     const paths = marker && groups.get(JSON.stringify([marker.agentId, marker.storePath]));
     if (!marker || !paths || paths.length === 1) {
@@ -285,6 +286,22 @@ function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"]) {
         : formatSqliteSessionFileMarker({ ...marker, storePath }),
     );
   };
+  const archives = new Map<string, string[]>();
+  const aliases = (file: string) => archives.get(file) ?? storeAliases(file);
+  function linkArchives(entries?: ReadonlyMap<string, string>) {
+    for (const [selector, winner] of entries ?? []) {
+      const group = [...new Set([...aliases(selector), ...aliases(winner)])];
+      for (const file of group) {
+        archives.set(file, group);
+      }
+    }
+  }
+  for (const [owner, refreshes] of usageCostRefreshes) {
+    if (!owner?.aborted) {
+      linkArchives(refreshes.get(databasePath)?.deferredArchives);
+    }
+  }
+  return { aliases, archives, linkArchives };
 }
 
 function hasUsagePublication(state: UsageCostRefreshState, file: string) {
@@ -307,9 +324,7 @@ async function flushPendingUsageCostRefresh(
     return;
   }
   const key = prepared.location.databasePath;
-  const storeAliases = usagePublicationFiles(prepared.stores);
-  const archives = new Map<string, string[]>();
-  const aliases = (file: string) => archives.get(file) ?? storeAliases(file);
+  const { aliases, archives, linkArchives } = usagePublicationFiles(prepared.stores, key);
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = new Map<string, "missing" | "unreadable">();
@@ -338,12 +353,7 @@ async function flushPendingUsageCostRefresh(
     source: UsageCostRefreshState,
     { unreadable, archives: failed }: UsageCostPublicationLoss,
   ) {
-    for (const [selector, winner] of failed ?? []) {
-      const group = [...new Set([...aliases(selector), ...aliases(winner)])];
-      for (const file of group) {
-        archives.set(file, group);
-      }
-    }
+    linkArchives(failed);
     for (const file of files) {
       for (const name of aliases(file)) {
         if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
@@ -580,7 +590,7 @@ function requestUsageReportRepair(
   if (!params.sessionFiles?.length || !usageCostRefreshes.size) {
     return enqueueUsageCostCacheRefresh(params);
   }
-  const aliases = usagePublicationFiles(stores);
+  const { aliases } = usagePublicationFiles(stores, params.databasePath);
   const sessionFiles = params.sessionFiles.filter((file) => {
     const candidates = aliases(file);
     for (const [signal, refreshes] of usageCostRefreshes) {
@@ -991,6 +1001,7 @@ function enqueueUsageCostCacheRefresh(
     sessionActor: params.sessionActor,
     fullRefreshRequested: false,
     pendingSessionFiles: new Map(),
+    deferredArchives: new Map(),
     pendingRebuildRows: new Map(),
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
@@ -1131,7 +1142,7 @@ async function runQueuedUsageCostRefresh(
 ): Promise<{ error: unknown } | void> {
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
-  const deferredArchives = new Map<string, string>();
+  const { deferredArchives } = state;
   let recoveredPartialFailure = false;
   let refreshError: unknown;
   const hasReader = () => state.readingSessionFiles.size > 0;
