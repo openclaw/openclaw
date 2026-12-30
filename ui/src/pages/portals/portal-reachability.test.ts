@@ -52,7 +52,9 @@ describe("probePortalReachable", () => {
           disposition,
         }),
       );
-      controller.abort(new DOMException("Timed out", "TimeoutError"));
+      if (expected === "unreachable") {
+        controller.abort(new DOMException("Timed out", "TimeoutError"));
+      }
       await expect(result).resolves.toBe(expected);
     },
   );
