@@ -2713,11 +2713,19 @@ describe("runAcpHarnessAttempt native permission requests", () => {
         yieldKeepsReply: true,
         yieldAcknowledgment: "Waiting for the helper.",
         assistantTexts: [],
+        lastAssistant: { content: [] },
         lastToolError: {
           toolName: "Fixture ACP action without permission",
           executionStarted: false,
         },
       });
+      expect(transcriptMock.appendStrict).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            content: before ? [{ type: "text", text: before }] : [],
+          }),
+        }),
+      );
     },
   );
 });

@@ -2191,7 +2191,6 @@ export async function runAcpHarnessAttempt(params: {
       if (!toolFacts?.yieldDetected) {
         throw new AgentHarnessPreflightError(message, { userMessage: message });
       }
-      text = "";
       lastToolError = {
         toolName: `${params.label} action without permission`,
         executionStarted: false,
@@ -2428,8 +2427,8 @@ export async function runAcpHarnessAttempt(params: {
           }
       : {}),
     messagesSnapshot: messages,
-    assistantTexts: text ? [text] : [],
-    lastAssistant: assistant,
+    assistantTexts: text && !lastToolError ? [text] : [],
+    lastAssistant: lastToolError && assistant ? { ...assistant, content: [] } : assistant,
     currentAttemptAssistant: assistant,
     ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
