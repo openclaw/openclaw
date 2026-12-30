@@ -100,7 +100,7 @@ export function appendImageAlternative(
   token: ImageToken,
   emptyImageText?: string,
 ): void {
-  if (emptyImageText && !hasVisibleImageText(token)) {
+  if (typeof emptyImageText === "string" && !hasVisibleImageText(token)) {
     target.text += emptyImageText;
     return;
   }

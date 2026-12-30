@@ -44,6 +44,9 @@ it("substitutes empty image labels only on request and preserves visible alterna
     "[Image] [Image] Plot",
   );
   expect(markdownToIR(source, options).text).toBe("<u>\u00a0</u> \u200b Plot");
+  expect(markdownToIR("A ![<u>&nbsp;</u>](a) Z", { ...options, emptyImageText: "" }).text).toBe(
+    "A  Z",
+  );
 });
 
 it("expands a slice starting inside the first of consecutive surrogate pairs", () => {
