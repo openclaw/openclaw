@@ -379,7 +379,7 @@ function findLatestResetMessageWindow(
       firstKeptActivePosition = firstKept.active_position;
       const candidateRows = iterateSqliteQuerySync(
         projection.database.db,
-        selectActiveTranscriptEventRows(projection.database)
+        selectActiveTranscriptEventRows(projection.database, "metadata")
           .select([
             "active.message_position",
             (includesBoundary
@@ -592,7 +592,7 @@ export function hasUnindexedVisibleMessages(
     (range) =>
       executeSqliteQueryTakeFirstSync(
         projection.database.db,
-        selectMessageRows(projection.database, projection.resolved.sessionId, range)
+        selectMessageRows(projection.database, projection.resolved.sessionId, range, "metadata")
           .leftJoin("transcript_event_identities as identity", (join) =>
             join
               .onRef("identity.session_id", "=", "active.session_id")
@@ -617,7 +617,7 @@ export function hasOversizedVisibleMessages(
   return selectVisibleMessageRanges(projection, start, endExclusive).some((range) => {
     const row = executeSqliteQueryTakeFirstSync(
       projection.database.db,
-      selectMessageRows(projection.database, projection.resolved.sessionId, range)
+      selectMessageRows(projection.database, projection.resolved.sessionId, range, "metadata")
         .select(validity.as("navigation_valid"))
         .where((eb) => eb(transcriptEventReadBytesSql("event"), ">=", maxBytes))
         .where((eb) => eb.or([eb(role, "in", roles), eb(validity, "=", 0)]))
@@ -647,7 +647,12 @@ export function* iterateVisibleMessageMetadata(
         ? iterateSqliteQuerySync(
             projection.database.db,
             selectMessageMetadata(
-              selectMessageRows(projection.database, projection.resolved.sessionId, range)
+              selectMessageRows(
+                projection.database,
+                projection.resolved.sessionId,
+                range,
+                "metadata",
+              )
                 .clearOrderBy()
                 .orderBy("active.message_position", direction),
             ),
