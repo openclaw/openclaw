@@ -81,6 +81,12 @@ describe("formatGoogleChatText", () => {
         "- Run:\n  > ```\n  > echo quoted\n  >\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
       expected: "* Run:\n\n> ```\n> echo quoted\n> \n> ```\n```\necho outside\n```\n* Done",
     },
+    {
+      name: "in a quote before an unquoted code block that starts with blank lines",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n\n\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\n\n\necho outside\n```\n* Done",
+    },
   ])("closes a list code block $name", ({ input, expected }) => {
     expect(formatGoogleChatText(input)).toBe(expected);
   });
@@ -89,6 +95,31 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("> Run:\n> ```\n> npm i\n> ```\n\nDone")).toBe(
       "> Run:\n> \n> ```\n> npm i\n> ```\nDone",
     );
+  });
+
+  it.each([
+    {
+      name: "when the block is empty",
+      input: "> ```\n> ```\n\nDone",
+      expected: "> ```\n> \n> ```\nDone",
+    },
+    {
+      name: "after an earlier quote",
+      input: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+      expected: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+    },
+    {
+      name: "after an unquoted code block",
+      input: "- Run:\n  ```\n  echo outside\n  ```\n  > ```\n  > echo quoted\n  > ```\n  > Last",
+      expected: "* Run:\n```\necho outside\n```\n> ```\n> echo quoted\n> ```\n> Last",
+    },
+    {
+      name: "inside another quote",
+      input: "> Outer\n>\n> > ```\n> > npm i\n> > ```\n>\n> Last",
+      expected: "> Outer\n> \n> > ```\n> > npm i\n> > ```\n> Last",
+    },
+  ])("keeps quoted code at its depth $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
   });
 
   it("keeps dense bullet-list formatting work bounded", () => {

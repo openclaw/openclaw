@@ -2,10 +2,12 @@ import { sanitizeForPlainText } from "openclaw/plugin-sdk/channel-outbound";
 import { formatTextWithAttachmentLinks } from "openclaw/plugin-sdk/reply-payload";
 import {
   FormatCapabilityProfile,
-  markdownToIR,
+  markdownToIRWithMeta,
   renderMarkdownIRChunksWithinLimit,
   renderMarkdownWithMarkers,
   sanitizeAssistantVisibleText,
+  type MarkdownIR,
+  type MarkdownStyleSpan,
 } from "openclaw/plugin-sdk/text-chunking";
 
 export const GOOGLE_CHAT_FORMAT_PROFILE = FormatCapabilityProfile.define({
@@ -69,17 +71,44 @@ function isSelfLabeledLink(label: string, href: string): boolean {
   return label === href || `mailto:${label}` === href;
 }
 
+function extendQuotesOverCode(ir: ReturnType<typeof markdownToIRWithMeta>["ir"]): MarkdownIR {
+  const blocks = (ir.blocks ?? []).toSorted(
+    (a, b) => (a.sourceStartLine ?? 0) - (b.sourceStartLine ?? 0) || a.depth - b.depth,
+  );
+  if (!blocks.some((block) => block.kind === "code_block" && block.blockquoteDepth)) {
+    return ir;
+  }
+  const quotes: MarkdownStyleSpan[] = [];
+  const latestQuoteByDepth: MarkdownStyleSpan[] = [];
+  for (const { kind, start, end, blockquoteDepth = 0 } of blocks) {
+    if (kind === "blockquote") {
+      const quote: MarkdownStyleSpan = { start, end, style: "blockquote" };
+      latestQuoteByDepth[blockquoteDepth] = quote;
+      quotes.push(quote);
+    } else if (kind === "code_block") {
+      for (const quote of latestQuoteByDepth.slice(1, blockquoteDepth + 1)) {
+        quote.end = Math.max(quote.end, end);
+      }
+    }
+  }
+  return {
+    ...ir,
+    styles: [...ir.styles.filter((span) => span.style !== "blockquote"), ...quotes],
+  };
+}
+
 export function formatGoogleChatTextChunks(
   text: string,
   characterLimit = GOOGLE_CHAT_FORMAT_PROFILE.chunk.limit,
 ): string[] {
   const sanitized = sanitizeGoogleChatText(text);
-  let ir = markdownToIR(sanitized, {
+  const { ir: parsed } = markdownToIRWithMeta(sanitized, {
     enableSpoilers: true,
     enableTaskLists: true,
     headingStyle: "rich",
     tableMode: "bullets",
   });
+  let ir = extendQuotesOverCode(parsed);
   {
     let codeText = ir.text;
     const styles = ir.styles.filter((span) => {
@@ -187,21 +216,6 @@ export function formatGoogleChatTextChunks(
     }
     const literalText = characters.join("");
     ir = literalText === ir.text ? ir : { ...ir, text: literalText };
-  }
-  {
-    const codeBlocks = ir.styles.filter((span) => span.style === "code_block");
-    const styles = ir.styles.map((span) => {
-      if (span.style !== "blockquote") {
-        return span;
-      }
-      const lastCode = codeBlocks.findLast((code) => code.start < span.end);
-      const cutsCodeEnding =
-        ir.text.startsWith("\n\n", span.end) || span.end + 1 === ir.text.length;
-      return lastCode && lastCode.end > span.end && cutsCodeEnding
-        ? { ...span, end: Math.min(lastCode.end, span.end + 2) }
-        : span;
-    });
-    ir = codeBlocks.length > 0 ? { ...ir, styles } : ir;
   }
   const markerText = ir.text;
   let candidate = 0;
