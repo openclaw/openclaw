@@ -62,15 +62,11 @@ struct ChatLaunchRestoreTests {
             #expect(app.chatPresentation.presentationAgentName == "Molty")
             #expect(app.agentAvatarImage(for: "main") != nil)
             app.setScenePhase(.active)
-            chat.pendingTransportRecoveryID = UUID()
-            chat.reportChatLoadFailure(URLError(.badServerResponse))
-            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == .unavailable)
-            chat.pendingTransportRecoveryID = nil
             app.apply(.attemptStarted, to: .operator, route: nil)
-            let recovery = try #require(chat.handleTransportEvent(.seqGap))
             #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == nil)
-            await recovery.value
-            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == .unavailable)
+            chat.reportChatLoadFailure(URLError(.timedOut), catchingUp: true)
+            #expect(app.completionLaunchResult(for: .opening(chat.sessionKey)) == .ready)
+            #expect(chat.catchUpRetry(for: chat.errorText) != nil)
             app.setScenePhase(.background)
         }
     }
