@@ -35,6 +35,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { settlePreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -533,6 +534,25 @@ it("keeps WebChat replies while skipping disabled channel discovery", async () =
   const restored = await resolveMessageToolDiscoveryAsync({ ...params, cfg: {} });
   expect(restored.actions).toContain("react");
   expect(restored.schema.properties).toHaveProperty("exampleField");
+});
+
+it("presents Telegram's dice face beside the reaction emoji in one assembled tool", async () => {
+  const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: DiscoveryChannel }>({
+    pluginId: "telegram",
+    artifactBasename: "channel-plugin-api.ts",
+  });
+  const { actions, properties } = discover({
+    cfg: { channels: { telegram: { botToken: "123456:fixture" } } },
+    currentChannelProvider: "telegram",
+    preparedMessageToolCatalog: catalog([telegramPlugin]),
+  });
+  expect(actions).toEqual(expect.arrayContaining(["dice", "react"]));
+  expect(properties.diceEmoji).toMatchObject({
+    description: expect.stringContaining("Dice face"),
+  });
+  expect(properties.emoji).toMatchObject({
+    description: expect.stringMatching(/Unicode emoji|reaction emoji/),
+  });
 });
 
 describe("channel-owned message tool fields", () => {

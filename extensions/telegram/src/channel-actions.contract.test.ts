@@ -63,6 +63,17 @@ describe("telegram actions contract", () => {
     }
   });
 
+  it("contributes the dice face for dice alone, behind the send gate", () => {
+    const diceSchema = (sendMessage: boolean) => {
+      const cfg = telegramConfig({ botToken: "tok", actions: { sendMessage } });
+      return [describeActions(cfg)?.schema ?? []]
+        .flat()
+        .find(({ properties }) => "diceEmoji" in properties);
+    };
+    expect(diceSchema(true)).toMatchObject({ actions: ["dice"], visibility: "all-configured" });
+    expect(diceSchema(false)).toBeUndefined();
+  });
+
   it("keeps root and selected-account action gates distinct", () => {
     const cfg = telegramConfig({
       botToken: "tok-default",

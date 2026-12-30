@@ -166,6 +166,19 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     if (sendEnabled) {
       schema.push({
         properties: {
+          // Contributions merge into one flat object, so the face cannot reuse the reaction `emoji`.
+          diceEmoji: Type.Optional(
+            Type.String({
+              description:
+                "Dice face: \u{1F3B2} \u{1F3AF} \u{1F3C0} \u{26BD} \u{1F3B3} \u{1F3B0} (default \u{1F3B2}). Telegram rolls the outcome and returns it; it cannot be requested.",
+            }),
+          ),
+        },
+        actions: ["dice"],
+        visibility: "all-configured",
+      });
+      schema.push({
+        properties: {
           asVideoNote: optionalBoolean(
             "Send one video attachment as a round Telegram video note. Captions are delivered separately.",
           ),
