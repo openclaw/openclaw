@@ -22,5 +22,6 @@ export type WorkerProfileSuggestionDiscovery = (params: {
 export type WorkerProfileSuggestionsDiscovery = (params: {
   refresh?: boolean;
   id?: string;
+  checkTimeoutMs?: number;
   profiles: Readonly<Record<string, CloudWorkerProfileConfig>>;
 }) => Promise<readonly SuggestedWorkerProfile[]>;

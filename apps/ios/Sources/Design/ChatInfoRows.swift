@@ -202,16 +202,18 @@ struct ChatInfoContext: View {
                 }.frame(width: 25, height: 25).padding(2.5).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
-                let count = ChatCompactTokenCountFormatter.string(Double(self.usage.usedTokens))
+                let count = self.usage.usedTokens.map { ChatCompactTokenCountFormatter.string(Double($0)) }
                 if let percent = self.usage.percentUsed {
                     Text(verbatim: String(format: String(localized: "%lld%% used"), percent))
                         .font(OpenClawType.body)
                 }
-                if let total = self.usage.contextWindowTokens {
+                if count == nil {
+                    Text("Unavailable").font(OpenClawType.body)
+                } else if let count, let total = self.usage.contextWindowTokens {
                     let window = ChatCompactTokenCountFormatter.string(Double(total))
                     Text(verbatim: String(format: String(localized: "%@ of %@ tokens"), count, window))
                         .font(OpenClawType.footnote).foregroundStyle(OpenClawBrand.textSecondary)
-                } else {
+                } else if let count {
                     Text(verbatim: String(format: String(localized: "%@ tokens used"), count))
                         .font(OpenClawType.body)
                 }

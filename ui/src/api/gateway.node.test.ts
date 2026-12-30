@@ -137,6 +137,7 @@ function deferRecoveryDigest() {
 function seedRecovery(sessionKey: string, recoveryScope: string) {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const recovery = {
+    savedAt: 1,
     sessionKey,
     messageId: "message",
     message: "retain credential ownership",
@@ -325,7 +326,12 @@ describe("GatewayBrowserClient", () => {
       expect(client.recoveryScope).toBe("server-current");
       expect(recoveryMigrationRuntimeMock.loaded).not.toHaveBeenCalled();
       expect(recoveryMigrationRuntimeMock.migrate).not.toHaveBeenCalled();
-      expect(sessionStorage.length).toBe(foreignRecovery ? 1 : 0);
+      const stored = [sessionStorage, localStorage].flatMap((storage) =>
+        Array.from({ length: storage.length }, (_, index) => storage.key(index)),
+      );
+      expect(stored.filter((key) => key?.includes("session-placement-recovery"))).toHaveLength(
+        foreignRecovery ? 1 : 0,
+      );
     },
   );
 

@@ -746,6 +746,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     disableToolSearch: params.disableToolSearch,
     compactionForbidden: params.disableCompactionRecovery,
     reuseChatPrompt: params.reuseChatPrompt,
+    onlyAccount: params.onlyAccount,
     sessionReadScopeKey: params.sessionReadScopeKey,
     blindPrompt: params.blindPrompt,
     forceMessageTool: params.forceMessageTool,

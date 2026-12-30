@@ -169,6 +169,14 @@ function drag(
 }
 
 describe("personal navigation rail", () => {
+  it("moves keyboard focus into Pages when the links are still loading", async () => {
+    const { sidebar } = await fixture();
+    const button = sidebar.querySelector<HTMLButtonElement>("[data-rail-more]")!;
+    button.focus();
+    button.click();
+    expect(document.activeElement).toBe(sidebar.querySelector("#sidebar-pages-menu"));
+  });
+
   it("shows only running or unread on rail Home, even with a draft and held inputs", async () => {
     const key = "agent:main:main";
     const { sidebar, publish, dom } = await fixture({

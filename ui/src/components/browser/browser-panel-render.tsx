@@ -473,6 +473,7 @@ export function BrowserPanelChrome(
     );
     return (
       <PanelTabStrip
+        ariaLabel={t("browser.title")}
         focusOwner={tabFocus}
         tabs={tabs()}
         activeId={props.controller.activeTargetId}

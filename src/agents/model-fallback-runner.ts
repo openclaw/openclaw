@@ -10,7 +10,7 @@ import {
   coerceToFailoverError,
   describeFailoverError,
   isFailoverError,
-  isNonProviderRuntimeCoordinationError,
+  resolveModelFallbackError,
 } from "./failover-error.js";
 import { shouldPreserveTransientCooldownProbeSlot } from "./failover-policy.js";
 import { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
@@ -536,11 +536,16 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const transcriptStop = isTranscriptNotContinuableError(err);
-    if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
+    const resolution = resolveModelFallbackError(err);
+    if (resolution.kind === "coordination" || transcriptStop) {
       logModelFallbackChainStopped({
         reason: transcriptStop ? "transcript_not_continuable" : "local_runtime_coordination",
         ...failoverContext,
         error: err,
+        pluginGenerationFailure:
+          resolution.kind === "coordination" && !transcriptStop
+            ? resolution.pluginGenerationFailure
+            : undefined,
       });
       throw err;
     }

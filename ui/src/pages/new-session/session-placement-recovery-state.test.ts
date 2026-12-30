@@ -111,7 +111,10 @@ describe("pending session placement recovery state", () => {
       expect(
         pending.promoteToDispatching(changesKey ? "agent:cloud:canonical" : pending.sessionKey),
       ).toBe(false);
-      expect(readRecovery(pending.sessionKey)).toEqual(replacement);
+      expect(readRecovery(pending.sessionKey)).toEqual({
+        ...replacement,
+        savedAt: expect.any(Number),
+      });
     },
   );
 

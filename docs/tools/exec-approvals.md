@@ -660,15 +660,15 @@ Set this up under `channels.<channel>.execApprovals`:
 This is separate from `approvals.exec`, which forwards prompts to other chats. See
 [Why are there two exec approval configs?](/help/faq-first-run)
 
-| Channel     | Native approval config                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------- |
-| Discord     | `channels.discord.execApprovals.*`                                                          |
-| Slack       | `channels.slack.execApprovals.*`                                                            |
-| Telegram    | `channels.telegram.execApprovals.*`                                                         |
-| QQ bot      | `channels.qqbot.execApprovals.*`                                                            |
-| Google Chat | Stable approvers from `channels.googlechat.dm.allowFrom` or `channels.googlechat.defaultTo` |
-| WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
-| Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                  |
+| Channel     | Native approval config                                                                                |
+| ----------- | ----------------------------------------------------------------------------------------------------- |
+| Discord     | `channels.discord.execApprovals.*`                                                                    |
+| Slack       | `channels.slack.execApprovals.*`                                                                      |
+| Telegram    | `channels.telegram.execApprovals.*`                                                                   |
+| QQ bot      | `channels.qqbot.execApprovals.*`                                                                      |
+| Google Chat | Approvers from `channels.googlechat.allowFrom` (also DM allowlist) or `channels.googlechat.defaultTo` |
+| WhatsApp    | Route prompts with `approvals.exec` and `approvals.plugin`                                            |
+| Signal      | Route prompts with `approvals.exec` and `approvals.plugin`                                            |
 
 - **Telegram** sends approver DMs by default (`target: "dm"`) and keeps forum topics.
 - **Slack** plugin approvals use approvers from `allowFrom` and the account's default routing. They work even with Slack exec approvals

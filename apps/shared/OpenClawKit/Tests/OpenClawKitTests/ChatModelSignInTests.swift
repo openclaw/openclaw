@@ -58,7 +58,7 @@ struct ChatModelSignInTests {
     }
 
     enum Return: CaseIterable {
-        case finished, failed, unfinished, forgotten, replyLost, withoutAdmin, otherLogin
+        case finished, failed, unfinished, forgotten, forgottenWhilePreparing, replyLost, withoutAdmin, otherLogin
     }
 
     @Test(arguments: Return.allCases)
@@ -74,6 +74,8 @@ struct ChatModelSignInTests {
                 Data(json.utf8)
             }
             switch method {
+            case "models.authStatus" where kind == .forgottenWhilePreparing && bound == 2:
+                return next(#"{"providers":[],"unavailable":{"reason":"starting"}}"#)
             case "models.authStatus":
                 return next(#"""
                 {"providers":[{"provider":"fixture","displayName":"Fixture","status":"ok",
@@ -90,7 +92,7 @@ struct ChatModelSignInTests {
             case "wizard.next" where kind == .replyLost && bound == 2:
                 connection = 3
                 throw CancellationError()
-            case "wizard.next" where kind == .forgotten || kind == .replyLost:
+            case "wizard.next" where kind == .forgotten || kind == .forgottenWhilePreparing || kind == .replyLost:
                 throw GatewayResponseError(
                     method: method, code: "INVALID_REQUEST", message: "wizard not found",
                     details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
@@ -134,6 +136,8 @@ struct ChatModelSignInTests {
         case .unfinished:
             #expect(model.outcome == .finished)
             #expect(asked == ["1 wizard.next", "2 wizard.next", "2 wizard.next"])
+        case .forgottenWhilePreparing:
+            #expect(model.outcome == .unconfirmed)
         case .forgotten:
             #expect(model.outcome == .unconfirmed)
             #expect(methods.last == "2 models.authStatus")
@@ -149,7 +153,7 @@ struct ChatModelSignInTests {
     }
 
     enum Leaving: CaseIterable {
-        case cancel, close, cancelWhileReconnecting
+        case cancel, close, cancelWhileReconnecting, cancelForgotten
     }
 
     @Test(arguments: Leaving.allCases)
@@ -158,7 +162,7 @@ struct ChatModelSignInTests {
         var online = false
         var reconnects = 0
         var asked: [String] = []
-        let waits = kind == .cancelWhileReconnecting
+        let waits = kind == .cancelWhileReconnecting || kind == .cancelForgotten
         func context(_ bound: Int) -> OpenClawChatModelSignInContext {
             OpenClawChatModelSignInContext(
                 agentID: "fixture-agent",
@@ -177,6 +181,10 @@ struct ChatModelSignInTests {
                             step: WizardStep(
                                 id: "step", type: AnyCodable(waits ? "progress" : "text"),
                                 executor: AnyCodable(waits ? "gateway" : "client"))))
+                    case "wizard.cancel" where kind == .cancelForgotten:
+                        throw GatewayResponseError(
+                            method: method, code: "INVALID_REQUEST", message: "wizard not found",
+                            details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
                     case "wizard.cancel":
                         return Data(#"{"status":"cancelled"}"#.utf8)
                     default:
@@ -198,6 +206,7 @@ struct ChatModelSignInTests {
         } } else { await start.value }
         connection = 2
         let before = reconnects
+        online = kind == .cancelForgotten
         let leave = Task {
             if kind == .close {
                 await model.close()
@@ -208,7 +217,7 @@ struct ChatModelSignInTests {
         while reconnects == before {
             await Task.yield()
         }
-        #expect(model.sessionID != nil)
+        if !online { #expect(model.sessionID != nil) }
         online = true
         await leave.value
         await start.value
@@ -216,7 +225,69 @@ struct ChatModelSignInTests {
         #expect(asked.filter { $0.hasSuffix("wizard.cancel") } == ["2 wizard.cancel"])
         #expect(!asked.contains("2 wizard.next"))
         #expect(model.sessionID == nil)
-        if kind != .close { #expect(model.outcome == .ended(status: "cancelled", error: nil)) }
+        if kind != .close {
+            #expect(model.outcome == (kind == .cancelForgotten ? .unconfirmed : .ended(
+                status: "cancelled",
+                error: nil)))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `cancelling gives up when the connection stays away`(_ closes: Bool) async throws {
+        var connection = 1
+        var online = false
+        var reconnects = 0
+        var cancels = 0
+        func context(_ bound: Int) -> OpenClawChatModelSignInContext {
+            OpenClawChatModelSignInContext(
+                agentID: "fixture-agent",
+                request: { method, params in
+                    guard connection == bound else { throw GatewayNodeSessionRequestError.routeChangedBeforeDispatch }
+                    switch method {
+                    case "models.authStatus":
+                        return Data(
+                            #"{"providers":[],"providerCapabilities":[{"loginOptions":[{"id":"fixture/paste","label":"Sign in"}]}]}"#
+                                .utf8)
+                    case "models.authLogin":
+                        return try JSONEncoder().encode(WizardStartResult(
+                            sessionid: #require(params["sessionId"]?.stringValue), done: false,
+                            step: WizardStep(id: "step", type: AnyCodable("text"), executor: AnyCodable("client"))))
+                    case "wizard.cancel":
+                        cancels += 1
+                        return Data(#"{"status":"cancelled"}"#.utf8)
+                    default:
+                        throw CancellationError()
+                    }
+                },
+                isCurrent: { connection == bound },
+                reconnect: {
+                    reconnects += 1
+                    return online ? .ready(context(connection)) : .waiting
+                })
+        }
+        let model = ChatModelSignInModel(context: context(1), retryDelay: .milliseconds(1), onAuthChanged: {})
+        await model.refresh()
+        try await model.start(#require(model.authStatus?.loginOptions.first))
+        connection = 2
+
+        if closes {
+            await model.close()
+            #expect(reconnects > 1400)
+            #expect(cancels == 0)
+            return
+        }
+        await model.cancel()
+        #expect(reconnects < 20)
+        #expect(model.outcome == .cancelUnconfirmed)
+        #expect(!model.cancelling)
+        #expect(model.step != nil)
+        online = true
+        await model.answer()
+        #expect(model.outcome == .stopped)
+        await model.cancel()
+        #expect(cancels == 1)
+        #expect(model.sessionID == nil)
+        #expect(model.outcome == .ended(status: "cancelled", error: nil))
     }
 
     @Test func `an answer waits for the next connection and keeps what was typed`() async throws {

@@ -257,6 +257,7 @@ export function TerminalPanelView(props: { view: () => TerminalPanelViewState })
         <Show when={!props.view().hosted}>
           <header class="rail-header tp-header">
             <PanelTabStrip
+              ariaLabel={t("terminal.title")}
               focusOwner={tabFocus}
               presentation={props.view().mobile ? "mobile" : "desktop"}
               tabs={tabs()}
