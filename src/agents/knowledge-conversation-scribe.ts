@@ -7,8 +7,10 @@ import {
   learningProgress,
   scribeStatusLine,
 } from "./knowledge-scribe-scope.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 type ConversationWindow = {
+  probing?: boolean;
   updatedAt: number | undefined;
   visits: number;
   state: "pending" | "covered" | "published" | "partial" | "empty" | "missing" | "incomplete";
@@ -393,13 +395,13 @@ export class ConversationScribeWork {
         data.error.startsWith("No session found: ")
       ) {
         const window = this.windows.get(data.error.slice("No session found: ".length));
-        if (window && outstanding(window)) {
+        if (window && !window.probing && outstanding(window)) {
           window.state = "missing";
         }
         return;
       }
       const window = typeof data.sessionKey === "string" && this.windows.get(data.sessionKey);
-      if (!window || data.view !== undefined) {
+      if (!window || window.probing || data.view !== undefined) {
         return;
       }
       const read = conversationReadActivity.get(data);
@@ -620,6 +622,65 @@ export class ConversationScribeWork {
 
   resumeAfterRefresh() {
     this.snapshot = undefined;
+  }
+
+  async confirmedEmpty(
+    plan: { pending: string[] },
+    history: AnyAgentTool | undefined,
+    signal?: AbortSignal,
+  ) {
+    const snapshot = this.snapshot;
+    if (!history || !snapshot || this.more) {
+      return [];
+    }
+    const fresh = plan.pending.filter((key) => !this.windows.has(key));
+    this.observe("knowledge_plan_conversations", { details: plan }, false);
+    const empty: string[] = [];
+    for (const [index, sessionKey] of fresh.entries()) {
+      const window = this.windows.get(sessionKey);
+      if (window?.state !== "pending" || window.cursor || snapshot !== this.snapshot) {
+        continue;
+      }
+      signal?.throwIfAborted();
+      window.probing = true;
+      const result = await history
+        .execute(
+          `empty-${index}`,
+          { sessionKey, offset: 0, limit: 1, conversationOnly: true },
+          signal,
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          delete window.probing;
+        });
+      signal?.throwIfAborted();
+      const page = asOptionalRecord(result?.details);
+      const inputs = asOptionalRecord(page?.pendingInputs);
+      if (
+        page?.sessionKey === sessionKey &&
+        page.offset === 0 &&
+        page.totalMessages === 0 &&
+        page.hasMore === false &&
+        page.truncated === false &&
+        !page.windowReset &&
+        Array.isArray(page.messages) &&
+        !page.messages.length &&
+        (page.pendingInputs === undefined ||
+          (inputs?.total === 0 &&
+            (inputs.queuedCount === undefined || inputs.queuedCount === 0) &&
+            Array.isArray(inputs.items) &&
+            !inputs.items.length)) &&
+        snapshot === this.snapshot &&
+        this.windows.get(sessionKey) === window &&
+        conversationReadActivity.get(page)?.scan === this.inventoryScan
+      ) {
+        this.observe("sessions_history", result, false);
+        if (this.windows.get(sessionKey)?.state === "empty") {
+          empty.push(sessionKey);
+        }
+      }
+    }
+    return empty;
   }
 
   inventory() {
@@ -974,6 +1035,7 @@ export class ConversationScribeWork {
 
 export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
+  getHistory?: () => AnyAgentTool | undefined,
 ) {
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
@@ -996,6 +1058,10 @@ export function createConversationScribeToolBindings(
       return work.inventoryScan;
     },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
+    knowledge_conversation_empty: (
+      plan: Parameters<ConversationScribeWork["confirmedEmpty"]>[0],
+      signal?: AbortSignal,
+    ) => getWork()?.confirmedEmpty(plan, getHistory?.(), signal),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
       if (!work?.batch) {

@@ -1,4 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { sanitizeChatHistoryMessage } from "../../gateway/chat-display-projection.sanitize.js";
 import {
@@ -1039,6 +1040,67 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
     ],
     hasMore: false,
   });
+});
+
+it("only removes reader-confirmed empty chats from this plan, not later runs", async () => {
+  const queued = "agent:main:queued",
+    missing = "agent:main:missing";
+  const pending = ["agent:main:new", "agent:main:busy", queued, missing];
+  for (const arrived of [false, true]) {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 4 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    const sessions = pending.map((key) => ({ key, updatedAt: arrived ? 300 : 200 }));
+    work.observe("sessions_list", { details: { sessions, hasMore: false } }, false);
+    work.inventory();
+    const { tool } = historyFixture(
+      ({ params }) => {
+        if (asOptionalRecord(params)?.sessionKey === queued) {
+          return {
+            messages: [],
+            totalMessages: 0,
+            hasMore: false,
+            offset: 0,
+            pendingInputs: { items: [], total: 0, queuedCount: 1 },
+          };
+        }
+        const messages =
+          !arrived && asOptionalRecord(params)?.sessionKey === pending[0]
+            ? []
+            : [{ role: "user", timestamp: 100, content: "new" }];
+        return { messages, totalMessages: messages.length, hasMore: false, offset: 0 };
+      },
+      { historyAfter: (key, result) => work.historyAfter(key, result) },
+    );
+    const plan = { pending, covered: [], coveredCount: 0, remaining: 0 };
+    const empty = await work.confirmedEmpty(plan, {
+      ...tool,
+      execute: async (...args) => {
+        const result =
+          asOptionalRecord(args[1])?.sessionKey === missing
+            ? { content: [], details: { status: "error", error: `No session found: ${missing}` } }
+            : await tool.execute(...args);
+        work.observe("sessions_history", result, false);
+        return result;
+      },
+    });
+    expect.soft(empty).toEqual(arrived ? [] : [pending[0]]);
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { ...plan, pending: pending.filter((key) => !empty.includes(key)) } },
+      false,
+    );
+    expect.soft(work.inventory()?.batchLimit).toBe(arrived ? 0 : 1);
+    expect(() => work.publicationWindow("agent:main:busy", 100)).toThrow();
+    const retry = await tool.execute("retry", {
+      sessionKey: missing,
+      offset: 0,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", retry, false);
+    expect(() => work.publicationWindow(missing, 100)).not.toThrow();
+  }
 });
 
 it("resumes a long uncheckpointed conversation from a partial checkpoint without skipping older or newer messages", async () => {

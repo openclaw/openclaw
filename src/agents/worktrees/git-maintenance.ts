@@ -39,6 +39,7 @@ import type { ManagedWorktreeGcResult } from "./types.js";
 const log = createSubsystemLogger("agents/worktrees");
 const operation: GitProcessOperation = "worktree.maintenance";
 const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
+const PERSISTENT_COMMIT_GRAPH_LOCK_MS = 24 * 60 * 60 * 1000;
 const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
 const PACK_GROUPS = ["promisor", "ordinary"] as const;
@@ -801,8 +802,11 @@ export function createWorktreeGitMaintenance(
                 "../info/commit-graphs/commit-graph-chain.lock",
               );
               const lock = await lstatIfExists(lockPath).catch(() => undefined);
+              const persistentLock =
+                lock?.isFile() && Date.now() - lock.mtimeMs >= PERSISTENT_COMMIT_GRAPH_LOCK_MS;
+              const skipGraph = lock?.isFile() && !persistentLock;
               const args = ["maintenance", "run", "--auto"];
-              if (!lock?.isFile()) {
+              if (!skipGraph) {
                 args.push("--task=commit-graph");
               }
               args.push("--task=loose-objects");
@@ -810,6 +814,14 @@ export function createWorktreeGitMaintenance(
                 ...options,
                 env: { ...options.env, LC_ALL: "C" },
               });
+              if (persistentLock && isCommitGraphLockContention(result, lockPath)) {
+                const graph = await git.runGit(
+                  repoRoot,
+                  ["commit-graph", "write", "--reachable", "--no-progress"],
+                  options,
+                );
+                return graph.termination !== "exit" || graph.code !== 0;
+              }
               if (
                 !lock &&
                 isCommitGraphLockContention(result, lockPath) &&
@@ -818,7 +830,7 @@ export function createWorktreeGitMaintenance(
                 return true;
               }
               requireGitCommandOutput(`git ${args.join(" ")}`, result);
-              if (lock?.isFile()) {
+              if (skipGraph) {
                 log.info(`Skipped the commit-graph check for ${repoRoot} because the lock exists.`);
               }
               return false;
