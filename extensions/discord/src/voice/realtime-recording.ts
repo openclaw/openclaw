@@ -104,6 +104,10 @@ export class DiscordRealtimeRecordingInput {
     return Boolean(this.initialReceipt && !this.sealed.audio && this.replyCapture);
   }
 
+  get audioClosed(): boolean {
+    return this.sealed.audio;
+  }
+
   get complete(): boolean {
     return this.sealed.audio && this.sealed.batch && this.pending === 0;
   }
@@ -392,7 +396,7 @@ export class DiscordRealtimeRecording {
 
   resetContinuity(): void {
     // Publication waits for ordering, but reset only invalidates unfinished source speech.
-    this.keep((row) => row.ready || (row.reply && (row.input?.complete ?? true)));
+    this.keep((row) => row.ready || (row.reply && (row.input?.audioClosed ?? true)));
     this.close();
     this.endReply();
     this.latestInputs = [];

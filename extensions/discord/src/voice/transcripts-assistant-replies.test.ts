@@ -50,6 +50,36 @@ defineDiscordVoiceTests((harness) => {
     return { f, batch, provider, rows };
   }
 
+  it.each([true, false])(
+    "keeps a final after audio ends when reset precedes batch completion: %s",
+    async (early) => {
+      const { f, batch, provider, rows } = await askWithPendingBatch();
+      const reset = () =>
+        provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+      try {
+        provider.onTranscript?.("assistant", "Thursday at two.", true);
+        if (early) {
+          reset();
+        }
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(rows()).toEqual([]);
+      } finally {
+        batch.resolve();
+        await f.entry.processingQueue;
+      }
+      if (!early) {
+        reset();
+      }
+      await stopTranscripts();
+      expect(rows()).toEqual([
+        ["Owner", "When is the review?"],
+        ["Assistant", "Thursday at two."],
+      ]);
+    },
+  );
+
   it("records a final assistant reply once, after the question it follows", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "Thursday", false);
