@@ -2013,6 +2013,61 @@ it.each(["right after the switch", "after a reply from the new model"])(
   180_000,
 );
 
+const TASKS = Array.from({ length: 14 }, (_, index) => `Task number ${index + 1} of the plan`);
+const switchModel = async (key: string, model = OTHER_MODEL) => {
+  const provider = stored(key)!.modelProvider!;
+  await chat.client.request("sessions.patch", { key, model: `${provider}/${model}` });
+};
+const fillTasks = async (key: string, size: number) => {
+  for (const task of TASKS.slice(0, -1)) {
+    await send(key, task, 1_000);
+  }
+  await send(key, TASKS.at(-1)!, size);
+  requests.length = 0;
+  answers.length = 0;
+};
+const missingTasks = (body: string) => TASKS.filter((task) => !body.includes(`${task} `));
+
+it("sends another model every message of a chat that fits", async () => {
+  await start();
+  const key = "agent:main:switch-fits";
+  await fillTasks(key, 100_000);
+  await switchModel(key);
+
+  await send(key, "Asked on the new model", 100_000);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(missingTasks(answers.at(-1)!)).toEqual([]);
+  await send(key, "Asked again on the new model", 100_000);
+  expect(missingTasks(answers.at(-1)!)).toEqual([]);
+  expect(requests).toEqual(["answer", "answer"]);
+  expect(compactions(key)).toBe(0);
+}, 180_000);
+
+it("has the previous model summarize a large chat before another model answers", async () => {
+  contextWindow = 1_000_000;
+  summaries = "write";
+  await start();
+  const key = "agent:main:switch-large";
+  await fillTasks(key, 300_000);
+  const previous = stored(key)!.model;
+  await switchModel(key);
+  expect(requests).toEqual([]);
+
+  await send(key, "Asked on the new model", 20_000);
+  expect(requests).toEqual(["summary", "answer"]);
+  expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous });
+  expect(missingTasks(summaryBodies.at(-1)!)).toEqual([]);
+  expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked on the new model");
+  expect(compactions(key)).toBe(1);
+
+  await send(key, "Asked again on the new model", 20_000);
+  expect(requests).toEqual(["summary", "answer", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(chat.errors).toEqual([]);
+}, 180_000);
+
 it.each(["in the same pass", "in a later pass"])(
   "pings another chat while an idle summary is written, %s",
   async (pass) => {
