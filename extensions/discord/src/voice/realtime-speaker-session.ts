@@ -226,7 +226,7 @@ export class DiscordRealtimeSpeakerSession {
         this.playback.drainQueuedExactSpeechMessages();
       }
     };
-    const playbackItems: { text: string; suppressed: boolean }[] = [];
+    const playbackItems: { id?: string; text: string; suppressed: boolean }[] = [];
     this.bridge = this.harness.createBridge({
       provider: resolved.provider,
       capabilities,
@@ -270,8 +270,17 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
-      onAssistantTranscriptItem: (text) => {
+      onAssistantTranscriptItem: (text, id) => {
+        const previous = id && playbackItems.find((item) => item.id === id);
+        if (previous) {
+          if (previous.text !== text) {
+            previous.suppressed = false;
+            previous.text = text;
+          }
+          return;
+        }
         playbackItems.push({
+          id,
           text,
           suppressed: this.playback.suppressDuplicateControlSpeech(text),
         });
@@ -302,7 +311,7 @@ export class DiscordRealtimeSpeakerSession {
           } else {
             // A revised answer can still end in an unchanged, suppressed acknowledgement.
             const last = items.at(-1);
-            if (items.length > 1 && last?.suppressed && text.endsWith(last.text)) {
+            if (items.length > 1 && last?.suppressed && !last.id && text.endsWith(last.text)) {
               recorded = text.slice(0, -last.text.length);
             }
           }

@@ -250,9 +250,9 @@ export function createRealtimeVoiceBridgeSession(
     },
     ...(params.onAssistantTranscriptItem
       ? {
-          onAssistantTranscriptItem: (text: string) => {
+          onAssistantTranscriptItem: (text: string, itemId?: string) => {
             if (isAdmitting()) {
-              params.onAssistantTranscriptItem?.(text);
+              params.onAssistantTranscriptItem?.(text, itemId);
             }
           },
         }

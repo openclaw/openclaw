@@ -85,9 +85,11 @@ defineDiscordVoiceTests((harness) => {
     ["Thursday at two. ", "Thursday at two."],
     ["Thursday at 2. ", "Thursday at two."],
     ["Thursday at 2. ", "I heard " + controlText + " earlier."],
+    ["Thursday at 2. ", "Thursday at two. See you.", "middle"],
+    ["Thursday at 2. ", "Thursday at two. I said " + controlText, "legitimate"],
   ] as const)(
     "keeps audible words when a later item repeats a control acknowledgement (%s -> %s)",
-    async (item, confirmed) => {
+    async (item, confirmed, revision?: string) => {
       harness.controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
         ok: true,
         mode: "cancel",
@@ -115,10 +117,28 @@ defineDiscordVoiceTests((harness) => {
       const plays = player.play.mock.calls.length;
       provider.audioSink.sendAudio(Buffer.alloc(96000, 1));
       await vi.waitFor(() => expect(player.play.mock.calls.length).toBeGreaterThan(plays));
-      provider.onAssistantTranscriptItem?.(item);
-      provider.onAssistantTranscriptItem?.(controlText);
-      expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
-      provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
+      if (revision) {
+        provider.onAssistantTranscriptItem?.(item, "a");
+        provider.onAssistantTranscriptItem?.(controlText, "b");
+        if (revision === "middle") {
+          provider.onAssistantTranscriptItem?.("See you.", "c");
+          provider.onAssistantTranscriptItem?.("Thursday at two. ", "a");
+          provider.onTranscript?.(
+            "assistant",
+            "Thursday at two. " + controlText + "See you.",
+            true,
+          );
+        } else {
+          provider.onAssistantTranscriptItem?.("I said " + controlText, "b");
+          provider.onAssistantTranscriptItem?.("Thursday at two. ", "a");
+          provider.onTranscript?.("assistant", confirmed, true);
+        }
+      } else {
+        provider.onAssistantTranscriptItem?.(item);
+        provider.onAssistantTranscriptItem?.(controlText);
+        expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
+        provider.onTranscript?.("assistant", confirmed + " " + controlText, true);
+      }
       await stopTranscripts();
       expect(harness.realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before + 1);
       expect(

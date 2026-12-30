@@ -409,7 +409,7 @@ export class XaiRealtimeVoiceBridge
           event.text ||
           this.assistantTranscript.get(this.transcriptKey(event.item_id));
         if (itemText) {
-          this.config.onAssistantTranscriptItem?.(itemText);
+          this.config.onAssistantTranscriptItem?.(itemText, event.item_id);
         }
         if (this.config.onIncompleteTranscript) {
           if (itemText) {
@@ -520,6 +520,10 @@ export class XaiRealtimeVoiceBridge
                 .join("");
               if (keyed && typeof item.id === "string") {
                 if (text) {
+                  const previous = this.assistantTranscript.get(item.id);
+                  if (previous && previous !== text && outcome.status === "completed") {
+                    this.config.onAssistantTranscriptItem?.(text, item.id);
+                  }
                   this.assistantTranscript.set(item.id, text);
                 }
               } else {

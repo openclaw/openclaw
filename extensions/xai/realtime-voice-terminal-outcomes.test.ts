@@ -404,8 +404,13 @@ it("keeps the first item when terminal output revises only the second", async ()
         ],
       }),
     ],
-    { onIncompleteTranscript: vi.fn() },
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
   );
+  expect(result.callbackOrder.filter((step) => step.startsWith("item:"))).toEqual([
+    "item:First. ",
+    "item:Draft.",
+    "item:Second.",
+  ]);
   expect(result.transcripts).toEqual([
     { speaker: "assistant", text: "First. Second.", final: true },
   ]);
