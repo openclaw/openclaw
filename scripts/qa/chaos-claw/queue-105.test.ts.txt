@@ -1,0 +1,272 @@
+import "../agents/prepared-model-runtime.js";
+import "./server-start.js";
+import { writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { asOptionalRecord as record } from "@openclaw/normalization-core/record-coerce";
+import { expect, it } from "vitest";
+import type { ChatHistoryDeltaResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { captureSessionControllerSourceSettlement } from "../sessions/session-controller.mailbox.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+
+const key = "agent:main:queue-105";
+const turns = [
+  { source: "queue-text-first", prompt: "Read the amber card.", answer: "Amber card read." },
+  { source: "queue-text-second", prompt: "Read the blue card.", answer: "Blue card read." },
+] as const;
+const [amber, blue] = turns;
+type Obj = Record<string, unknown>;
+type History = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "inputReceipts"> &
+  { sessionKey: string; sessionId: string };
+type Client = Awaited<ReturnType<typeof connectGatewayClient>>;
+
+// Keep failure reports and persisted observations free of model envelopes, tokens and raw transcripts.
+function check(value: unknown, reason: string): asserts value {
+  if (!value) throw new Error(reason);
+}
+function textOf(input: unknown) {
+  const row = record(input);
+  if (!row || row.display === false) return undefined;
+  if (typeof row.content === "string") return row.content;
+  if (!Array.isArray(row.content) || !row.content.length) return undefined;
+  const parts = row.content.map((item) => record(item));
+  return parts.every((part) => part?.type === "text" && typeof part.text === "string")
+    ? parts.map((part) => part!.text).join("") : undefined;
+}
+function id(value: unknown): string {
+  check(typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value), "missing or invalid identity");
+  return value;
+}
+function pair(rows: Array<{ message: unknown; eventId: unknown }>) {
+  const users = rows.filter(({ message }) => record(message)?.role === "user" && textOf(message) === blue.prompt);
+  const assistants = rows.filter(({ message }) => record(message)?.role === "assistant");
+  const matches = assistants.filter(({ message }) => textOf(message) === blue.answer);
+  const sources = assistants.filter(({ message }) =>
+    record(message)?.display !== false && record(record(message)?.__openclaw)?.runId === blue.source);
+  check(users.length === 1 && matches.length === 1 && sources.length === 1 && sources[0] === matches[0],
+    "missing, duplicated or misattributed blue turn");
+  const u = users[0]!, a = matches[0]!, um = record(u.message)!, am = record(a.message)!;
+  const inputKey = um.idempotencyKey ?? record(um.__openclaw)?.idempotencyKey;
+  check(inputKey === blue.source + ":user" && rows.indexOf(u) < rows.indexOf(a), "wrong input or stored order");
+  return {
+    matches: { users: users.length, answers: matches.length, sources: sources.length },
+    user: { id: id(u.eventId), index: rows.indexOf(u), role: um.role, text: textOf(um), inputKey },
+    assistant: { id: id(a.eventId), index: rows.indexOf(a), role: am.role,
+      text: textOf(am), source: id(record(am.__openclaw)?.runId) },
+  };
+}
+
+it("delivers one source final for queued WebChat text with the answer in committed history",
+  { timeout: 90_000, retry: 0 }, async ({ signal }) => {
+    // Exclusive at entry, not at success: even a failed first attempt cannot be retried as a pass.
+    const identity = {
+      harness: process.env.Q105_HARNESS, product: process.env.Q105_PRODUCT,
+      tree: process.env.Q105_TREE, run: process.env.Q105_RUN, attempt: process.env.Q105_ATTEMPT,
+    };
+    await writeFile("/evidence/entry.json", JSON.stringify(identity), { flag: "wx", mode: 0o600 });
+    let tick = 0;
+    const mark = () => ++tick;
+    const gates = turns.map(() => ({ arrived: createDeferred(), release: createDeferred(), finish: 0 }));
+    const providers: Array<{ arrived: number; ordinal: number; prompt: string }> = [];
+    const terminals: Array<{ at: number; payload: Obj }> = [];
+    const final = createDeferred();
+    const fixture = createChatFixture("queue-text-contract", {
+      configure: (cfg, model) => ({
+        ...cfg,
+        agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "", models: {
+          [model.modelRef]: { agentRuntime: { id: "openclaw" }, params: { transport: "sse", openaiWsWarmup: false } },
+        } } },
+        models: { mode: "replace", providers: {
+          [model.providerId]: { ...model.config, request: { allowPrivateNetwork: true } },
+        } },
+        tools: { profile: "minimal" }, plugins: { slots: { memory: "none" } },
+      }),
+      async respond(body, _session, response) {
+        const i = providers.length, gate = gates[i], turn = turns[i];
+        // Record the actual last user input, excluding system/assistant echoes and prior turns.
+        const input = record(JSON.parse(body))?.input;
+        const users = Array.isArray(input) ? input.map(record).filter((item) => item?.role === "user") : [];
+        const parts = users.at(-1)?.content;
+        const userText = typeof parts === "string" ? parts : Array.isArray(parts)
+          ? parts.map((part) => record(part)?.text).filter((t) => typeof t === "string").join("\n") : "";
+        const matched = userText.match(/Read the (?:amber|blue) card\./g);
+        providers.push({ arrived: mark(), ordinal: i + 1, prompt: matched?.length === 1 ? matched[0]! : "" });
+        if (!turn || !gate) return "Unexpected fixture request.";
+        if (i === 0 && users.some((u) => JSON.stringify(u).includes(blue.prompt))) providers[i]!.prompt = "";
+        response.once("finish", () => { gate.finish = mark(); });
+        gate.arrived.resolve();
+        await gate.release.promise;
+        return turn.answer;
+      },
+    });
+    let sender: Client | undefined, observer: Client | undefined;
+    let senderId = "", observerId = "", senderHellos = 0, observerHellos = 0, closes = 0;
+    try {
+      await fixture.start();
+      const { url, token } = fixture.connection;
+      const options = { url, token, origin: url.replace(/^ws:/, "http:"), signal,
+        clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+        onClose: () => { closes++; } };
+      sender = await connectGatewayClient({ ...options, clientDisplayName: "Queue writer",
+        onHelloOk: (hello) => { senderId = hello.server.connId; senderHellos++; } });
+      const created = await sender.request<{ key: string; sessionId: string }>("sessions.create", { key, agentId: "main" });
+      check(created.key === key, "wrong session created");
+      const sessionId = id(created.sessionId);
+      const storage = async () => {
+        const events = await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId });
+        return events.flatMap((item) => {
+          const row = record(item);
+          return row?.type === "message" ? [{ eventId: row.id, message: row.message }] : [];
+        });
+      };
+      observer = await connectGatewayClient({ ...options, clientDisplayName: "Queue observer",
+        onHelloOk: (hello) => { observerId = hello.server.connId; observerHellos++; },
+        onEvent: ({ event, payload }) => {
+          const chat = record(payload);
+          if (event !== "chat" || !chat ||
+              (chat.state !== "final" && chat.state !== "error" && chat.state !== "aborted") ||
+              (chat.sessionKey !== key && chat.runId !== amber.source && chat.runId !== blue.source)) return;
+          terminals.push({ at: mark(), payload: chat });
+          if (chat.runId === blue.source) final.resolve();
+        } });
+      check(id(senderId) !== id(observerId), "recipient is not independent");
+      const rpc = async <T,>(client: Client, method: string, args: Obj) => {
+        let requestId = "", sent = 0;
+        const result = await client.request<T>(method, args, { signal, onSent: (rid) => {
+          check(!sent, "RPC sent twice"); requestId = rid; sent = mark();
+        } });
+        check(sent > 0, "missing wire request");
+        return { requestId: id(requestId), sent, at: mark(), result };
+      };
+      const subscription = async (subscribe: boolean) => {
+        const r = await rpc<{ subscribed: boolean; key: string }>(observer!,
+          "sessions.messages." + (subscribe ? "subscribe" : "unsubscribe"), { key });
+        check(r.result.key === key && r.result.subscribed === subscribe, "wrong observer subscription");
+        return { requestId: r.requestId, at: r.at, key: r.result.key, subscribed: r.result.subscribed };
+      };
+      const attached = await subscription(true);
+      const send = async (i: 0 | 1) => {
+        const t = turns[i];
+        const r = await rpc<{ status: string; runId: string }>(sender!, "chat.send", {
+          sessionKey: key, message: t.prompt, deliver: false, idempotencyKey: t.source,
+          ...(i === 1 ? { queueMode: "followup" } : {}),
+        });
+        check(r.result.status === "started" && r.result.runId === t.source, "send was not accepted for its original source");
+        return { requestId: r.requestId, sent: r.sent, at: r.at, key, source: r.result.runId, status: r.result.status };
+      };
+      const history = async () => {
+        const r = await rpc<History>(observer!, "chat.history", { sessionKey: key, inputRunIds: [blue.source], limit: 20 });
+        check(r.result.sessionKey === key && r.result.sessionId === sessionId, "history belongs to another session");
+        return r;
+      };
+      const first = await send(0);
+      await withinTest(gates[0]!.arrived.promise, signal);
+      check(providers[0]?.prompt === amber.prompt, "wrong predecessor model request");
+      const second = await send(1);
+      // The ACK can precede enqueue. Keep the provider gated; select a single response, not facts
+      // from two polls. Transport errors are not retried and the test's abort signal bounds the wait.
+      const admissionRead = await (async () => {
+        for (;;) {
+          signal.throwIfAborted();
+          const r = await history();
+          check(providers.length === 1 && terminals.length === 0, "queue control already lost");
+          if (r.result.inputReceipts?.some((item) =>
+            item.runId === blue.source && item.state === "pending" && item.queued === true) &&
+            r.result.pendingInputs?.items.some((item) =>
+              item.runId === blue.source && item.state === "queued" && item.queued === true)) return r;
+          await delay(50, undefined, { signal });
+        }
+      })();
+      const source = getRpcSource(second.source);
+      check(source, "original second source is not registered");
+      const settled = captureSessionControllerSourceSettlement(source.input);
+      const pending = admissionRead.result;
+      const receipt = pending.inputReceipts?.[0], row = pending.pendingInputs?.items[0];
+      check(pending.inputReceipts?.length === 1 && receipt?.state === "pending" && receipt.runId === second.source &&
+        receipt.queued === true && !receipt.cancelled, "missing public pending/queued input receipt");
+      check(pending.pendingInputs?.items.length === 1 && row?.runId === second.source && row.state === "queued" &&
+        row.queued === true && record(row.message)?.role === "user" && textOf(row.message) === blue.prompt,
+        "missing distinct pending user row");
+      const admission = { at: admissionRead.at, requestId: admissionRead.requestId,
+        key: pending.sessionKey, sessionId: pending.sessionId,
+        receipt: { runId: receipt.runId, state: receipt.state, queued: receipt.queued },
+        row: { id: id(row.id), runId: row.runId, state: row.state, queued: row.queued,
+          role: record(row.message)?.role, text: textOf(row.message) },
+        providers: providers.length, terminals: terminals.length };
+      check(admission.providers === 1 && admission.terminals === 0 && gates[0]!.finish === 0, "invalid first-response gate");
+      const releaseAmber = mark();
+      gates[0]!.release.resolve();
+      await withinTest(
+        awaitGateBeforeSettlement(
+          gates[1]!.arrived.promise,
+          final.promise,
+          "Second-source terminal arrived before the queued provider request",
+        ),
+        signal,
+      );
+      check(providers[1]?.prompt === blue.prompt && fixture.requests.length === 2, "wrong queued model request");
+      const beforeAnswer = await history();
+      const countBlue = (messages: unknown[]) => messages.filter((m) => textOf(m) === blue.answer).length;
+      const held = { at: beforeAnswer.at, requestId: beforeAnswer.requestId,
+        historyAnswers: countBlue(beforeAnswer.result.messages), storedAnswers: countBlue((await storage()).map((r) => r.message)),
+        storageAt: mark(), terminals: terminals.filter((f) => f.payload.runId === blue.source).length };
+      check(held.historyAnswers === 0 && held.storedAnswers === 0 && held.terminals === 0 && gates[1]!.finish === 0,
+        "terminal or answer was present before release");
+      const releaseBlue = mark();
+      gates[1]!.release.resolve();
+      await withinTest(final.promise, signal);
+      const snapshot = async () => {
+        const r = await history(), h = r.result;
+        const joined = pair(h.messages.map((m) => ({ message: m, eventId: record(record(m)?.__openclaw)?.id })));
+        const consumed = h.inputReceipts?.[0];
+        check(h.pendingInputs?.items.length === 0 && h.inputReceipts?.length === 1 && consumed?.state === "consumed" &&
+          consumed.runId === blue.source && consumed.consumedByEventId === joined.user.id, "missing exact consumption join");
+        return { at: r.at, requestId: r.requestId, key: h.sessionKey, sessionId: h.sessionId,
+          pendingCount: h.pendingInputs.items.length,
+          consumed: { runId: consumed.runId, state: consumed.state, consumedByEventId: consumed.consumedByEventId }, ...joined };
+      };
+      const atFinal = await snapshot();
+      // This selection uses only the independently acquired session identity and synthetic prompts/source.
+      const stored = { ...pair(await storage()), at: mark(), key, sessionId };
+      await withinTest(settled, signal);
+      const settlementFence = mark();
+      const afterSettlement = await snapshot();
+      const storedAfterSettlement = { ...pair(await storage()), at: mark(), key, sessionId };
+      const detached = await subscription(false); // Same recipient; flush transport through the post-settlement read.
+      check(terminals.length === 2 && senderHellos === 1 && observerHellos === 1 && closes === 0,
+        "missing/extra terminal or connection continuity lost");
+      const finals = terminals.map(({ at, payload }) => {
+        const i = turns.findIndex((turn) => turn.source === payload.runId);
+        const turn = turns[i], gate = gates[i];
+        check(turn && gate && payload.state === "final" && payload.sessionKey === key && gate.finish > 0 &&
+          gate.finish < at, "early, wrong-source, wrong-session or non-final terminal");
+        const present = Object.hasOwn(payload, "message"), message = record(payload.message);
+        if (present) check(message?.role === "assistant" && textOf(message) === turn.answer &&
+          (message.text === undefined || message.text === turn.answer), "empty or incorrect inline terminal");
+        check(typeof payload.seq === "number" && Number.isSafeInteger(payload.seq) && payload.seq >= 0, "invalid terminal sequence");
+        return { at, key: payload.sessionKey, source: payload.runId, state: payload.state, seq: payload.seq,
+          body: present ? "inline-answer" : "lifecycle-only", ...(present ? { answer: textOf(message) } : {}) };
+      });
+      check(new Set(finals.map((f) => f.source)).size === 2 && providers.length === 2 &&
+        fixture.errors.length === 0, "missing predecessor or duplicate source/provider");
+      for (const s of [atFinal, afterSettlement, storedAfterSettlement]) {
+        expect([s.assistant.id, s.user.id]).toEqual([stored.assistant.id, stored.user.id]);
+      }
+      await writeFile("/evidence/observations.json", JSON.stringify({
+        identity, key, sessionId, senderId, observerId, attached, sends: [first, second], admission,
+        providers: providers.map((q, i) => ({ ...q, finish: gates[i]!.finish })),
+        releaseAmber, held, releaseBlue, finals, atFinal, stored, settlementFence, afterSettlement, storedAfterSettlement, detached,
+      }), { flag: "wx", mode: 0o600 });
+    } finally {
+      for (const g of gates) g.release.resolve();
+      try {
+        if (observer) await disconnectGatewayClient(observer);
+      } finally {
+        try { if (sender) await disconnectGatewayClient(sender); } finally { await fixture.close(); }
+      }
+    }
+  });
