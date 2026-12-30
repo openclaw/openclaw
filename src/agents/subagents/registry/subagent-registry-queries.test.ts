@@ -599,6 +599,27 @@ describe("subagent registry query regressions", () => {
 describe("hasDescendantRunAwaitingSettleFromRuns", () => {
   const requester = "agent:main:main";
 
+  it("stops a scoped existence check before visiting a later descendant", () => {
+    const first = makeRun("first", { endedAt: 20, delivery: { status: "pending" } });
+    const later = makeRun("later", { requesterSessionKey: first.childSessionKey, endedAt: 30 });
+    const index = buildSubagentRunReadIndexFromRuns({
+      runs: toRunMap([first, later]),
+      requesterScope: { sessionKey: requester, agentId: "main" },
+      now: 40,
+    });
+    const laterId = later.runId;
+    const readLaterId = vi.fn(() => laterId);
+    Object.defineProperty(later, "runId", { get: readLaterId });
+
+    expect(index.hasDescendantRunAwaitingSettle(requester, "other", 10)).toBe(true);
+    expect(readLaterId).not.toHaveBeenCalled();
+    expect(index.readDescendantSettleFacts(requester, "other", 10)).toEqual({
+      unsettled: true,
+      active: 0,
+      latestEnd: 30,
+    });
+  });
+
   it("scopes descendants ended during the batch without pruning an old parent", () => {
     const batchCreatedAt = Date.now() - 1_000;
     const parent = makeRun("old-parent", {

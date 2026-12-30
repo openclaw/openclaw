@@ -6,7 +6,10 @@ import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -24,7 +27,7 @@ import {
   requestGuidedOnboardingConsent,
   type GuidedAccessMode,
 } from "./onboard-guided-consent.js";
-import { runManualStage } from "./onboard-guided-manual.js";
+import { noteRecommendedInstalls, runManualStage } from "./onboard-guided-manual.js";
 import { enableDefaultOnboardingInternalHooks } from "./onboard-hooks.js";
 import {
   hasInteractiveOnboardingTty,
@@ -33,11 +36,13 @@ import {
   type GuidedOnboardingHandoffDeps,
   runInteractiveOnboarding,
 } from "./onboard-interactive-runner.js";
+import { existingRosterMessage } from "./onboard-options.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
 export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
   detect?: typeof import("../system-agent/setup-inference.js").detectSetupInference;
   activate?: typeof import("../system-agent/setup-inference.js").activateSetupInference;
+  listSavedCandidates?: typeof import("../system-agent/setup-inference-detect.js").listSavedSetupInferenceRetryCandidates;
   persistRiskAcknowledgement?: (config: OpenClawConfig) => Promise<string | void>;
   persistAccessMode?: (mode: GuidedAccessMode) => Promise<void>;
   handoffMode?: "hatch" | "chat";
@@ -112,9 +117,7 @@ async function runGuidedOnboardingFlow(
   const resumingSetup = localSetup?.status === "pending";
   const hasAuthoredRoster = hasResolvedRosterBeforeMigrations(snapshot);
   if (opts.team && hasAuthoredRoster) {
-    throw new Error(
-      "An agent roster already exists. Use `openclaw agents team create` to add a team.",
-    );
+    throw new Error(existingRosterMessage(opts));
   }
   const firstAgent =
     resumingSetup && localSetup?.teamCoordinatorId && !hasAuthoredRoster
@@ -311,19 +314,10 @@ async function runGuidedOnboardingFlow(
     detection = await detect();
     detectionProgress.stop(t("wizard.guided.detected"));
     if (detection.candidates.length === 0) {
-      await prompter.note(t("wizard.guided.foundNothing"), t("wizard.guided.detectedTitle"));
-      if (detection.recommendedInstalls.length > 0) {
-        const recommendedInstalls = detection.recommendedInstalls.map((install) =>
-          t("wizard.guided.recommendedInstall", {
-            label: install.label,
-            hint: install.hint,
-            website: install.website,
-          }),
-        );
-        await prompter.note(
-          recommendedInstalls.join("\n"),
-          t("wizard.guided.recommendedInstallsTitle"),
-        );
+      // With a free start, the manual stage asks one question instead of listing what is missing.
+      if (!detection.authOptions.some((option) => option.free)) {
+        await prompter.note(t("wizard.guided.foundNothing"), t("wizard.guided.detectedTitle"));
+        await noteRecommendedInstalls(prompter, detection.recommendedInstalls);
       }
     } else {
       const candidates = detection.candidates.map((candidate) =>
@@ -364,14 +358,39 @@ async function runGuidedOnboardingFlow(
     detection = await listManualSetupInferenceDetection();
   }
 
+  // Only a free start brings its choice to guided setup; every other choice opens classic setup.
+  const freeStart = opts.authChoice;
+  if (
+    freeStart &&
+    !detection.authOptions.some((option) => option.free && option.id === freeStart)
+  ) {
+    throw new Error(
+      `Auth choice "${freeStart}" is not available with this configuration. Run ${formatCliCommand("openclaw onboard")} to choose interactively.`,
+    );
+  }
   const resultLines = await runManualStage({
     detection,
+    freeStart,
+    ...(deps.activate
+      ? {}
+      : {
+          findSavedFreeStart: async (authChoice: string) => {
+            const { findSavedFreeStart } = await import("../system-agent/saved-free-start.js");
+            return await findSavedFreeStart({
+              config: existingConfig,
+              agentId: setupAgentId,
+              authChoice,
+            });
+          },
+        }),
     ...(wantsDiscovery
       ? {
           refreshSavedCandidates: async () =>
-            (
-              await import("../system-agent/setup-inference-detect.js")
-            ).listSavedSetupInferenceRetryCandidates(setupAgentId),
+            await (
+              deps.listSavedCandidates ??
+              (await import("../system-agent/setup-inference-detect.js"))
+                .listSavedSetupInferenceRetryCandidates
+            )(setupAgentId),
         }
       : {}),
     config: existingConfig,
@@ -452,6 +471,8 @@ async function runGuidedOnboardingFlow(
       "Another onboarding run owns a different workspace. Retry onboarding with its approved workspace.",
     );
   }
+  const chosenUi = opts.skipUi === true || opts.tui === true;
+  const hostsForegroundGatewayOnDecline = quickstart || (!alreadyConfigured && !chosenUi);
   if (alreadyConfigured) {
     if (!skippedInference) {
       await prompter.note(t("wizard.guided.alreadySetUp"), t("wizard.guided.welcomeTitle"));
@@ -479,13 +500,29 @@ async function runGuidedOnboardingFlow(
     const { canOfferGatewayServiceForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
     // Every fresh guided setup asks before installing a persistent service.
-    const keepGatewayRunning =
-      !skippedInference &&
-      (await canOfferGatewayServiceForOnboarding()) &&
-      (await prompter.confirm({
+    let keepGatewayRunning = false;
+    if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
+      await prompter.note(
+        t(
+          hostsForegroundGatewayOnDecline
+            ? "wizard.guided.quickstartKeepRunningDetailsForeground"
+            : "wizard.guided.quickstartKeepRunningDetails",
+        ),
+        t("wizard.guided.quickstartKeepRunningTitle"),
+      );
+      if (!hostsForegroundGatewayOnDecline) {
+        const installCommand = await formatUserRecoveryCliCommand("gateway install");
+        if (prompter.plain) {
+          await prompter.plain(installCommand);
+        } else {
+          runtime.log(installCommand);
+        }
+      }
+      keepGatewayRunning = await prompter.confirm({
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,
-      }));
+      });
+    }
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
     let failureTitle = t("wizard.guided.setupFailed");
     try {
@@ -534,12 +571,21 @@ async function runGuidedOnboardingFlow(
           ? applied.lines.filter((line) => line !== `Gateway service: ${gateway.error}`)
           : applied.lines;
       if (notes.length > 0) {
-        await prompter.note(notes.join("\n"), t("wizard.guided.localSetupTitle"));
+        const detail = notes.join("\n");
+        const failed = !applied.workspaceReady || gateway.status === "failed";
+        await prompter.note(
+          opts.skipUi && failed ? formatErrorMessage(detail) : detail,
+          t("wizard.guided.localSetupTitle"),
+        );
       }
       if (!applied.workspaceReady) {
         failureTitle = t("wizard.guided.workspaceSetupFailed");
+        const workspaceError =
+          "The agent workspace could not be prepared. Retry onboarding to finish setup.";
         throw new Error(
-          "The agent workspace could not be prepared. Retry onboarding to finish setup.",
+          opts.skipUi && gateway.status === "failed"
+            ? `${workspaceError}\n${gateway.error}`
+            : workspaceError,
         );
       }
       if (gateway.status === "failed") {
@@ -572,7 +618,7 @@ async function runGuidedOnboardingFlow(
         );
       }
       if (opts.skipUi) {
-        const retryCommand = await formatUserCliCommand("onboard --skip-ui");
+        const retryCommand = await formatUserRecoveryCliCommand("onboard --skip-ui");
         throwExpectedCliError(
           `${formatErrorMessage(error)}\nAfter resolving the error, run \`${retryCommand}\` with your other setup options. Omit --reset and --reset-scope to resume setup.`,
         );
@@ -664,8 +710,7 @@ async function runGuidedOnboardingFlow(
       : appliedWorkspace;
   const firstRunChat = !alreadyConfigured && !setupOnly && !teamCoordinatorId;
   // Without a service, fresh setup hosts the Gateway here unless --skip-ui or --tui chose the UI.
-  const chosenUi = opts.skipUi === true || opts.tui === true;
-  if (!gatewayRunsWithoutTerminal && (quickstart || (!alreadyConfigured && !chosenUi))) {
+  if (!gatewayRunsWithoutTerminal && hostsForegroundGatewayOnDecline) {
     await prompter.outro(t("wizard.guided.setupDone"));
     return {
       next: "foreground-gateway",
@@ -686,6 +731,7 @@ async function runGuidedOnboardingFlow(
     const handoff = await runBrowserHatchHandoff({
       config: persistedConfig,
       prompter,
+      continuesInTerminal: true,
       ...(sessionKey ? { sessionKey } : {}),
       ...(handoffAgentId ? { agentId: handoffAgentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),

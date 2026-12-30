@@ -16,6 +16,39 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createUsageTranscriptEntry } from "./session-cost-usage-fixtures.test-support.js";
 import { createUsageCostCollectionAccess } from "./session-cost-usage-refresh-inputs.worker.js";
+import type { UsageCostWorkerDatabase } from "./session-cost-usage-worker.types.js";
+
+function transcriptMessage(index: number) {
+  return {
+    ...createUsageTranscriptEntry(index),
+    id: `msg-${index}`,
+    parentId: index === 1 ? null : `msg-${index - 1}`,
+  };
+}
+
+function createStatsCollection(
+  targetDatabase: UsageCostWorkerDatabase,
+  readOnlyScope: OpenClawAgentDatabaseReadOnlyScope,
+  hooks: Partial<
+    Pick<Parameters<typeof createUsageCostCollectionAccess>[0], "yieldRead" | "readCheckpoints">
+  > = {},
+) {
+  const { agentId, path: storePath } = targetDatabase;
+  return createUsageCostCollectionAccess({
+    input: {
+      kind: "usage-cost",
+      databases: [targetDatabase],
+      stores: [{ agentId, storePath, database: targetDatabase }],
+      archiveStorePaths: [storePath],
+      location: { agentId, databasePath: storePath, storePath, env: process.env },
+      operation: { kind: "refresh", pricingFingerprint: "test" },
+    },
+    target: () => targetDatabase,
+    readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+    yieldRead: async () => {},
+    ...hooks,
+  });
+}
 
 function createStatsFixture() {
   const agentId = "main";
@@ -30,11 +63,7 @@ function createStatsFixture() {
 
   const initialEvents = [
     { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
-    ...Array.from({ length: 300 }, (_, index) => ({
-      ...createUsageTranscriptEntry(index + 1),
-      id: `msg-${index + 1}`,
-      parentId: index === 0 ? null : `msg-${index}`,
-    })),
+    ...Array.from({ length: 300 }, (_, index) => transcriptMessage(index + 1)),
   ];
 
   runOpenClawAgentWriteTransaction(
@@ -63,22 +92,7 @@ function createStatsFixture() {
   const targetDatabase = { agentId, path: database.path };
   const marker = { agentId, sessionId, storePath: database.path };
   const afterPage = vi.fn<() => void>();
-  const collection = createUsageCostCollectionAccess({
-    input: {
-      kind: "usage-cost",
-      databases: [targetDatabase],
-      stores: [{ agentId, storePath: database.path, database: targetDatabase }],
-      archiveStorePaths: [database.path],
-      location: {
-        agentId,
-        databasePath: database.path,
-        storePath: database.path,
-        env: process.env,
-      },
-      operation: { kind: "refresh", pricingFingerprint: "test" },
-    },
-    target: () => targetDatabase,
-    readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
+  const collection = createStatsCollection(targetDatabase, readOnlyScope, {
     yieldRead: async () => afterPage(),
   });
 
@@ -187,6 +201,57 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         expectedBytes,
         readOnlyScope,
       } = createStatsFixture();
+      function mutateTranscript(
+        updatedAt: number,
+        mutate: (db: typeof database.db, updatedAt: number) => void,
+      ) {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => {
+            mutate(db, updatedAt);
+            db.prepare(
+              "UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?",
+            ).run(updatedAt, sessionId);
+          },
+          { agentId, path: database.path },
+        );
+      }
+
+      function rewriteFirstMessage(
+        updatedAt: number,
+        tokens: number,
+        content: string,
+        steerTargetRunId: string,
+      ) {
+        mutateTranscript(updatedAt, (db) => {
+          const rewritten = JSON.stringify({
+            ...createUsageTranscriptEntry(tokens, { content }),
+            id: "msg-1",
+            parentId: null,
+            steerTargetRunId,
+          });
+          db.prepare(
+            "UPDATE transcript_events SET event_json = ?, event_zstd = NULL, event_utf8_bytes = ? WHERE session_id = ? AND seq = 1",
+          ).run(rewritten, Buffer.byteLength(rewritten, "utf8"), sessionId);
+        });
+      }
+
+      function appendTail(
+        db: typeof database.db,
+        createdAt: number,
+        firstSeq: number,
+        firstMessage: number,
+        count = 1,
+      ) {
+        const insert = createTranscriptEventInserter(db, sessionId);
+        for (let index = 0; index < count; index++) {
+          insert({
+            seq: firstSeq + index,
+            createdAt,
+            eventJson: JSON.stringify(transcriptMessage(firstMessage + index)),
+          });
+        }
+      }
+
       const rangeCalls: Array<{ afterSeq: unknown; maxSeq: unknown }> = [];
       // oxlint-disable-next-line typescript/unbound-method -- Preserves the native DatabaseSync receiver.
       const originalPrepare = DatabaseSync.prototype.prepare;
@@ -236,25 +301,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         expect(second[0]).toEqual(first[0]);
 
         // 3. A generation-preserving in-place rewrite changes bytes and bumps mtime without rotating generation.
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            const rewritten = JSON.stringify({
-              ...createUsageTranscriptEntry(999, { content: "rewritten-payload-with-extra-bytes" }),
-              id: "msg-1",
-              parentId: null,
-              steerTargetRunId: "run-12345",
-            });
-            owner.db
-              .prepare(
-                "UPDATE transcript_events SET event_json = ?, event_zstd = NULL, event_utf8_bytes = ? WHERE session_id = ? AND seq = 1",
-              )
-              .run(rewritten, Buffer.byteLength(rewritten, "utf8"), sessionId);
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(2_000, sessionId);
-          },
-          { agentId, path: database.path },
-        );
+        rewriteFirstMessage(2_000, 999, "rewritten-payload-with-extra-bytes", "run-12345");
 
         rangeCalls.length = 0;
         const third = await collection.access.readSqliteStats([marker]);
@@ -273,7 +320,9 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         });
         expect(third[0]?.sizeBytes).not.toBe(first[0]?.sizeBytes);
 
-        // 3b. Even with a persisted checkpoint matching generation and maxSeq, a changed mtime recomputes instead of caching stale bytes.
+        // 3b. With a persisted checkpoint, readSqliteStats skips pageSummary recounting and
+        //     returns header freshness facts (mtimeMs/maxSeq/generation/rewriteUpdatedAtMs) while
+        //     carrying checkpoint size/eventCount estimates for ordering and budgets.
         let activeCheckpoint:
           | {
               eventCount: number;
@@ -289,80 +338,47 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           mtimeMs: 1_000,
           generation: initialGeneration,
         };
-        const checkpointCollection = createUsageCostCollectionAccess({
-          input: {
-            kind: "usage-cost",
-            databases: [targetDatabase],
-            stores: [{ agentId, storePath: database.path, database: targetDatabase }],
-            archiveStorePaths: [database.path],
-            location: {
-              agentId,
-              databasePath: database.path,
-              storePath: database.path,
-              env: process.env,
-            },
-            operation: { kind: "refresh", pricingFingerprint: "test" },
-          },
-          target: () => targetDatabase,
-          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
-          yieldRead: async () => {},
+        const checkpointCollection = createStatsCollection(targetDatabase, readOnlyScope, {
           readCheckpoints: async () => [activeCheckpoint],
         });
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            const rewrittenAgain = JSON.stringify({
-              ...createUsageTranscriptEntry(1000, {
-                content: "rewritten-again-even-longer-payload-for-checkpoint-test",
-              }),
-              id: "msg-1",
-              parentId: null,
-              steerTargetRunId: "run-67890",
-            });
-            owner.db
-              .prepare(
-                "UPDATE transcript_events SET event_json = ?, event_zstd = NULL, event_utf8_bytes = ? WHERE session_id = ? AND seq = 1",
-              )
-              .run(rewrittenAgain, Buffer.byteLength(rewrittenAgain, "utf8"), sessionId);
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(2_500, sessionId);
-          },
-          { agentId, path: database.path },
+        rewriteFirstMessage(
+          2_500,
+          1000,
+          "rewritten-again-even-longer-payload-for-checkpoint-test",
+          "run-67890",
         );
         rangeCalls.length = 0;
         const withStaleCheckpoint = await checkpointCollection.access.readSqliteStats([marker]);
+        expect(rangeCalls).toEqual([]);
+        expect(withStaleCheckpoint[0]).toMatchObject({
+          eventCount: 301,
+          maxSeq: 300,
+          sizeBytes: first[0]!.sizeBytes,
+          lastMutationAtMs: 2_500,
+          generation: initialGeneration,
+          cold: false,
+        });
+        activeCheckpoint = undefined;
+        rangeCalls.length = 0;
+        const uncheckpointedAfterRewrite = await checkpointCollection.access.readSqliteStats([
+          marker,
+        ]);
         expect(rangeCalls).toEqual([
           { afterSeq: -1, maxSeq: 300 },
           { afterSeq: 127, maxSeq: 300 },
           { afterSeq: 255, maxSeq: 300 },
         ]);
-        expect(withStaleCheckpoint[0]?.sizeBytes).toBe(expectedBytes());
-        activeCheckpoint = undefined;
-        rangeCalls.length = 0;
-        const cachedAfterCheckpointRecompute = await checkpointCollection.access.readSqliteStats([
-          marker,
-        ]);
-        expect(rangeCalls).toEqual([]);
-        expect(cachedAfterCheckpointRecompute[0]?.sizeBytes).toBe(expectedBytes());
+        expect(uncheckpointedAfterRewrite[0]?.sizeBytes).toBe(expectedBytes());
 
         // 4. Rewriting/bumping generation invalidates cached prefix and recomputes from scratch.
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            owner.db
-              .prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > 10")
-              .run(sessionId);
-            owner.db
-              .prepare(
-                "INSERT INTO transcript_rewrite_watermarks (session_id, generation, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET generation = excluded.generation, updated_at = excluded.updated_at",
-              )
-              .run(sessionId, "gen-rewrite-1", 3_000);
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(3_000, sessionId);
-          },
-          { agentId, path: database.path },
-        );
-
+        mutateTranscript(3_000, (db) => {
+          db.prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq > 10").run(
+            sessionId,
+          );
+          db.prepare(
+            "INSERT INTO transcript_rewrite_watermarks (session_id, generation, updated_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET generation = excluded.generation, updated_at = excluded.updated_at",
+          ).run(sessionId, "gen-rewrite-1", 3_000);
+        });
         rangeCalls.length = 0;
         const fourth = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([{ afterSeq: -1, maxSeq: 10 }]);
@@ -376,27 +392,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         });
 
         // 5. Appending a sparse tail reuses the cached 11-event prefix, scanning only the new rows.
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            const insert = createTranscriptEventInserter(owner.db, sessionId);
-            for (let index = 0; index < 129; index++) {
-              insert({
-                seq: 4_000_000 + index,
-                createdAt: 4_000,
-                eventJson: JSON.stringify({
-                  ...createUsageTranscriptEntry(11 + index),
-                  id: `msg-${11 + index}`,
-                  parentId: `msg-${10 + index}`,
-                }),
-              });
-            }
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(4_000, sessionId);
-          },
-          { agentId, path: database.path },
-        );
-
+        mutateTranscript(4_000, (db, at) => appendTail(db, at, 4_000_000, 11, 129));
         rangeCalls.length = 0;
         const [sparse] = await collection.access.readSqliteStats([marker]);
         expect(rangeCalls).toEqual([
@@ -410,8 +406,9 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           lastMutationAtMs: 4_000,
         });
 
-        // 6. When a persisted checkpoint lags behind the in-worker cache, the fresher cached prefix wins;
-        //    an in-place rewrite that bumps rewriteUpdatedAtMs invalidates both and forces a full scan.
+        // 6. With a persisted checkpoint, both appends and rewrites skip pageSummary recounting
+        //    and report fresh header maxSeq/mtimeMs/rewriteUpdatedAtMs so the rollup scanner
+        //    decides append vs full replay and computes exact counts from the rows it reads.
         const laggingCheckpoint = {
           eventCount: 11,
           maxSeq: 10,
@@ -420,87 +417,37 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           generation: "gen-rewrite-1",
           rewriteUpdatedAtMs: 3_000,
         };
-        const appendCollection = createUsageCostCollectionAccess({
-          input: {
-            kind: "usage-cost",
-            databases: [targetDatabase],
-            stores: [{ agentId, storePath: database.path, database: targetDatabase }],
-            archiveStorePaths: [database.path],
-            location: {
-              agentId,
-              databasePath: database.path,
-              storePath: database.path,
-              env: process.env,
-            },
-            operation: { kind: "refresh", pricingFingerprint: "test" },
-          },
-          target: () => targetDatabase,
-          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
-          yieldRead: async () => {},
+        const appendCollection = createStatsCollection(targetDatabase, readOnlyScope, {
           readCheckpoints: async () => [laggingCheckpoint],
         });
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            const insert = createTranscriptEventInserter(owner.db, sessionId);
-            insert({
-              seq: 4_000_129,
-              createdAt: 5_000,
-              eventJson: JSON.stringify({
-                ...createUsageTranscriptEntry(140),
-                id: "msg-140",
-                parentId: "msg-139",
-              }),
-            });
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(5_000, sessionId);
-          },
-          { agentId, path: database.path },
-        );
+        mutateTranscript(5_000, (db, at) => appendTail(db, at, 4_000_129, 140));
         rangeCalls.length = 0;
         const [appended] = await appendCollection.access.readSqliteStats([marker]);
-        expect(rangeCalls).toEqual([{ afterSeq: 4_000_128, maxSeq: 4_000_129 }]);
+        expect(rangeCalls).toEqual([]);
         expect(appended).toMatchObject({
-          eventCount: 141,
+          eventCount: 11,
           maxSeq: 4_000_129,
-          sizeBytes: expectedBytes(),
+          sizeBytes: fourth[0]!.sizeBytes,
           lastMutationAtMs: 5_000,
+          generation: "gen-rewrite-1",
+          rewriteUpdatedAtMs: 3_000,
         });
 
-        runOpenClawAgentWriteTransaction(
-          (owner) => {
-            const insert = createTranscriptEventInserter(owner.db, sessionId);
-            insert({
-              seq: 4_000_130,
-              createdAt: 6_000,
-              eventJson: JSON.stringify({
-                ...createUsageTranscriptEntry(141),
-                id: "msg-141",
-                parentId: "msg-140",
-              }),
-            });
-            owner.db
-              .prepare(
-                "UPDATE transcript_rewrite_watermarks SET updated_at = ? WHERE session_id = ?",
-              )
-              .run(6_000, sessionId);
-            owner.db
-              .prepare("UPDATE session_windows SET transcript_updated_at = ? WHERE session_id = ?")
-              .run(6_000, sessionId);
-          },
-          { agentId, path: database.path },
-        );
+        mutateTranscript(6_000, (db, at) => {
+          appendTail(db, at, 4_000_130, 141);
+          db.prepare(
+            "UPDATE transcript_rewrite_watermarks SET updated_at = ? WHERE session_id = ?",
+          ).run(6_000, sessionId);
+        });
         rangeCalls.length = 0;
         const [rewrittenAndAppended] = await appendCollection.access.readSqliteStats([marker]);
-        expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 4_000_130 },
-          { afterSeq: 4_000_116, maxSeq: 4_000_130 },
-        ]);
+        expect(rangeCalls).toEqual([]);
         expect(rewrittenAndAppended).toMatchObject({
-          eventCount: 142,
+          eventCount: 11,
           maxSeq: 4_000_130,
-          sizeBytes: expectedBytes(),
+          sizeBytes: fourth[0]!.sizeBytes,
           lastMutationAtMs: 6_000,
+          generation: "gen-rewrite-1",
           rewriteUpdatedAtMs: 6_000,
         });
       } finally {
@@ -524,9 +471,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
       const events = [
         { type: "session", version: CURRENT_SESSION_VERSION, id: sessionId },
         {
-          ...createUsageTranscriptEntry(1),
-          id: "msg-1",
-          parentId: null,
+          ...transcriptMessage(1),
           padding: "x".repeat(64 * 1024),
         },
       ];
@@ -595,24 +540,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         }
 
         const targetDatabase = { agentId, path: copy };
-        const collection = createUsageCostCollectionAccess({
-          input: {
-            kind: "usage-cost",
-            databases: [targetDatabase],
-            stores: [{ agentId, storePath: copy, database: targetDatabase }],
-            archiveStorePaths: [copy],
-            location: {
-              agentId,
-              databasePath: copy,
-              storePath: copy,
-              env: process.env,
-            },
-            operation: { kind: "refresh", pricingFingerprint: "test" },
-          },
-          target: () => targetDatabase,
-          readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
-          yieldRead: async () => {},
-        });
+        const collection = createStatsCollection(targetDatabase, readOnlyScope);
         const [stats] = await collection.access.readSqliteStats([
           { agentId, sessionId, storePath: copy },
         ]);

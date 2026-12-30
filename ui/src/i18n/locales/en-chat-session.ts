@@ -12,7 +12,6 @@ const enChatSession = {
       contextWindow: "Couldn’t change the context window. Try again. {error}",
       accessProgram: "Couldn’t change the access program. Try again. {error}",
     },
-    savedConversation: "{status} · Saved conversation",
     sessionAutomation: {
       everyDuration: "Every {duration}",
       onceAt: "{day} at {time}",
@@ -93,6 +92,7 @@ const enChatSession = {
     sessionHeader: {
       sideChat: "Side chat",
       people: "People",
+      participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
       mention: "Mention",
@@ -139,6 +139,8 @@ const enChatSession = {
       eventTitleOne: "1 cloud workspace conflict",
       eventTitleMany: "{count} cloud workspace conflicts",
       eventDescription: "OpenClaw kept the local versions where changes conflicted.",
+      folderCopyNote:
+        "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
     },
     skillLearned: {},
     asyncQuestions: {
@@ -214,6 +216,7 @@ const enChatSession = {
       copyPath: en.chat.workspaceFiles.copyPath,
     },
     pendingInputs: {
+      steering: "Steering…",
       sendNow: "Send now",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",

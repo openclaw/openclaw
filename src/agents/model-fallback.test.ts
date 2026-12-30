@@ -47,6 +47,7 @@ import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
+import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
 import { resolveEffectiveModelFallbacks } from "./model-selection-config.js";
 import {
@@ -755,6 +756,29 @@ describe("runWithModelFallback", () => {
     },
   );
 
+  it.each(["timeout", "tls_certificate"] as const)(
+    "tries every model again after a %s without leaving the session suspended",
+    async (reason) => {
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      let online = false;
+      const startsOver = vi.fn(async () => (online = true));
+      const result = await runWithModelFallback({
+        ...configuredFallback("openai/gpt-5.4", ["openai/gpt-5.4-mini"]),
+        sessionId: "offline-session",
+        startsOver,
+        run: async (provider, model) => {
+          if (!online) {
+            throw new FailoverError("Connection failed", { reason, provider, model });
+          }
+          return model;
+        },
+      });
+      expect(result).toMatchObject({ outcome: "completed", result: "gpt-5.4", attempts: [] });
+      expect(startsOver).toHaveBeenCalledOnce();
+      expect(suspend).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps raw provider schema errors in fallback summaries", async () => {
     const rawError =
       "400 The following tools cannot be used with reasoning.effort 'minimal': web_search.";
@@ -1068,6 +1092,48 @@ describe("runWithModelFallback", () => {
     expect(result.provider).toBe("anthropic");
     expect(result.result).toBe("backup");
   });
+
+  it.each([
+    { minutes: 5, first: "fallback" },
+    { minutes: 1, first: "primary" },
+  ])(
+    "previews the first attempt without reserving a probe ($minutes min left)",
+    async ({ minutes, first }) => {
+      const until = Date.now() + minutes * 60_000;
+      const store = apiKeyStore(["primary", "fallback"], {
+        "primary:default": {
+          cooldownUntil: until,
+          cooldownReason: "rate_limit",
+        },
+      });
+      const selection = {
+        ...configuredFallback("primary/m1", ["fallback/ok-model"]),
+        agentDir: installAuthStore(store),
+        agentId: "main",
+        manifestPlugins: emptyManifestPlugins,
+      };
+      const onEligibilityChangeAt = vi.fn();
+      const preview = () =>
+        previewModelFallbackAttempt({ ...selection, authStore: store, onEligibilityChangeAt })
+          ?.provider;
+      const before = [preview(), preview()];
+      expect(onEligibilityChangeAt).toHaveBeenLastCalledWith(
+        minutes === 5 ? until - 120_000 : until,
+      );
+      const started = Date.now();
+      const run = vi.fn(async (provider: string) => provider);
+      const result = await runWithModelFallback({ ...selection, run });
+      expect(run).toHaveBeenCalledOnce();
+      expect(result.provider).toBe(first);
+      expect(before).toEqual([first, first]);
+      expect(preview()).toBe("fallback");
+      if (minutes === 1) {
+        const retry = onEligibilityChangeAt.mock.calls.at(-1)?.[0];
+        expect(retry).toBeGreaterThanOrEqual(started + 30_000);
+        expect(retry).toBeLessThanOrEqual(Date.now() + 30_000);
+      }
+    },
+  );
 
   it.each(["cooldown", "auth-disabled"] as const)(
     "skips unavailable profiles and preserves auth metadata: %s",

@@ -23,6 +23,13 @@ public enum OpenClawChatTypography {
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
     #if os(iOS)
+    static var codeReaderFont: UIFont {
+        let font = UIFont(name: self.monoPostScriptName, size: 13) ?? .monospacedSystemFont(
+            ofSize: 13,
+            weight: .regular)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: font)
+    }
+
     static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
     #endif
 
@@ -59,7 +66,6 @@ public enum OpenClawChatTypography {
         static let cardPadding: CGFloat = 12
         /// Bullets, numbers and struck text step back so the rest of the line leads.
         static let quietInkOpacity = 0.62
-        static let linkUnderlineOpacity = 0.35
         /// Inline code sits on a fill that reaches this far past its glyphs, in prose ems.
         static let inlineCodeInset: CGFloat = 0.27
         static let inlineCodeRadius: CGFloat = 5
@@ -239,6 +245,14 @@ public enum OpenClawChatTypography {
 
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

@@ -50,7 +50,7 @@ Minimal config:
 }
 ```
 
-For multiple accounts, use `channels.signal.accounts` ([shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels)). Each named account needs its own `transport`; the top-level transport belongs only to the implicit `default` account. Account keys are normalized (`Work Phone` runs as `work-phone`). If several keys normalize to the same ID, the exact key wins and Doctor reports the collision.
+For multiple accounts, use `channels.signal.accounts` ([shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels)). Each named account needs its own `transport`; the top-level transport belongs only to the implicit `default` account.
 
 <a id="what-it-is" />
 
@@ -93,7 +93,7 @@ signal-cli -a +<BOT_PHONE_NUMBER> verify <VERIFICATION_CODE>
 4. Configure OpenClaw, then run `openclaw doctor` and `openclaw channels status --probe`. Restart the Gateway if you changed the service's `PATH`.
 5. Message the bot number, then run `openclaw pairing approve signal <PAIRING_CODE>`.
 
-Upstream references: `https://github.com/AsamK/signal-cli` (README), `https://github.com/AsamK/signal-cli/wiki/Registration-with-captcha` (captcha), `https://github.com/AsamK/signal-cli/wiki/Linking-other-devices-(Provisioning)` (linking).
+See the [signal-cli README](https://github.com/AsamK/signal-cli) and its wiki pages on [captchas](https://github.com/AsamK/signal-cli/wiki/Registration-with-captcha) and [linking](<https://github.com/AsamK/signal-cli/wiki/Linking-other-devices-(Provisioning)>).
 
 ## Transports
 
@@ -269,6 +269,8 @@ A mention includes up to four recent photos from that sender (up to 30 minutes b
 
 Set `messages.statusReactions.enabled: true` to show queued/thinking/tool/compaction/done/error reactions. They also need an ack reaction and a matching `messages.ackReactionScope` (`direct`, `group-all`, `group-mentions`, or `all`). `channels.signal.reactionLevel: "off"` disables them.
 
+With the default `messages.ackReactionScope`, a message that joins a running task gets 👍 if it has no status reaction. This includes DMs, and works without `messages.statusReactions`. An empty `ackReaction`, `reactionLevel: "off"`, or any other scope turns it off. In chats where the agent replies only through the message tool, it does not appear.
+
 ## Reactions (message tool)
 
 ```text
@@ -369,7 +371,7 @@ Keys live under `channels.signal`; most also work per account under `channels.si
 | `ignoreAttachments`                                           | boolean                                          |                  | Skip inbound attachment downloads                                                                   |
 | `sendReadReceipts`                                            | boolean                                          |                  | Forward read receipts for allowed DMs                                                               |
 | `dmPolicy`                                                    | `pairing \| allowlist \| open \| disabled`       | `pairing`        | DM access                                                                                           |
-| `allowFrom`                                                   | E.164 or `uuid:<id>`                             |                  | DM allowlist; `open` requires `"*"`                                                                 |
+| `allowFrom`                                                   | E.164 or `uuid:<id>`                             |                  | DM allowlist; `open` admits everyone only with `"*"`                                                |
 | `aliases`                                                     | map                                              |                  | OpenClaw-side target aliases                                                                        |
 | `groupPolicy`                                                 | `open \| allowlist \| disabled`                  | `allowlist`      | Group access                                                                                        |
 | `groupAllowFrom`                                              | group IDs, E.164, `uuid:<id>`                    |                  | Group allowlist                                                                                     |

@@ -32,6 +32,7 @@ import {
   transcriptText,
   window,
 } from "./lib/ios-behavior-grade.mts";
+import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -115,6 +116,7 @@ function fail(message: string): never {
 function run(command: string, args: string[], options: { allowFailure?: boolean } = {}) {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: command === "mobilebuildmcp" ? mobileBuildEnv : undefined,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -177,6 +179,7 @@ if (values.setup) {
   process.exit(0);
 }
 
+const mobileBuildEnv = resolveMobileBuildEnv();
 if (!existsSync(values.app)) {
   fail(`no app at ${values.app}. Build it first (mobilebuildmcp simulator build) or pass --app.`);
 }

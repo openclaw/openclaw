@@ -11,6 +11,7 @@ import {
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
@@ -57,7 +58,10 @@ import { resolveExistingAttemptTranscriptState } from "./attempt-transcript-help
 import type { EmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
+import {
+  installMessageToolTerminalHook,
+  installSwarmCollectorTerminalHook,
+} from "./message-tool-terminal.js";
 import {
   type InitialUserTurnReplayPreparation,
   prepareInitialPersistedUserTurnCohort,
@@ -114,7 +118,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
       runId: attempt.runId,
-      memoryScribe: attempt.completionCheck?.memoryScribe,
+      formatScribeReport:
+        attempt.completionCheck?.memoryScribe?.formatReport ??
+        (attempt.toolBindings?.knowledge_scribe === "conversations"
+          ? (text) => attempt.completionCheck?.conversationScribe?.formatReport(text)
+          : undefined),
     }),
   });
   await resourceLoader.reload();
@@ -134,12 +142,13 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionAgentId: input.sessionAgentId,
   };
 
+  const historyGuard =
+    compactionEnabled &&
+    !input.activeContextEngineInfo?.ownsCompaction &&
+    attempt.trigger !== "memory";
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
-    initialHistoryGuard:
-      compactionEnabled &&
-      !input.activeContextEngineInfo?.ownsCompaction &&
-      attempt.trigger !== "memory",
+    initialHistoryGuard: historyGuard,
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
@@ -203,11 +212,15 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionKey: attempt.sessionKey,
     isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
+  if (attempt.swarmCollector) {
+    installSwarmCollectorTerminalHook(activeSession.agent);
+  }
   input.markStage("agent-session");
 
   return {
     activeSession,
     compactionEnabled,
+    historyGuard,
     allCustomTools,
     ...clientToolRuntime,
     hasDeliveredSourceReply: () => didDeliverSourceReplyViaMessageTool,
@@ -292,6 +305,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         }
         orphanRepairStartedAt = Date.now();
         await sessionManager.reloadPersistedTranscriptAsync(input.abortSignal);
+        if (
+          input.historyGuard &&
+          sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
+            .historyDropped
+        ) {
+          await sessionManager.loadCompactionHistory(input.abortSignal);
+        }
         input.abortSignal?.throwIfAborted();
         const reconcileAfterReloadStartedAt = Date.now();
         foreignInputs = await reconcileForeign?.(
@@ -335,7 +355,17 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
+        // An internal continuation reads saved session mail in place; merging would repeat it.
+        const savedMail =
+          attempt.skipPreparedUserTurnMessage === true &&
+          orphanProvenance?.sourceTool === "sessions_send";
+        if (
+          reconciledCurrentUser ||
+          preserveUnansweredUser ||
+          resumeChildResult ||
+          foreignOrphan ||
+          savedMail
+        ) {
           return undefined;
         }
         if (candidate?.removeLeaf) {
@@ -370,7 +400,8 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   }
   if (orphanRepair) {
     const repairedMessages = sanitizeCompactionReplayMessages(
-      (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      (await sessionManager[sessionManagerReadInitialContext]({ historyGuard: input.historyGuard }))
+        .messages,
       { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     activeSession.agent.state.messages = orphanRepair.removeLeaf
@@ -592,6 +623,9 @@ export async function prepareEmbeddedAttemptSessionManager(
     onUserMessagePersisted: (message, runtimeMessage) => {
       latestPersistedUserMessage = message;
       latestRuntimeUserMessage = runtimeMessage;
+      if (latestUserTurnTranscriptRecorder !== attempt.userTurnTranscriptRecorder) {
+        trackSteeredRecording(attempt.replyOperation, latestUserTurnTranscriptRecorder);
+      }
       if (runtimeMessage) {
         userTranscriptContextRegistry.record(
           runtimeMessage,
@@ -615,16 +649,18 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
-  attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
-    api: attempt.model.api,
-    agentId: input.sessionAgentId,
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-    wireModelId: attempt.model.id,
-    baseUrl: attempt.model.baseUrl,
-    authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
-  });
+  attempt.promptCacheKey = attempt.sessionForkRequest?.recentHistory
+    ? undefined
+    : resolveSessionBoundaryPromptCacheKey({
+        api: attempt.model.api,
+        agentId: input.sessionAgentId,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        wireModelId: attempt.model.id,
+        baseUrl: attempt.model.baseUrl,
+        authProfileId: attempt.authProfileId,
+        promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
+      });
 
   const bootstrapStartedAt = Date.now();
   await input.withOwnedTranscriptWrite(async () => {

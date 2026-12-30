@@ -10,7 +10,10 @@ import {
   clearCronInventory,
   receiveCronInventoryEvent,
 } from "../lib/cron/inventory-connection.ts";
-import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
+import {
+  dropReadyVoice,
+  invalidateModelAuthStatusRequests,
+} from "../lib/model-auth-request-state.ts";
 import {
   clearModelCatalogCache,
   beginModelCatalogSnapshot,
@@ -160,6 +163,7 @@ export function createGatewayMetadataObserver(
       ) {
         invalidateUserPreferences(previous.client);
         clearCronInventory(previous.client);
+        dropReadyVoice(previous.client);
         invalidateModelAuthStatusRequests(previous.client);
         clearModelCatalogCache(previous.client);
         invalidateChatMetadataStore(previous.client);
@@ -188,6 +192,7 @@ export function createGatewayMetadataObserver(
     ): GatewayEventFrame | undefined {
       if (host.client) {
         receiveCronInventoryEvent(host.client, event);
+        dropReadyVoice(host.client, event);
       }
       if (event.event !== "models.snapshot") {
         return event;

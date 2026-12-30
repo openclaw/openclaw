@@ -28,14 +28,20 @@ function assistantWithReplay(): AssistantMessage {
   };
 }
 
-it.each([false, true])(
-  "preserves historical cost availability across worker boundaries (priced=%s)",
-  async (priced) => {
+it.each([
+  undefined,
+  { totalOrigin: "provider-billed" },
+  { status: "partial" },
+  { status: "unavailable" },
+] as const)(
+  "preserves historical cost availability across worker boundaries (%o)",
+  async (marker) => {
+    const priced = marker !== undefined;
     const original = assistantWithReplay();
     const { cost, ...tokens } = original.usage;
     const message: AssistantHistoryMessage = {
       ...original,
-      usage: priced ? { ...tokens, cost: { ...cost, totalOrigin: "provider-billed" } } : tokens,
+      usage: priced ? { ...tokens, cost: { ...cost, ...marker } } : tokens,
     };
     const launch = toWorkerTranscriptMessage(message, "launch");
     if (!launch || launch.kind !== "complete") {
@@ -71,8 +77,6 @@ it.each([false, true])(
         usage: message.usage,
       }),
     ).toBe(priced);
-    expect(message.usage).toEqual(
-      priced ? { ...tokens, cost: { ...cost, totalOrigin: "provider-billed" } } : tokens,
-    );
+    expect(message.usage).toEqual(priced ? { ...tokens, cost: { ...cost, ...marker } } : tokens);
   },
 );

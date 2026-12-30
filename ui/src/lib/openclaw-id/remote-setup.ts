@@ -1,14 +1,21 @@
 import {
+  bytesToBase64url,
   clientRecoveryPublicKey,
   gatewayKeyId,
   issueOwnerKit,
-  nativeRecoveryMlDsa87,
   prepareClawBinding,
   prepareGrantSnapshot,
   proveOwnership,
+  sha256,
+  utf8,
   type BindingRequest,
+  type RecoveryMlDsa87Provider,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { OpenClawIdStatusResult } from "./types.ts";
+
+export const canSetUpRemoteAccess = (status: OpenClawIdStatusResult) =>
+  status.channel === "local_operator" || status.remoteAccessSetup === "personal_admin";
 
 export type FormerPeople = {
   ownerDevices: { label: string; state: "waiting" | "reconnected" }[];
@@ -36,16 +43,6 @@ export function distinguishMembers<T extends { accountId: string; label: string 
   });
 }
 
-export async function supportsOwnerKit() {
-  try {
-    const probe = await nativeRecoveryMlDsa87.derive(new Uint8Array(32));
-    await probe.sign(new Uint8Array(1));
-    await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
 type Target = {
   accountId: string;
   hostname: string;
@@ -57,14 +54,27 @@ type Target = {
   gatewayKeyId: string;
   scopeDigest: string;
 };
+export type RemoteSetupApproval = {
+  bindingDigest: string;
+  expiresAtMs: number;
+  prove: () => Promise<string>;
+};
+
+/**
+ * Creates the owner kit for a new attempt. The time-limited binding approval is
+ * requested separately through `approve`, after the owner has saved the kit.
+ */
 export async function prepareRemoteSetup(
   client: GatewayBrowserClient,
+  provider: RecoveryMlDsa87Provider,
   expected: Pick<Target, "accountId" | "hostname" | "audience">,
   guard: () => void,
   started: () => void,
+  credential: () => { idToken?: string; ownerAccountId?: string } = () => ({}),
 ) {
   const target = await client.request<Target>("openclawId.authority", {
     action: "setup_key",
+    ...credential(),
     hostname: expected.hostname,
   });
   started();
@@ -81,8 +91,8 @@ export async function prepareRemoteSetup(
     kit,
     context,
     publicKey: ownerKey,
-  } = await issueOwnerKit(target, target.gatewayKeyId, nativeRecoveryMlDsa87);
-  const recoveryKey = await clientRecoveryPublicKey(kit, context, nativeRecoveryMlDsa87);
+  } = await issueOwnerKit(target, target.gatewayKeyId, provider);
+  const recoveryKey = await clientRecoveryPublicKey(kit, context, provider);
   const { grantId, scopeDigest, hostname } = target;
   const initial = { ...context, hostname };
   const { grantDigest } = await prepareGrantSnapshot(
@@ -99,36 +109,43 @@ export async function prepareRemoteSetup(
     },
   );
   guard();
-  const approval = await client.request<{
-    request: BindingRequest;
-    bindingDigest: string;
-    expiresAtMs: number;
-  }>("openclawId.authority", {
-    action: "setup_prepare",
-    keys: { ownerKey, rootPin: context.rootPin, recoveryKey },
-  });
-  const plan = await prepareClawBinding({
-    kind: "setup",
-    initial,
-    ownerKey,
-    gatewayKey: target.gatewayKey,
-    audience: target.audience,
-    grantDigest,
-    challenge: approval.request.challenge,
-  });
-  if (
-    approval.request.kind !== "setup" ||
-    plan.bindingDigest !== approval.bindingDigest ||
-    !Number.isFinite(approval.expiresAtMs)
-  ) {
-    throw new Error("Setup changed");
-  }
-  guard();
   return {
     kit,
     hostname,
-    bindingDigest: plan.bindingDigest,
-    expiresAtMs: approval.expiresAtMs,
-    prove: () => proveOwnership(kit, plan.owner, nativeRecoveryMlDsa87),
+    subject: { accountId: context.accountId, clawId: context.clawId },
+    kitId: bytesToBase64url(await sha256(utf8(ownerKey))).slice(0, 12),
+    async approve(): Promise<RemoteSetupApproval> {
+      const approval = await client.request<{
+        request: BindingRequest;
+        bindingDigest: string;
+        expiresAtMs: number;
+      }>("openclawId.authority", {
+        action: "setup_prepare",
+        ...credential(),
+        keys: { ownerKey, rootPin: context.rootPin, recoveryKey },
+      });
+      const plan = await prepareClawBinding({
+        kind: "setup",
+        initial,
+        ownerKey,
+        gatewayKey: target.gatewayKey,
+        audience: target.audience,
+        grantDigest,
+        challenge: approval.request.challenge,
+      });
+      if (
+        approval.request.kind !== "setup" ||
+        plan.bindingDigest !== approval.bindingDigest ||
+        !Number.isFinite(approval.expiresAtMs)
+      ) {
+        throw new Error("Setup changed");
+      }
+      guard();
+      return {
+        bindingDigest: plan.bindingDigest,
+        expiresAtMs: approval.expiresAtMs,
+        prove: () => proveOwnership(kit, plan.owner, provider),
+      };
+    },
   };
 }

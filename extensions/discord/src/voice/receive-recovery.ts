@@ -56,12 +56,7 @@ function isAbortLikeReceiveError(err: unknown): boolean {
   }
   const name = "name" in err && typeof err.name === "string" ? err.name : "";
   const message = "message" in err && typeof err.message === "string" ? err.message : "";
-  return (
-    name === "AbortError" ||
-    message === "Premature close" ||
-    message.includes("The operation was aborted") ||
-    message.includes("aborted")
-  );
+  return name === "AbortError" || message === "Premature close" || message.includes("aborted");
 }
 
 function isOpusDecodeInvalidPacketError(err: unknown): boolean {

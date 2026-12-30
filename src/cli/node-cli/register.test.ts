@@ -1,7 +1,9 @@
 import { Command } from "commander";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
+import { createProgramContext } from "../program/context.js";
+import { setProgramContext } from "../program/program-context.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),
@@ -50,6 +52,9 @@ const expiredCode = encodePairingSetupCode({ ...pairingPayload, expiresAtMs: 1 }
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.loadNodeHostConfig.mockResolvedValue(null);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 it.each([
@@ -112,6 +117,26 @@ it.each([
   await run(args);
   expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
     expect.objectContaining({ commands: ["fixture.list", "fixture.read"] }),
+  );
+});
+
+it.each(["linux", "win32"] as const)("passes pre-.env CA on %s", async (platform) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  const program = new Command().exitOverride();
+  program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
+  setProgramContext(
+    program,
+    createProgramContext({
+      runtimeRecoveryEnv: {
+        NODE_EXTRA_CA_CERTS: "./shell-ca.pem",
+        [platform === "win32" ? "node_use_system_ca" : "NODE_USE_SYSTEM_CA"]: "0",
+      },
+    }),
+  );
+  registerNodeCli(program);
+  await program.parseAsync(["node", "install"], { from: "user" });
+  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
+    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem", shellUseSystemCa: "0" }),
   );
 });
 
@@ -180,6 +205,8 @@ it.each([
     "--no-tls cannot be combined with --tls-fingerprint",
   ],
   [["--tls-fingerprint", "sha256:abc123"], expect.stringContaining("Invalid TLS fingerprint")],
+  [["--pair", ""], "Invalid pairing setup code or URL."],
+  [["--pair-if-needed", ""], "Invalid pairing setup code or URL."],
   [["--pair", expiredCode], "Pairing setup code has expired."],
 ] as const)("rejects invalid connection flags %j before starting the host", async (args, error) => {
   await run("run", ...args);

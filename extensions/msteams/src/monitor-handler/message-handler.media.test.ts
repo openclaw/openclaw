@@ -1,3 +1,6 @@
+import { useAttachmentTestTransport } from "../attachments/transport.test-support.js";
+const installAttachmentTestTransport = useAttachmentTestTransport();
+import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig } from "../../runtime-api.js";
 import { resolveMSTeamsRequestTimeoutMs } from "../request-timeout.js";
@@ -42,6 +45,25 @@ const dmConfig: MSTeamsConfig = { dmPolicy: "open", allowFrom: ["*"] };
 const dmConversation = { id: "a:bot-framework-dm", conversationType: "personal" };
 const pdf = { contentType: "application/pdf", kind: "document" as const };
 const document = (path: string) => ({ path, ...pdf });
+const nativeUrl = (id: string) =>
+  `https://smba.trafficmanager.net/amer/v3/attachments/${id}/views/original`;
+const inlineUrl = (id: string) => `https://us-api.asm.skype.com/v1/objects/${id}/views/imgo`;
+const nativeImage = (id: string) => ({ contentType: "image/*", contentUrl: nativeUrl(id) });
+const inlineImage = (id: string) =>
+  `<img itemtype="http://schema.skype.com/AMSImage" src="${inlineUrl(id)}" itemid="${id}">`;
+const pictureA = "0-eus-d4-00000000000000000000000000000001";
+const pictureB = "0-eus-d4-00000000000000000000000000000002";
+const bothPictures = [
+  nativeImage(pictureA),
+  nativeImage(pictureB),
+  ...html(inlineImage(pictureA) + inlineImage(pictureB)),
+];
+const emoji =
+  '<img src="https://statics.teams.cdn.office.net/evergreen-assets/emoji/smile/default/30_f.png" alt="🙂">';
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
 const teamData = (id: string) => ({ team: { id }, channel: { id: "19:channel@thread.tacv2" } });
 function setup(
   config: MSTeamsConfig = {},
@@ -191,4 +213,100 @@ describe("Teams inbound media recovery", () => {
       });
     },
   );
+  it.each([
+    {
+      name: "one picture whose HTML copy is refused",
+      attachments: [nativeImage(pictureA), ...html(inlineImage(pictureA))],
+      available: [nativeUrl(pictureA)],
+      images: 1,
+      missing: 0,
+    },
+    {
+      name: "one picture where only the first of two HTML copies arrives",
+      attachments: [
+        nativeImage(pictureA),
+        ...html(inlineImage(pictureA) + inlineImage(pictureA).replace("imgo", "imgpsh")),
+      ],
+      available: [inlineUrl(pictureA)],
+      images: 1,
+      missing: 0,
+    },
+    {
+      name: "one picture with every copy refused",
+      attachments: [nativeImage(pictureA), ...html(inlineImage(pictureA))],
+      available: [],
+      images: 0,
+      missing: 1,
+    },
+    {
+      name: "two pictures that both arrive",
+      attachments: bothPictures,
+      available: [nativeUrl(pictureA), nativeUrl(pictureB)],
+      images: 2,
+      missing: 0,
+    },
+    {
+      name: "two pictures with one refused",
+      attachments: bothPictures,
+      available: [nativeUrl(pictureA)],
+      images: 1,
+      missing: 1,
+    },
+    {
+      name: "an HTML picture that is not the native one",
+      attachments: [nativeImage(pictureA), ...html(inlineImage(pictureB))],
+      available: [nativeUrl(pictureA)],
+      images: 1,
+      missing: 1,
+    },
+    {
+      name: "a picture beside a missing file",
+      attachments: [
+        nativeImage(pictureA),
+        { contentType: "application/pdf", name: "report.pdf" },
+        ...html(inlineImage(pictureA)),
+      ],
+      available: [nativeUrl(pictureA)],
+      images: 1,
+      missing: 1,
+    },
+    {
+      name: "a picture beside an emoji",
+      attachments: [nativeImage(pictureA), ...html(inlineImage(pictureA) + emoji)],
+      available: [nativeUrl(pictureA)],
+      images: 1,
+      missing: 0,
+    },
+  ])("counts each picture once: $name", async ({ attachments, available, images, missing }) => {
+    const { downloadMSTeamsAttachments } = await vi.importActual<
+      typeof import("../attachments/download.js")
+    >("../attachments/download.js");
+    media.mockImplementation(downloadMSTeamsAttachments);
+    const tokenHosts = new Set<string>();
+    installAttachmentTestTransport({
+      fetchFn: vi.fn<typeof fetch>(async (input, init) => {
+        const url = resolveRequestUrl(input);
+        if (new Headers(init?.headers).has("Authorization")) {
+          tokenHosts.add(new URL(url).hostname);
+        }
+        return available.includes(url)
+          ? new Response(new Uint8Array(png), { headers: { "content-type": "image/png" } })
+          : new Response("unauthorized", { status: 401 });
+      }),
+    });
+    await setup(dmConfig).handle({
+      conversation: dmConversation,
+      channelData: {},
+      entities: [],
+      text: "what is this?",
+      attachments,
+    });
+    const facts = context().media ?? [];
+    expect(context().BodyForAgent).toBe(
+      missing ? "what is this?\n\n[msteams attachment unavailable]" : "what is this?",
+    );
+    expect(facts.filter((fact) => fact.path)).toHaveLength(images);
+    expect(facts.filter((fact) => !fact.path)).toHaveLength(missing);
+    expect([...tokenHosts].filter((host) => host.endsWith("skype.com"))).toEqual([]);
+  });
 });
