@@ -212,10 +212,8 @@ async function observe(kind: Kind, options: { listed: boolean; way?: Way }) {
 function expectStarted(kind: Kind, seen: Awaited<ReturnType<typeof observe>>) {
   const detail = JSON.stringify({ kind, seen });
   expect(seen.enabled, detail).toBe(true);
-  if (kind === "agent turn") {
+  if (kind === "agent turn" || kind === "reminder") {
     expect(seen.modelRequests, detail).toBeGreaterThan(0);
-  } else if (kind === "reminder") {
-    expect(seen.status, detail).toBe("ok");
   } else {
     expect(seen.ran, detail).toBe(true);
   }
@@ -230,7 +228,11 @@ it.each(hostKinds)("refuses a former chat owner's %s and says so", async (kind) 
   expect(seen, JSON.stringify(seen)).toMatchObject({
     enabled: true,
     ran: false,
-    error: expect.stringContaining("The access of the person who started it has ended."),
+    error: expect.stringContaining(
+      kind === "stream"
+        ? "its owner can no longer run it"
+        : "The access of the person who started it has ended.",
+    ),
     alerted: true,
   });
 });
