@@ -674,6 +674,7 @@ private fun SessionRow(
   val active = session.key == currentSessionKey
   val hasChildren = entry.hasChildren
   val collapsedDescendantState = entry.descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) }
+  val projectViewSignals = entry.projectViewSignals(collapsedDescendantState)
   val showWakeTime = filter == SessionFilter.Snoozed
   val subtitle =
     collapsedDescendantState?.presentationLabel()
@@ -817,7 +818,7 @@ private fun SessionRow(
                   }
                 }
               }
-              SessionDescendantSignals(collapsedDescendantState, visible = compact)
+              SessionDescendantSignals(projectViewSignals ?: collapsedDescendantState, visible = compact || projectViewSignals != null)
             }
             if (showWakeTime) {
               Text(text = metadata, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2)
@@ -1306,7 +1307,10 @@ internal data class SessionTreeEntry(
   val depth: Int,
   val hasChildren: Boolean,
   val descendantState: SessionDescendantState = SessionDescendantState(),
-)
+  val projectViewStatus: SessionDescendantState = SessionDescendantState(),
+) {
+  fun projectViewSignals(collapsedDescendantState: SessionDescendantState?): SessionDescendantState? = projectViewStatus.takeIf { it.hasActionableState }?.merge(collapsedDescendantState ?: SessionDescendantState())
+}
 
 internal data class SessionDescendantState(
   val containsCurrent: Boolean = false,
@@ -1497,6 +1501,18 @@ internal fun buildSessionTreeSections(
         ) { state, child -> state.merge(ownState(child)).merge(descendantState(child)) }
     }
 
+  fun family(session: ChatSessionEntry): List<ChatSessionEntry> = listOf(session) + childrenByParent[session.key].orEmpty().flatMap(::family)
+
+  fun projectViewStatus(session: ChatSessionEntry): SessionDescendantState {
+    if (!groupByProject) return SessionDescendantState()
+    val members = family(session)
+    return SessionDescendantState(
+      hasRunning = members.any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) },
+      hasFailure = members.any { unseenSessionFailure(it) != null },
+      hasAttention = members.any { ownState(it).hasAttention || hasPendingRequest(it) },
+    )
+  }
+
   fun flatten(
     session: ChatSessionEntry,
     depth: Int,
@@ -1510,6 +1526,7 @@ internal fun buildSessionTreeSections(
           depth = depth,
           hasChildren = children.isNotEmpty(),
           descendantState = descendantState(session),
+          projectViewStatus = projectViewStatus(session),
         ),
       )
       if (session.key !in collapsedSessionKeys) {
@@ -1518,22 +1535,9 @@ internal fun buildSessionTreeSections(
     }
   }
 
-  fun family(session: ChatSessionEntry): List<ChatSessionEntry> = listOf(session) + childrenByParent[session.key].orEmpty().flatMap(::family)
-
-  fun familyState(root: ChatSessionEntry): SessionDescendantState = ownState(root).merge(descendantState(root))
-
   val sections =
     if (groupByProject) {
-      groupSessionEntriesByProject(
-        roots = roots,
-        knownGroups = knownGroups,
-        needsAttention = { root ->
-          familyState(root).hasAttention || family(root).any { hasPendingRequest(it) || unseenSessionFailure(it) != null }
-        },
-        isWorking = { root ->
-          family(root).any { it.hasActiveSubagentRun == true || (it.hasActiveRun == true && isSessionRunActive(it.hasActiveRun, it.status)) }
-        },
-      )
+      groupSessionEntriesByProject(roots, knownGroups = knownGroups)
     } else {
       groupSessionEntries(roots, knownGroups = knownGroups)
     }

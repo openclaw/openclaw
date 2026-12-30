@@ -63,7 +63,7 @@ class SessionProjectGroupingTest {
   }
 
   @Test
-  fun attentionWorkingAndPinnedStayAboveProjectsAndFamiliesStayTogether() {
+  fun attentionAndWorkingThreadsStayInTheirProjectAndShowStatusOnTheRow() {
     val nowMs = 1_000L
     val entries =
       listOf(
@@ -90,24 +90,41 @@ class SessionProjectGroupingTest {
       )
     assertEquals(
       listOf(
-        "Needs attention: approval-parent,>approval-child,failed,declared",
-        "Working: running-parent,>running-child",
-        "Pinned: pin",
-        "atlas: seen-failure,expired,parent,>child",
+        "Pinned: approval-parent,>approval-child,pin",
+        "atlas: failed,seen-failure,declared,expired,running-parent,>running-child,parent,>child",
         "#Research: manual",
         "Ungrouped: plain",
       ),
       layout(sections),
     )
+    assertEquals(
+      mapOf(
+        "approval-parent" to ATTENTION,
+        "approval-child" to ATTENTION,
+        "failed" to SessionDescendantState(hasFailure = true),
+        "declared" to ATTENTION,
+        "running-parent" to RUNNING,
+        "running-child" to RUNNING,
+      ),
+      statuses(sections),
+    )
     assertEquals(entries.toSet(), sections.flatMap { it.entries }.map { it.session }.toSet())
   }
 
   @Test
-  fun collapsedParentStillPlacesItsFamilyByHiddenChildState() {
-    val entries = listOf(session("parent", ATLAS), session("child", parent = "parent"))
-    val sections =
-      buildSessionTreeSections(entries, collapsedSessionKeys = setOf("parent"), groupByProject = true, hasPendingRequest = { it.key == "child" })
-    assertEquals(listOf("Needs attention: parent"), layout(sections))
+  fun parentShowsChildStatusWhetherCollapsedOrExpanded() {
+    val entries = listOf(session("parent", ATLAS), session("child", parent = "parent").copy(hasActiveRun = true))
+    for (collapsed in listOf(emptySet(), setOf("parent"))) {
+      val sections =
+        buildSessionTreeSections(entries, collapsedSessionKeys = collapsed, groupByProject = true, hasPendingRequest = { it.key == "child" })
+      val parent = sections.single().entries.first()
+      assertEquals("atlas", sections.single().title)
+      assertEquals(ATTENTION.merge(RUNNING), parent.projectViewStatus)
+      assertEquals(ATTENTION.merge(RUNNING), parent.projectViewSignals(null))
+    }
+    val off = buildSessionTreeSections(entries, hasPendingRequest = { it.key == "child" })
+    val offParent = off.single().entries.first()
+    assertEquals(null, offParent.projectViewSignals(null))
   }
 
   @Test
@@ -128,8 +145,8 @@ class SessionProjectGroupingTest {
       layout(buildSessionTreeSections(entries, groupByProject = true)),
     )
     assertEquals(
-      listOf("Needs attention: parent,>filed-child,>>filed-grandchild", "other: detached"),
-      layout(buildSessionTreeSections(entries, groupByProject = true, hasPendingRequest = { it.key == "filed-grandchild" })),
+      mapOf("parent" to ATTENTION, "filed-child" to ATTENTION, "filed-grandchild" to ATTENTION),
+      statuses(buildSessionTreeSections(entries, groupByProject = true, hasPendingRequest = { it.key == "filed-grandchild" })),
     )
   }
 
@@ -151,7 +168,7 @@ class SessionProjectGroupingTest {
         session("stopped", ATLAS).copy(status = "running", hasActiveRun = false),
         session("finished", ATLAS).copy(status = "done", hasActiveRun = true),
       )
-    assertEquals(listOf("Working: running,subagent", "atlas: stopped,finished"), layout(buildSessionTreeSections(live, groupByProject = true)))
+    assertEquals(mapOf("running" to RUNNING, "subagent" to RUNNING), statuses(buildSessionTreeSections(live, groupByProject = true)))
   }
 
   @Test
@@ -174,6 +191,12 @@ class SessionProjectGroupingTest {
       "${if (section.isCategory) "#" else ""}${section.title}: $rows"
     }
 
+  private fun statuses(sections: List<SessionTreeSection>): Map<String, SessionDescendantState> =
+    sections
+      .flatMap { it.entries }
+      .filter { it.projectViewStatus.hasActionableState }
+      .associate { it.session.key to it.projectViewStatus }
+
   private fun source(json: String): SessionProjectSource = SessionProjectSource.parse(Json.parseToJsonElement(json).jsonObject)
 
   private fun session(
@@ -193,6 +216,8 @@ class SessionProjectGroupingTest {
     )
 
   private companion object {
+    val ATTENTION = SessionDescendantState(hasAttention = true)
+    val RUNNING = SessionDescendantState(hasRunning = true)
     const val ATLAS = """{"spawnedWorkspaceDir":"/src/atlas"}"""
     const val OTHER = """{"spawnedWorkspaceDir":"/src/other"}"""
   }
