@@ -1580,7 +1580,18 @@ struct GatewayNodeSessionTests {
         for _ in 0..<20 {
             try await WebSocketTaskBox(task: task).sendPing(timeout: .seconds(5))
         }
-        try await WebSocketTaskBox(task: task).sendPing(timeout: .zero) { true }
+        let held = FakeGatewayWebSocketTask()
+        held.holdPongs()
+        let socket = WebSocketTaskBox(task: held)
+        try await socket.sendPing(timeout: .zero) {
+            await held.waitForPings(count: 1)
+            held.finishPongs()
+            return true
+        }
+        await #expect(throws: URLError(.timedOut)) {
+            try await socket.sendPing(timeout: .zero) { false }
+        }
+        held.finishPongs()
     }
 
     @Test
