@@ -57,20 +57,18 @@ import { hasDirectSessionRun, hasOpenSessionTurn, isChatBusy } from "./run-lifec
 
 registerChatMessageMetadataEnglish();
 
-export function chatSendDisplayTarget(
+export function chatSendJoinsRun(
   host: ChatHost,
   runId: string | undefined,
   canJoinRun: boolean,
-): Pick<ChatQueueItem, "displayTargetRunId" | "waitingForInjection"> {
+): true | undefined {
   const finishing =
     host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
-  if (canJoinRun && !finishing && hasDirectSessionRun(host)) {
-    const { activeRunId, ids } = chatSendActiveRun(host);
-    if (activeRunId !== runId && !(runId && ids?.includes(runId))) {
-      return { waitingForInjection: true, displayTargetRunId: activeRunId ?? null };
-    }
+  if (!canJoinRun || finishing || (!hasDirectSessionRun(host) && !isChatBusy(host))) {
+    return undefined;
   }
-  return { displayTargetRunId: null, waitingForInjection: undefined };
+  const { activeRunId, ids } = chatSendActiveRun(host);
+  return runId && (activeRunId === runId || ids?.includes(runId)) ? undefined : true;
 }
 
 export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {

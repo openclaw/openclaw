@@ -269,7 +269,7 @@ export async function sendMessageDiscord(
           channel_id: resultChannelId,
         },
         fallbackChannelId: channelId,
-        kind: "text",
+        kind: starterComponents?.length || starterEmbeds?.length ? "card" : "text",
         threadId,
       });
       deliveredResults.push(starterResult);

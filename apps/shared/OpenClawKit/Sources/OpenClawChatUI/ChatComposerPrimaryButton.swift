@@ -165,7 +165,7 @@ extension OpenClawChatComposer {
     /// Ends the mark: the reply registered (live Stop takes over), the message went to the offline
     /// queue, or the send gave the draft back.
     private var replyMarkEnded: Bool {
-        self.viewModel.pendingRunCount > 0 || !self.viewModel.healthOK ||
+        self.viewModel.pendingRunCount > 0 || !self.viewModel.healthOK || self.viewModel.hasOnlyHeldRuns ||
             (!self.viewModel.isSubmittingDraft && !self.viewModel.isSending && self.viewModel.hasDraftToSend)
     }
     #endif

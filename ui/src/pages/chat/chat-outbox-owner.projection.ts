@@ -31,7 +31,6 @@ export type QueuedMessageEdit = {
   replyToId?: string;
   replyTarget?: ChatReplyTarget | null;
   readonly sessionKey: string;
-  // An inline edit belongs to the live pane even when its source has only a legacy bucket address.
   readonly paneSessionKey: string;
   source: ChatQueueItem;
   sourceWasDurable: boolean;

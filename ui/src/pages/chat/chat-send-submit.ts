@@ -83,7 +83,11 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { canJoinSessionTurn, canSteerSessionTurn } from "./chat-send-queue-state.ts";
+import {
+  canJoinSessionTurn,
+  canSteerSessionTurn,
+  chatSendJoinsRun,
+} from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -684,7 +688,7 @@ async function submitChat(
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
     const directRun = hasDirectSessionRun(host);
-    const applyRunPolicy = directRun || awaitingInitialHistory;
+    const applyRunPolicy = directRun || isChatBusy(host) || awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -700,12 +704,16 @@ async function submitChat(
       !intent &&
       followUpMode !== "queue" &&
       (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
-    const inheritedSteer =
+    const keepsSubmissionOrder =
       followUpMode === "steer" &&
       !opts.followUpMode &&
       !host.settings?.chatFollowUpMode &&
-      !inlineEdit;
-    const activeRunQueueMode = allowFollowUpDuringRun && !inheritedSteer ? followUpMode : undefined;
+      !inlineEdit &&
+      (guard.reservation?.ordered ||
+        reconnectSafeQueuedSendState(host) === "waiting-reconnect" ||
+        host.chatQueue.some((item) => item.sendState === "waiting-reconnect"));
+    const activeRunQueueMode =
+      allowFollowUpDuringRun && !keepsSubmissionOrder ? followUpMode : undefined;
     const queuedText =
       quotedMessage === submitted.text && mentionOffset === 0
         ? submitted
@@ -986,6 +994,13 @@ async function submitChat(
     const allowActiveRunSend = intent
       ? isChatBusy(host) || canSteerSessionTurn(host)
       : allowFollowUpDuringRun;
+    queued.waitingForInjection = chatSendJoinsRun(
+      host,
+      sendRunId,
+      allowActiveRunSend &&
+        !awaitingInitialHistory &&
+        (Boolean(intent) || (!keepsSubmissionOrder && followUpMode !== "interrupt")),
+    );
     recovery ??= clear();
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     if (foreground()) {

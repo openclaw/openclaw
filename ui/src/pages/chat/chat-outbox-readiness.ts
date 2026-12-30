@@ -66,7 +66,7 @@ import {
   reconnectSafeQueuedSendState,
 } from "./chat-send-eligibility.ts";
 import {
-  chatSendDisplayTarget,
+  chatSendJoinsRun,
   hasAttemptedChatDelivery,
   queuedChatRejectionState,
   waitForQueuedChatHistory,
@@ -102,11 +102,13 @@ const resetRetryState = (
   const retry: ChatQueueItem = {
     ...entry,
     ...(isFailedChatInput(entry)
-      ? chatSendDisplayTarget(
-          host,
-          entry.sendRunId,
-          entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget),
-        )
+      ? {
+          waitingForInjection: chatSendJoinsRun(
+            host,
+            entry.sendRunId,
+            entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget),
+          ),
+        }
       : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,

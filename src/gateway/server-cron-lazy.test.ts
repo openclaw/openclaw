@@ -89,8 +89,7 @@ describe("createLazyGatewayCronState", () => {
     expect(buildGatewayCronService).not.toHaveBeenCalled();
     expect(lazy.cron.getJob("demo")).toBeUndefined();
     expect(lazy.cron.getLoadedJobs()).toBeUndefined();
-    const lineage = { clawId: "claw", rootPub: "root" };
-    expect(lazy.cron.openClawIdResetImpact?.(lineage)).toBeNull();
+    expect(lazy.cron.openClawIdResetImpact?.()).toBeNull();
     expect(buildGatewayCronService).not.toHaveBeenCalled();
     try {
       await runInDetachedAsyncContext(() => lazy.cron.status());
@@ -105,8 +104,8 @@ describe("createLazyGatewayCronState", () => {
     cron.readCreatorChannels.mockResolvedValueOnce(check);
     await expect(lazy.cron.readCreatorChannels("job", check)).resolves.toBe(check);
     expect(cron.readCreatorChannels).toHaveBeenCalledWith("job", check);
-    expect(lazy.cron.openClawIdResetImpact?.(lineage)).toEqual({ enabled: 1, disabled: 2 });
-    expect(cron.openClawIdResetImpact).toHaveBeenCalledWith(lineage);
+    expect(lazy.cron.openClawIdResetImpact?.()).toEqual({ enabled: 1, disabled: 2 });
+    expect(cron.openClawIdResetImpact).toHaveBeenCalledOnce();
     expect(lazy.readHeartbeatSummary).toBe(state.readHeartbeatSummary);
     expect(observedBroker === broker).toBe(true);
     expect(observedReadOnlyScope).toBe(true);

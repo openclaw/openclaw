@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -11,9 +11,11 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { activeRuns } from "../agents/code-mode-state.js";
+import { exportTrajectoryCommand } from "../commands/export-trajectory.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../shared/provider-refusal-notice.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
@@ -34,6 +36,8 @@ const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
 const OVERLOADED_PRIMARY = "overloaded-primary";
+const DROP_SECRET = "synthetic-expired-7f3a91";
+const BRACKETED_RESET = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${DROP_SECRET}`;
 const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 
 type Scenario = {
@@ -47,6 +51,7 @@ type Scenario = {
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
   overloadWaitsSeconds?: readonly number[];
+  droppedConnections?: { message: string; count: number; status?: number };
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -107,7 +112,11 @@ function scenarioAgent({
   pausedProgramThenDrop,
   primaryUnreachable,
   overloadWaitsSeconds,
+  droppedConnections,
 }: Scenario): string {
+  if (droppedConnections) {
+    return backup === "none" ? "dropped-solo" : "dropped";
+  }
   if (overloadWaitsSeconds) {
     return backup === "none" ? "overloaded-solo" : "overloaded";
   }
@@ -172,6 +181,24 @@ async function startSuite() {
                   },
                 ]),
                 () => response.destroy(),
+              );
+              return;
+            }
+            const drops = scenario.droppedConnections;
+            if (drops && requests.length > 1) {
+              response.end(
+                requests.length > drops.count + 1
+                  ? anthropicTextTurn(model, ANSWER, "msg_answer", 3, 2)
+                  : anthropicStream([
+                      {
+                        type: "message_start",
+                        message: { id: "msg_reset", usage: { input_tokens: 3, output_tokens: 8 } },
+                      },
+                      {
+                        type: "error",
+                        error: { type: "api_error", message: drops.message, status: drops.status },
+                      },
+                    ]),
               );
               return;
             }
@@ -338,6 +365,11 @@ async function startSuite() {
     },
     "answered",
   );
+  for (const agentId of ["dropped", "dropped-solo"]) {
+    await state.writeJson(`agents/${agentId}/agent/settings.json`, {
+      retry: { provider: { maxRetries: 1 } },
+    });
+  }
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -349,6 +381,8 @@ async function startSuite() {
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        dropped: refusedAgent([backupRef]),
+        "dropped-solo": refusedAgent([]),
         unreachable: {
           workspace: state.workspaceDir,
           model: { primary: unreachablePrimaryRef, fallbacks: [backupRef] },
@@ -477,6 +511,7 @@ async function startSuite() {
     );
     const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
     return {
+      sessionKey,
       status: completed.status,
       shown: JSON.stringify([chatEvents, history.messages]),
       history: history.messages,
@@ -509,19 +544,24 @@ async function startSuite() {
         { timeout: TURN_TIMEOUT_MS, interval: 250 },
       )
       .toBeDefined();
-    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
+    return { sessionKey: "", status: entry?.status, shown: JSON.stringify(entry), history: [] };
   };
 
   return {
     close,
+    stateDir: state.stateDir,
+    workspaceDir: state.workspaceDir,
     async run(next: Scenario) {
       scenario = next;
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
       await rm(effects, { force: true });
-      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
+      const { sessionKey, status, shown, history } = await (next.route === "chat"
+        ? runChat()
+        : runScheduled());
       const outcome = {
+        sessionKey,
         status,
         lifecycleErrors: [...lifecycleErrors],
         replies: chatEvents.filter((event) =>
@@ -799,5 +839,132 @@ it.each<[string, Omit<Scenario, "route">]>([
     expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
     expect(outcome.shown).toContain('"failoverReason":"overloaded"');
     expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
+  },
+);
+
+it.each([
+  { name: "a bracketed IPv6 address", message: BRACKETED_RESET },
+  { name: "no brackets", message: "read tcp 192.0.2.1:52044: read: connection reset by peer" },
+])(
+  "continues from the recorded tool result after a dropped connection: $name",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ message }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      droppedConnections: { message, count: 1 },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.lastBody.split('"tool_result"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.lifecycleErrors).toEqual([]);
+    expect(outcome.replies).toEqual([expect.objectContaining({ state: "final" })]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+  },
+);
+
+it.each(["answers", "none"] as const)(
+  "stops retrying a connection that keeps dropping after a tool (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, count: 100 },
+    });
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+    if (backup === "none") {
+      const replies = JSON.stringify(outcome.replies);
+      expect(replies).toContain("Lost the connection to the AI service.");
+      expect(replies).not.toContain("Malformed diagnostic JSON");
+    }
+  },
+);
+
+it(
+  "keeps a credential in a dropped connection out of the Gateway log and an export",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    if (!suite) {
+      throw new Error("Gateway has not started");
+    }
+    const logFile = path.join(suite.stateDir, "dropped-connection.log");
+    setLoggerOverride({ level: "debug", file: logFile });
+    try {
+      const outcome = await runSilentTurn({
+        route: "chat",
+        backup: "none",
+        droppedConnections: { message: BRACKETED_RESET, count: 100 },
+      });
+      await expect
+        .poll(async () => await readFile(logFile, "utf8").catch(() => ""))
+        .toContain("Model request failed");
+      const exported: string[] = [];
+      await exportTrajectoryCommand(
+        {
+          sessionKey: outcome.sessionKey,
+          workspace: suite.workspaceDir,
+          output: "drop",
+          json: true,
+        },
+        { log: () => {}, error: () => {}, exit: () => {} },
+      );
+      const exports = path.join(suite.workspaceDir, ".openclaw", "trajectory-exports", "drop");
+      for (const entry of await readdir(exports, { withFileTypes: true })) {
+        if (entry.isFile()) {
+          exported.push(await readFile(path.join(entry.parentPath, entry.name), "utf8"));
+        }
+      }
+      expect(exported.join("\n")).toContain("Save the note, then tell me when it is done.");
+      expect(exported.join("\n")).not.toContain(DROP_SECRET);
+      expect(await readFile(logFile, "utf8")).not.toContain(DROP_SECRET);
+    } finally {
+      setLoggerOverride(null);
+    }
+  },
+);
+
+it.each([
+  { name: "a malformed error with no known cause", message: '{"unexpected": [1, 2' },
+  {
+    name: "a masked rate limit",
+    message: "[2001:db8::10] Rate limit reached. Try again in 4 seconds",
+  },
+])("does not retry $name", { timeout: TURN_TIMEOUT_MS + 30_000 }, async ({ message }) => {
+  const outcome = await runSilentTurn({
+    route: "chat",
+    backup: "answers",
+    droppedConnections: { message, count: 100 },
+  });
+  expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+  expect(outcome.effects).toEqual(["ran"]);
+});
+
+// Keep these last. A rejected sign-in puts the shared primary on cooldown.
+it.each(["none", "answers"] as const)(
+  "does not retry a masked reset with a rejected sign-in (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, status: 401, count: 100 },
+    });
+    expect(outcome.models).toEqual([
+      REFUSING_PRIMARY,
+      REFUSING_PRIMARY,
+      ...(backup === "answers" ? [BACKUP] : []),
+    ]);
+    expect(outcome.effects).toEqual(["ran"]);
   },
 );
