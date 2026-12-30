@@ -303,10 +303,8 @@ fn fresh_install_shows_the_unsafe_folder_and_safe_repair_instead_of_reinstalling
         let refusal = serde_json::json!({"action":"install", "ok":false, "error":guidance});
         fs::write(fixture.0.join("install-refusal"), refusal.to_string()).unwrap();
         let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
-        assert_eq!(
-            error,
-            format!("Bundled runtime activation failed: {guidance}")
-        );
+        let expected = format!("Bundled runtime activation failed: {guidance}");
+        assert_eq!(error, expected);
         assert_eq!(fixture.installs(), 1);
     }
 }
@@ -314,22 +312,32 @@ fn fresh_install_shows_the_unsafe_folder_and_safe_repair_instead_of_reinstalling
 #[cfg(target_os = "linux")]
 #[test]
 fn fresh_install_rechecks_only_transient_startup_maintenance_without_reinstalling() {
-    for (reason, busy) in [
-        ("OpenClaw state is undergoing offline maintenance by sqlite-maintenance process 42, started now; retry when it finishes.", true),
-        ("database disk image is malformed", false),
-    ] {
+    let busy = "OpenClaw state is undergoing offline maintenance by sqlite-maintenance process 42, started now; retry when it finishes.";
+    let corrupt = "database disk image is malformed";
+    for (reason, expired) in [(busy, false), (busy, true), (corrupt, false)] {
         let fixture = Fixture::new();
         fixture.write_state(&fixture.absent());
         let message = format!("Gateway status failed: shared state database inspection was interrupted at /home/test/state.db: {reason}");
-        let refusal = serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}});
+        let refusal =
+            serde_json::json!({"ok":false,"error":{"type":"cli_error","message":message}});
         fs::write(fixture.0.join("startup-refusal"), refusal.to_string()).unwrap();
-        let result = fresh(&fixture.cli(), &fixture.runtime(), &|| true);
+        let cli = fixture.cli();
+        let runtime = fixture.runtime();
+        let result = if expired {
+            let confirmed = inspect(&cli).unwrap();
+            perform(&cli, &runtime, &confirmed, true, &|| true, Duration::ZERO).map(|_| ())
+        } else {
+            fresh(&cli, &runtime, &|| true)
+        };
         assert!(fixture.0.join("observed-refusal").is_file());
         assert_eq!(fixture.installs(), 1);
-        if busy {
-            result.unwrap();
-        } else {
-            assert!(result.unwrap_err().contains(reason));
+        match (expired, reason) {
+            (true, _) => {
+                let error = result.unwrap_err();
+                assert!(error.contains("maintenance") && !error.contains("--force"));
+            }
+            (_, r) if r == busy => result.unwrap(),
+            _ => assert!(result.unwrap_err().contains(corrupt)),
         }
     }
 }

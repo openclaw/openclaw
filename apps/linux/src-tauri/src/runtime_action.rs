@@ -464,13 +464,19 @@ fn perform(
         loop {
             check_current(is_current)?;
             let output = status_output(cli, true)?;
-            if !(fresh && !output.status.success() && startup_maintenance(&output.stdout)) {
+            let maintenance = fresh && !output.status.success() && startup_maintenance(&output.stdout);
+            if !maintenance {
                 let observed = parse_status(output)?;
                 if observed.check_health(runtime, fresh)? {
                     return Ok(observed);
                 }
             }
             if Instant::now() >= deadline {
+                if maintenance {
+                    return Err(ActivationError::Guidance(
+                        "The Gateway is installed. Wait for database maintenance to finish, then check Gateway status again.".into(),
+                    ));
+                }
                 return Err(UNHEALTHY.into());
             }
             thread::sleep(Duration::from_secs(2));
