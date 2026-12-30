@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  emptySqliteCounts,
+  observeParentSqlite,
+} from "../../../test/helpers/sqlite-parent-observer.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
@@ -310,6 +314,8 @@ describe("conversation registry", () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await updateSessionLastRouteInScope(sessionScope(key), route);
     await closeOpenClawAgentDatabasesAsync(tempDir);
+    const observer = observeParentSqlite();
+    observe(observer.restore);
     const rows = await list({
       channel: "telegram",
       threadAddresses: { accountId: "work", threadIds: ["82"], targets: ["-1008:topic:82"] },
@@ -317,7 +323,13 @@ describe("conversation registry", () => {
     expect(rows).toMatchObject([{ conversationRef: identity.conversationRef, threadId: "82" }]);
     expect(rows[0]).not.toHaveProperty("sessionKey");
     expect(rows[0]).not.toHaveProperty("observedFromSession");
+    const matches = await list({
+      channel: "telegram",
+      conversationRefs: rows.map((row) => row.conversationRef),
+    });
+    expect(matches).toMatchObject([{ conversationRef: identity.conversationRef, sessionKey: key }]);
     expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+    expect(observer.counts).toEqual(emptySqliteCounts());
   });
 
   it("keeps an imported forum title when only the parent is named across a database restart", async () => {
@@ -1011,27 +1023,32 @@ describe("conversation registry", () => {
           updatedAt,
         });
       }, options);
-    write(0, 10);
+    const first = { guildId: "first-guild" };
+    const second = { guildId: "second-guild" };
+    const readLinks = () =>
+      Promise.all(identities.map(({ conversationRef }) => read(conversationRef)));
+    write(0, 10, first);
     const receipts = watchFacts();
-    write(1, 20, { guildId: "receipt-guild" });
-    expect(await read(identities[0]!.conversationRef)).toMatchObject({
-      role: "related",
-      lastSeenAt: 20,
-    });
-    expect(await read(identities[1]!.conversationRef)).toMatchObject({
-      role: "primary",
-      lastSeenAt: 20,
-      routeContext: { guildId: "receipt-guild" },
-    });
+    write(1, 20, second);
+    const committed = await readLinks();
+    expect(committed).toMatchObject([
+      { role: "related", lastSeenAt: 20, routeContext: first },
+      { role: "primary", lastSeenAt: 20, routeContext: second },
+    ]);
     const committedReceipts = [...receipts];
     expect(() =>
       runOpenClawAgentWriteTransaction(() => {
-        write(0, 30);
+        write(0, 30, { guildId: "rolled-back" });
         throw new Error("rollback conversation");
       }, options),
     ).toThrow("rollback conversation");
     expect(receipts).toEqual(committedReceipts);
-    expect(await read(identities[1]!.conversationRef)).toHaveProperty("role", "primary");
+    expect(await readLinks()).toEqual(committed);
+    write(0, 40);
+    expect(await readLinks()).toMatchObject([
+      { role: "primary", lastSeenAt: 40, routeContext: first },
+      { role: "related", lastSeenAt: 40, routeContext: second },
+    ]);
   });
 
   it("publishes binding facts without transporting large catalogue metadata", async () => {
