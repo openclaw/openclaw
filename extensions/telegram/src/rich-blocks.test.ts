@@ -376,6 +376,94 @@ describe("splitTelegramRichBlocks", () => {
     ).toEqual(children);
   });
 
+  it.each([32_768, 32_767])(
+    "keeps one summary of length %i when photo captions cannot fit beside it",
+    (length) => {
+      const summary = "s".repeat(length);
+      const photos = Array.from({ length: 21 }, (_, index): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index + 1}.jpg` },
+        caption: { text: `photo-${index + 1}` },
+      }));
+      const blocks = [...photos, paragraph("abc")];
+      const pages = splitTelegramRichMessageTextChunks({
+        plan: buildTelegramRichBlocksPlan([{ type: "details", summary, blocks }], {
+          skipEntityDetection: true,
+        }),
+        textLimit: 32_768,
+      });
+      const chunks = pages.map((page) => page.richMessage.blocks);
+
+      expectBudget(chunks, "chars", 32_768);
+      expectBudget(chunks, "media", 20);
+      expect(chunks).toEqual([
+        [paragraph(summary)],
+        photos.slice(0, 20),
+        [...photos.slice(20), paragraph("abc")],
+      ]);
+      expect(pages.map((page) => page.plainText).join("\n")).toBe(
+        inputRichBlocksToPlainText([paragraph(summary), ...blocks]),
+      );
+    },
+  );
+
+  it.each([0, 20])(
+    "keeps a list intact when a summary leaves one character (%i photos)",
+    (count) => {
+      const summary = "s".repeat(32_767);
+      const photos = Array.from({ length: count }, (_, index) => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+        caption: { text: "x" },
+      }));
+      const figures = photos
+        .map(
+          ({ photo }) => `<figure><img src="${photo.media}"/><figcaption>x</figcaption></figure>`,
+        )
+        .join("");
+      const plan = buildTelegramRichMarkdownPlan(
+        `<details><summary>${summary}</summary><ul><li>${figures}<p>abc</p></li></ul></details>`,
+        { skipEntityDetection: true },
+      );
+      const pages = splitTelegramRichMessageTextChunks({ plan, textLimit: 32_768 });
+
+      expect(pages).toHaveLength(2);
+      expect(pages.map((page) => page.richMessage.blocks)).toEqual([
+        [paragraph(summary)],
+        [{ type: "list", items: [{ blocks: [...photos, paragraph("abc")] }] }],
+      ]);
+    },
+  );
+
+  it("paginates plain details using the remaining local text budget", () => {
+    const wrap = (text: string): InputRichBlock => ({
+      type: "details",
+      summary: "label",
+      blocks: [paragraph(text)],
+    });
+    expect(splitTelegramRichBlocks([wrap("abcdef")], { textLimit: 8 })).toEqual([
+      [wrap("abc")],
+      [wrap("def")],
+    ]);
+  });
+
+  it("counts outer summaries against Telegram's text limit when the local target is exhausted", () => {
+    const photos = Array.from({ length: 21 }, (_, index): InputRichBlock => ({
+      type: "photo",
+      photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+      caption: { text: "c".repeat(1_000) },
+    }));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary: "a".repeat(90),
+      blocks: [{ type: "details", summary: "b".repeat(12_679), blocks }],
+    });
+    const chunks = splitTelegramRichBlocks([wrap(photos)], { textLimit: 100 });
+
+    expectBudget(chunks, "chars", 32_768);
+    expect(chunks).toEqual([[wrap(photos.slice(0, 19))], [wrap(photos.slice(19))]]);
+  });
+
   it("splits table rows and album media without duplicating captions", () => {
     const table: InputRichBlock = {
       type: "table",

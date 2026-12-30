@@ -11,9 +11,10 @@ import {
 import { splitTelegramPlainTextChunks } from "./rich-plain-fallback.js";
 
 export const TELEGRAM_RICH_MEDIA_LIMIT = 20;
+export const TELEGRAM_RICH_TEXT_LIMIT = 32_768;
 
 type RichBlockBudget = { chars: number; blocks: number; media: number };
-type RichBlockLimits = { textLimit: number; blockLimit: number };
+type RichBlockLimits = { textLimit: number; textCapacity: number; blockLimit: number };
 
 function addRichBlockBudget(left: RichBlockBudget, right: RichBlockBudget): RichBlockBudget {
   return {
@@ -124,11 +125,14 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   return pieces;
 }
 
-function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits): InputRichBlock[] {
-  const { textLimit, blockLimit } = limits;
-  if (!exceedsRichBlockLimits(measureInputRichBlocks([block]), limits)) {
+function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits): InputRichBlock[] {
+  const size = measureInputRichBlocks([block]);
+  if (!exceedsRichBlockLimits(size, target)) {
     return [block];
   }
+  const limits =
+    size.media > TELEGRAM_RICH_MEDIA_LIMIT ? { ...target, textLimit: target.textCapacity } : target;
+  const { textLimit, blockLimit } = limits;
   if (block.type === "pre") {
     const language = block.language;
     return splitTelegramPlainTextChunks(block.text, textLimit).map((piece) =>
@@ -156,18 +160,43 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
           : countRichTextChars(block.caption?.text ?? "") +
             countRichTextChars(block.caption?.credit ?? "");
     const remainingText = textLimit - wrapperChars;
+    const textCapacity = limits.textCapacity - wrapperChars;
+    const minimumPages = Math.max(1, Math.ceil(size.media / TELEGRAM_RICH_MEDIA_LIMIT));
+    const fragmentsBody =
+      block.type === "details" &&
+      wrapperChars > textCapacity &&
+      size.chars - wrapperChars > minimumPages * textCapacity;
+    const pieces =
+      textCapacity > 0 && !fragmentsBody
+        ? splitNormalizedRichBlocks(block.blocks, {
+            textLimit: remainingText > 0 ? remainingText : textCapacity,
+            textCapacity,
+            blockLimit: Math.max(1, blockLimit - 1),
+          })
+        : undefined;
     if (
-      (block.blocks.length === 0 ||
-        remainingText < 0 ||
-        (remainingText === 0 && measureInputRichBlocks(block.blocks).chars > 0)) &&
-      measureInputRichBlocks(block.blocks).media <= TELEGRAM_RICH_MEDIA_LIMIT
+      !pieces ||
+      (wrapperChars > 0 &&
+        size.chars > limits.textCapacity &&
+        pieces.some((inner) => measureInputRichBlocks(inner).chars > textCapacity))
     ) {
+      const unwrapped: InputRichBlock[] = [...block.blocks];
+      if (block.type === "details") {
+        unwrapped.unshift({ type: "paragraph", text: block.summary });
+      } else {
+        if (block.type !== "blockquote" && block.caption) {
+          unwrapped.push({ type: "paragraph", text: block.caption.text });
+        }
+        const credit = block.type === "blockquote" ? block.credit : block.caption?.credit;
+        if (credit !== undefined) {
+          unwrapped.push({ type: "paragraph", text: credit });
+        }
+      }
+      return unwrapped.flatMap((child) => splitOversizedRichBlock(child, limits));
+    }
+    if (pieces.length === 0) {
       return [block];
     }
-    const pieces = splitTelegramRichBlocks(block.blocks, {
-      textLimit: Math.max(1, remainingText),
-      blockLimit: Math.max(1, blockLimit - 1),
-    });
     if (block.type === "blockquote") {
       return pieces.map((inner, index) =>
         index === pieces.length - 1 && block.credit !== undefined
@@ -218,12 +247,13 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
   if (block.type === "list") {
     const expandedItems: typeof block.items = [];
     for (const item of block.items) {
-      if (measureInputRichBlocks(item.blocks).media <= TELEGRAM_RICH_MEDIA_LIMIT) {
+      const itemSize = measureInputRichBlocks(item.blocks);
+      if (itemSize.media <= TELEGRAM_RICH_MEDIA_LIMIT && itemSize.chars <= limits.textCapacity) {
         expandedItems.push(item);
         continue;
       }
-      for (const blocks of splitTelegramRichBlocks(item.blocks, {
-        textLimit,
+      for (const blocks of splitNormalizedRichBlocks(item.blocks, {
+        ...limits,
         blockLimit: Math.max(1, blockLimit - 2),
       })) {
         expandedItems.push({ ...item, blocks });
@@ -242,18 +272,24 @@ function splitOversizedRichBlock(block: InputRichBlock, limits: RichBlockLimits)
   return [block];
 }
 
+function splitNormalizedRichBlocks(
+  blocks: readonly InputRichBlock[],
+  limits: RichBlockLimits,
+): InputRichBlock[][] {
+  const expanded = blocks.flatMap((block) => splitOversizedRichBlock(block, limits));
+  return groupRichBlockItems(expanded, limits, (block) => measureInputRichBlocks([block]));
+}
+
 export function splitTelegramRichBlocks(
   blocks: readonly InputRichBlock[],
   options: { blockLimit?: number; textLimit?: number } = {},
 ): InputRichBlock[][] {
-  const blockLimit = Math.max(1, Math.floor(options.blockLimit ?? 500));
-  const textLimit = Math.max(1, Math.floor(options.textLimit ?? 32_768));
-  if (blocks.length === 0) {
-    return [];
-  }
-  const limits = { textLimit, blockLimit };
-  const expanded = normalizeInputRichBlocks(blocks).flatMap((block) =>
-    splitOversizedRichBlock(block, limits),
-  );
-  return groupRichBlockItems(expanded, limits, (block) => measureInputRichBlocks([block]));
+  return splitNormalizedRichBlocks(normalizeInputRichBlocks(blocks), {
+    blockLimit: Math.max(1, Math.floor(options.blockLimit ?? 500)),
+    textLimit: Math.max(
+      1,
+      Math.min(TELEGRAM_RICH_TEXT_LIMIT, Math.floor(options.textLimit ?? TELEGRAM_RICH_TEXT_LIMIT)),
+    ),
+    textCapacity: TELEGRAM_RICH_TEXT_LIMIT,
+  });
 }

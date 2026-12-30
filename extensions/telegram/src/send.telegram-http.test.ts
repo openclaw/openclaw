@@ -36,12 +36,12 @@ import {
 } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 
-const mediaMarkdown = (count: number) =>
+const mediaMarkdown = (count: number, separator = "\n\n") =>
   Array.from(
     { length: count },
     (_, index) =>
       `<figure><img src="https://example.com/${index + 1}.jpg"/><figcaption>photo-${index + 1}</figcaption></figure>`,
-  ).join("\n\n");
+  ).join(separator);
 
 describe("Telegram physical send acceptance over HTTP", () => {
   const fixture = useTelegramHttpFixture();
@@ -83,28 +83,64 @@ describe("Telegram physical send acceptance over HTTP", () => {
     );
   });
 
-  it.each(["details", "tg-collage"])(
-    "keeps all media and tail when %s wrapper text exceeds the local text target",
-    async (wrapper) => {
+  it.each([
+    { wrapper: "details", length: 101, captioned: false, list: false },
+    { wrapper: "tg-collage", length: 101, captioned: false, list: false },
+    { wrapper: "details", length: 100, captioned: true, list: false },
+    { wrapper: "details", length: 101, captioned: true, list: false },
+    { wrapper: "details", length: 99, captioned: true, list: true },
+  ])(
+    "keeps ordered pages when $wrapper uses $length of 100 characters (captioned: $captioned, list: $list)",
+    async ({ wrapper, length, captioned, list }) => {
+      const label = "s".repeat(length);
       const urls = Array.from({ length: 21 }, (_, index) => `https://example.com/${index + 1}.jpg`);
-      const label = "s".repeat(101);
+      const inside = list ? "abc" : "Read this after the last photo.";
+      const body = list
+        ? `<ul><li>${mediaMarkdown(21, "")}<p>${inside}</p></li></ul>`
+        : captioned
+          ? `${mediaMarkdown(21, "")}<div>${inside}</div>`
+          : urls.map((url) => `<img src="${url}"/>`).join("");
       const tag = wrapper === "details" ? "summary" : "figcaption";
-      const text = `<${wrapper}><${tag}>${label}</${tag}>${urls
-        .map((url) => `<img src="${url}"/>`)
-        .join("")}</${wrapper}>\n\nTAIL`;
-      await sendMessageTelegram("123", text, {
+      const text = `<${wrapper}><${tag}>${label}</${tag}>${body}</${wrapper}>\n\nTAIL`;
+      const result = await sendMessageTelegram("123", text, {
         cfg: { channels: { telegram: { ...cfg.channels.telegram, richMessages: true } } },
         api: bot.api,
         textLimit: 100,
       });
-      expect(requests.every(({ method }) => method === "sendRichMessage")).toBe(true);
-      const pages = requests.map(({ fields }) => JSON.stringify(fields.rich_message));
-      const delivered = pages.map((page) => page.match(/https:\/\/example\.com\/\d+\.jpg/g) ?? []);
-      expect(delivered.map((media) => media.length).filter(Boolean)).toEqual([20, 1]);
-      expect(delivered.flat()).toEqual(urls);
-      expect(pages.at(-1)).toContain("TAIL");
-      expect(pages.filter((page) => page.includes(label))).toHaveLength(
-        wrapper === "details" ? 2 : 1,
+
+      const photos = urls.map((media, index) => {
+        const photo = { type: "photo", media };
+        return captioned
+          ? { type: "photo", photo, caption: { text: `photo-${index + 1}` } }
+          : { type: "photo", photo };
+      });
+      const first = photos.slice(0, 20);
+      const last = photos.slice(20);
+      const tail = { type: "paragraph", text: "TAIL" };
+      const details = (blocks: unknown[]) => ({
+        type: "details",
+        summary: label,
+        blocks: list ? [{ type: "list", items: [{ blocks }] }] : blocks,
+      });
+      const expected =
+        wrapper === "details"
+          ? [
+              [details(first)],
+              [details(captioned ? [...last, { type: "paragraph", text: inside }] : last)],
+              [tail],
+            ]
+          : [
+              [{ type: "collage", caption: { text: label }, blocks: first }],
+              [{ type: "collage", blocks: last }, tail],
+            ];
+      expect(requests).toEqual(
+        expected.map((blocks) => ({
+          method: "sendRichMessage",
+          fields: { chat_id: "123", rich_message: { blocks } },
+        })),
+      );
+      expect(result.receipt?.platformMessageIds).toEqual(
+        expected.map((_, index) => String(index + 1)),
       );
     },
   );
