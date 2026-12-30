@@ -130,8 +130,7 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
-      const currentCfg = readConfig();
-      const cfg = resolveIrcEventConfig(currentCfg, account);
+      const cfg = resolveIrcEventConfig(readConfig(), account);
       if (!cfg) {
         return { kind: "completed" };
       }
@@ -201,10 +200,10 @@ export async function monitorIrcProvider(
       const allowNameMatching = isDangerousNameMatchingEnabled(account.config);
 
       const dmPolicy = account.config.dmPolicy ?? "pairing";
-      const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
+      const defaultGroupPolicy = resolveDefaultGroupPolicy(startupCfg);
       const { groupPolicy, providerMissingFallbackApplied } =
         resolveAllowlistProviderRuntimeGroupPolicy({
-          providerConfigPresent: currentCfg.channels?.irc !== undefined,
+          providerConfigPresent: startupCfg.channels?.irc !== undefined,
           groupPolicy: account.config.groupPolicy,
           defaultGroupPolicy,
         });
@@ -222,11 +221,11 @@ export async function monitorIrcProvider(
       });
 
       const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-        cfg,
+        cfg: startupCfg,
         surface: CHANNEL_ID,
       });
-      const hasControlCommand = core.channel.text.hasControlCommand(rawBody, cfg);
-      const mentionRegexes = core.channel.mentions.buildMentionRegexes(cfg);
+      const hasControlCommand = core.channel.text.hasControlCommand(rawBody, startupCfg);
+      const mentionRegexes = core.channel.mentions.buildMentionRegexes(startupCfg);
       const mentionNick = context.connectedNick.trim() || account.nick;
       const explicitMentionRegex = mentionNick
         ? new RegExp(
@@ -266,7 +265,7 @@ export async function monitorIrcProvider(
           channelId: CHANNEL_ID,
           accountId: account.accountId,
           identity: ircIngressIdentity,
-          cfg,
+          cfg: startupCfg,
           readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
         })
         .message({
