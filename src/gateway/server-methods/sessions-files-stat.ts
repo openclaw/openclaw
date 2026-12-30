@@ -28,6 +28,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 import {
   createWorkspaceFileSearchBudget,
   getSessionWorkspaceFile,
+  type WorkspaceFileProbeResult,
   searchWorkspaceFileNames,
 } from "./workspace-files.js";
 
@@ -36,6 +37,17 @@ type SessionFileStatAnswer = {
   status: SessionFileStatStatus;
   retryable?: true;
 };
+
+function classifyProbe(result: WorkspaceFileProbeResult): SessionFileStatAnswer {
+  if (result.reason === "probe_retry") {
+    return { status: "unknown", retryable: true };
+  }
+  if (result.reason === "probe_unknown") {
+    return { status: "unknown" };
+  }
+  return { status: result.file && !result.file.missing ? "file" : "missing" };
+}
+
 type SessionFileStatReference = SessionsFilesStatParams["files"][number];
 type LoadedSessionFileRoot = Parameters<Parameters<typeof withSessionFileRoot>[2]>[0];
 
@@ -160,14 +172,7 @@ export async function handleSessionFilesStat(
               },
               authorizeHostRead: hostRead.authorizeHostRead,
             });
-            if (result.reason === "probe_retry") {
-              return { status: "unknown", retryable: true };
-            }
-            if (result.reason === "probe_unknown") {
-              return { status: "unknown" };
-            }
-            const { file } = result;
-            return { status: file && !file.missing ? "file" : "missing" };
+            return classifyProbe(result);
           };
           const splitByMessage =
             messageEntryId === undefined && mayResolveHistoricalWorkspace(source.entry);
@@ -225,18 +230,7 @@ export async function handleSessionFilesStat(
                 assertCurrent,
                 authorizeHostRead: hostRead.authorizeHostRead,
               });
-              if (result.reason === "probe_retry") {
-                answered.set(name, { status: "unknown", retryable: true });
-                continue;
-              }
-              if (result.reason === "probe_unknown") {
-                answered.set(name, { status: "unknown" });
-                continue;
-              }
-              const { file } = result;
-              if (file && !file.missing) {
-                answered.set(name, { status: "file" });
-              }
+              answered.set(name, classifyProbe(result));
             }
           }
           assertCurrent();

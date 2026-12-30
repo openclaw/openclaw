@@ -195,8 +195,7 @@ async function toSessionFileEntry(
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
-    onProbeUnknown?: () => void;
-    onProbeRetry?: () => void;
+    onProbeInconclusive?: (reason: ProbeReason) => void;
     probeDeadline?: number;
     resolvedPath?: string;
   } = {},
@@ -226,12 +225,12 @@ async function toSessionFileEntry(
     };
     const now = performance.timeOrigin + performance.now();
     if (opts.probeDeadline === undefined) {
-      opts.onProbeUnknown?.();
+      opts.onProbeInconclusive?.("probe_unknown");
       return undefined;
     }
     const remaining = opts.probeDeadline - now;
     if (!Number.isFinite(remaining) || remaining <= 0) {
-      opts.onProbeRetry?.();
+      opts.onProbeInconclusive?.("probe_retry");
       return undefined;
     }
     const controller = new AbortController();
@@ -270,7 +269,7 @@ async function toSessionFileEntry(
         (error instanceof WorkerTaskError &&
           (error.code === "overloaded" || error.code === "unavailable" || error.code === "timeout"))
       ) {
-        opts.onProbeRetry?.();
+        opts.onProbeInconclusive?.("probe_retry");
         return undefined;
       }
       throw error;
@@ -278,7 +277,7 @@ async function toSessionFileEntry(
       clearTimeout(abortTimer);
     }
     if (unknown) {
-      opts.onProbeUnknown?.();
+      opts.onProbeInconclusive?.("probe_unknown");
       return undefined;
     }
     opts.assertCurrent?.();
@@ -589,51 +588,32 @@ export async function listSessionWorkspaceFiles(
   };
 }
 
-export function getSessionWorkspaceFile(
-  params: LoadedSessionFiles & {
-    path: string;
-    assertCurrent?: () => void;
-    includeContent?: boolean;
-    readFileConflict?: ReadFileConflict;
-    admitRead: true;
-    probeDeadline?: number;
-  },
-): Promise<{
+type ProbeReason = "probe_unknown" | "probe_retry";
+type WorkspaceFileRequest = LoadedSessionFiles & {
+  path: string;
+  assertCurrent?: () => void;
+  includeContent?: boolean;
+  readFileConflict?: ReadFileConflict;
+};
+type WorkspaceFileResult<Reason extends string = never> = {
   root?: string;
   file?: SessionFileEntry;
-  reason?: "outside_session_boundary" | "probe_unknown" | "probe_retry";
-}>;
+  reason?: "outside_session_boundary" | Reason;
+};
+
+export type WorkspaceFileProbeResult = WorkspaceFileResult<ProbeReason>;
+
 export function getSessionWorkspaceFile(
-  params: LoadedSessionFiles & {
-    path: string;
-    assertCurrent?: () => void;
-    includeContent?: boolean;
-    readFileConflict?: ReadFileConflict;
-    admitRead?: false;
-    probeDeadline?: number;
-  },
-): Promise<{
-  root?: string;
-  file?: SessionFileEntry;
-  reason?: "outside_session_boundary";
-}>;
+  params: WorkspaceFileRequest & { admitRead: true; probeDeadline: number },
+): Promise<WorkspaceFileProbeResult>;
+export function getSessionWorkspaceFile(
+  params: WorkspaceFileRequest & { admitRead?: false },
+): Promise<WorkspaceFileResult>;
 export async function getSessionWorkspaceFile(
-  params: LoadedSessionFiles & {
-    path: string;
-    assertCurrent?: () => void;
-    includeContent?: boolean;
-    readFileConflict?: ReadFileConflict;
-    admitRead?: boolean;
-    probeDeadline?: number;
-  },
-): Promise<{
-  root?: string;
-  file?: SessionFileEntry;
-  reason?: "outside_session_boundary" | "probe_unknown" | "probe_retry";
-}> {
+  params: WorkspaceFileRequest & { admitRead?: boolean; probeDeadline?: number },
+): Promise<WorkspaceFileProbeResult> {
   let outsideBoundary = false;
-  let probeUnknown = false;
-  let probeRetry = false;
+  let probeReason: ProbeReason | undefined;
   const options = {
     readRoot: params.readRoot,
     readFileConflict: params.readFileConflict,
@@ -645,11 +625,8 @@ export async function getSessionWorkspaceFile(
     onOutsideBoundary: () => {
       outsideBoundary = true;
     },
-    onProbeUnknown: () => {
-      probeUnknown = true;
-    },
-    onProbeRetry: () => {
-      probeRetry = true;
+    onProbeInconclusive: (reason: ProbeReason) => {
+      probeReason = reason;
     },
   };
   let touched = params.files.find((file) => file.path === params.path);
@@ -686,18 +663,11 @@ export async function getSessionWorkspaceFile(
         if (file && !file.missing) {
           return { root: params.root, file };
         }
-        if (probeUnknown) {
-          return { root: params.root, reason: "probe_unknown" };
+        if (probeReason === "probe_unknown") {
+          return { root: params.root, reason: probeReason };
         }
       }
-      return {
-        root: params.root,
-        ...(probeUnknown
-          ? { reason: "probe_unknown" as const }
-          : probeRetry
-            ? { reason: "probe_retry" as const }
-            : {}),
-      };
+      return { root: params.root, ...(probeReason ? { reason: probeReason } : {}) };
     }
     touched = { path: params.path, kind: "read" };
   }
@@ -705,13 +675,11 @@ export async function getSessionWorkspaceFile(
   return {
     ...(params.root ? { root: params.root } : {}),
     file,
-    ...(probeUnknown
-      ? { reason: "probe_unknown" as const }
-      : probeRetry
-        ? { reason: "probe_retry" as const }
-        : outsideBoundary
-          ? { reason: "outside_session_boundary" as const }
-          : {}),
+    ...(probeReason
+      ? { reason: probeReason }
+      : outsideBoundary
+        ? { reason: "outside_session_boundary" as const }
+        : {}),
   };
 }
 

@@ -1083,6 +1083,21 @@ describe("sessions.files RPC handlers", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "matches preview for contained symlink paths",
+    async () => {
+      writeWorkspace("real/file.txt", "contents");
+      fs.symlinkSync("real", workspacePath("alias"), "dir");
+      fs.symlinkSync("file.txt", workspacePath("real/link.txt"));
+      const paths = ["alias/file.txt", "real/link.txt"];
+      for (const name of paths) {
+        expect(await errorType("get", name)).toBe("session_file_not_found");
+      }
+      const result = await files.ok("stat", { files: paths.map((name) => ({ path: name })) });
+      expect(result.files).toEqual(paths.map((name) => ({ path: name, status: "missing" })));
+    },
+  );
+
   it("does not follow symlinked parent directories for file previews", async () => {
     const outsideDir = outsideDirs.make("session-files-parent-");
     writeWorkspaceFile(outsideDir, "secret.txt", "linked parent outside\n");

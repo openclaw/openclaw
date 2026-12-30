@@ -1,5 +1,9 @@
 import path from "node:path";
-import { readFileWindowFully, sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import {
+  assertNoSymlinkParents,
+  readFileWindowFully,
+  sameFileIdentity,
+} from "@openclaw/fs-safe/advanced";
 import type {
   FsSafeWorkspaceObservationCommand,
   FsSafeWorkspaceObservationReply,
@@ -22,6 +26,13 @@ async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
       await using owned = handle;
       await readFileWindowFully(owned, Buffer.allocUnsafe(Math.min(1, stat.size)), 0);
       return { size: stat.size, mtimeMs: stat.mtimeMs };
+    }
+    if (!outside) {
+      await assertNoSymlinkParents({
+        rootDir: workspace.rootReal,
+        targetPath: path.resolve(workspace.rootReal, relativePath),
+        allowMissing: false,
+      });
     }
     const stat = await workspace.stat(relativePath);
     if (!stat.isFile || (!outside && stat.nlink > 1)) {
