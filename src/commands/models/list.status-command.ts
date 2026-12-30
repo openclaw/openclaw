@@ -176,8 +176,6 @@ function parseProbeOption(
   return parsed;
 }
 
-// An explicitly empty filter must fail instead of falling back to probing every
-// provider and profile; only an omitted filter means "check everything".
 function assertProbeFiltersNotEmpty(opts: ModelsStatusOptions): void {
   if (opts.probeProvider !== undefined && opts.probeProvider.trim() === "") {
     throwExpectedCliError("--probe-provider requires a provider id.");
