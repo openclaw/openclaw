@@ -64,6 +64,9 @@ For a pinned release, follow the
 For remote proof, use the
 [Crabbox skill installation guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
 to install the skill from the current Crabbox source.
+If you installed Crabbox from the shared catalog, first move the old skill
+directory or symlink outside the agent's skill directories so the destination
+is empty and any symlink target stays in place.
 
 For an explicitly requested transcript, install and read the shared
 [`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
