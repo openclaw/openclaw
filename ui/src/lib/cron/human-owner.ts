@@ -1,11 +1,12 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { readOperatorRefusalCause } from "../../../../src/gateway/operator-refusal.js";
 import { operatorScopeSatisfied } from "../../../../src/shared/operator-scope-compat.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import type { OpenClawIdStatusResult } from "../openclaw-id/types.ts";
 import { profileDirectory } from "../profile-directory.ts";
+
+const STREAM_OWNER_STOPPED = "This automation stopped because its owner can no longer run it.";
 
 export function canManageCronJob(
   gateway: ApplicationContext["gateway"],
@@ -33,44 +34,72 @@ export function canManageCronJob(
   );
 }
 
-export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) {
-  const status = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
-  return (
-    status?.channel === "tunnel" && status.owner === true && status.connection?.kind === "owner"
-  );
-}
-
-export function retireSharedTransferAccess(job: CronJob): CronJob {
-  return job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID && job.canAcceptTransfer !== false
-    ? { ...job, canAcceptTransfer: false }
-    : job;
-}
-
 export function canAcceptCronTransfer(
   gateway: ApplicationContext["gateway"],
   job: CronJob,
-  verifiedSharedOwner: boolean,
 ): boolean {
-  const identity = gateway.snapshot.selfUser?.identity;
+  const id = profileIdentity(gateway);
   const pending = job.pendingOwnerProfileId;
-  if (
-    !pending ||
-    job.transferBlockedBySuspension ||
-    !job.configRevision ||
-    identity?.type !== "profile"
-  ) {
+  if (!pending || !id || job.transferBlockedBySuspension || !job.configRevision) {
     return false;
   }
-  if (identity.id === job.ownerProfileId) {
-    return canManageCronJob(gateway, job);
+  return id === job.ownerProfileId
+    ? canManageCronJob(gateway, job)
+    : id === pending &&
+        (pending === GATEWAY_OWNER_PROFILE_ID
+          ? job.canAcceptTransfer === true
+          : operatorScopeSatisfied("operator.write", gateway.snapshot.hello?.auth?.scopes ?? []));
+}
+
+function profileIdentity(gateway: ApplicationContext["gateway"]) {
+  const identity = gateway.snapshot.selfUser?.identity;
+  return identity?.type === "profile" ? identity.id : undefined;
+}
+
+export function resolveCronTakeover(
+  gateway: ApplicationContext["gateway"],
+  job: CronJob,
+): "ready" | "signIn" | "recreate" | undefined {
+  const id = profileIdentity(gateway);
+  if (
+    !readGatewayOperatorAccess(gateway.snapshot).canAdmin ||
+    (id &&
+      id === (profileDirectory(gateway).get(job.ownerProfileId ?? "")?.id ?? job.ownerProfileId)) ||
+    job.payloadSource?.kind === "pluginCommand" ||
+    job.transferBlockedBySuspension
+  ) {
+    return undefined;
   }
-  return (
-    identity.id === pending &&
-    (pending === GATEWAY_OWNER_PROFILE_ID
-      ? (job.canAcceptTransfer ?? verifiedSharedOwner) &&
-        readGatewayOperatorAccess(gateway.snapshot).canAdmin
-      : operatorScopeSatisfied("operator.write", gateway.snapshot.hello?.auth?.scopes ?? []))
-  );
+  if (job.streamExecutionHost === "sandbox") {
+    return "recreate";
+  }
+  if (!id || id === GATEWAY_OWNER_PROFILE_ID) {
+    return job.ownerProfileId ? "signIn" : undefined;
+  }
+  return "ready";
+}
+
+export function cronLostAccess(
+  job: CronJob,
+): "access" | "role" | "stopped" | "invitation" | "removed" | undefined {
+  const stream = job.schedule.kind === "stream";
+  const error = (stream && job.state.streamError) || job.state.lastError;
+  const cause = readOperatorRefusalCause(error);
+  if (!job.enabled) {
+    return cause === "invitation-ended" ? "invitation" : undefined;
+  }
+  switch (cause) {
+    case "automation-owner-removed":
+      return "removed";
+    case "requester-access-ended":
+      return stream ? "stopped" : "access";
+    case "role-denies":
+    case "agent-not-in-role":
+    case "automation-host-sandbox-required":
+      return stream ? "stopped" : "role";
+    default:
+      return error?.startsWith(STREAM_OWNER_STOPPED) ? "stopped" : undefined;
+  }
 }
 
 export function canExecuteCronJob(

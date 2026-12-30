@@ -437,9 +437,7 @@ export async function captureCronCreatorSession(
         job.payload.kind === "command" ||
         (job.payload.kind === "script" && !operatorAuthority.openclawIdPrincipal))
     ) {
-      throw new TypeError(
-        "Guests can schedule a message to the agent. Ask the session's owner to set up anything else.",
-      );
+      throw new TypeError(GUEST_CREATE_REFUSED);
     }
     const admitted = operatorAuthority ?? client?.internal?.scheduledRequesterCeiling;
     if (admitted && !caller.unchanged) {

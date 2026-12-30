@@ -11,7 +11,9 @@ import type { CronAccessSource } from "../types.js";
 
 export const UNREADABLE_GUEST_ID = "unreadable";
 export const GUEST_JOB_ERROR =
-  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can choose themselves as Owner on the Automations page, then turn it on.";
+  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can take it over on the Automations page, then turn it on.";
+export const GUEST_CREATE_REFUSED =
+  "Guests can’t create automations or make one run a command, script or system event. Ask the session’s owner or an administrator to do it.";
 const id = UNREADABLE_GUEST_ID;
 const UNREADABLE_GUEST_LIMIT = {
   kind: "send",

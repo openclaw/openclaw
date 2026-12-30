@@ -6,7 +6,6 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -18,7 +17,6 @@ import { parseFailureAlertCooldownMs } from "./decimal.ts";
 import { DEFAULT_CRON_FORM } from "./editor-state.ts";
 import {
   loadCronStatus,
-  retainCronTransferDraft,
   retireCronSelectedJobRead,
   retireCronStatusFeedback,
   retireCronStatusRequest,
@@ -33,7 +31,7 @@ import {
   normalizeCronFormState,
   validateCronForm,
 } from "./form.ts";
-import { canExecuteCronJob, retireSharedTransferAccess } from "./human-owner.ts";
+import { canExecuteCronJob, cronLostAccess } from "./human-owner.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 import { retireCronJobsRequest } from "./jobs.ts";
@@ -83,12 +81,7 @@ async function withCronBusy(
   const client = state.client;
   const target = job ?? state.cronEditingJob;
   const jobId = target?.id ?? null;
-  if (
-    !client ||
-    !state.connected ||
-    isCronMutationBlocked(state, jobId) ||
-    (state.cronTransferConflict !== undefined && state.cronEditingJob?.id === jobId)
-  ) {
+  if (!client || !state.connected || isCronMutationBlocked(state, jobId)) {
     return undefined;
   }
   const pending = state.cronMutations;
@@ -159,7 +152,6 @@ function clearCronEditState(state: CronState) {
   state.cronError = null;
   state.cronNotice = null;
   state.cronEditingJob = null;
-  state.cronTransferConflict = undefined;
   state.cronEditingDisplayName = false;
   state.cronCloningJob = null;
   state.cronFormEdited = false;
@@ -216,44 +208,28 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
-export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
-  if (
-    state.cronEditingJob !== job ||
-    state.cronTransferConflict !== undefined ||
-    !job.pendingOwnerProfileId ||
-    (job.pendingOwnerProfileId !== receiver && job.ownerProfileId !== receiver)
-  ) {
+export async function changeCronOwner(state: CronState, job: CronJob, ownerProfileId: string) {
+  if (state.cronEditingJob !== job) {
     return;
   }
-  if (state.cronFormEdited) {
-    state.cronNotice = t("cron.form.transferDraft");
-    return;
-  }
-  const form = state.cronForm;
-  await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
-    const saved = await patchCronJobDefinition(client, job, { ownerProfileId: receiver });
-    if (!isCurrent()) {
-      return;
+  const turnOn =
+    job.ownerProfileId !== ownerProfileId && (job.enabled || cronLostAccess(job) !== undefined);
+  await withCronBusy(state, job, async (client, reportFeedback, isCurrent) => {
+    const update = (current: CronJob, patch: Record<string, unknown>) =>
+      updateCronJobDefinition(state, client, current, patch, "toggle", isCurrent, reportFeedback);
+    const saved = await update(job, { ownerProfileId });
+    let failure: string | undefined;
+    if (saved && turnOn && !saved.enabled) {
+      await update(saved, { enabled: true }).catch((error: unknown) => {
+        failure = t("cron.owner.turnOnFailed", { error: formatUiError(error) });
+      });
     }
-    if (state.cronEditingJob === job && saved.id === job.id) {
-      if (state.cronForm === form && !state.cronFormEdited) {
-        startCronEdit(state, retireSharedTransferAccess(saved));
-      } else if (state.cronFormEdited) {
-        if (
-          saved.ownerProfileId !== job.ownerProfileId ||
-          saved.configRevision !== job.configRevision
-        ) {
-          retainCronTransferDraft(state, null);
-        } else {
-          state.cronEditingJob = {
-            ...job,
-            pendingOwnerProfileId: saved.pendingOwnerProfileId,
-            canAcceptTransfer: false,
-          };
-        }
-      }
+    if (saved) {
+      await reloadCronJobsSnapshot(state);
     }
-    await reloadCronJobsSnapshot(state);
+    if (failure) {
+      reportFeedback(failure);
+    }
   });
 }
 
@@ -263,7 +239,6 @@ function cronSettingsUnchanged(form: CronFormState, job: CronJob) {
     ([key, value]) =>
       key === "name" ||
       key === "description" ||
-      key === "ownerProfileId" ||
       key === "enabled" ||
       key === "originalScheduleAt" ||
       value === Reflect.get(initial, key),
@@ -408,9 +383,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           : { displayName: !name || name === editingJob.name ? null : name }
         : { name }),
       description: form.description.trim(),
-      ...(editingJob && form.ownerProfileId && form.ownerProfileId !== editingJob.ownerProfileId
-        ? { ownerProfileId: form.ownerProfileId }
-        : {}),
       ...(!editingJob || editingJob.enabled !== form.enabled ? { enabled: form.enabled } : {}),
     };
     const job: Record<string, unknown> = {
@@ -459,11 +431,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       job.payload = payload;
     }
     if (editingJob) {
-      const controlsOnly =
-        (hostCommand ||
-          (editingJob.enabled && controls.ownerProfileId === GATEWAY_OWNER_PROFILE_ID)) &&
-        !schedule &&
-        cronSettingsUnchanged(form, editingJob);
+      const controlsOnly = hostCommand && !schedule && cronSettingsUnchanged(form, editingJob);
       if (
         !(await updateCronJobDefinition(
           state,
@@ -526,27 +494,21 @@ async function updateCronJobDefinition(
   operation: "save" | "toggle",
   isCurrent: () => boolean,
   reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
-): Promise<boolean> {
+): Promise<CronJob | undefined> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const { warning, ...saved } = await patchCronJobDefinition(client, job, patch);
-    const updatedJob = retireSharedTransferAccess(saved);
+    const { warning, ...updatedJob } = await patchCronJobDefinition(client, job, patch);
     if (!isCurrent()) {
-      return false;
+      return undefined;
     }
     state.cronJobs = state.cronJobs.map((entry) =>
       entry.id === updatedJob.id ? updatedJob : entry,
     );
     if (ownsEditor()) {
       if (operation === "toggle") {
-        setCronEditState(
-          state,
-          updatedJob,
-          { ...form, enabled: updatedJob.enabled },
-          state.cronFormEdited,
-        );
+        replaceEditedCronJob(state, updatedJob);
       } else {
         startCronEdit(state, updatedJob);
       }
@@ -554,53 +516,51 @@ async function updateCronJobDefinition(
     if (warning) {
       reportFeedback(warning, "cronNotice");
     }
-    return true;
+    return updatedJob;
   } catch (error) {
     if (!isCurrent()) {
-      return false;
+      return undefined;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
-    if (
-      details?.code === "CRON_JOB_CHANGED" &&
-      operation === "toggle" &&
-      state.cronEditingJob?.id !== job.id
-    ) {
-      reportFeedback(t("cron.changedOnGateway"));
-      return false;
-    }
-    if (details?.code !== "CRON_JOB_CHANGED" || selectedJob !== job) {
-      if (operation === "toggle" || ownsEditor()) {
+    if (details?.code !== "CRON_JOB_CHANGED" || selectedJob?.id !== job.id) {
+      if (details?.code === "CRON_JOB_CHANGED" && operation === "toggle") {
+        reportFeedback(t("cron.changedOnGateway"));
+      } else if (operation === "toggle" || ownsEditor()) {
         throw error;
       }
-      return false;
-    }
-    if (ownsEditor()) {
-      retainCronTransferDraft(state, null);
+      return undefined;
     }
     await reloadCronJobsSnapshot(state);
-    if (!isCurrent() || !ownsEditor() || state.cronTransferConflict !== undefined) {
-      return false;
-    }
     try {
-      const latestJob = await client.request<CronJob>("cron.get", { id: job.id });
-      if (isCurrent() && ownsEditor() && !retainCronTransferDraft(state, latestJob)) {
-        startCronEdit(state, latestJob);
+      const latest = await client.request<CronJob>("cron.get", { id: job.id });
+      if (isCurrent() && ownsEditor()) {
+        const edited = state.cronFormEdited;
+        replaceEditedCronJob(state, latest);
+        const ownerId = latest.ownerProfileId;
+        const taken = ownerId && ownerId !== job.ownerProfileId;
         reportFeedback(
-          t(operation === "save" ? "cron.saveConflictReloaded" : "cron.changedOnGateway"),
+          edited
+            ? t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
+                name: state.ownerName?.(ownerId) ?? ownerId ?? "",
+              })
+            : t("cron.changedOnGateway"),
+          "cronNotice",
         );
       }
     } catch {
       if (isCurrent() && ownsEditor()) {
-        reportFeedback(
-          t(
-            operation === "save"
-              ? "cron.saveConflictReloadFailed"
-              : "cron.changedOnGatewayLoadFailed",
-          ),
-        );
+        reportFeedback(t("cron.changedOnGatewayLoadFailed"));
       }
     }
-    return false;
+    return undefined;
+  }
+}
+
+function replaceEditedCronJob(state: CronState, job: CronJob) {
+  if (state.cronFormEdited) {
+    setCronEditState(state, job, { ...state.cronForm, enabled: job.enabled }, true);
+  } else {
+    startCronEdit(state, job);
   }
 }
 
@@ -621,14 +581,16 @@ export async function toggleCronJob(
     state,
     job,
     async (client, reportFeedback, isCurrent) => {
-      updated = await updateCronJobDefinition(
-        state,
-        client,
-        job,
-        { enabled },
-        "toggle",
-        isCurrent,
-        reportFeedback,
+      updated = Boolean(
+        await updateCronJobDefinition(
+          state,
+          client,
+          job,
+          { enabled },
+          "toggle",
+          isCurrent,
+          reportFeedback,
+        ),
       );
       if (updated) {
         await reloadCronJobsSnapshot(state);
@@ -745,7 +707,6 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronError = null;
   state.cronNotice = null;
   state.cronEditingJob = job;
-  state.cronTransferConflict = undefined;
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;

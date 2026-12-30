@@ -665,7 +665,6 @@ export type CronUpdateOptions = Pick<
   | "streamSandbox"
   | "sessionEntryCurrent"
 > & {
-  offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
   reauthorizeOpenClawId?: true;
   editorProfileId?: string;

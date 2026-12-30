@@ -52,6 +52,7 @@ import type {
   CronJobMutationSnapshot,
 } from "./job-mutations.types.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
+import { GUEST_CREATE_REFUSED } from "./saved-login-retirement.js";
 import type { CronSchedulerConfig } from "./scheduler-actor.types.js";
 
 type CronJobMutationContext = Pick<
@@ -323,6 +324,9 @@ export function planCronJobMutation(
           userTimezone,
         });
       } else {
+        if (options.saver?.guestLimit) {
+          throw new TypeError(GUEST_CREATE_REFUSED);
+        }
         if (next.jobs.some((job) => job.id === mutation.input.id)) {
           throw new Error(`cron job already exists: ${mutation.input.id}`);
         }
@@ -400,26 +404,15 @@ export function planCronJobMutation(
         }
         delete nextJob.openClawIdSuspension;
       }
-      if (options.offerOwnerProfileId !== undefined) {
-        if (options.offerOwnerProfileId) {
-          nextJob.pendingOwnerProfileId = options.offerOwnerProfileId;
-        } else {
-          delete nextJob.pendingOwnerProfileId;
-        }
+      if (mutation.patch.ownerProfileId !== undefined) {
+        delete nextJob.pendingOwnerProfileId;
       }
       if (options.adoptPersonalOwner) {
         nextJob.owner = options.adoptPersonalOwner;
       }
-      const destination = mutation.patch.ownerProfileId;
-      const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
-      let patch = previousJob.openClawIdSuspension
+      const patch = previousJob.openClawIdSuspension
         ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
         : mutation.patch;
-      if (changingOwner && previousJob.enabled && options.saver?.profileId !== destination) {
-        nextJob.pendingOwnerProfileId = destination;
-        const { ownerProfileId: _proposed, ...otherEdits } = mutation.patch;
-        patch = otherEdits;
-      }
       applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
       if (options.sourceConversation) {
         nextJob.sourceConversation = options.sourceConversation;
@@ -531,19 +524,13 @@ export function planCronJobMutation(
       }
     }
     if (changedOwner) {
-      const accepted = options.saver?.profileId === nextJob.ownerProfileId;
-      if (accepted && previousJob?.runtimeAuthority) {
+      if (previousJob?.runtimeAuthority) {
         throw new TypeError(
           "This automation needs its new owner's app authorization before it can transfer.",
         );
       }
       retireTransferredCronAuthority(nextJob);
-      delete nextJob.pendingOwnerProfileId;
       delete nextJob.systemEventAccount;
-      if (!accepted) {
-        nextJob.enabled = false;
-        delete nextJob.state.nextRunAtMs;
-      }
     }
     const transferError =
       previousJob && !previousJob.enabled && nextJob.enabled

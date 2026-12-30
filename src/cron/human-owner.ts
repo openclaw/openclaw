@@ -86,8 +86,8 @@ export function resolveCronOwnerTransferError(
     return undefined;
   }
   return cronRunsHostCommand(job)
-    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on in Automations, after choosing themselves as Owner under Edit > Advanced if needed."
-    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on.";
+    ? "This automation is waiting for its new owner. It runs a command, so an administrator must turn it on. They can take it over on the Automations page first."
+    : "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on, or an administrator can take it over there.";
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {

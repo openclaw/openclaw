@@ -3,23 +3,18 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
-import {
-  CronJobConfigRevisionConflictError,
-  resolveCronJobConfigRevision,
-} from "../../cron/config-revision.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import {
   isUserProfileCatalogReady,
   readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
-import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
 import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
@@ -161,70 +156,6 @@ export function assertHumanCronJobAccess(
   }
 }
 
-export async function assertSharedOwnerAssignment(
-  human: HumanCronAccess,
-  job: CronStoredJob,
-  patch: CronJobPatch,
-  cfg: OpenClawConfig,
-  acceptanceRevision?: string,
-): Promise<void> {
-  if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
-    if (acceptanceRevision) {
-      const actual = resolveCronJobConfigRevision(job);
-      if (actual !== acceptanceRevision) {
-        throw new CronJobConfigRevisionConflictError(acceptanceRevision, actual);
-      }
-      throw new CronPermissionRefusal("automation-shared-acceptance-required", {
-        action: "accept this transfer",
-      });
-    }
-    throw new TypeError(
-      human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter && human.admin
-        ? "Use the current transfer offer to accept this automation."
-        : "This transfer offer is pending. Please wait for the recipient to accept it.",
-    );
-  }
-  if (job.enabled && acceptanceRevision) {
-    throw new TypeError(
-      "Save the full settings to start a new transfer offer. The verified Shared owner administrator must accept it.",
-    );
-  }
-  if (
-    !job.enabled &&
-    (job.payload.kind !== "agentTurn" || (patch.payload && patch.payload.kind !== "agentTurn"))
-  ) {
-    throw new TypeError(
-      "Only paused agent turns can be assigned to Shared owner this way. Select an available personal profile.",
-    );
-  }
-  if (job.enabled || human.profileId !== GATEWAY_OWNER_PROFILE_ID) {
-    if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
-      throw new TypeError(
-        "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
-      );
-    }
-    if (await resolveOpenClawIdOwnerProfile()) {
-      throw new TypeError(
-        "The OpenClaw ID owner signs in with a linked profile. Select that profile instead of Shared owner.",
-      );
-    }
-    return;
-  }
-  if (job.pendingOwnerProfileId) {
-    throw new TypeError("Ask the current owner to cancel the pending transfer offer first.");
-  }
-  if (patch.payload?.kind !== "agentTurn" || patch.payload.message === undefined) {
-    throw new TypeError(
-      "To assign a paused agent turn without a transfer offer, save its full settings.",
-    );
-  }
-  if (!human.directWriter || !human.admin) {
-    throw new CronPermissionRefusal("automation-shared-owner-required", {
-      action: "assign this automation to Shared owner",
-    });
-  }
-}
-
 export async function prepareCronOwnerChange(
   client: GatewayClient | null | undefined,
   patch: CronJobPatch,
@@ -304,13 +235,7 @@ export function keepPromptName(
 }
 
 export function canTakeCronJobOwnership(job: CronStoredJob): boolean {
-  return !(
-    job.runtimeAuthority ||
-    job.streamSandbox ||
-    job.payload.kind === "command" ||
-    job.schedule.kind === "stream" ||
-    job.schedule.kind === "on-exit"
-  );
+  return !(job.runtimeAuthority || job.streamSandbox);
 }
 
 export function isAnotherPersonsCronJob(
