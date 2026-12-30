@@ -1355,14 +1355,15 @@ describe("usage archive identity", () => {
     },
   );
 
-  it.for(["cold", "queued", "restored", "before-reselect", "direct"] as const)(
+  it.for(["cold", "queued", "restored", "before-reselect", "winner-only", "direct"] as const)(
     "repairs a %s archive selector when retention removes its winner during refresh",
     async (mode) => {
       const { manager, sessionFile, sessionId } = await archiveFixture();
       manager.appendMessage(assistant(29));
       const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
       const opened: string[] = [];
-      const early = mode === "before-reselect" || mode === "direct";
+      const winnerOnly = mode === "winner-only";
+      const early = winnerOnly || mode === "before-reselect" || mode === "direct";
       const losses: unknown[] = [];
       let dirty = "";
       const restore = async () => {
@@ -1384,6 +1385,9 @@ describe("usage archive identity", () => {
                 opened.push(source);
                 if (source === winner && opened.length === 1) {
                   await fs.unlink(winner);
+                  if (winnerOnly) {
+                    await fs.unlink(sessionFile);
+                  }
                 }
               }
             }
@@ -1457,8 +1461,8 @@ describe("usage archive identity", () => {
             }
             expect(report.totals.totalTokens).toBe(11 + totalTokens);
             expect(report.cacheStatus?.status).not.toBe("partial");
-            expect(selected.summaries).toMatchObject([{ totalTokens }]);
-            expect(selected.cacheStatus.status).not.toBe("partial");
+            expect(selected.summaries).toMatchObject([winnerOnly ? null : { totalTokens }]);
+            expect(selected.cacheStatus.status === "partial").toBe(winnerOnly);
             if (restored) {
               expect(exact).toMatchObject({
                 summaries: [{ totalTokens }],
@@ -1481,7 +1485,11 @@ describe("usage archive identity", () => {
           },
         ]);
       }
-      await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens });
+      const remaining = winnerOnly ? winner : sessionFile;
+      await expect(sessionSummary({ ...lookup, sessionFile: remaining })).resolves.toMatchObject({
+        sessionFile: remaining,
+        totalTokens,
+      });
       expect(opened).toEqual([winner, restored ? winner : sessionFile]);
     },
   );

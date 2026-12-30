@@ -1410,7 +1410,7 @@ export async function executeUsageCostWorker(
   const archiveSources = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
-    const displaced = new Set<string>();
+    const displaced = new Map<string, string>();
     const defer = (sessionFile: string, file: (typeof files)[number], reselected = false) => {
       remainingFiles.push({
         sessionFile,
@@ -1443,7 +1443,7 @@ export async function executeUsageCostWorker(
         unreadableSelectors.push(sessionFile);
       } else if (disappearedDuringScan.has(winner.sourcePath)) {
         if (winner.sourcePath !== sessionFile) {
-          displaced.add(sessionFile);
+          displaced.set(sessionFile, winner.sourcePath);
         }
       } else if (missingArchivePaths.size) {
         const previous = operation.deferredArchives?.get(sessionFile);
@@ -1457,8 +1457,11 @@ export async function executeUsageCostWorker(
       }
     }
     if (displaced.size) {
-      const selectors = [...displaced];
-      const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
+      const selectors = [...displaced.keys()];
+      const survivors = await resolveUsageCostTranscriptFiles(selectors, {
+        ...access,
+        deferredArchives: displaced,
+      });
       for (const [index, sessionFile] of selectors.entries()) {
         const survivor = survivors[index];
         if (survivor) {
