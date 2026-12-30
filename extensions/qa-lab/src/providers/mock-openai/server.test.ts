@@ -1992,6 +1992,31 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each(["separate", "bundled"])(
+    "retains a confirmed write across a failed replacement (%s)",
+    async (order) => {
+      const server = await startMockServer();
+      const start = async (input: unknown = compactionPrompt) =>
+        findToolCall(await respondOpenAi(server, input), "write");
+      const first = await start();
+      const marker = "Protocol note: replay unsafe after write.";
+      const created = toolResult(callIdOf(first, "write"), JSON.stringify(compactionWriteResult));
+      expect(await openAiReply(server, [created])).toBe(marker);
+      const second = await start();
+      const failed = toolResult(callIdOf(second, "write"), JSON.stringify({ status: "failed" }));
+      if (order === "separate") {
+        expect(await openAiReply(server, [failed])).toBe("");
+      }
+      const third = await start(
+        order === "separate" ? compactionPrompt : userInputs(second, compactionPrompt, failed),
+      );
+      const current = toolResult(callIdOf(third, "write"), compactionNoChange);
+      expect(current.call_id).not.toBe(failed.call_id);
+      expect(await openAiReply(server, [created])).toBe("");
+      expect(await openAiReply(server, [current])).toBe(marker);
+    },
+  );
+
   it("requires a confirmed write before accepting unchanged bytes on replacement", async () => {
     const server = await startMockServer();
     const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");

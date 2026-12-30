@@ -2109,8 +2109,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           compactionTask &&
           prior.write !== undefined &&
           (prior.compactionRetry === "idle" ||
-            (prior.compactionRetry === "active" &&
-              (newWriteAfterResult ? canonicalWrite : prior.confirmedPriorWrite === true))),
+            prior.confirmedPriorWrite === true ||
+            (prior.compactionRetry === "active" && newWriteAfterResult && canonicalWrite)),
         pendingPriorWriteId:
           compactionTask && prior.compactionRetry === "active" && !newWriteAfterResult
             ? prior.write?.plannedToolCallId
