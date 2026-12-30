@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   issueDeviceBootstrapToken,
   issueDevicePairSetupBootstrapToken,
@@ -223,13 +224,9 @@ describe("watch node HTTP transport", () => {
         observedAtMs: 1_250,
       }),
     ).toEqual({ ...hostStats, updatedAtMs: 1_250 });
-    const pairingLockReady = createDeferred();
-    const pairingLockPending = createDeferred();
-    const pairingLock = withDevicePairingLock(async () => {
-      pairingLockReady.resolve();
-      await pairingLockPending.promise;
-    });
-    await pairingLockReady.promise;
+    const pairingLockReadyGate = createEnteredGate();
+    const pairingLock = withDevicePairingLock(pairingLockReadyGate.wait);
+    await pairingLockReadyGate.entered;
     let closing: Promise<void> | undefined;
     try {
       const disconnectResponse = await fetch(`${baseUrl}/disconnect`, {
@@ -254,7 +251,7 @@ describe("watch node HTTP transport", () => {
       await Promise.resolve();
       expect(closed).toBe(false);
     } finally {
-      pairingLockPending.resolve();
+      pairingLockReadyGate.release();
       await pairingLock;
       await closing;
     }
@@ -842,11 +839,17 @@ describe("watch node HTTP transport", () => {
       baseUrl,
       identity,
       deviceToken: String(connected.deviceToken),
+      client: { version: "1.0.1" },
       commands: ["device.info", "system.notify"],
     });
     expect(reconnectResponse.status).toBe(200);
     const reconnected = await readJson(reconnectResponse);
     expect(reconnected.deviceToken).toBe(connected.deviceToken);
+    await vi.waitFor(async () =>
+      expect(
+        (await listNodePairing(baseDir)).paired.find((entry) => entry.nodeId === identity.deviceId),
+      ).toMatchObject({ version: "1.0.1" }),
+    );
     expect(connectedNodes).toEqual([identity.deviceId, identity.deviceId]);
     expect(disconnectedNodes).toEqual([]);
     expect(nodeRegistry.get(identity.deviceId)?.commands).toEqual([]);

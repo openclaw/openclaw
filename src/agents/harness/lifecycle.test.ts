@@ -197,23 +197,48 @@ describe("AgentHarness lifecycle runner", () => {
     expect(attemptResult).toHaveProperty("currentAttemptAssistant", undefined);
   });
 
-  it("records the selected harness for harness-scoped preflight failures", async () => {
-    const params = createAttemptParams();
-    const preflightError = new AgentHarnessPreflightError("Codex preflight failed", {
-      scope: "harness",
-    });
-    const harness = createLifecycleHarness({
-      id: "custom-codex",
-      label: "Custom Codex",
-      runAttempt: async () => {
-        throw preflightError;
-      },
-    });
+  it.each([
+    ["thrown", "harness", { replaySafe: true, hadPotentialSideEffects: false }, true],
+    ["returned", "harness", { replaySafe: true, hadPotentialSideEffects: false }, true],
+    ["returned", undefined, { replaySafe: true, hadPotentialSideEffects: false }, false],
+    ["returned", "harness", { replaySafe: false, hadPotentialSideEffects: false }, false],
+    ["returned", "harness", { replaySafe: true, hadPotentialSideEffects: true }, false],
+  ] as const)(
+    "records only eligible preflight owners (%s, scope=%s, replay=%j)",
+    async (delivery, scope, replayMetadata, owned) => {
+      const params = createAttemptParams();
+      const preflightError = new AgentHarnessPreflightError("Native preflight failed", { scope });
+      const harness = createLifecycleHarness({
+        id: "custom-native",
+        label: "Custom Native",
+        runAttempt: async () => {
+          if (delivery === "thrown") {
+            throw preflightError;
+          }
+          return {
+            ...createAttemptResult(),
+            terminal: { kind: "failed", source: "prompt", error: preflightError },
+            replayMetadata,
+          };
+        },
+      });
 
-    await expect(runAgentHarnessLifecycleAttempt(harness, params)).rejects.toBe(preflightError);
-    expect(resolveAgentHarnessPreflightOwner(preflightError)).toBe("custom-codex");
-    expect(preflightError).not.toHaveProperty("harnessId");
-  });
+      const attempt = runAgentHarnessLifecycleAttempt(harness, params);
+      if (delivery === "thrown") {
+        await expect(attempt).rejects.toBe(preflightError);
+      } else {
+        const result = await attempt;
+        expect(result.terminal.kind).toBe("failed");
+        if (result.terminal.kind === "failed") {
+          expect(result.terminal.error).toBe(preflightError);
+        }
+      }
+      expect(resolveAgentHarnessPreflightOwner(preflightError)).toBe(
+        owned ? "custom-native" : undefined,
+      );
+      expect(preflightError).not.toHaveProperty("harnessId");
+    },
+  );
 
   it("runs isolated finalization through the narrow lifecycle contract", async () => {
     const params = createFinalizationParams();

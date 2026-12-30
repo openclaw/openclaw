@@ -5,6 +5,10 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
 import { createInitializationContext } from "../../pages/chat/chat-application-context.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
+import {
+  createModalDialogTestFixture,
+  getRenderedModalDialog,
+} from "../../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import * as confirmation from "../confirm-dialog.ts";
 import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../panel-hosted-tabs.ts";
@@ -273,23 +277,28 @@ describe("Terminal panel hosted tabs", () => {
         vi.spyOn(confirmation, "showConfirmDialog").mockRejectedValueOnce(failure);
       }
       const id = panel.activeHostedTabId!;
-      const closing = panel.closeHostedTab(id);
-      if (outcome === "cancel") {
-        await import("../confirm-dialog-view.tsx");
-        await waitForFast(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
-        const cancel = [
-          ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-        ].find((control) => control.textContent?.trim() === "Cancel");
-        expect(cancel).toBeDefined();
-        cancel!.click();
+      const modal = createModalDialogTestFixture();
+      try {
+        const closing = modal.track(panel.closeHostedTab(id));
+        if (outcome === "cancel") {
+          const { dialog } = await getRenderedModalDialog(document.body);
+          const cancel = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+            (control) => control.textContent?.trim() === "Cancel",
+          );
+          expect(cancel).toBeDefined();
+          cancel!.click();
+        }
+        await closing;
+        if (outcome === "reject") {
+          await waitForFast(() => expect(panel.textContent).toContain(failure.message));
+        }
+        expect(panel.activeHostedTabId).toBe(id);
+        expect(panel.hostedTabs).toHaveLength(1);
+        expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
+      } finally {
+        panel.closeTerminalPanel();
+        await modal.cleanup();
       }
-      await closing;
-      if (outcome === "reject") {
-        await waitForFast(() => expect(panel.textContent).toContain(failure.message));
-      }
-      expect(panel.activeHostedTabId).toBe(id);
-      expect(panel.hostedTabs).toHaveLength(1);
-      expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
     },
   );
 });

@@ -29,9 +29,10 @@ type ApplicationConfig = {
   readOnlyConfig?: ReadOnlyConfigNotice;
   embedSandboxMode: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls: boolean;
-  automaticallyFetchFavicons: boolean;
+  automaticallyFetchFavicons?: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
   newSessionModelDefaults?: "last-used" | "configured" | null;
@@ -72,9 +73,9 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   environment: null,
   embedSandboxMode: "strict",
   allowExternalEmbedUrls: false,
-  automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
+  audioRecordingsEnabled: false,
   openclawIdEnabled: false,
   composerPredictionsEnabled: false,
   newSessionModelDefaults: null,
@@ -131,6 +132,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
+    audioRecordingsEnabled: parsed.audioRecordingsEnabled === true,
     openclawIdEnabled: parsed.openclawIdEnabled === true,
     composerPredictionsEnabled: parsed.composerPredictionsEnabled === true,
     newSessionModelDefaults: parsed.newSessionModelDefaults ?? "last-used",

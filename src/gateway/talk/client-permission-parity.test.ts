@@ -198,6 +198,25 @@ describe("authenticated Talk permission parity", () => {
     ).toEqual({ text: "Prepared." });
   });
 
+  it("lets the consult drive the Control UI tab that holds the Talk session", async () => {
+    await writeSession();
+    const tab = {
+      ...sharingPolicyClient({ user: "talk-tab-owner", scopes: ["operator.write"] }),
+      connId: "talk-tab",
+    };
+    model.run.mockImplementationOnce(async (params: RunEmbeddedAgentParams) => {
+      expect(params.gatewayUiCommandTarget).toEqual({
+        connId: "talk-tab",
+        profileId: "talk-tab-owner",
+      });
+      return { payloads: [{ text: "Focused." }], meta: {} };
+    });
+    const runner = createRunner({ authority: resolveTalkAgentConsultAuthority(tab) });
+    expect(await runner.runArgs({ question: "Focus the other session" })).toEqual({
+      text: "Focused.",
+    });
+  });
+
   it("finishes an admitted native effect after device revocation but refuses the next consult", async () => {
     await writeSession();
     const { context, source, retained } = await retainSource();

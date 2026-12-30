@@ -37,7 +37,7 @@ export function subjectGrant({ registration, member }: Subject, ownerScope: stri
   }
   return { accountId, grantId, role, scopeDigest: member?.scopeDigest ?? ownerScope };
 }
-export function liveInventory(
+function liveInventory(
   subjects: Subject[],
   nodes: NonNullable<ClientTrust["nodes"]>,
   ownerScope: string,

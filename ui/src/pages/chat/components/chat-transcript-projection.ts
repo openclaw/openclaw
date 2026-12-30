@@ -10,6 +10,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
+import { isChatHomeSession } from "../chat-bubble-mode.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
@@ -28,6 +29,7 @@ import {
 } from "../chat-thread.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
+import { userMessageDelivery } from "./chat-message-group-frame.ts";
 import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
@@ -133,6 +135,8 @@ export function projectChatTranscript(
     projectAutomations,
     guardianNotices: props.guardianNotices,
     liveContextHandoff: props.contextHandoff,
+    liveContinuation: props.continuation,
+    fallbackRunError: props.fallbackRunError,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -158,6 +162,7 @@ export function projectChatTranscript(
     revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
+    runFinishing: props.runFinishing,
     runActive: Boolean(props.runActive),
     subagentWait: subagents.placedWait,
     questionPrompts: props.questionPrompts,
@@ -182,13 +187,19 @@ export function projectChatTranscript(
     searchFiltering,
   );
   const chatItems = snapshot.items;
+  state.transcriptRenderContext.artworkFrame = chatItems;
+  const activeInputRunId =
+    props.runActive && !props.runFinishing
+      ? (props.runId ?? chatItemsInput.soleActiveRunId)
+      : undefined;
+  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
   const {
     workingIndicator,
     activityRunId,
     activityGroupKey,
     runningActivityGroupKey,
     runOutputTokens,
-  } = projectTranscriptActivity(chatItems, props);
+  } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
   const transcriptChainOptions = {
@@ -257,6 +268,7 @@ export function projectChatTranscript(
   const {
     messageRowKeysById,
     transcriptMessageKeys,
+    unpersistedUsers,
     loadedReplySources,
     positionIndex,
     rows,
@@ -266,8 +278,13 @@ export function projectChatTranscript(
   const toolExpanded = (id: string, card?: ToolCard) =>
     props.inlineCommands?.readInlineToolExpansion(expandedToolCards, id, card) ??
     expandedToolCards.get(id);
-  const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
+  const toggleToolCardExpanded = (id: string, expanded?: boolean, item?: MessageGroup) => {
+    if (!expanded) {
+      const groups = item ? [item] : transcriptChain.workGroups.find((g) => g.key === id)?.groups;
+      props.pluginToolIcons?.reveal?.(groups ?? [], state.transcriptRenderContext.artworkFrame!);
+    }
     toggleExpansionState(expandedToolCards, id, expanded);
+  };
   const showingSearchResults = searchFiltering && !props.loading;
   const noSearchHistoryRows =
     showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
@@ -369,11 +386,20 @@ export function projectChatTranscript(
     questionPrompts,
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
-  const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
+  const forkKey = (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey;
+  const contextVisibility =
+    props.sessionKey !== undefined && isChatHomeSession(props.sessionKey, props.mainKey)
+      ? "references"
+      : forkKey !== undefined && isChatHomeSession(forkKey, props.mainKey)
+        ? "hidden"
+        : undefined;
   const renderGroupOptions = (item: MessageGroup) => {
+    const toggle = (id: string, expanded?: boolean) => toggleToolCardExpanded(id, expanded, item);
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
+      pluginToolIcons: props.pluginToolIcons?.forGroup?.(item, chatItems) ?? props.pluginToolIcons,
+      activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
@@ -387,13 +413,13 @@ export function projectChatTranscript(
       isToolMessageExpanded: toolExpanded,
       isToolMessageExplicitlyExpanded: (id) =>
         getExplicitToolExpansion(expandedToolCards, id) === true,
-      onToggleToolMessageExpanded: toggleToolCardExpanded,
+      onToggleToolMessageExpanded: toggle,
       ...messageDisclosures,
       loadFullAssistantMessage: actions.loadFullAssistantMessage ?? undefined,
       getAssistantMessageExpansion: recovery.get,
       onToggleAssistantMessageExpanded: recovery.expand,
       isToolExpanded: (id: string, card?: ToolCard) => toolExpanded(id, card) ?? false,
-      onToggleToolExpanded: toggleToolCardExpanded,
+      onToggleToolExpanded: toggle,
       subagents: subagentActions,
       assistantName: props.assistantName,
       assistantAvatar: assistantIdentity.avatar,
@@ -401,6 +427,7 @@ export function projectChatTranscript(
       agents: props.agents,
       senderAgentAvatars: props.senderAgentAvatars,
       mainKey: props.mainKey,
+      contextVisibility,
       basePath: props.basePath,
       userId: props.userId ?? null,
       userName: props.userName ?? null,
@@ -475,6 +502,7 @@ export function projectChatTranscript(
     activityGroupKey,
     Boolean(props.runWorking),
     Boolean(props.runFinalizing),
+    activeInputRunId,
     startupLabel,
     props.retryAt,
     Boolean(props.waitingApproval),
@@ -489,6 +517,7 @@ export function projectChatTranscript(
     props.agents,
     props.senderAgentAvatars,
     props.mainKey,
+    contextVisibility,
     props.userId,
     props.userName,
     showOwnSenderName,
@@ -505,6 +534,7 @@ export function projectChatTranscript(
     props.canvasPluginSurfaceUrl,
     props.embedSandboxMode ?? "scripts",
     props.allowExternalEmbedUrls ?? false,
+    props.linkFavicons,
     props.fetchLinkFavicon,
     props.pluginToolIcons,
     threadContextWindow,
@@ -671,8 +701,8 @@ export function projectChatTranscript(
         modelCatalog: props.modelCatalog,
         presented,
         onPermissionRetry: actions.onPermissionRetry,
+        onOpenHelper: item.helperSessionKey ? subagentActions.onOpenSession : undefined,
         recovery: props,
-        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;
@@ -718,6 +748,11 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
+    pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
+      userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
+        ? [key]
+        : [],
+    ),
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }
       : {

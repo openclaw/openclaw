@@ -115,6 +115,14 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments: options.deviceEnvironments,
+    commitDraft: (next) => {
+      const mentions = options.getMentions?.() ?? options.mentions;
+      options.onInput(
+        next,
+        mentions?.length ? updateHumanMentions(options.message, next, mentions) : undefined,
+      );
+    },
     resolveArgOptions: (command) => command.argOptions ?? [],
     runCommand: () => submitNewSession(options, textarea),
     canRun: (inline) => !inline,
@@ -698,7 +706,15 @@ export function NewSessionComposer(props: {
                 actions = element;
               }}
             >
-              {options().voiceControl}
+              <Show when={options().voiceControl} keyed>
+                {(VoiceControl) => (
+                  <VoiceControl
+                    recordingControls={
+                      options().nativeTerminal ? undefined : frame().attachmentProps
+                    }
+                  />
+                )}
+              </Show>
               <Show when={!options().dictationActive}>
                 <Show
                   when={options().onStartTalk}

@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import {
+  listAutomationRunScopeKeys,
   readBackgroundProcesses,
   stopBackgroundProcess,
 } from "../../agents/bash-process-observation.js";
@@ -97,13 +98,70 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     "processId" in input
       ? { action: "stop", processId: input.processId, instanceId: input.instanceId }
       : { action: "list" };
+  const canonicalKey = resolveSessionStoreKey({
+    cfg: context.getRuntimeConfig(),
+    sessionKey: selected.key,
+    storeAgentId: selected.agentId,
+  });
+  const runKeys = listAutomationRunScopeKeys(
+    canonicalKey,
+    operation.action === "stop" ? operation.processId : undefined,
+  );
   const placement = await context.workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
   const assertCurrent = () => {
     select(projection, selected);
     placement?.assertCurrent();
   };
-  let releaseStopAuthorization: (() => void) | undefined;
+  const runQueries = (cfg: ReturnType<typeof context.getRuntimeConfig>) => [
+    ...queries(cfg),
+    ...runKeys.map((key) => ({ key, agentId: selected.agentId })),
+  ];
+  const readRuns = (read: SessionRowReadView) => {
+    const presentation = prepareProjectedSessionPresentation(read, client);
+    const runs = runKeys.map((key) => ({
+      key,
+      target: presentation.target({ key, agentId: selected.agentId }),
+    }));
+    return {
+      readable: runs
+        .filter(({ target }) => !target || presentation.sharing.canReadTarget(target))
+        .map(({ key }) => key),
+      recorded: new Set(runs.filter(({ target }) => target).map(({ key }) => key)),
+    };
+  };
+  type StopAuthorization = Awaited<ReturnType<typeof resolveSessionMutationAuthorizationAsync>>;
+  const stopAuthorizations = new Map<string, StopAuthorization>();
+  const authorizeStop = async (key: string) => {
+    const requestParams = { key, agentId: selected.agentId };
+    const stopScope = authorizeOperatorScopesForMethod(
+      "sessions.processes.stop",
+      client?.connect.scopes ?? [],
+      requestParams,
+    );
+    if (client && stopScope.allowed) {
+      stopAuthorizations.set(
+        key,
+        await resolveSessionMutationAuthorizationAsync({
+          client,
+          method: "sessions.processes.stop",
+          requestParams,
+          context,
+          sessionScope: stopScope.sessionScope,
+          sessionRowRead: projection,
+          assertInvocationCurrent: assertCurrent,
+        }),
+      );
+    }
+  };
+  const canStop = (key: string) => {
+    const authorization = stopAuthorizations.get(key);
+    authorization?.authorization?.assertCurrent();
+    return Boolean(authorization && !authorization.error);
+  };
   try {
+    const runs = runKeys.length
+      ? await withReadySessionRows(projection, runQueries, readRuns)
+      : readRuns(projection);
     assertCurrent();
     const owner = placement?.placement;
     if (placement?.move) {
@@ -117,22 +175,17 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "The worker's workspace result is pending. Retry after it is saved or recovered.",
       );
     }
-    const canonicalKey = resolveSessionStoreKey({
-      cfg: context.getRuntimeConfig(),
-      sessionKey: selected.key,
-      storeAgentId: selected.agentId,
-    });
-    const scope = {
-      scopeKeys: [canonicalKey, selected.key, sessionId],
+    const scopeWithRuns = (keys: readonly string[]) => ({
+      scopeKeys: [canonicalKey, selected.key, sessionId, ...keys],
       agentId: selected.agentId,
-    };
+    });
     if (
       owner &&
       owner.state !== "local" &&
       owner.state !== "reclaimed" &&
       (owner.state !== "active" ||
         owner.executionMode !== "remote-exec" ||
-        (readBackgroundProcesses(scope).processes.length === 0 &&
+        (readBackgroundProcesses(scopeWithRuns(runs.readable)).processes.length === 0 &&
           (await resolveWorkerPlacementSessionRuntimeAsync({
             cfg: context.getRuntimeConfig(),
             entry: selected.entry,
@@ -145,49 +198,28 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "This session's remote process owner is unavailable. Reconnect its worker and retry.",
       );
     }
-    let result: SessionsProcessesListResult | SessionsProcessesStopResult =
-      operation.action === "list"
-        ? { sessionId, ...readBackgroundProcesses(scope) }
-        : stopBackgroundProcess(scope, operation);
-    const stopParams = { key: selected.key, agentId: selected.agentId };
-    const stopScope = authorizeOperatorScopesForMethod(
-      "sessions.processes.stop",
-      client?.connect.scopes ?? [],
-      stopParams,
-    );
-    const stopAuthorization =
-      "processes" in result && client && stopScope.allowed
-        ? await resolveSessionMutationAuthorizationAsync({
-            client,
-            method: "sessions.processes.stop",
-            requestParams: stopParams,
-            context,
-            sessionScope: stopScope.sessionScope,
-            sessionRowRead: projection,
-            assertInvocationCurrent: assertCurrent,
-          })
-        : undefined;
-    releaseStopAuthorization = stopAuthorization?.authorization?.release;
-    await withReadySessionRows(projection, queries, () => {
+    const recordedRuns = runs.readable.filter((key) => runs.recorded.has(key));
+    for (const key of [...(stop ? [] : [selected.key]), ...recordedRuns]) {
+      await authorizeStop(key);
+    }
+    await withReadySessionRows(projection, runQueries, (read) => {
       assertCurrent();
-      if (
-        "processes" in result === stop ||
-        ("sessionId" in result && result.sessionId !== sessionId)
-      ) {
-        throw new Error("Worker returned an invalid process observation; reconnect and retry.");
-      }
-      if ("processes" in result) {
-        stopAuthorization?.authorization?.assertCurrent();
-        const canStop = Boolean(stopAuthorization && !stopAuthorization.error);
-        result = {
-          ...result,
-          processes: result.processes.map((row) => ({ ...row, canStop: row.canStop && canStop })),
-        };
-      }
+      const { readable, recorded } = readRuns(read);
+      const baseCanStop = stop || canStop(selected.key);
+      const mayStop = (key: string) => baseCanStop && (!recorded.has(key) || canStop(key));
+      const result: SessionsProcessesListResult | SessionsProcessesStopResult =
+        operation.action === "list"
+          ? {
+              sessionId,
+              ...readBackgroundProcesses(scopeWithRuns(readable), mayStop),
+            }
+          : stopBackgroundProcess(scopeWithRuns(readable.filter(mayStop)), operation);
       respond(true, result);
     });
   } finally {
-    releaseStopAuthorization?.();
+    for (const { authorization } of stopAuthorizations.values()) {
+      authorization?.release?.();
+    }
     placement?.release();
   }
 }

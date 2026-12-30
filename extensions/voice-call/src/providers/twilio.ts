@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
@@ -34,6 +35,7 @@ export interface TwilioProviderOptions {
   allowNgrokFreeTierLoopbackBypass?: boolean;
   publicUrl?: string;
   streamPath?: string;
+  ringTimeoutSec?: number;
   skipVerification?: boolean;
   webhookSecurity?: WebhookSecurityConfig;
 }
@@ -501,7 +503,7 @@ export class TwilioProvider implements VoiceCallProvider {
       From: input.from,
       StatusCallback: statusUrl.toString(),
       StatusCallbackEvent: ["initiated", "ringing", "answered", "completed"],
-      Timeout: "30",
+      Timeout: String(this.options.ringTimeoutSec ?? 30),
       ...(this.record ? { Record: "true" } : {}),
     };
 
@@ -559,7 +561,7 @@ export class TwilioProvider implements VoiceCallProvider {
     this.releaseCallState(input.providerCallId, input.callId);
   }
 
-  async playTts(input: PlayTtsInput): Promise<void> {
+  async playTts(input: PlayTtsInput): ReturnType<VoiceCallProvider["playTts"]> {
     const streamSid = this.callStreamMap.get(input.providerCallId);
     if (streamSid) {
       if (!this.ttsProvider || !this.mediaStreamHandler) {
@@ -569,7 +571,9 @@ export class TwilioProvider implements VoiceCallProvider {
       }
 
       try {
-        await this.playTtsViaStream(input.text, streamSid, input.tts);
+        if (!(await this.playTtsViaStream(input.text, streamSid, input.tts))) {
+          return { interrupted: true };
+        }
         return;
       } catch (err) {
         console.warn(`[voice-call] Telephony TTS failed callId=${input.callId}`);
@@ -610,7 +614,7 @@ export class TwilioProvider implements VoiceCallProvider {
     text: string,
     streamSid: string,
     tts: VoiceCallTtsConfig | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!this.ttsProvider || !this.mediaStreamHandler) {
       throw new Error("TTS provider and media stream handler required");
     }
@@ -622,6 +626,7 @@ export class TwilioProvider implements VoiceCallProvider {
     const handler = this.mediaStreamHandler;
     const ttsProvider = this.ttsProvider;
 
+    let completed = false;
     await handler.queueTts(streamSid, async (signal) => {
       handler.sendAudio(streamSid, SILENCE_CHUNK);
       const keepAlive = setInterval(() => {
@@ -631,7 +636,10 @@ export class TwilioProvider implements VoiceCallProvider {
       }, CHUNK_DELAY_MS);
 
       let muLawAudio: Buffer;
-      const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
+      const synthTimeoutMs = Math.max(
+        ttsProvider.synthesisTimeoutMs,
+        resolveTimerTimeoutMs(tts?.timeoutMs, ttsProvider.synthesisTimeoutMs),
+      );
       try {
         muLawAudio = await raceWithTimeout(
           ttsProvider.synthesizeForTelephony(text, tts),
@@ -689,7 +697,9 @@ export class TwilioProvider implements VoiceCallProvider {
       }
       const markName = `tts-${Date.now()}-${++this.playbackMarkSequence}`;
       await handler.sendMarkAndWait(streamSid, markName, muLawAudio.length / 8, signal);
+      completed = true;
     });
+    return completed;
   }
 
   async startListening(input: StartListeningInput): Promise<void> {

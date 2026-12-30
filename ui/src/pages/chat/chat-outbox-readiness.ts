@@ -12,7 +12,7 @@ import {
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
   visibleStoredSessionMatches,
@@ -45,6 +45,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import {
+  chatSendDisplayTarget,
   hasAttemptedChatDelivery,
   queuedChatRejectionState,
   waitForQueuedChatHistory,
@@ -77,6 +78,13 @@ const resetRetryState = (
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
   const retry: ChatQueueItem = {
     ...entry,
+    ...(isFailedChatInput(entry)
+      ? chatSendDisplayTarget(
+          host,
+          entry.sendRunId,
+          entry.queueMode === "steer" || (!entry.queueMode && !entry.offlineTarget),
+        )
+      : {}),
     sendAttempts: attempted ? entry.sendAttempts : 0,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
@@ -241,6 +249,7 @@ export async function retryChatDelivery(
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: host.sessionKey,
           storageMode: "memory",
+          userInitiated,
           canDispatch,
         });
         return;
@@ -275,6 +284,7 @@ export async function retryChatDelivery(
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {
         routingSessionKey: host.sessionKey,
+        userInitiated,
         canDispatch,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
@@ -430,7 +440,7 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
-    if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
+    if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
@@ -469,7 +479,7 @@ export async function reconcileStoredChatOutboxHead(
         result.row.sessionId !== sessionId ||
         result.row.lastRunId !== runId ||
         result.row.hasActiveRun === true ||
-        isSessionRunStateActive(result.row)
+        isSessionTurnOpen(result.row)
       ) {
         return "blocked";
       }

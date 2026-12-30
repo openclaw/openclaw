@@ -352,8 +352,9 @@ export function normalizeMediaReferenceList(candidates: string[], dedupe = true)
   const seen = new Set<string>();
   for (const candidate of candidates) {
     const trimmed = candidate.trim();
-    const key = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
-    if (!key || (dedupe && seen.has(key))) {
+    const reference = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+    const key = dedupe ? normalizeMediaReferenceSource(reference) : reference;
+    if (!reference || (dedupe && seen.has(key))) {
       continue;
     }
     seen.add(key);

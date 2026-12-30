@@ -19,7 +19,10 @@ import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
 import { upsertAuthProfileAsync } from "./auth-profiles/profiles.js";
@@ -33,6 +36,57 @@ import {
 } from "./gpt5-prompt-overlay.js";
 import { prepareInternalSessionEffectsSession } from "./internal-session-effects.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
+
+async function activateCacheConfig(
+  state: OpenClawTestState,
+  config: ReturnType<typeof cacheRunnerConfig>,
+) {
+  await state.writeConfig(config);
+  setRuntimeConfigSnapshot(config);
+  return loadAndActivateRootPluginRegistry({
+    config,
+    workspaceDir: state.workspaceDir,
+    throwOnLoadError: true,
+  });
+}
+
+async function seedSession(state: OpenClawTestState, sessionId: string) {
+  const target = {
+    agentId: "main",
+    sessionId,
+    sessionKey: `agent:main:${sessionId}`,
+    storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+  };
+  await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+  return target;
+}
+
+function restoreCacheFixture(host: ReturnType<typeof getAiTransportHost>, sessionIds: string[]) {
+  configureAiTransportHost(host);
+  for (const sessionId of sessionIds) {
+    cleanupSessionResources(sessionId);
+  }
+  clearEmbeddedSessionPromptStates(sessionIds);
+  return clearActivePluginRegistry();
+}
+
+function expectProbeToolBytes(body: string, first: Record<string, unknown>) {
+  assert(Array.isArray(first.tools));
+  expect(first.tools.filter(isRecord).map((tool) => tool.name)).toContain("cache_probe");
+  expect(body).toContain(`"tools":${JSON.stringify(first.tools)}`);
+}
+
+function snapshotReplayPrefix(payload: Record<string, unknown>, effectiveInput: unknown[]) {
+  return snapshotProviderPrefix(
+    "openai-responses",
+    JSON.parse(
+      stableStringify({
+        ...payload,
+        input: omitResponsesReplayEnvelopes(effectiveInput),
+      }),
+    ),
+  );
+}
 
 function responseMessage(id: string, text: string) {
   const content = [{ type: "output_text", text, annotations: [] }];
@@ -60,7 +114,6 @@ it.each([
     const delivered = mode === "deferred-delivered";
     await withOpenClawTestState({ label: "responses-cold-prefix" }, async (state) => {
       const sessionId = "responses-cold-prefix";
-      const sessionKey = "agent:main:" + sessionId;
       const model = "gpt-5-cold-prefix-fixture";
       const effectsFile = state.path("tool-effects.txt");
       const pluginDir = state.path("plugins", "cache-proof");
@@ -91,20 +144,8 @@ it.each([
       const configuredModel = config.models?.providers?.openai?.models[0];
       assert(configuredModel);
       configuredModel.reasoning = true;
-      await state.writeConfig(config);
-      setRuntimeConfigSnapshot(config);
-      await loadAndActivateRootPluginRegistry({
-        config,
-        workspaceDir: state.workspaceDir,
-        throwOnLoadError: true,
-      });
-      const sessionTarget = {
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      };
-      await upsertSessionEntryCore(sessionTarget, { sessionId, updatedAt: 1 });
+      await activateCacheConfig(state, config);
+      const sessionTarget = await seedSession(state, sessionId);
       const host = getAiTransportHost();
       const logInfo = vi.fn();
       const requests: Array<Record<string, unknown>> = [];
@@ -122,10 +163,7 @@ it.each([
           // The normalized replay comparison sorts object keys. Check the actual
           // tool bytes at both full requests so a reordered schema cannot hide.
           if (mode === "healthy" && (requests.length === 0 || requests.length === 3)) {
-            const first = requests[0] ?? payload;
-            assert(Array.isArray(first.tools));
-            expect(first.tools.filter(isRecord).map((tool) => tool.name)).toContain("cache_probe");
-            expect(body).toContain(`"tools":${JSON.stringify(first.tools)}`);
+            expectProbeToolBytes(body, requests[0] ?? payload);
           }
           const inherited =
             typeof payload.previous_response_id === "string"
@@ -180,17 +218,7 @@ it.each([
               { status: 400 },
             );
           }
-          prefixes.push(
-            snapshotProviderPrefix(
-              "openai-responses",
-              JSON.parse(
-                stableStringify({
-                  ...payload,
-                  input: omitResponsesReplayEnvelopes(effectiveInput),
-                }),
-              ),
-            ),
-          );
+          prefixes.push(snapshotReplayPrefix(payload, effectiveInput));
           const id = "response_" + requests.length;
           const output: Array<Record<string, unknown>> = [
             {
@@ -380,10 +408,7 @@ it.each([
           });
         }
       } finally {
-        configureAiTransportHost(host);
-        cleanupSessionResources(sessionId);
-        clearEmbeddedSessionPromptStates([sessionId]);
-        await clearActivePluginRegistry();
+        await restoreCacheFixture(host, [sessionId]);
       }
     });
   },
@@ -505,20 +530,8 @@ it.each([
         delete providerConfig.apiKey;
       }
       baseConfig.plugins!.allow = ["openai", "cache-proof"];
-      await state.writeConfig(baseConfig);
-      setRuntimeConfigSnapshot(baseConfig);
-      await loadAndActivateRootPluginRegistry({
-        config: baseConfig,
-        workspaceDir: state.workspaceDir,
-        throwOnLoadError: true,
-      });
-      const target = {
-        agentId: "main",
-        sessionId,
-        sessionKey: `agent:main:${sessionId}`,
-        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      };
-      await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+      await activateCacheConfig(state, baseConfig);
+      const target = await seedSession(state, sessionId);
       const host = getAiTransportHost();
       const requests: Array<Record<string, unknown>> = [];
       const prefixes: ReturnType<typeof snapshotProviderPrefix>[] = [];
@@ -532,10 +545,7 @@ it.each([
           const payload: unknown = JSON.parse(bytes);
           assert(isRecord(payload) && Array.isArray(payload.input));
           if (varyStyle) {
-            const first = requests[0] ?? payload;
-            assert(Array.isArray(first.tools));
-            expect(first.tools.filter(isRecord).map((tool) => tool.name)).toContain("cache_probe");
-            expect(bytes).toContain(`"tools":${JSON.stringify(first.tools)}`);
+            expectProbeToolBytes(bytes, requests[0] ?? payload);
           }
           requests.push(payload);
           const inherited =
@@ -557,17 +567,7 @@ it.each([
             ).toBe(false);
             styleInputs.push(effectiveInput);
           }
-          prefixes.push(
-            snapshotProviderPrefix(
-              "openai-responses",
-              JSON.parse(
-                stableStringify({
-                  ...payload,
-                  input: omitResponsesReplayEnvelopes(effectiveInput),
-                }),
-              ),
-            ),
-          );
+          prefixes.push(snapshotReplayPrefix(payload, effectiveInput));
           const id = `response_${requests.length}`;
           const { response, output } = providerResponse({
             api: "openai-responses",
@@ -722,10 +722,7 @@ it.each([
         expect(keys).toEqual([cacheKey, cacheKey]);
         assertStableProviderPrefix(prefixes[0]!, prefixes[1]!, { label: `${api} turn 2` });
       } finally {
-        configureAiTransportHost(host);
-        cleanupSessionResources(sessionId);
-        clearEmbeddedSessionPromptStates([sessionId]);
-        await clearActivePluginRegistry();
+        await restoreCacheFixture(host, [sessionId]);
       }
     });
   },
@@ -756,13 +753,7 @@ it("gives two new sessions with the same config one cache key and one prefix", a
       modelSettings: { params: { transport: "sse", cacheRetention: "short" } },
       contextWindow: 131_072,
     });
-    await state.writeConfig(config);
-    setRuntimeConfigSnapshot(config);
-    await loadAndActivateRootPluginRegistry({
-      config,
-      workspaceDir: state.workspaceDir,
-      throwOnLoadError: true,
-    });
+    await activateCacheConfig(state, config);
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
     configureAiTransportHost({
@@ -784,13 +775,7 @@ it("gives two new sessions with the same config one cache key and one prefix", a
     const sessionIds = ["shared-prefix-a", "shared-prefix-b"];
     try {
       for (const sessionId of sessionIds) {
-        const target = {
-          agentId: "main",
-          sessionId,
-          sessionKey: `agent:main:${sessionId}`,
-          storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-        };
-        await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+        const target = await seedSession(state, sessionId);
         const runId = `${sessionId}-1`;
         const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cache-proof");
         try {
@@ -834,16 +819,12 @@ it("gives two new sessions with the same config one cache key and one prefix", a
           tools: request.tools,
           input: (request.input as unknown[]).slice(0, userIndex),
         });
-      expect(prefix(second)).toBe(prefix(first));
-      expect(prefix(first)).not.toContain(sessionIds[0]);
+      const firstPrefix = prefix(first);
+      expect(prefix(second)).toBe(firstPrefix);
+      expect(firstPrefix).not.toContain(sessionIds[0]);
       expect(JSON.stringify(first.input[userIndex])).toContain("Runtime:");
     } finally {
-      configureAiTransportHost(host);
-      for (const sessionId of sessionIds) {
-        cleanupSessionResources(sessionId);
-      }
-      clearEmbeddedSessionPromptStates(sessionIds);
-      await clearActivePluginRegistry();
+      await restoreCacheFixture(host, sessionIds);
     }
   });
 }, 120_000);

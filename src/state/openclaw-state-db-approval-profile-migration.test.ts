@@ -60,7 +60,7 @@ it.each(["runtime", "doctor"] as const)(
       using source = new DatabaseSync(pathname);
       const { db } = await assertSqliteMigrationScopePreserved(
         source,
-        [...scope, "worker_session_placements"],
+        [...scope, "worker_session_placements", "meeting_transcript_sessions"],
         () => {
           if (owner === "doctor") {
             expect(repairOpenClawStateDatabaseSchema(options).warnings).toEqual([]);

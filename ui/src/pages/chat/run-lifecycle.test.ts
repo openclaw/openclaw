@@ -28,7 +28,7 @@ function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
   return sessionRow({ hasActiveRun: true, status: "running", ...overrides });
 }
 
-function makeHost(over: Partial<ReconcileHost> = {}): ReconcileHost {
+function makeHost(over: Partial<ReconcileHost>): ReconcileHost {
   return {
     sessionKey: "s1",
     chatRunId: null,

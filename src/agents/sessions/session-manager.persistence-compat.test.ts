@@ -145,7 +145,7 @@ describe("SessionManager persistence compatibility", () => {
     ).toBe(true);
 
     expect(() => manager.removeTrailingEntries((entry) => entry.id === temporaryId)).toThrow(
-      "SQLite transcript changed while preparing suffix removal",
+      "Transcript changed while preparing rewrite",
     );
     expect(await read()).toMatchObject([
       { type: "session" },

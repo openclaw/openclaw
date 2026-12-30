@@ -36,6 +36,7 @@ const { values } = parseArgs({
     "result-bytes": { type: "string" },
     warmups: { type: "string", default: "32" },
     "vfs-probe": { type: "string" },
+    "outbox-writes": { type: "boolean", default: false },
   },
 });
 assert(values.output, "--output is required and must be a new directory");
@@ -100,8 +101,11 @@ assert(
 );
 const { importSqliteSessionRowsBatch } =
   await import("../../src/config/sessions/session-accessor.sqlite-import.js");
-const { resolveOpenClawAgentSqlitePath, closeOpenClawAgentDatabasesAsync } =
-  await import("../../src/state/openclaw-agent-db.js");
+const {
+  resolveOpenClawAgentSqlitePath,
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} = await import("../../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
 const { withOpenClawAgentDatabaseReadOnly } =
   await import("../../src/state/openclaw-agent-db-readonly.js");
@@ -114,6 +118,40 @@ const scopes = Array.from({ length: sessions }, (_, index) => ({
   storePath,
   env,
 }));
+const outbox = values["outbox-writes"]
+  ? await import("../../src/agents/harness/context-engine-turn-outbox.kernel.worker.js")
+  : undefined;
+
+function writeOutbox(scope: (typeof scopes)[number]) {
+  assert(outbox);
+  const input = {
+    engineId: "synthetic",
+    admission: {
+      agentId: scope.agentId,
+      sessionKey: scope.sessionKey,
+      sessionId: scope.sessionId,
+      storePath,
+      generation: "synthetic",
+      entryId: "entry-1",
+      effectiveParentId: null,
+      activeMessagePosition: 0,
+      rawSeq: 1,
+      logicalTurnId: `intent-${scope.sessionId}`,
+      role: "user" as const,
+    },
+  };
+  const options = { agentId: scope.agentId, path: scope.storePath, env };
+  runOpenClawAgentWriteTransaction(
+    (database) => outbox.enqueueContextEngineTurnIntent({ database, ...input }),
+    options,
+  );
+  const removed = runOpenClawAgentWriteTransaction(
+    ({ db }) => outbox.executeContextEngineTurnOutboxCommand(db, { type: "discardIntent", input }),
+    options,
+  );
+  assert.equal(removed, true);
+}
+
 const timestamp = "2026-10-25T00:00:00.000Z";
 const text = 'synthetic 🦞 "file"\\path\n'.repeat(16);
 function events(sessionId: string): TranscriptEvent[] {
@@ -203,10 +241,21 @@ let probe: DatabaseSync | undefined;
 let admissionPort: MessagePort | undefined;
 let measuring = false;
 let statementCount = 0;
+let navigationQueries = 0;
 const statements = channel("openclaw.database.statement");
-const observeStatement = () => {
+const observeStatement = (event: unknown) => {
   if (measuring) {
     statementCount += 1;
+    if (
+      outbox &&
+      event &&
+      typeof event === "object" &&
+      "sql" in event &&
+      typeof event.sql === "string" &&
+      event.sql.includes("model_bytes")
+    ) {
+      navigationQueries++;
+    }
   }
 };
 const pauses: number[] = [];
@@ -253,7 +302,11 @@ try {
       const firstReadMs = performance.now() - firstStart;
       const golden = JSON.stringify(latest);
       for (let index = 0; index < warmups; index++) {
-        read(scopes[index % sessions]!);
+        const scope = scopes[index % sessions]!;
+        if (outbox) {
+          writeOutbox(scope);
+        }
+        read(scope);
       }
       await setImmediate();
       observer.observe({ entryTypes: ["gc"] });
@@ -268,6 +321,10 @@ try {
       const sqliteReadSamples: unknown[] = [];
       let eventCount = 0;
       for (let index = 0; index < iterations; index++) {
+        const scope = scopes[index % sessions]!;
+        if (outbox) {
+          writeOutbox(scope);
+        }
         if (probe) {
           withOpenClawAgentDatabaseReadOnly(
             ({ db }) => {
@@ -279,7 +336,7 @@ try {
         probe?.prepare("SELECT buf696_reset()").get();
         measuring = true;
         const readStart = latencies ? performance.now() : 0;
-        latest = read(scopes[index % sessions]!);
+        latest = read(scope);
         latencies?.push(performance.now() - readStart);
         measuring = false;
         if (probe) {
@@ -315,6 +372,7 @@ try {
         navigationSha256: hash("sha256", readFileSync(navigationFile ?? navigationUrl)),
         eventCount,
         statementCount,
+        outboxWrites: outbox ? { turns: iterations, navigationQueries } : undefined,
         eventsPerRead: latest.length,
         firstSessionEventBytes: Buffer.byteLength(golden),
         firstSessionEventSha256: hash("sha256", golden),
@@ -322,9 +380,10 @@ try {
         readMs: latencies ? summarizeBenchmarkTimings(latencies) : undefined,
         wallMs: values.mode === "timing" ? wallMs : undefined,
         cpuMs: values.mode === "timing" ? (cpu.user + cpu.system) / 1000 : undefined,
-        cpuUsPerRead: values.mode === "timing" ? (cpu.user + cpu.system) / iterations : undefined,
+        [outbox ? "cpuUsPerIteration" : "cpuUsPerRead"]:
+          values.mode === "timing" ? (cpu.user + cpu.system) / iterations : undefined,
         allocatedBytes,
-        allocatedBytesPerRead:
+        [outbox ? "allocatedBytesPerIteration" : "allocatedBytesPerRead"]:
           allocatedBytes === undefined ? undefined : allocatedBytes / iterations,
         gcMs: values.mode === "timing" ? pauses.reduce((sum, pause) => sum + pause, 0) : undefined,
         gcCount: values.mode === "timing" ? pauses.length : undefined,

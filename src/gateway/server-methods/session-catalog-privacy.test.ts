@@ -30,6 +30,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { linkEmail } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
@@ -78,18 +79,11 @@ async function createCatalog() {
   const caller = ensureProfileForEmail("catalog-caller@example.test");
   const other = ensureProfileForEmail("catalog-other@example.test");
   const config: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "writer",
-        definitions: {
-          writer: {
-            sessions: { others: "write" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("writer", {
+      sessions: { others: "write" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   };
   setRuntimeConfigSnapshot(config);
   for (const [id, profileId, source, visibility] of [
@@ -272,7 +266,6 @@ async function createCatalog() {
     provider: registry.sessionCatalogs[0]!.provider,
     changeForeign,
     replaceForeign,
-    enumerate,
     callerId: caller.id,
     foreignOwner,
     owner,

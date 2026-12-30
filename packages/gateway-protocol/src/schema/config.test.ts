@@ -195,6 +195,38 @@ describe("update protocol schemas", () => {
     rejects(UpdateStatusParamsSchema, { refreshCheckout: "yes" });
   });
 
+  it("accepts host installs with optional, closed owner metadata", () => {
+    const schedule = (owner?: object) => ({
+      channel: "stable",
+      autoEnabled: false,
+      install: { kind: "host", ...(owner && { owner }) },
+    });
+    const app = {
+      schemaVersion: 1,
+      owner: "macos-app",
+      displayName: "OpenClaw.app",
+      updateHint: "Update OpenClaw.app to update this Gateway.",
+    };
+    accepts(UpdateScheduleStateSchema, schedule());
+    rejects(UpdateScheduleStateSchema, { ...schedule(), install: { kind: "package", owner: app } });
+    rejects(UpdateScheduleStateSchema, {
+      ...schedule(),
+      install: { kind: "host", git: { status: "current" } },
+    });
+    for (const owner of ["macos-app", "desktop-app", "container-image", "immutable-deployer"]) {
+      accepts(UpdateScheduleStateSchema, schedule({ ...app, owner }));
+    }
+    for (const invalid of [
+      { schemaVersion: 2 },
+      { owner: "other" },
+      { displayName: " " },
+      { updateHint: "" },
+      { privatePath: "/private" },
+    ]) {
+      rejects(UpdateScheduleStateSchema, schedule({ ...app, ...invalid }));
+    }
+  });
+
   it("accepts immutable recovery and optional verification facts while rejecting private fields", () => {
     const immutable = {
       root: "/opt/example",

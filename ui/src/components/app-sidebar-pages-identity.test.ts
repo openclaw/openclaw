@@ -83,6 +83,7 @@ async function fixture() {
     accessories: [],
     widgets: [],
     inlineViews: [],
+    filePreviewRenderers: [],
     noticeViews: [],
     replacements: [],
   };

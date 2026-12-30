@@ -8,13 +8,13 @@ import {
   runWorkflowShellScript,
 } from "./ci-workflow.test-support.js";
 
-const auxiliary = [
-  "node-runtime-conformance",
-  "plugin-init-scaffold-validation",
-  "sandbox-common-smoke",
-  "vitest-cache-warm",
-  "plugin-npm-release",
-].map((name) => [name, readWorkflow(`.github/workflows/${name}.yml`)] as const);
+const auxiliary = Object.entries({
+  "node-runtime-conformance": "scope",
+  "plugin-init-scaffold-validation": "scope",
+  "sandbox-common-smoke": "sandbox-common-smoke",
+  "vitest-cache-warm": "dependencies",
+  "plugin-npm-release": "preview_plugins_npm",
+}).map(([name, job]) => [name, readWorkflow(`.github/workflows/${name}.yml`), job] as const);
 const ci = readCiWorkflow();
 const base = { repository: "openclaw/openclaw", runAttempt: 1, releasePriorityRun: "123" } as const;
 type Context = Parameters<typeof evaluateWorkflowExpression>[1];
@@ -39,7 +39,7 @@ describe("hourly main CI admission", () => {
     for (const name of ["preflight", "security-fast", "ci-gate"]) {
       expectAdmission(ci.jobs[name].if, true);
     }
-    for (const [name, workflow] of auxiliary) {
+    for (const [name, workflow, job] of auxiliary) {
       expect(workflow.on.schedule).toHaveLength(1);
       const hour = name === "sandbox-common-smoke" ? "5" : "*";
       expect(workflow.on.schedule[0].cron.split(" ")).toEqual([
@@ -49,8 +49,7 @@ describe("hourly main CI admission", () => {
         "*",
         "*",
       ]);
-      const entry = Object.values(workflow.jobs)[0] as { if: string };
-      expectAdmission(entry.if);
+      expectAdmission(workflow.jobs[job].if);
     }
   });
 
@@ -177,6 +176,7 @@ describe("hourly main CI admission", () => {
     );
     const baseSha = "a".repeat(40);
     const command =
+      "rm() { :; }\n" +
       'node() { if [[ "$1" == "-e" ]]; then command node "$@"; else echo "$* ${OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS}"; fi; }\n' +
       'pnpm() { echo "$*"; [[ "${OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS:-}" != 1 ]]; }\n' +
       check.run;
@@ -186,10 +186,19 @@ describe("hourly main CI admission", () => {
         ["--import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance 1", "ui:build"],
         1,
       ],
-      ["pull_request", [`ui:check-performance:base ${baseSha}`], 0],
+      [
+        "pull_request",
+        [`ui:check-performance:base ${baseSha} --export-base-dist .artifacts/control-ui-base-dist`],
+        0,
+      ],
     ] as const) {
       const result = runWorkflowShellScript(command, {
-        env: { ...process.env, GITHUB_EVENT_NAME: event, CHECKOUT_BASE_SHA: baseSha },
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: event,
+          CHECKOUT_BASE_SHA: baseSha,
+          INTERACTION_BUDGET_RUN: event === "pull_request" ? "true" : "false",
+        },
       });
       expect(result.stdout.trim().split("\n"), event).toEqual(calls);
       expect(result.status, event).toBe(status);

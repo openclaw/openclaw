@@ -238,6 +238,8 @@ final class MacNodeOpenClawIDTransport: Sendable {
                 let refreshed: (serverKey: String, relayURL: URL)
                 do { refreshed = try await verifiedTarget() } catch {
                     if error as? OpenClawIDNodeEnrollmentError == .ownerReset { onOwnerReset() }
+                    // The coordinator prepares again and stops there, instead of this tunnel redialing.
+                    if case OpenClawIDRetirementError.retired = error { onInvalidated() }
                     throw error
                 }
                 // The endpoint and tunnel bind one relay; the coordinator must replace both.

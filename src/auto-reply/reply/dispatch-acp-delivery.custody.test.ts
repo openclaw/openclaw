@@ -226,10 +226,11 @@ describe("ACP routed delivery custody", () => {
       ).resolves.toBe(true);
 
       expect(deliveryMocks.routeReply).toHaveBeenCalledTimes(1);
-      expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).final).toBe(1);
-      expect(coordinator.hasDeliveredFinalReply()).toBe(true);
+      expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).final).toBe(0);
+      expect(coordinator.hasDeliveredFinalReply()).toBe(false);
+      expect(coordinator.hasPendingAnswerDelivery()).toBe(true);
       expect(coordinator.hasDeliveredVisibleText()).toBe(true);
-      await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("hello");
+      await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
     },
   );
 

@@ -3,8 +3,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
@@ -441,7 +441,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
   const write = (tokens: number) => writeReport(db, file, reportEntry(file, tokens));
   write(3);
   borrowDatabase(db);
-  const discovering = createDeferredCore();
+  const discovering = createTestCheckpoint();
   const resume = createDeferredCore();
   fixture.inventory.mockImplementationOnce(async () => {
     discovering.resolve();
@@ -460,10 +460,7 @@ it("reads the report snapshot after discovery and keeps it closed across awaits"
     });
   const pending = report();
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(discovering.promise, pending, "Report did not reach discovery"),
-      signal,
-    );
+    await discovering.waitBefore(pending, "Report did not reach discovery", signal);
     const insideReportSnapshot = db.isTransaction;
     write(7);
     resume.resolve();

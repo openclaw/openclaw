@@ -136,7 +136,13 @@ export async function startGatewayPostAttachRuntime(params: {
                 }),
               { inheritRequestScope: false },
             );
-          })();
+          })().catch(async (error: unknown) => {
+            (await import("../agents/bash-process-control.js")).failRestoringServices(
+              error,
+              signal.aborted || durableStopped || params.isClosing?.() === true,
+            );
+            throw error;
+          });
           return durableStartup;
         }
       : undefined;
@@ -146,7 +152,11 @@ export async function startGatewayPostAttachRuntime(params: {
       stop: async () => {
         durableStopped = true;
         await durableStartup?.catch(() => {});
-        await durableRuntime?.disposeDurableProcesses();
+        if (durableRuntime) {
+          await durableRuntime.disposeDurableProcesses();
+        } else {
+          (await import("../agents/bash-process-control.js")).resetRestoredServices();
+        }
       },
     });
   }
@@ -333,6 +343,7 @@ export async function startGatewayPostAttachRuntime(params: {
               return await measureStartup(params.startupTrace, "sidecars.total", () =>
                 startGatewaySidecars({
                   scheduler: params.scheduler,
+                  startupStartedAt: params.startupStartedAt,
                   restartSentinelContext,
                   cfg: params.gatewayPluginConfigAtStart,
                   getModelRuntimeConfig: params.getConfig,
@@ -430,46 +441,55 @@ export async function startGatewayPostAttachRuntime(params: {
   const sidecarsPromise = params.trackStartupWork(startSidecars);
   void params
     .trackStartupWork(async (signal) => {
-      const sidecarRegistry = await sidecarsPromise;
-      if (params.minimalTestGateway || candidateCanary) {
-        return;
+      try {
+        const sidecarRegistry = await sidecarsPromise;
+        if (params.minimalTestGateway || candidateCanary) {
+          return;
+        }
+        if (signal.aborted || params.isClosing?.()) {
+          return;
+        }
+        params.onSidecarsReady?.();
+        await runGatewayStartupObservers({
+          registry: sidecarRegistry,
+          signal,
+          resolveGatewayContext: params.resolveGatewayContext,
+          startDurableProcesses: startDurableProcesses
+            ? () => startDurableProcesses(signal)
+            : undefined,
+          loadSubagentRegistryActivation: async () =>
+            (await import("../agents/subagents/registry/subagent-registry.js"))
+              .activateSubagentRegistry,
+          port: params.port,
+          config: params.gatewayPluginConfigAtStart,
+          workspaceDir: params.defaultWorkspaceDir,
+          getCron: () =>
+            (params.getCronService?.() ?? params.deps.cron) as
+              | PluginHookGatewayCronService
+              | undefined,
+          isClosing: params.isClosing,
+          unlockStartupMethods: () => {
+            params.onChannelsStarted?.();
+            return params.unlockStartupMethods();
+          },
+          startupTrace: params.startupTrace,
+          log: params.log,
+          logHooks: params.logHooks,
+          createHookRunner: async (...args) =>
+            (await import("../plugins/hooks.js")).createHookRunner(...args),
+          refreshLatestUpdateRestartSentinel: async () =>
+            (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
+              restartSentinelContext.workerContext.environment,
+            ),
+        });
+      } finally {
+        if (startDurableProcesses && !durableStartup && !durableStopped) {
+          (await import("../agents/bash-process-control.js")).failRestoringServices(
+            new Error("Background commands were not restored when the Gateway started."),
+            signal.aborted || params.isClosing?.() === true,
+          );
+        }
       }
-      if (signal.aborted || params.isClosing?.()) {
-        return;
-      }
-      params.onSidecarsReady?.();
-      await runGatewayStartupObservers({
-        registry: sidecarRegistry,
-        signal,
-        resolveGatewayContext: params.resolveGatewayContext,
-        startDurableProcesses: startDurableProcesses
-          ? () => startDurableProcesses(signal)
-          : undefined,
-        loadSubagentRegistryActivation: async () =>
-          (await import("../agents/subagents/registry/subagent-registry.js"))
-            .activateSubagentRegistry,
-        port: params.port,
-        config: params.gatewayPluginConfigAtStart,
-        workspaceDir: params.defaultWorkspaceDir,
-        getCron: () =>
-          (params.getCronService?.() ?? params.deps.cron) as
-            | PluginHookGatewayCronService
-            | undefined,
-        isClosing: params.isClosing,
-        unlockStartupMethods: () => {
-          params.onChannelsStarted?.();
-          return params.unlockStartupMethods();
-        },
-        startupTrace: params.startupTrace,
-        log: params.log,
-        logHooks: params.logHooks,
-        createHookRunner: async (...args) =>
-          (await import("../plugins/hooks.js")).createHookRunner(...args),
-        refreshLatestUpdateRestartSentinel: async () =>
-          (await import("./server-update-sentinel.js")).prepareLatestUpdateRestartSentinel(
-            restartSentinelContext.workerContext.environment,
-          ),
-      });
     })
     .catch((err: unknown) => {
       params.log.warn(`gateway sidecars failed to start: ${String(err)}`);

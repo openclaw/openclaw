@@ -19,6 +19,8 @@ export type PlacementTurnClaimCurrentCheck = {
   ): void;
 };
 
+export type WorkspaceResultCancellationReason = "node-disconnect" | "save-failed";
+
 export type PlacementAckCursorInput = {
   claim: WorkerSessionTurnClaim;
   transcript?: number;

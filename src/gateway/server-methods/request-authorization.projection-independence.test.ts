@@ -15,6 +15,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
@@ -58,12 +59,7 @@ it("serves a member's single-session access while the membership projection neve
     const cfg: OpenClawConfig = {
       agents: { entries: { main: {} }, defaults: { model: "openai/gpt-5.6-sol" } },
       plugins: { enabled: false },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: { guest: { agents: "*", scopes, sessions: { others: "invited" } } },
-        },
-      },
+      gateway: gatewayWithRole("guest", { agents: "*", scopes, sessions: { others: "invited" } }),
     };
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);

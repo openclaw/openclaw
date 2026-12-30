@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readModelFallbackNotice } from "./model-fallback-notice.js";
 
 /**
  * The switch view a reply's request was served instead of the whole history, as the selector
@@ -26,9 +27,13 @@ export function readContextHandoffFact(message: unknown): ContextHandoffFact | u
   ) {
     return undefined;
   }
+  const handoff = asOptionalRecord(record["__openclaw"])?.contextHandoff;
+  if (!handoff) {
+    return undefined;
+  }
   return readContextHandoff(
-    asOptionalRecord(record["__openclaw"])?.contextHandoff,
-    `${record.provider}/${record.model}`,
+    handoff,
+    readModelFallbackNotice(record)?.toModel ?? `${record.provider}/${record.model}`,
   );
 }
 

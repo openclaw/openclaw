@@ -216,11 +216,13 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
 export function resolvePersistedRequestAnchor(
   messages: AgentMessage[],
   model: Pick<Model, "provider" | "id" | "api">,
+  minimumAnchorIndex = 0,
 ): MeasuredRequestContext | undefined {
   const boundary = resolveProviderContextBoundary(messages, model);
   const measured = boundary ? messages[boundary.index] : undefined;
   if (
     !boundary ||
+    boundary.index < minimumAnchorIndex ||
     measured?.role !== "assistant" ||
     measured.provider !== model.provider ||
     measured.model !== model.id ||

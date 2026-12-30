@@ -1,8 +1,10 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo } from "solid-js";
 import { extractQueryTerms } from "../../../../src/shared/usage-query.js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { MiddleTruncated } from "../../components/solid/middle-truncated.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import { SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import {
@@ -13,7 +15,7 @@ import {
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { formatIsoDate } from "./helpers.ts";
+import { formatIsoDate, usageCalendarRange } from "./helpers.ts";
 import { applySuggestionToQuery, buildQuerySuggestions, removeQueryToken } from "./query.ts";
 import type { UsageProps } from "./types.ts";
 import { UsageCreatorFilter } from "./view-creators.tsx";
@@ -29,6 +31,11 @@ import { UsageQueryFilter } from "./view-query-filter.tsx";
 export type UsageControlsProps = UsageProps & {
   agentScope?: () => JSX.Element;
 };
+
+function queryLabel(value: string) {
+  const head = truncateUtf16Safe(value, value.length - 12);
+  return <MiddleTruncated head={head} tail={value.slice(head.length)} />;
+}
 
 function DateInput(props: { value: string; label: string; onChange: (value: string) => void }) {
   return (
@@ -90,23 +97,13 @@ export function createUsageControls(
     { labelKey: "usage.presets.last90d", days: 90 },
     { labelKey: "usage.presets.last1y", days: 365 },
   ];
-  const presetRange = (days: number) => {
-    const end = new Date();
-    const start = new Date(end);
-    if (props.filters.timeZone === "utc") {
-      start.setUTCDate(start.getUTCDate() - (days - 1));
-    } else {
-      start.setDate(start.getDate() - (days - 1));
-    }
-    return {
-      startDate: formatIsoDate(start, props.filters.timeZone),
-      endDate: formatIsoDate(end, props.filters.timeZone),
-    };
-  };
+  const presetRange = (days: number) =>
+    usageCalendarRange(new Date(), days, props.filters.timeZone);
 
   const selectedPreset = createMemo(() => {
     if (props.filters.startDate === "1970-01-01") {
-      return "all";
+      const today = formatIsoDate(new Date(), props.filters.timeZone);
+      return props.filters.endDate === today ? "all" : "";
     }
     const match = datePresets.find((preset) => {
       const range = presetRange(preset.days);
@@ -274,7 +271,7 @@ export function createUsageControls(
             const removeLabel = () => `${t("usage.filters.remove")}: ${label}`;
             return (
               <span class="usage-query-chip">
-                {label}
+                {queryLabel(label)}
                 <button
                   aria-label={removeLabel()}
                   onClick={() =>
@@ -298,13 +295,14 @@ export function createUsageControls(
           {(suggestion) => (
             <button
               class="usage-query-suggestion"
+              aria-label={suggestion.label}
               onClick={() =>
                 props.callbacks.filters.onQueryDraftChange(
                   applySuggestionToQuery(props.filters.queryDraft, suggestion.value),
                 )
               }
             >
-              {suggestion.label}
+              {queryLabel(suggestion.label)}
             </button>
           )}
         </For>

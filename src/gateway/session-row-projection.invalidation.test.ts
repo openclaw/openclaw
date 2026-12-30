@@ -67,6 +67,7 @@ import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.j
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as materialization from "./session-row-projection-materialize.js";
+import * as records from "./session-row-projection-record.js";
 import {
   createTestProjection,
   holdForeground,
@@ -787,5 +788,72 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     ]);
     expect(projection.materializedCount - beforeMove).toBe(1);
     expect(describe(unrelated).materialized).toBe(other);
+  });
+});
+
+it("refreshes a wide parent without rebuilding or comparing its unchanged children", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const agentId = "main";
+    const parent = "agent:main:dashboard:wide-parent";
+    const children = Array.from(
+      { length: 40 },
+      (_child, index) => `agent:main:subagent:wide-${String(index).padStart(2, "0")}`,
+    );
+    const write = (sessionKey: string, entry: SessionEntry) =>
+      replaceSessionEntrySync({ agentId, sessionKey }, entry);
+    const writeParent = (updatedAt: number) =>
+      write(parent, { sessionId: "wide-parent", updatedAt, label: `Parent ${updatedAt}` });
+    const writeChild = (index: number, updatedAt: number) =>
+      write(children[index]!, {
+        sessionId: `wide-${index}`,
+        parentSessionKey: parent,
+        spawnedBy: parent,
+        updatedAt,
+      });
+    writeParent(1);
+    children.forEach((_child, index) => writeChild(index, 1));
+
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const describe = () => projection.describe({ agentId, key: parent })!;
+    const initial = describe().materialized.source.childLinks!;
+    expect(initial.map((link) => link.key)).toEqual(children);
+
+    // Children handed to a rebuild of the wide parent's list; a maintained list visits none.
+    const walked = vi.spyOn(records, "dependents");
+    const visited = vi.spyOn(records, "hasEntry");
+    const childrenWalked = () =>
+      walked.mock.calls.reduce(
+        (total, [row], index) =>
+          row.key === parent
+            ? total + [...(walked.mock.results[index]!.value as Iterable<string>)].length
+            : total,
+        0,
+      );
+    for (let updatedAt = 2; updatedAt <= 4; updatedAt++) {
+      writeParent(updatedAt);
+      await projection.ensureMaterialized();
+      expect(projection.present(describe()).label).toBe(`Parent ${updatedAt}`);
+      expect(describe().materialized.source.childLinks).toBe(initial);
+    }
+    expect(childrenWalked()).toBe(0);
+    expect(visited.mock.calls.length).toBeLessThan(children.length);
+
+    for (const index of [3, 7, 9]) {
+      writeChild(index, 50 + index);
+    }
+    writeParent(5);
+    await projection.ensureMaterialized();
+    const patched = describe().materialized.source.childLinks!;
+    expect(patched.map((link) => link.entry.updatedAt)).toEqual(
+      children.map((_child, index) => ([3, 7, 9].includes(index) ? 50 + index : 1)),
+    );
+    expect(patched.filter((link, index) => link !== initial[index])).toHaveLength(3);
+    // The published snapshot stays intact after its siblings change.
+    expect(initial.every((link) => link.entry.updatedAt === 1)).toBe(true);
+    expect(childrenWalked()).toBe(0);
   });
 });

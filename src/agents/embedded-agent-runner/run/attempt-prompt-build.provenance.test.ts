@@ -245,7 +245,7 @@ describe("prompt-build hook context input provenance", () => {
         applyPromptBuildToolsAllow: applyPolicy,
       });
       expect(observeDecision).toHaveBeenCalledExactlyOnceWith({ effect: "skipped" });
-      expect(applyPolicy).toHaveBeenCalledExactlyOnceWith(undefined, false);
+      expect(applyPolicy).toHaveBeenCalledExactlyOnceWith(undefined);
     },
   );
 

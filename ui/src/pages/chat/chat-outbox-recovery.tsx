@@ -11,6 +11,10 @@ import {
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import type { DurableComposerRecoveryEntry } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  loadExistingComposerStore,
+} from "../../lib/chat/composer-draft-store.ts";
 import "../../styles/chat/outbox-recovery.css";
 import {
   readChatOutboxRecovery,
@@ -30,10 +34,6 @@ import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
-
-let draftStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
-const loadDraftStore = () =>
-  (draftStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
 
 const ChatOutboxRecoveryContent = lazy(() => import("./chat-outbox-recovery-content.tsx"), {
   export: "ChatOutboxRecoveryContent",
@@ -148,14 +148,15 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     }
     const preparingDrafts = (async () => {
       try {
-        const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
+        const store = await loadExistingComposerStore();
+        const result = await store?.prepareDurableComposerRecovery(owner);
         if (!isCurrent()) {
           return;
         }
-        if (result.status === "storage-failed") {
+        if (result?.status === "storage-failed") {
           storageFailed = true;
         } else {
-          setDrafts(result.entries);
+          setDrafts(result?.entries ?? []);
         }
       } catch {
         storageFailed = true;
@@ -230,7 +231,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         owner,
         isCurrent,
         setError,
-        loadDraftStore,
+        loadDraftStore: loadDurableComposerStore,
       });
     } catch {
       if (active && (restoring || isCurrent())) {

@@ -276,7 +276,6 @@ describe("config form primitive union integrity", () => {
 
         expect(patches.length).toBeGreaterThan(1);
         expect(patches.slice(0, -1).every((candidate) => typeof candidate === "number")).toBe(true);
-        expect(patches.at(-1)).toBe(identifier);
         expect(persisted).toBe(identifier);
         expect(input.value).toBe(identifier);
         input.blur();

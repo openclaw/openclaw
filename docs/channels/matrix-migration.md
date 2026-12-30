@@ -1,38 +1,25 @@
 ---
-summary: "How OpenClaw upgrades the previous Matrix plugin in place, including encrypted-state recovery limits and manual recovery steps."
+summary: "Upgrade an existing Matrix installation in place and recover encrypted history."
 read_when:
   - Upgrading an existing Matrix installation
   - Migrating encrypted Matrix history and device state
 title: "Matrix migration"
 ---
 
-Upgrade from the previous public `matrix` plugin to the current implementation.
+Upgrade an existing Matrix installation in place. The plugin (`@openclaw/matrix`), the
+channel name, and your config under `channels.matrix` stay the same.
 
-For most users, the upgrade is in place:
-
-- the plugin stays `@openclaw/matrix`
-- the channel stays `matrix`
-- your config stays under `channels.matrix`
-- cached credentials move into the shared `state/openclaw.sqlite` plugin state
-- runtime state stays under `~/.openclaw/matrix/`
-
-You do not need to rename config keys or reinstall the plugin under a new name.
-The root `openclaw` package does not bundle Matrix runtime code or Matrix SDK
-dependencies. If `openclaw channels status` shows Matrix is configured but the
-plugin is not installed, run `openclaw doctor --fix` or
-`openclaw plugins install @openclaw/matrix`; do not install Matrix SDK packages
-into the root OpenClaw package.
+If `openclaw channels status` shows Matrix is configured but the plugin is not
+installed, run `openclaw doctor --fix` or `openclaw plugins install @openclaw/matrix`.
 
 ## What the migration does automatically
 
-Matrix migration runs when you run [`openclaw doctor --fix`](/gateway/doctor). The supported sync-cache JSON import retains its client-start fallback. Credential-file import is Doctor-only; runtime reads only the current SQLite credential state.
+[`openclaw doctor --fix`](/gateway/doctor) imports old Matrix files into the OpenClaw database and archives the originals:
 
-Doctor migration covers:
+- saved logins in `~/.openclaw/credentials/matrix/credentials*.json`
+- supported per-account `bot-storage.json` sync caches (archived with a `.migrated` suffix)
 
-- importing and verifying retired `~/.openclaw/credentials/matrix/credentials*.json` files before archiving them
-- keeping the same account selection and `channels.matrix` config
-- importing supported account-scoped `bot-storage.json` sync caches into Matrix SQLite state and archiving migrated files with a `.migrated` suffix
-- reusing the most complete existing token-hash storage root for the same Matrix account, homeserver, user, and device when the access token changes later
+Starting the Matrix channel also imports the sync caches, but not the saved logins.
 
 ## Upgrading from older state formats
 
@@ -46,14 +33,13 @@ state needs an intermediate release first:
 | Flat single-store layout from releases older than 2026.4 (`~/.openclaw/matrix/bot-storage.json` plus `~/.openclaw/matrix/crypto/`)                                                                                   | Install a 2026.6 release, run `openclaw doctor --fix`, and start the Gateway once to migrate the store and any recoverable room keys. Then follow the next row. |
 | `thread-bindings.json`, `startup-verification.json`, `recovery-key.json`, `legacy-crypto-migration.json`, `crypto-idb-snapshot.json`, `storage-meta.json`, or `inbound-dedupe.json` in an active Matrix storage root | Install `2026.9.5`, run `openclaw doctor --fix`, and start the Matrix channel once to import them. Then upgrade to the latest release.                          |
 
-Current Doctor and runtime refuse the JSON files in the second row and leave
-them unchanged.
+Current releases refuse the JSON files in the second row and leave them unchanged.
 
-The previous public Matrix plugin did **not** automatically create Matrix room-key backups. If your old installation had local-only encrypted history that was never backed up, some older encrypted messages may remain unreadable after the upgrade regardless of the migration path.
+Older Matrix plugins did **not** create room-key backups. Encrypted messages whose keys were never backed up may stay unreadable after the upgrade.
 
 ## Recommended upgrade flow
 
-1. Use the normal [`openclaw update` flow](/install/updating). It updates the official npm Matrix plugin with OpenClaw and restarts the managed Gateway. For independent installations sharing encrypted account state, follow the [crypto-store upgrade precautions](/channels/matrix/encryption#encryption-and-verification), including the older version's final-save limitation.
+1. Use the normal [`openclaw update` flow](/install/updating). It updates the official npm Matrix plugin and restarts the managed Gateway. If several installations share the same encrypted account state, read [Before you upgrade](/channels/matrix/encryption#before-you-upgrade) first.
 2. Run:
 
    ```bash
@@ -92,8 +78,7 @@ The previous public Matrix plugin did **not** automatically create Matrix room-k
    ```
 
    Accept the request in another Matrix client, compare the emoji or decimals,
-   and type `yes` only when they match. The command waits for full Matrix
-   identity trust before reporting success.
+   and type `yes` only when they match.
 
 8. If you are intentionally abandoning unrecoverable old history and want a fresh backup baseline for future messages, run:
 
@@ -113,12 +98,12 @@ The previous public Matrix plugin did **not** automatically create Matrix room-k
 
 `Failed migrating legacy Matrix client storage: ...`
 
-- Meaning: the Matrix client-side fallback failed while importing file-based sidecar state into SQLite. Startup stops. Completed SQLite imports and already archived sidecars remain in place; files not yet archived remain available for retry.
-- What to do: inspect filesystem permissions or conflicts, keep the SQLite state and source or `.migrated` files intact, and retry after fixing the error.
+- Meaning: importing an old state file failed, so Matrix did not start.
+- What to do: fix file permissions or conflicts, then retry. Keep the database, the source files, and any `.migrated` files.
 
 `Matrix is installed from a custom path: ...`
 
-- Meaning: Matrix is pinned to a path install, so mainline updates do not automatically replace it with the default Matrix package.
+- Meaning: Matrix is installed from a local path, so updates do not replace it.
 - What to do: reinstall with `openclaw plugins install @openclaw/matrix` when you want to return to the default Matrix plugin.
 
 `Matrix is installed from a custom path that no longer exists: ...`
@@ -149,18 +134,12 @@ Other recovery errors:
 
 `Invalid Matrix recovery key: ...`
 
-- Meaning: the provided key could not be parsed or did not match the expected format.
 - What to do: retry with the exact recovery key from your Matrix client or recovery-key export.
 
 `Matrix recovery key was applied, but this device still lacks full Matrix identity trust.`
 
 - Meaning: the recovery key unlocked usable backup material, but Matrix has not established full cross-signing identity trust for this device. Check the command output for `Recovery key accepted`, `Backup usable`, `Cross-signing verified`, and `Device verified by owner`.
 - What to do: run `openclaw matrix verify self`, accept the request in another Matrix client, compare the SAS, and type `yes` only when it matches. Use `printf '%s\n' "$MATRIX_RECOVERY_KEY" | openclaw matrix verify bootstrap --recovery-key-stdin --force-reset-cross-signing` only when you intentionally want to replace the current cross-signing identity.
-
-If you accept losing unrecoverable old encrypted history, you can instead reset the
-current backup baseline with `openclaw matrix verify backup reset --yes`. When the
-stored backup secret is broken, that reset also repairs secret storage so the
-new backup key can load correctly after restart.
 
 ## If encrypted history still does not come back
 
@@ -172,7 +151,7 @@ openclaw matrix verify backup status --verbose
 printf '%s\n' "$MATRIX_RECOVERY_KEY" | openclaw matrix verify backup restore --recovery-key-stdin --verbose
 ```
 
-If the backup restores successfully but some old rooms are still missing history, those missing keys were probably never backed up by the previous plugin.
+If the backup restores but some rooms still miss history, their keys were probably never backed up.
 
 ## If you want to start fresh for future messages
 

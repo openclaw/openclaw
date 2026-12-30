@@ -278,3 +278,27 @@ it.each([false, true])(
     expect(ready(health)).toBe(!audioRejects);
   },
 );
+
+it.each([
+  [speakerMenu, true],
+  ['<button aria-haspopup="menu" aria-label="Speaker: Built-in Speakers"></button>', false],
+] as const)(
+  "ignores silent video-only Meet media when verifying the speaker (%s)",
+  async (speaker, routed) => {
+    const setSinkId = vi.fn(async () => {
+      throw new Error("AbortError: The operation could not be performed");
+    });
+    const { health } = await inspectAudioPage(nativeMicrophone + speaker, {
+      setup(document) {
+        const video = document.createElement("video");
+        Object.defineProperty(video, "srcObject", { value: { getAudioTracks: () => [] } });
+        video.setSinkId = setSinkId;
+        document.body.append(video);
+      },
+    });
+    expect(health.audioOutputRouted).toBe(routed);
+    expect(ready(health)).toBe(routed);
+    expect(health.audioOutputRouteError).toBeUndefined();
+    expect(setSinkId).not.toHaveBeenCalled();
+  },
+);

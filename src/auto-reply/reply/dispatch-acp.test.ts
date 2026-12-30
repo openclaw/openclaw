@@ -12,6 +12,7 @@ import type { AcpSessionResolution } from "../../acp/control-plane/manager.types
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
 import type { AcpSessionStoreEntry } from "../../acp/runtime/session-meta.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
+import { sessionManagerReleaseTranscript } from "../../agents/sessions/session-manager-core.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../../audit/runtime-action-decision.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
@@ -875,7 +876,9 @@ describe("tryDispatchAcpReplyCore", () => {
     }
   });
 
-  it("keeps settled ACP completion aligned with transcript persistence during caller cancellation", async () => {
+  it.each(["recorded", "tiny", "reply"])("saves ACP media (%s)", async (kind) => {
+    const record = kind === "recorded";
+    const reply = kind === "reply";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const target = {
         agentId: "codex-acp",
@@ -895,18 +898,63 @@ describe("tryDispatchAcpReplyCore", () => {
         meta: createAcpSessionMeta(),
       });
       const text = "Completed output awaiting transcript persistence.";
-      mockVisibleTextTurn(text);
+      const canonical = record ? "Transcript:\nCompare the notes\n\nKeep this caption" : "";
+      const rich = record
+        ? "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse"
+        : reply
+          ? "[Audio]\nTranscript:\nQuoted speech"
+          : "[Audio]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]";
+      const media = reply
+        ? [{ path: "/tmp/photo.png", contentType: "image/png" }]
+        : [
+            {
+              path: "/tmp/voice.ogg",
+              ...(record ? { contentType: "audio/ogg", transcribed: true } : {}),
+            },
+          ];
+      const inbound = reply
+        ? [...media, { path: "/tmp/voice.ogg", contentType: "audio/ogg", source: "quote" }]
+        : media;
+      if (reply) {
+        acpAttachmentBuffers.set("/tmp/photo.png", ACP_PNG_IMAGE_BYTES);
+      }
       const controller = new AbortController();
-      const recorder = createUserTurnTranscriptRecorder({
-        target: { ...target, sessionEntry: undefined },
-        resolveInput: async () => ({ text: "Cancel while saving this turn." }),
-      });
+      const recorder = record
+        ? createUserTurnTranscriptRecorder({
+            target: { ...target, sessionEntry: undefined },
+            resolveInput: async () => ({ text: canonical, media }),
+          })
+        : undefined;
+      managerMocks.runTurn.mockImplementationOnce(
+        async ({
+          onBeforePrompt,
+          onEvent,
+          text: prompt,
+        }: {
+          onBeforePrompt: () => Promise<void>;
+          onEvent: (event: unknown) => Promise<void>;
+          text: string;
+        }) => {
+          await onBeforePrompt();
+          expect(prompt).toBe(rich);
+          if (recorder) {
+            expect(recorder.getPersistedMessage?.()).toMatchObject({
+              content: canonical,
+              __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+            });
+          }
+          await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+          await onEvent({ type: "done" });
+        },
+      );
       const actualTranscript = await vi.importActual<
         typeof import("./dispatch-acp-transcript.runtime.js")
       >("./dispatch-acp-transcript.runtime.js");
       transcriptMocks.persistAcpDispatchTranscript.mockImplementationOnce(async (input) => {
         expect(managerMocks.runTurn).toHaveBeenCalledOnce();
-        controller.abort();
+        if (!reply) {
+          controller.abort();
+        }
         await actualTranscript.persistAcpDispatchTranscript(
           input as Parameters<typeof actualTranscript.persistAcpDispatchTranscript>[0],
         );
@@ -918,7 +966,8 @@ describe("tryDispatchAcpReplyCore", () => {
       const preparedMessages: unknown[] = [];
       let dispatchedRun: ReplyDispatchRun | undefined;
       await runDispatch({
-        bodyForAgent: "Cancel while saving this turn.",
+        bodyForAgent: rich,
+        ctxOverrides: { MediaUnderstandingTranscriptText: canonical, media: inbound },
         runId: "acp-cancel-during-transcript",
         cfg,
         abortSignal: controller.signal,
@@ -948,9 +997,45 @@ describe("tryDispatchAcpReplyCore", () => {
         terminalOutcome: dispatchedRun?.getResult().terminalOutcome,
       }).toMatchObject({
         preparedMessages: [expectedAssistant],
-        persistedMessages: [{ role: "user" }, expectedAssistant],
+        persistedMessages: [
+          {
+            role: "user",
+            content: canonical,
+            __openclaw: {
+              media,
+              modelPromptProjection: { version: 1, text: rich },
+            },
+          },
+          expectedAssistant,
+        ],
         terminalOutcome: { reason: "completed", status: "ok" },
       });
+      const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+      const { loadCliSessionPromptContext } =
+        await import("../../agents/cli-runner/session-history.js");
+      const session = await SessionManager.openAsync(target);
+      session[sessionManagerReleaseTranscript]();
+      const reopened = await SessionManager.openAsync(target);
+      try {
+        expect(
+          reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+        ).toMatchObject([
+          {
+            content: canonical,
+            __openclaw: { media, modelPromptProjection: { version: 1, text: rich } },
+          },
+        ]);
+      } finally {
+        reopened[sessionManagerReleaseTranscript]();
+      }
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget: target,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+        { content: rich },
+      ]);
     });
   });
 
@@ -1453,9 +1538,114 @@ describe("tryDispatchAcpReplyCore", () => {
             : [{ kind: "final", text: "Second chunk." }]),
         ]);
       }
-      expectTranscript({ finalText: "First chunk.\nSecond chunk." });
+      expectTranscript({ finalText: "First chunk. Second chunk." });
     },
   );
+
+  const words = "word ".repeat(500).trim();
+  const beforeSplitWord = `${"a ".repeat(239)}un`;
+  const fenced = `\`\`\`ts\n${"const value = 1;\n".repeat(150)}\`\`\``;
+
+  it.each([
+    {
+      name: "an authored space",
+      deltas: ["First sentence. ", "Second sentence."],
+      expected: "First sentence. Second sentence.",
+    },
+    {
+      name: "an authored paragraph break",
+      deltas: ["First paragraph.\n\n", "Second paragraph."],
+      expected: "First paragraph.\n\nSecond paragraph.",
+    },
+    {
+      name: "a word split across blocks",
+      deltas: [beforeSplitWord, "believable."],
+      expected: `${beforeSplitWord}believable.`,
+    },
+    { name: "a space consumed by the block chunker", deltas: [words], expected: words },
+  ])("keeps $name in the live ACP transcript", async ({ deltas, expected }) => {
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        for (const text of deltas) {
+          await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+        }
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expect(vi.mocked(dispatcher.sendBlockReply).mock.calls.length).toBeGreaterThan(1);
+    expectTranscript({ finalText: expected });
+  });
+
+  it("keeps text on both sides of a tool call on separate transcript lines", async () => {
+    const before = `${"a ".repeat(240)}done.`;
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        await onEvent({ type: "text_delta", text: before, tag: "agent_message_chunk" });
+        await onEvent({ type: "tool_call", tag: "tool_call", toolCallId: "call-1", text: "run" });
+        await onEvent({ type: "text_delta", text: "Next.", tag: "agent_message_chunk" });
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expectTranscript({ finalText: `${before}\nNext.` });
+  });
+
+  it.each([
+    {
+      name: "a block repeated and dropped by the pipeline",
+      events: ["Alpha. Beta. Gamma. ", "Alpha. Beta. Gamma. ", "Beta.\n\n", "Gamma."],
+      expected: "Alpha. Beta. Gamma.\nBeta.\n\nGamma.",
+    },
+    {
+      name: "a separator inserted for a hidden tool call",
+      events: ["Working", { toolCallId: "call-1" }, "already. ", "Done."],
+      expected: "Working already. Done.",
+    },
+    {
+      name: "a hidden tool progress update",
+      events: [
+        "First paragraph.\n\n",
+        { tag: "tool_call_update", status: "in_progress", toolCallId: "call-1" },
+        "Second paragraph.",
+      ],
+      expected: "First paragraph.\n\nSecond paragraph.",
+    },
+  ])("places live ACP transcript blocks around $name", async ({ events, expected }) => {
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        for (const event of events) {
+          await onEvent(
+            typeof event === "string"
+              ? { type: "text_delta", text: event, tag: "agent_message_chunk" }
+              : { type: "tool_call", tag: "tool_call", text: "run", ...event },
+          );
+        }
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expectTranscript({ finalText: expected });
+  });
+
+  it("keeps split code fences on separate transcript lines", async () => {
+    mockVisibleTextTurn(fenced);
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expect(vi.mocked(dispatcher.sendBlockReply).mock.calls.length).toBeGreaterThan(1);
+    expectTranscript({ finalText: expect.not.stringContaining("``````") });
+  });
 
   it.each([
     { captioned: false, stage: "text" },

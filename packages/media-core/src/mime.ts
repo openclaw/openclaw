@@ -4,6 +4,14 @@ import { extnameFromAnyPath } from "./file-name.js";
 
 export const FILE_TYPE_SNIFF_MAX_BYTES = 1024 * 1024;
 
+const NATIVE_AUDIO_EXT_BY_MIME = {
+  "audio/mpeg": ".mp3",
+  "audio/mp3": ".mp3",
+  "audio/wav": ".wav",
+  "audio/wave": ".wav",
+  "audio/x-wav": ".wav",
+};
+
 const EXT_BY_MIME: Record<string, string> = {
   "image/avif": ".avif",
   "image/heic": ".heic",
@@ -20,11 +28,7 @@ const EXT_BY_MIME: Record<string, string> = {
   "audio/aiff": ".aiff",
   "audio/x-aiff": ".aiff",
   "audio/ogg": ".ogg",
-  "audio/mpeg": ".mp3",
-  "audio/mp3": ".mp3",
-  "audio/wav": ".wav",
-  "audio/wave": ".wav",
-  "audio/x-wav": ".wav",
+  ...NATIVE_AUDIO_EXT_BY_MIME,
   "audio/flac": ".flac",
   "audio/aac": ".aac",
   "audio/amr": ".amr",
@@ -267,6 +271,14 @@ export async function detectMimeWithSniff(
       (mime) => mime && AMBIGUOUS_VIDEO_MIME_BY_AUDIO_MIME[mime] === inferred,
     );
   return { mime: audioContainerHint || inferred || headerMime, sniffed };
+}
+
+export function isNativeAudioFileHint(mime: string, fileName?: string): boolean {
+  const type = normalizeMimeType(mime);
+  return (
+    (type !== undefined && Object.hasOwn(NATIVE_AUDIO_EXT_BY_MIME, type)) ||
+    /\.(?:wav|mp3)$/i.test(fileName ?? "")
+  );
 }
 
 export function extensionForMime(mime?: string | null): string | undefined {

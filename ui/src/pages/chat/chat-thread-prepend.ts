@@ -5,8 +5,8 @@ import { displayChatHistory, type ChatItemsFacts } from "./chat-thread-facts.ts"
 import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-items.ts";
 
-type RenderChatItem = ReturnType<typeof buildChatItems>[number];
-type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
+export type RenderChatItem = ReturnType<typeof buildChatItems>[number];
+export type SameChatItem = (previous: RenderChatItem, next: RenderChatItem) => boolean;
 export type PrependFacts = ChatItemsFacts & { sourceKeys?: Map<string | null, number> };
 
 function isIdleTranscript(input: BuildChatItemsProps): boolean {
@@ -18,6 +18,8 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
     !input.queue?.length &&
     !input.pendingInputs?.length &&
     !input.guardianNotices?.length &&
+    // An older page can supply the saved receipt for the fallback in the retained tail.
+    !input.fallbackRunError &&
     !input.compactionStatus &&
     !input.subagentWait &&
     !input.runWorking &&
@@ -26,7 +28,9 @@ function isIdleTranscript(input: BuildChatItemsProps): boolean {
   );
 }
 
-function personPrompt(item: RenderChatItem | undefined): MessageGroup["messages"][number] | null {
+export function personPrompt(
+  item: RenderChatItem | undefined,
+): MessageGroup["messages"][number] | null {
   const entry = item?.kind === "group" && item.role === "user" ? item.messages[0] : undefined;
   const record = asRecord(entry?.message);
   const provenance = asRecord(record?.provenance)?.kind;
@@ -46,12 +50,16 @@ function countSourceKeys(history: readonly unknown[], counts = new Map<string | 
   return counts;
 }
 
-function sameSeamItem(previous: RenderChatItem, next: RenderChatItem, same: SameChatItem): boolean {
+export function sameSeamItem(
+  previous: RenderChatItem,
+  next: RenderChatItem,
+  same: SameChatItem,
+): boolean {
   const rekeyed = next.kind === "group" ? { ...next, key: previous.key } : next;
   return same(previous, rekeyed) || JSON.stringify(previous) === JSON.stringify(rekeyed);
 }
 
-const promptIndex = (items: readonly RenderChatItem[], message: unknown) =>
+export const promptIndex = (items: readonly RenderChatItem[], message: unknown) =>
   items.findIndex((item) => item.kind === "group" && item.messages[0]?.message === message);
 
 export function prependOlderChatItems(
@@ -59,7 +67,12 @@ export function prependOlderChatItems(
   input: BuildChatItemsProps,
   inputOrder: ChatInputOrderState,
   same: SameChatItem,
-): { head: RenderChatItem[]; retainedFrom: number; facts: PrependFacts } | null {
+): {
+  head: RenderChatItem[];
+  retainedFrom: number;
+  retainedMessages: number;
+  facts: PrependFacts;
+} | null {
   const { messages: retained, facts, items: retainedItems } = previous;
   const added = input.messages.length - retained.length;
   if (
@@ -163,13 +176,14 @@ export function prependOlderChatItems(
     ) ||
     facts.indexedDividers.some((message) => !headMessages.has(message)) ||
     (pageFacts.people?.size ?? 0) >= 2 !== (facts.people?.size ?? 0) >= 2 ||
-    [...(pageFacts.currentReplies ?? [])].some(
+    [...(pageFacts.lastReplyByPromptRun?.keys() ?? [])].some(
       (runId) =>
         count(facts.prompts, runId) !== count(seamFacts.prompts, runId) &&
         count(pageFacts.prompts, runId) < 2,
     ) ||
-    [...(facts.currentReplies ?? [])].some(
-      (runId) =>
+    [...(facts.lastReplyByPromptRun ?? [])].some(
+      ([runId, lastReply]) =>
+        !headMessages.has(lastReply) &&
         count(pageFacts.prompts, runId) !== count(seamFacts.prompts, runId) &&
         count(facts.prompts, runId) < 2,
     ) ||
@@ -197,6 +211,7 @@ export function prependOlderChatItems(
   return {
     head,
     retainedFrom: turn.index,
+    retainedMessages: cuts[1]!,
     facts: {
       ...facts,
       history,
@@ -209,9 +224,9 @@ export function prependOlderChatItems(
       ],
       people: pageFacts.people,
       prompts,
-      currentReplies: new Set([
-        ...(facts.currentReplies ?? []),
-        ...(pageFacts.currentReplies ?? []),
+      lastReplyByPromptRun: new Map([
+        ...(pageFacts.lastReplyByPromptRun ?? []),
+        ...(facts.lastReplyByPromptRun ?? []),
       ]),
     },
   };

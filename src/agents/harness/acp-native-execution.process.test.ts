@@ -194,7 +194,9 @@ it.each([
         const outcome = await runAgentHarnessAttempt(attempt.input);
         assert(outcome.terminal.kind === "failed");
         expect(outcome.terminal.error).toMatchObject({
-          userMessage: expect.stringContaining(
+          userMessage:
+            "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+          desktopMessage: expect.stringContaining(
             "Google Antigravity could not start a contained session for this restricted turn",
           ),
         });
@@ -671,6 +673,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
           }
           previous = selected;
           const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
           const rule = `Caller rule ${index}`;
           const result = await runAgentHarnessAttempt({
             ...turn.input,
@@ -686,6 +689,9 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
               harnessRuntime: provider,
               preparedModelProfile: selected,
             }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
             onExecutionStarted: () => {
               events.push("start");
             },
@@ -699,6 +705,11 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             },
           });
           expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
           const text = result.assistantTexts.join("");
           const key = result.assistantTranscriptIdempotencyKey;
           assert(key);
@@ -1112,7 +1123,11 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
+            mandatorySandbox === "exec"
+              ? "review the execution host setting"
+              : mandatorySandbox === "session"
+                ? "requires a sandbox"
+                : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }

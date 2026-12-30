@@ -117,10 +117,6 @@ export function memberDeviceRemovalKeys(devices: readonly MemberDevice[], target
   return removed;
 }
 
-export function memberDeviceRemovalCount(devices: readonly MemberDevice[], target: MemberDevice) {
-  return memberDeviceRemovalKeys(devices, target).size;
-}
-
 export function roleName(role: string): string {
   return role === "operator" ? "Operator" : role === "viewer" ? "Viewer" : role;
 }

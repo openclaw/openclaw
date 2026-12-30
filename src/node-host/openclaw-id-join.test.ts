@@ -5,6 +5,7 @@ import {
   parseNodeJoinLink,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { NodeDiscoveryError, OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { runNodeJoin } from "./openclaw-id-join.js";
 
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   refreshV2: vi.fn(),
   run: vi.fn(),
   install: vi.fn(),
+  mismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   key: vi.fn(),
 }));
 // mock-isolation: join orchestration only; enrollment, runner, service and state owners have their own suites.
@@ -38,7 +40,10 @@ vi.mock("./openclaw-id-v2-enrollment.js", () => ({
 // mock-isolation: never read or create a real node key from this suite.
 vi.mock("./openclaw-id-transport.js", () => ({ loadNodeTunnelKey: mocks.key }));
 // mock-isolation: never install a real OS service from this suite.
-vi.mock("../cli/node-cli/daemon.js", () => ({ runNodeDaemonInstall: mocks.install }));
+vi.mock("../cli/node-cli/daemon.js", () => ({
+  findNodeServiceConfigMismatch: mocks.mismatch,
+  runNodeDaemonInstall: mocks.install,
+}));
 // mock-isolation: keep the host's real OpenClaw config out of this suite.
 vi.mock("../config/config.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
 // mock-isolation: no real state database is opened.
@@ -103,12 +108,10 @@ test("signs the actual selected surface, saves after verification, and shares pr
   expect(mocks.run.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.enroll.mock.invocationCallOrder[0]!,
   );
-  expect(mocks.run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      gatewayTarget: { kind: "openclaw-id", openclawId: target },
-      preparedRuntime: prepared,
-    }),
-  );
+  expectPartialCall(mocks.run, {
+    gatewayTarget: { kind: "openclaw-id", openclawId: target },
+    preparedRuntime: prepared,
+  });
   expect(mocks.install).not.toHaveBeenCalled();
 });
 test("--service connects once then installs the saved target with the selected commands", async () => {
@@ -121,6 +124,15 @@ test("--service connects once then installs the saved target with the selected c
   expect(mocks.install.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.run.mock.invocationCallOrder[0]!,
   );
+});
+test("--service stops before enrollment when the service reads another config file", async () => {
+  mocks.mismatch.mockResolvedValueOnce(
+    "The node service reads its config from /srv/node/openclaw.json",
+  );
+  await expect(runNodeJoin(link, { service: true })).rejects.toThrow("/srv/node/openclaw.json");
+  expect(mocks.enroll).not.toHaveBeenCalled();
+  expect(mocks.run).not.toHaveBeenCalled();
+  expect(mocks.install).not.toHaveBeenCalled();
 });
 test("failed admission preserves the saved endpoint and never installs", async () => {
   mocks.enroll.mockRejectedValueOnce(new Error("Possible claw substitution"));
@@ -175,13 +187,11 @@ test("v2 service join passes the selected manifest and does not hand off the inv
       discoveryUrl: "https://v2.example",
     }),
   );
-  expect(mocks.run).toHaveBeenCalledWith(
-    expect.objectContaining({
-      gatewayTarget: { kind: "openclaw-id", openclawId: enrolled },
-      preparedRuntime: prepared,
-      stopAfterFirstConnect: true,
-    }),
-  );
+  expectPartialCall(mocks.run, {
+    gatewayTarget: { kind: "openclaw-id", openclawId: enrolled },
+    preparedRuntime: prepared,
+    stopAfterFirstConnect: true,
+  });
   expect(mocks.install).toHaveBeenCalledWith({
     displayName: "Build",
     commands: ["system.run"],

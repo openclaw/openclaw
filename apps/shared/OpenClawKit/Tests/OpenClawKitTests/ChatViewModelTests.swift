@@ -557,6 +557,15 @@ private func makeViewModel(
 }
 
 @MainActor
+private func bootstrapped(
+    _ fixture: (TestChatTransport, OpenClawChatViewModel),
+    sessionId: String? = nil) async throws -> (TestChatTransport, OpenClawChatViewModel)
+{
+    try await loadAndWaitBootstrap(vm: fixture.1, sessionId: sessionId)
+    return fixture
+}
+
+@MainActor
 private func loadAndWaitBootstrap(
     vm: OpenClawChatViewModel,
     sessionId: String? = nil) async throws
@@ -864,6 +873,7 @@ private struct ChatTransportRecords: Sendable {
     var commandSessionKeys: [String] = []
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
+    var historyInputRunIDs: [[String]] = []
     var waitCompletionRunIds: [String] = []
     var patchedModels: [String?] = []
     var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
@@ -909,6 +919,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let thinkingPatchResults: [OpenClawChatModelPatchResult?]
     private let commandResponses: [[OpenClawChatCommandChoice]]
     private let requestHistoryHook: (@Sendable (String) async throws -> Void)?
+    private let liveConnection: Bool?
     private let historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)?
     private let fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)?
     private let advertisedMethodHook: (@Sendable (String) async -> Bool?)?
@@ -957,6 +968,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         thinkingPatchResults: [OpenClawChatModelPatchResult?] = [],
         commandResponses: [[OpenClawChatCommandChoice]] = [],
         requestHistoryHook: (@Sendable (String) async throws -> Void)? = nil,
+        liveConnection: Bool? = nil,
         historyCursorHook: (@Sendable (String, String?) async throws -> OpenClawChatHistoryPayload)? = nil,
         fetchProgressCardHook: (@Sendable (String, String?) async throws -> ProgressCard?)? = nil,
         advertisedMethodHook: (@Sendable (String) async -> Bool?)? = nil,
@@ -999,6 +1011,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.thinkingPatchResults = thinkingPatchResults
         self.commandResponses = commandResponses
         self.requestHistoryHook = requestHistoryHook
+        self.liveConnection = liveConnection
         self.fetchProgressCardHook = fetchProgressCardHook
         self.advertisedMethodHook = advertisedMethodHook
         self.historyResponseHook = historyResponseHook
@@ -1037,6 +1050,19 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.stream
     }
 
+    /// Set to answer a resubscription with this history page.
+    let subscriptionPage = Mutex<OpenClawChatHistoryPayload?>(nil)
+
+    func subscriptionCanReturnHistory(sessionKey _: String) async -> Bool {
+        self.subscriptionPage.withLock { $0 != nil }
+    }
+
+    func subscribeWithOpeningPage(sessionKey: String, cursor _: String?) async throws -> OpenClawChatOpeningPage? {
+        try await self.setActiveSessionKey(sessionKey)
+        guard let page = self.subscriptionPage.withLock({ $0 }) else { return nil }
+        return { page }
+    }
+
     func setActiveSessionKey(_ sessionKey: String) async throws {
         await self.state.record { $0.activeSessionKeys.append(sessionKey) }
         if let setActiveSessionHook {
@@ -1056,6 +1082,18 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         await self.state.record { $0.createdSessionKeys.append(key) }
         await self.state.record { $0.createdParentSessionKeys.append(parentSessionKey) }
         return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: "created-\(key)")
+    }
+
+    func hasLiveConnection() async -> Bool? {
+        self.liveConnection
+    }
+
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        await self.state.record { $0.historyInputRunIDs.append(inputRunIDs) }
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
     }
 
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload {
@@ -1640,10 +1678,9 @@ private actor SwarmCapabilityScript {
 
 struct ChatViewModelTests {
     @Test func `legacy plan renders only when progress card store is unavailable`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
-            progressCardStoreAvailable: false)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: false), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == false }
 
         await MainActor.run {
@@ -1673,7 +1710,7 @@ struct ChatViewModelTests {
     func `route replacement invalidates a stale known-absent capability`(sequenceGap: Bool) async throws {
         let capabilityPhase = AsyncCounter()
         let capabilityGate = SessionSubscribeGate()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             advertisedMethodHook: { method in
                 guard method == "progressCard.get" else { return nil }
@@ -1683,8 +1720,7 @@ struct ChatViewModelTests {
                 default: break
                 }
                 return true
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == false }
         await MainActor.run {
             vm.handleTransportEvent(legacyPlanEvent(
@@ -1711,10 +1747,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `legacy plan is ignored when progress card store is available`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: true), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == true }
 
         await MainActor.run {
@@ -1726,10 +1761,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `legacy plan is ignored while progress card capability is unknown`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
-            progressCardStoreAvailable: nil)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: nil), sessionId: "sess-main")
 
         await MainActor.run {
             vm.handleTransportEvent(legacyPlanEvent(
@@ -1742,14 +1776,13 @@ struct ChatViewModelTests {
 
     @Test func `unadvertised progress card store skips durable fetch`() async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 _ = await fetchCalls.increment()
                 return progressCard(revision: 1)
             },
-            progressCardStoreAvailable: false)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: false), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == false }
 
         let refresh = await MainActor.run {
@@ -1766,10 +1799,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `empty legacy plan clears progress card`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
-            progressCardStoreAvailable: false)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: false), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == false }
         await MainActor.run {
             vm.handleTransportEvent(legacyPlanEvent(
@@ -1785,10 +1817,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `successive legacy plan snapshots use distinct revisions`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
-            progressCardStoreAvailable: false)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            progressCardStoreAvailable: false), sessionId: "sess-main")
         await waitForObservedState { vm.progressCardStoreAvailable == false }
 
         await MainActor.run {
@@ -1814,13 +1845,11 @@ struct ChatViewModelTests {
         let card = progressCard(
             revision: 1,
             steps: [ProgressCardStep(step: "Implement", status: .inProgress)])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 await fetchCalls.increment() == 1 ? nil : card
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await fetchCalls.wait { $0 >= 1 }
         #expect(await fetchCalls.current() == 1)
         let refresh = await MainActor.run {
@@ -1841,12 +1870,11 @@ struct ChatViewModelTests {
 
     @Test func `nil progress card revision clears only after authoritative fetch`() async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 await fetchCalls.increment() == 1 ? progressCard(revision: 3, markdown: "Working") : nil
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.progressCard?.revision == 3 }
 
         let refresh = await MainActor.run {
@@ -1862,13 +1890,12 @@ struct ChatViewModelTests {
 
     @Test func `unchanged progress card revision refreshes its target`() async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 _ = await fetchCalls.increment()
                 return progressCard(revision: 4, markdown: "Still working")
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.progressCard?.revision == 4 }
 
         let refresh = await MainActor.run {
@@ -1884,13 +1911,12 @@ struct ChatViewModelTests {
 
     @Test func `progress card change for another session is ignored`() async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 _ = await fetchCalls.increment()
                 return progressCard(revision: 5, markdown: "Current")
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.progressCard?.revision == 5 }
 
         await MainActor.run {
@@ -1907,7 +1933,7 @@ struct ChatViewModelTests {
     func `session switch drops stale progress card outcomes`(denied: Bool) async throws {
         let oldFetchGate = AsyncGate()
         let fetchedSessions = AsyncStringRecorder()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(canonicalKey: "agent:main:main", agentId: "main"),
                 historyPayload(sessionKey: "other", canonicalKey: "agent:main:other", agentId: "main"),
@@ -1920,8 +1946,7 @@ struct ChatViewModelTests {
                     return progressCard(sessionKey: "agent:main:main", revision: 1, markdown: "Old")
                 }
                 return progressCard(sessionKey: "agent:main:other", revision: 2, markdown: "New")
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await fetchedSessions.wait { $0.count >= 1 }
         #expect(await fetchedSessions.current() == ["agent:main:main"])
 
@@ -1937,14 +1962,12 @@ struct ChatViewModelTests {
 
     @Test func `progress card fetch failure stays silent`() async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 _ = await fetchCalls.increment()
                 throw CancellationError()
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await fetchCalls.wait { $0 >= 1 }
         #expect(await fetchCalls.current() == 1)
 
@@ -1955,7 +1978,7 @@ struct ChatViewModelTests {
     @Test(arguments: [false, true])
     func `failed progress refresh evicts only denied cards`(denied: Bool) async throws {
         let fetchCalls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { _, _ in
                 let call = await fetchCalls.increment()
@@ -1964,8 +1987,7 @@ struct ChatViewModelTests {
                 }
                 if denied { throw progressCardAccessDenied() }
                 throw CancellationError()
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.progressCard?.revision == 3 }
 
         let failedRefresh = await MainActor.run {
@@ -2037,7 +2059,7 @@ struct ChatViewModelTests {
             #"{"sessionKey":"agent:research:main","sessionId":"research-session","messages":[],"sessionInfo":{"key":"global","agentId":"research","hasActiveRun":false}}"#
                 .utf8))
         let requests = AsyncStringRecorder()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:research:main",
             activeAgentId: "research",
             historyResponses: [history],
@@ -2045,8 +2067,7 @@ struct ChatViewModelTests {
                 await requests.append("\(owner ?? "nil")|\(key)")
                 return progressCard(sessionKey: "agent:research:global", revision: 1, markdown: "Research")
             },
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            progressCardStoreAvailable: true))
         await waitForObservedState { vm.progressCard != nil }
         #expect(await requests.current() == ["research|global"])
     }
@@ -2171,7 +2192,7 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `per sender global progress card preserves selected owner`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "research",
             historyResponses: [historyPayload(sessionKey: "global", canonicalKey: "global", agentId: "research")],
@@ -2180,8 +2201,7 @@ struct ChatViewModelTests {
                 let owner = agentID ?? OpenClawChatSessionKey.agentID(from: key) ?? "main"
                 return progressCard(sessionKey: "agent:\(owner):global", revision: 1, markdown: "\(owner) raw global")
             },
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            progressCardStoreAvailable: true))
         await waitForObservedState { vm.progressCard != nil }
         #expect(vm.sessionKey == "global")
         #expect(vm.progressCard?.markdown == "research raw global")
@@ -2189,7 +2209,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `ambiguous global null progress event refreshes its captured target`() async throws {
         let calls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "main",
             historyResponses: [historyPayload(sessionKey: "global", canonicalKey: "global", agentId: "main")],
@@ -2198,8 +2218,7 @@ struct ChatViewModelTests {
                 _ = await calls.increment()
                 return progressCard(sessionKey: "agent:main:global", revision: 1, markdown: "Retained raw global")
             },
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            progressCardStoreAvailable: true))
         await waitForObservedState { vm.progressCard?.markdown == "Retained raw global" }
         let before = await calls.current()
         // A different ordinary row has the same wire key and can emit this clear.
@@ -2213,7 +2232,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `global progress card follows selected owner through bootstrap`() async throws {
         let fetchedSessions = AsyncStringRecorder()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "research",
             historyResponses: [
@@ -2226,8 +2245,7 @@ struct ChatViewModelTests {
                 let owner = agentID ?? "main"
                 return progressCard(sessionKey: "agent:\(owner):global", revision: 1, markdown: owner)
             },
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            progressCardStoreAvailable: true))
         await waitForObservedState { vm.progressCard != nil }
         #expect(vm.sessionKey == "global")
         #expect(vm.progressCard?.markdown == "research")
@@ -2240,7 +2258,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `global progress card alias accepts only its owners canonical pokes`() async throws {
         let calls = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:research:workbench",
             activeAgentId: "research",
             historyResponses: [historyPayload(
@@ -2254,8 +2272,7 @@ struct ChatViewModelTests {
                     revision: calls.increment(),
                     markdown: "Research")
             },
-            progressCardStoreAvailable: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            progressCardStoreAvailable: true))
         await waitForObservedState { vm.progressCard?.revision == 1 }
         #expect(vm.sessionKey == "agent:research:workbench")
         for owner in ["main", "research"] {
@@ -2311,14 +2328,12 @@ struct ChatViewModelTests {
 
     @Test func `successful history load fetches progress card`() async throws {
         let fetchedSessions = AsyncStringRecorder()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(canonicalKey: "agent:main:main", agentId: "main")],
             fetchProgressCardHook: { sessionKey, _ in
                 await fetchedSessions.append(sessionKey)
                 return progressCard(revision: 7, markdown: "# Durable update")
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.progressCard?.revision == 7 }
 
         #expect(await fetchedSessions.current() == ["agent:main:main"])
@@ -2434,15 +2449,18 @@ struct ChatViewModelTests {
     @Test @MainActor func `Swarm preserves partial children and rechecks capability before paging`() async {
         let script = SwarmCapabilityScript([.value(true), .value(false)])
         var child = sessionEntry(key: "agent:main:child", updatedAt: 1)
-        child.parentSessionKey = "main"
+        child.parentSessionKey = "agent:main:main"
         child.status = "running"
-        child.swarmGroupId = "swarm:main:turn-1"
+        child.swarmGroupId = "swarm:agent:main:main:turn-1"
         let swarmChild = child
         let transport = TestChatTransport(
             historyResponses: [],
             swarmEnabledHook: { _ in try await script.next() },
-            listChildSessionsHook: { _ in OpenClawChatChildSessionsResult(rows: [swarmChild], isComplete: false) })
-        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+            listChildSessionsHook: { parentKey in
+                OpenClawChatChildSessionsResult(
+                    rows: parentKey == "agent:main:main" ? [swarmChild] : [], isComplete: false)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport, activeAgentId: "main")
 
         await viewModel.refreshSwarmCapability()
         #expect(viewModel.swarmEnabled)
@@ -2452,6 +2470,92 @@ struct ChatViewModelTests {
         await viewModel.refreshSwarmCapability()
         #expect(!viewModel.swarmEnabled)
         #expect(viewModel.swarmSessions.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `chats of one agent share the Swarm answer until it can have changed`() async {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            swarmEnabledHook: { _ in
+                _ = await answers.increment()
+                return true
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let owner = OpenClawWebConversation()
+        owner.mode = .native
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:main:a", transport: transport, webConversation: owner, activeAgentId: "main")
+        func open(_ key: String) async {
+            let reads = await childReads.current()
+            viewModel.switchSession(to: key)
+            await childReads.wait { $0 > reads }
+        }
+
+        await viewModel.refreshSwarmCapability()
+        #expect(await answers.current() == 1)
+        await open("agent:main:b")
+        await open("agent:main:a")
+        #expect(await answers.current() == 1)
+
+        await viewModel.handleTransportEvent(.chatMetadataChanged())?.value
+        #expect(await answers.current() == 2)
+        await open("agent:main:b")
+        #expect(await answers.current() == 2)
+
+        await open("agent:work:c")
+        #expect(await answers.current() == 3)
+
+        var reads = await childReads.current()
+        viewModel.load()
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 4)
+
+        reads = await childReads.current()
+        viewModel.setWebConversationMode(.web)
+        viewModel.setWebConversationMode(.native)
+        await childReads.wait { [reads] in $0 > reads }
+        #expect(await answers.current() == 5)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a Swarm answer from before missed events is not reused in the next chat`() async throws {
+        let answers = AsyncCounter()
+        let childReads = AsyncCounter()
+        let answerGate = SessionSubscribeGate()
+        let recoveryGate = SessionSubscribeGate()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            historyResponseHook: { _, _, _ in
+                await recoveryGate.wait()
+                return nil
+            },
+            swarmEnabledHook: { _ in
+                guard await answers.increment() == 1 else { return true }
+                await answerGate.wait()
+                return false
+            },
+            listChildSessionsHook: { _ in
+                _ = await childReads.increment()
+                return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
+            })
+        let viewModel = OpenClawChatViewModel(sessionKey: "agent:main:a", transport: transport, activeAgentId: "main")
+        let older = Task { await viewModel.refreshSwarmCapability() }
+        await answerGate.waitUntilBlocked()
+        viewModel.handleTransportEvent(.seqGap)
+        await answerGate.release()
+        await older.value
+        try #require(viewModel.knownSwarmSupport == nil)
+
+        viewModel.switchSession(to: "agent:main:b")
+        await childReads.wait { $0 > 0 }
+        #expect(await answers.current() == 2)
+        viewModel.detachTransport()
+        await recoveryGate.release()
     }
 
     @Test @MainActor func `route change clears and revalidates Swarm state`() async {
@@ -3782,9 +3886,7 @@ struct ChatViewModelTests {
     @Test func `adopts Codex history run without buffered text`() async throws {
         let history = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-codex", text: ""))
-        let (_, vm) = await makeViewModel(historyResponses: [history])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [history]))
 
         #expect(await MainActor.run { vm.pendingRunCount } == 1)
         #expect(await MainActor.run { vm.streamingAssistantText } == nil)
@@ -3832,13 +3934,630 @@ struct ChatViewModelTests {
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "resumed partial")
     }
 
+    @Test @MainActor func `a reply still running after a gap stays on screen and catches up`() async {
+        let (transport, vm) = await makeViewModel(historyResponses: ["first partial", "text missed in the gap"].map {
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
+        })
+        vm.load()
+        await vm.bootstrapTask?.value
+        emitAssistantText(transport: transport, runId: "run-active", text: "live partial")
+        await waitForObservedState { vm.streamingAssistantText == "live partial" }
+
+        let cleared = Mutex(false)
+        withObservationTracking { _ = vm.pendingRunCount } onChange: { cleared.withLock { $0 = true } }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.streamingAssistantText == "text missed in the gap")
+        #expect(vm.pendingRunCount == 1)
+        #expect(!cleared.withLock { $0 })
+    }
+
+    @Test(arguments: [(true, true), (true, false), (false, true)])
+    @MainActor func `recovery keeps only live updates newer than the gap`(
+        arrivesDuringRecovery: Bool, carriesText: Bool) async
+    {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: ["first partial", "buffered text"].map {
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: $0))
+            },
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        func emitLiveUpdates() async {
+            if carriesText { emitAssistantText(transport: transport, runId: "run-active", text: "live text") }
+            emitToolStart(transport: transport, runId: "run-active")
+            await waitForObservedState {
+                !vm.pendingToolCalls.isEmpty && (!carriesText || vm.streamingAssistantText == "live text")
+            }
+        }
+        if !arrivesDuringRecovery { await emitLiveUpdates() }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        if arrivesDuringRecovery { await emitLiveUpdates() }
+        await gapHistory.release()
+        await recovery?.value
+
+        #expect(vm.pendingRuns == ["run-active"])
+        #expect(vm.streamingAssistantText == (arrivesDuringRecovery && carriesText ? "live text" : "buffered text"))
+        #expect(vm.pendingToolCalls.isEmpty == !arrivesDuringRecovery)
+    }
+
+    @Test(arguments: [("run-a", false), ("run-a", true), ("run-b", false)])
+    @MainActor func `a reply that writes during recovery outlives a snapshot without it`(
+        liveRunID: String, historyFails: Bool) async
+    {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+            ],
+            requestHistoryHook: { _ in
+                guard await gaps.current() == 1 else { return }
+                await gapHistory.wait()
+                if historyFails { throw URLError(.badServerResponse) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.pendingRuns == ["run-a"])
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        transport.emit(deltaChatEvent(
+            runId: liveRunID,
+            sessionKey: "main",
+            message: AnyCodable(["role": "assistant", "content": [["type": "text", "text": "still writing"]]])))
+        await waitForObservedState { vm.streamingAssistantText == "still writing" }
+        await gapHistory.release()
+        await recovery?.value
+
+        #expect(vm.pendingRuns == [liveRunID])
+        #expect(vm.streamingAssistantText == "still writing")
+        #expect(vm.errorText == (historyFails ? "Couldn’t load newer messages." : nil))
+        #expect((vm.catchUpRetry(for: vm.errorText) != nil) == historyFails)
+    }
+
+    @Test(arguments: [
+        ("run-a", "before before the gap", "before", "before the gap"),
+        ("run-a", "before before the gap", "before before the gap and after it", nil),
+        ("run-a", "Again. Again.", "Again.", "Again."),
+        ("run-b", "before before the gap", "before", "before before the gap"),
+        (nil, "before before the gap", "before", "before before the gap"),
+    ] as [(String?, String, String, String?)], [false, true])
+    @MainActor func `a snapshot without text keeps the reply until history saves it`(
+        missed: (runID: String?, reply: String, text: String, expected: String?), hasQueuedMessage: Bool) async
+    {
+        let (missedRunID, reply, missedText, expected) = missed
+        var missedRow: [String: Any] = [
+            "role": "assistant",
+            "content": [["type": "text", "text": missedText]],
+            "timestamp": 2,
+        ]
+        if let missedRunID { missedRow["__openclaw"] = ["runId": missedRunID] }
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: reply)),
+            historyPayload(
+                messages: [AnyCodable(missedRow)],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.streamingAssistantText == reply)
+        if hasQueuedMessage { vm.pendingRuns.insert("queued-message") }
+
+        for _ in 1...2 {
+            await vm.handleTransportEvent(.seqGap)?.value
+            #expect(vm.pendingRuns == ["run-a"])
+            #expect(vm.streamingAssistantText == expected)
+            #expect(vm.liveText(vm.streamingAssistantText) == expected)
+        }
+    }
+
+    @Test @MainActor func `an older message with the same words does not hide the rest of a held reply`() async {
+        let older = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 1,
+        ] as [String: Any])
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Again."]], "timestamp": 2,
+            "__openclaw": ["runId": "run-a"],
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(historyResponses: [
+            historyPayload(
+                messages: [older],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "Again. Again.")),
+            historyPayload(
+                messages: [older, saved],
+                inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "")),
+        ])
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        await vm.handleTransportEvent(.seqGap)?.value
+
+        #expect(vm.messages.map(\.workRunID) == [nil, "run-a"])
+        #expect(vm.liveText(vm.streamingAssistantText) == "Again.")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `stop during recovery reaches the reply that replaced the one on screen`(advertised: Bool) async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-b", text: "")),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        _ = await gaps.increment()
+        if advertised { vm.updateActiveSessionRunIDs(["run-b", "run-c"]) }
+        vm.abort()
+        await waitForObservedState { !vm.isAborting }
+        #expect(await transport.calls.abortedRunIds == ["run-b"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapHistory.release()
+        await recovery?.value
+    }
+
+    @Test @MainActor func `text that streams under the session ID during recovery stays on screen`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        emitAssistantText(transport: transport, runId: "sess-main", text: "before the gap")
+        await waitForObservedState { vm.streamingAssistantText == "before the gap" }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        emitAssistantText(transport: transport, runId: "sess-main", text: "still writing", seq: 5)
+        await waitForObservedState { vm.streamingAssistantText == "still writing" }
+        await gapHistory.release()
+        await recovery?.value
+        #expect(vm.pendingRuns.isEmpty)
+        #expect(vm.streamingAssistantText == "still writing")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a failed catch-up in an open chat can be tried again`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let saved = AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "Saved"]], "timestamp": 1,
+        ] as [String: Any])
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload(messages: hasMessages ? [saved] : [])],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == (hasMessages ? "Couldn’t load newer messages." : "Couldn’t load this chat."))
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+
+        let retry = vm.catchUpRetry(for: vm.errorText)
+        #expect((retry != nil) == hasMessages)
+        guard let retry else { return }
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(await reads.current() == 3)
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() > 1 { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        emitAssistantText(transport: transport, runId: "run-b", text: "new reply")
+        await waitForObservedState { vm.streamingAssistantText == "new reply" }
+        #expect(vm.pendingRuns == ["run-b"])
+
+        vm.errorText = nil
+        retry()
+        await waitForObservedState { vm.errorText != nil }
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.pendingRuns == ["run-b"])
+        #expect(vm.streamingAssistantText == "new reply")
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `trying again reads history only once live updates are back`(attaches: Bool) async throws {
+        let attach = SessionSubscribeGate()
+        let failed = AsyncCounter()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.timedOut) } },
+            setActiveSessionHook: { _ in
+                guard await failed.current() == 1 else { return }
+                await attach.wait()
+                if !attaches { throw URLError(.timedOut) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await reads.current() == 2)
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+
+        _ = await failed.increment()
+        vm.errorText = nil
+        retry()
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 2)
+        await attach.release()
+        if attaches {
+            await waitForObservedState { vm.chatLoadFailure == nil }
+            #expect(await reads.current() == 3)
+        } else {
+            await waitForObservedState { vm.errorText != nil }
+            #expect(vm.errorText == "Couldn’t load newer messages.")
+            #expect(await reads.current() == 2)
+        }
+    }
+
+    @Test @MainActor func `catching up while a sent message is unconfirmed waits for live updates`() async throws {
+        let attach = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await attach.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+        let message = try #require(vm.messages.first)
+        vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+        vm.outboxStatesByMessageID[message.id] = .confirming
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        _ = await gaps.increment()
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await attach.waitUntilBlocked()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await reads.current() == 1)
+        await attach.release()
+        await recovery?.value
+        #expect(await reads.current() == 2)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `history without live updates still offers another try`(unconfirmedSend: Bool) async throws {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(userText("Written offline", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let message = try #require(vm.messages.first)
+        if unconfirmedSend {
+            vm.outboxCommandIDsByMessageID[message.id] = "sent-offline"
+            vm.outboxStatesByMessageID[message.id] = .confirming
+        }
+        transport.subscriptionPage.withLock { $0 = textHistory(userText("Written offline", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+        #expect(vm.messages.count == 1)
+
+        await vm.resumeFromForeground().value
+        #expect(vm.errorText == "Couldn’t load newer messages.")
+
+        refusing.withLock { $0 = false }
+        let retry = try #require(vm.catchUpRetry(for: vm.errorText))
+        retry()
+        await waitForObservedState { vm.chatLoadFailure == nil }
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `another try does not wait for slow questions`() async {
+        let refusing = Mutex(false)
+        let questions = SessionSubscribeGate()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } },
+            listQuestionsHook: {
+                if refusing.withLock({ $0 }) { await questions.wait() }
+                return []
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Saved reply", at: 1)) }
+
+        refusing.withLock { $0 = true }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await questions.waitUntilBlocked()
+        for _ in 0..<200 where vm.chatLoadFailure == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+        await questions.release()
+        await recovery?.value
+        #expect(vm.catchUpRetry(for: vm.errorText) != nil)
+    }
+
+    @Test @MainActor func `an empty chat without live updates offers another try`() async {
+        let refusing = Mutex(false)
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            setActiveSessionHook: { _ in if refusing.withLock({ $0 }) { throw URLError(.timedOut) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        transport.subscriptionPage.withLock { $0 = historyPayload() }
+
+        refusing.withLock { $0 = true }
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        vm.refresh()
+        await vm.bootstrapTask?.value
+        #expect(vm.chatLoadFailure?.reason == .timedOut)
+        #expect(vm.errorText == "Couldn’t load this chat.")
+
+        refusing.withLock { $0 = false }
+        vm.refresh()
+        await vm.bootstrapTask?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == nil)
+    }
+
+    @Test @MainActor func `a gap drops confirmed tool edits so another device's change shows`() async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
+            composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog(
+                sessionSettingsAvailable: true,
+                webSearchBaseEnabled: true,
+                webSearchAvailable: true,
+                permissionMutationAvailable: true,
+                sessionSettingsCASAvailable: true,
+                toolOverrideMutationAvailable: true))
+        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+        await vm.loadComposerCapabilities()
+        vm.toggleComposerWebSearch()
+        await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
+        #expect(vm.composerToolOverrides.webSearch == false)
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        let index = try #require(vm.sessions.firstIndex { $0.key == "main" })
+        vm.sessions[index].toolOverrides = OpenClawChatSessionToolOverrides(webSearch: true)
+        #expect(vm.composerToolOverrides.webSearch == true)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `reconnecting refreshes model access without opening the add sheet`(writableBefore: Bool) async {
+        let loads = AsyncCounter()
+        let refresh = SessionSubscribeGate()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            composerCapabilityCatalogHook: { _, _ in
+                let refreshing = await loads.increment() > 1
+                if refreshing { await refresh.wait() }
+                let writable = refreshing != writableBefore
+                return OpenClawChatComposerCapabilityCatalog(
+                    sessionSettingsAvailable: true,
+                    modelMutationAvailable: writable,
+                    effortMutationAvailable: writable,
+                    verboseMutationAvailable: writable,
+                    permissionMutationAvailable: true)
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.loadComposerCapabilities()
+        #expect(await loads.current() == 1)
+        #expect(vm.composerModelMutationAvailable == writableBefore)
+        let level = vm.thinkingLevel
+        let lockReason = vm.composerPhoneEffortLockReason
+        #expect((lockReason == nil) == writableBefore)
+
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await refresh.waitUntilBlocked()
+        #expect(vm.composerCapabilityControlsAvailable)
+        #expect(vm.composerCapabilityMutationDisabled)
+        #expect(!vm.composerModelMutationAvailable)
+        #expect(!vm.composerVerboseMutationAvailable)
+        vm.selectThinkingLevel("high")
+        #expect(vm.thinkingLevel == level)
+        #expect(vm.composerPhoneEffortLockReason == lockReason)
+        await refresh.release()
+        await recovery?.value
+        #expect(await loads.current() == 2)
+        #expect(!vm.composerCapabilityMutationDisabled)
+        #expect(vm.composerModelMutationAvailable != writableBefore)
+        #expect(vm.composerEffortMutationAvailable != writableBefore)
+        #expect(vm.composerVerboseMutationAvailable != writableBefore)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `an empty chat drops its failed catch-up once history loads`(unrelatedError: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            requestHistoryHook: { _ in if await reads.increment() == 2 { throw URLError(.badServerResponse) } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        #expect(vm.errorText != nil)
+        if unrelatedError { vm.errorText = "Sign in to use this model" }
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure == nil)
+        #expect(vm.errorText == (unrelatedError ? "Sign in to use this model" : nil))
+    }
+
+    @Test @MainActor func `a read from before the gap does not end the reply on screen`() async {
+        let oldRead = SessionSubscribeGate()
+        let gapRead = SessionSubscribeGate()
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "caught up")),
+            ],
+            requestHistoryHook: { _ in
+                switch await reads.increment() {
+                case 2: await oldRead.wait()
+                case 3: await gapRead.wait()
+                default: break
+                }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let refresh = Task { await vm.refreshHistoryAfterRun() }
+        await oldRead.waitUntilBlocked()
+
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await oldRead.release()
+        await gapRead.waitUntilBlocked()
+        #expect(vm.pendingRuns == ["run-a"])
+        #expect(vm.streamingAssistantText == "before the gap")
+        await gapRead.release()
+        await recovery?.value
+        _ = await refresh.value
+        #expect(vm.streamingAssistantText == "caught up")
+    }
+
+    @Test @MainActor func `opening the app joins the history its subscription is already bringing`() async {
+        let subscription = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let reads = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in _ = await reads.increment() },
+            setActiveSessionHook: { _ in if await gaps.current() == 1 { await subscription.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(await reads.current() == 1)
+
+        _ = await gaps.increment()
+        transport.subscriptionPage.withLock { $0 = textHistory(assistantText("Missed reply", at: 2)) }
+        let recovery = vm.handleTransportEvent(.seqGap)
+        await subscription.waitUntilBlocked()
+        let opening = vm.resumeFromForeground()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 1)
+        await subscription.release()
+        await recovery?.value
+        await opening.value
+        #expect(await reads.current() == 1)
+        #expect(vm.messages.flatMap { $0.content.compactMap(\.text) } == ["Missed reply"])
+    }
+
+    @Test @MainActor func `the next run shows its status while recovery still holds the one that ended`() async {
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [
+                historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "run-a", text: "before the gap")),
+                historyPayload(),
+            ],
+            requestHistoryHook: { _ in if await gaps.current() == 1 { await gapHistory.wait() } })
+        vm.load()
+        await vm.bootstrapTask?.value
+
+        _ = await gaps.increment()
+        vm.recoverAfterReconnect()
+        await gapHistory.waitUntilBlocked()
+        #expect(vm.streamingAssistantText == "before the gap")
+        var status = OpenClawChatEventPayload(
+            runId: "run-b", sessionKey: "main", state: "status", message: nil, errorMessage: nil)
+        status.phase = "starting_model"
+        transport.emit(.chat(status))
+        await waitForObservedState { vm.pendingRuns == ["run-b"] }
+        #expect(vm.runStartup?.runID == "run-b")
+        await gapHistory.release()
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a chat whose first load was cut off loads or reports after reconnecting`(succeeds: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                if await reads.increment() == 1 { throw CancellationError() }
+                if !succeeds { throw URLError(.badServerResponse) }
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.messages.isEmpty)
+
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect(vm.messages.isEmpty == !succeeds)
+        #expect((vm.chatLoadFailure == nil) == succeeds)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a reconnect that cannot catch up says so and keeps the chat`(retryable: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                let read = await reads.increment()
+                guard read > 1, !retryable || read == 2 else { return }
+                throw GatewayResponseError(
+                    method: "chat.history",
+                    code: retryable ? "UNAVAILABLE" : "INVALID_REQUEST",
+                    message: "Rejected",
+                    details: ["retryable": AnyCodable(retryable), "retryAfterMs": AnyCodable(1)])
+            })
+        vm.load()
+        await vm.bootstrapTask?.value
+        let rows = vm.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect((vm.chatLoadFailure == nil) == retryable)
+        #expect((vm.errorText == nil) == retryable)
+        #expect(vm.messages.map(\.id) == rows)
+        #expect(await reads.current() == (retryable ? 3 : 2))
+    }
+
+    @Test @MainActor func `a reply that started during a gap replaces the one that ended`() async {
+        let (_, vm) = await makeViewModel(historyResponses: [("run-a", "first reply"), ("run-b", "next reply")].map {
+            historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: $0.0, text: $0.1))
+        })
+        vm.load()
+        await vm.bootstrapTask?.value
+        #expect(vm.pendingRuns == ["run-a"])
+
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.pendingRuns == ["run-b"])
+        #expect(vm.streamingAssistantText == "next reply")
+    }
+
     @Test @MainActor func `active history retains repeated optimistic user when new row is absent`() async throws {
         let sendGate = SessionSubscribeGate()
         let now = Date().timeIntervalSince1970 * 1000
         let olderUser = userText("repeat request", at: now - 10000, idempotencyKey: "older:prompt")
         let olderAssistant = assistantText("older reply", at: now - 9000, idempotencyKey: "older:assistant")
         let existingHistory = historyPayload(messages: [olderUser, olderAssistant])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [existingHistory],
             historyResponseHook: { _, index, sentRunIds in
                 guard index > 0, let runId = sentRunIds.last else { return nil }
@@ -3849,8 +4568,7 @@ struct ChatViewModelTests {
             sendMessageHook: { runId in
                 await sendGate.wait()
                 return OpenClawChatSendResponse(runId: runId, status: "pending")
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         let send = await sendUserMessage(vm, text: "repeat request")
         await sendGate.waitUntilBlocked()
@@ -3871,9 +4589,7 @@ struct ChatViewModelTests {
         let idleHistory = historyPayload()
         let activeHistory = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-external", text: "external partial"))
-        let (_, vm) = await makeViewModel(historyResponses: [idleHistory, activeHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [idleHistory, activeHistory]))
         #expect(await MainActor.run { vm.pendingRunCount } == 0)
         await vm.resumeFromForeground().value
 
@@ -3888,9 +4604,7 @@ struct ChatViewModelTests {
                 assistantText("intermediate output", at: 2),
             ],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-tool", text: "still working"))
-        let (_, vm) = await makeViewModel(historyResponses: [idleHistory, activeHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [idleHistory, activeHistory]))
         await vm.resumeFromForeground().value
 
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "still working")
@@ -3943,11 +4657,9 @@ struct ChatViewModelTests {
         let userOnlyHistory = historyPayload(
             messages: [userText("quiet task", at: now)],
             hasActiveRun: true)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [userOnlyHistory, userOnlyHistory],
-            requestHistoryHook: { _ in _ = await historyCalls.increment() })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            requestHistoryHook: { _ in _ = await historyCalls.increment() }))
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
         await vm.resumeFromForeground().value
         #expect(await historyCalls.current() == 2)
@@ -3969,11 +4681,9 @@ struct ChatViewModelTests {
         let userOnlyHistory = historyPayload(
             messages: [userText("quiet task", at: now)],
             hasActiveRun: true)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [userOnlyHistory, userOnlyHistory, historyPayload(sessionKey: "other")],
-            requestHistoryHook: { _ in _ = await historyCalls.increment() })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            requestHistoryHook: { _ in _ = await historyCalls.increment() }))
         await vm.resumeFromForeground().value
         #expect(await historyCalls.current() == 2)
         #expect(await MainActor.run { vm.hasActiveSessionRunWithoutChatSnapshot })
@@ -3995,9 +4705,7 @@ struct ChatViewModelTests {
         let completedHistory = historyPayload(
             messages: [userText("quiet task", at: 1)],
             hasActiveRun: false)
-        let (_, vm) = await makeViewModel(historyResponses: [activeHistory, completedHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [activeHistory, completedHistory]))
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
         await vm.resumeFromForeground().value
         #expect(vm.pendingRunCount == 0)
@@ -4011,9 +4719,7 @@ struct ChatViewModelTests {
                 assistantText("finished", at: 2),
             ],
             hasActiveRun: true)
-        let (_, vm) = await makeViewModel(historyResponses: [historyPayload(), answeredHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [historyPayload(), answeredHistory]))
         await vm.resumeFromForeground().value
         #expect(vm.messages.count == 2)
 
@@ -4026,15 +4732,13 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let activeHistory = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "accepted"))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload(), activeHistory],
             requestHistoryHook: { _ in _ = await historyCalls.increment() },
             sendMessageHook: { _ in
                 await sendGate.wait()
                 return OpenClawChatSendResponse(runId: "run-active", status: "pending")
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         let send = await sendUserMessage(vm, text: "send while resuming")
         await sendGate.waitUntilBlocked()
         #expect(vm.isSending && vm.pendingRunCount == 1)
@@ -4051,13 +4755,11 @@ struct ChatViewModelTests {
         let activeHistory = historyPayload(
             messages: [assistantText("intermediate", at: 2)],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "working"))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), activeHistory],
             sendMessageHook: { _ in
                 OpenClawChatSendResponse(runId: "run-active", status: "pending")
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         let send = await sendUserMessage(vm, text: "do work")
         await send?.value
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "working")
@@ -4082,9 +4784,8 @@ struct ChatViewModelTests {
     }
 
     @Test func `external delta does not replace owned run`() async throws {
-        let (transport, vm) = await makeViewModel(
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            sendMessageStatus: "pending"))
         let send = try #require(await sendUserMessage(vm, text: "local work"))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -4211,11 +4912,10 @@ struct ChatViewModelTests {
                 mainSessionKey: "main")
         })
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "work",
-            historyResponses: [historyPayload(sessionKey: "global")])
-        try await loadAndWaitBootstrap(vm: vm)
+            historyResponses: [historyPayload(sessionKey: "global")]))
 
         await vm.handleTransportEvent(
             deltaChatEvent(
@@ -4312,14 +5012,13 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `global agent switch clears previous run ownership`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "main",
             historyResponses: [
                 historyPayload(sessionKey: "global"),
                 historyPayload(sessionKey: "global"),
-            ])
-        try await loadAndWaitBootstrap(vm: vm)
+            ]))
 
         await vm.handleTransportEvent(
             deltaChatEvent(
@@ -4338,11 +5037,10 @@ struct ChatViewModelTests {
 
     @Test func `live send binds the captured agent and routing contract`() async throws {
         let contract = "per-sender|main|reviewer"
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "reviewer",
             historyResponses: [historyPayload(), historyPayload()],
-            sessionRoutingContract: contract)
-        try await loadAndWaitBootstrap(vm: vm)
+            sessionRoutingContract: contract))
 
         #expect(await vm.localSendRevision == 0)
         await sendUserMessage(vm, text: "route safely")
@@ -4357,11 +5055,10 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let oldHistory = textHistory(assistantText("old route", at: 1))
         let newHistory = textHistory(assistantText("new route", at: 2))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "main",
             historyResponses: [oldHistory, newHistory],
-            requestHistoryHook: { _ in _ = await historyCalls.increment() })
-        try await loadAndWaitBootstrap(vm: vm)
+            requestHistoryHook: { _ in _ = await historyCalls.increment() }))
         #expect(vm.messages.first?.content.first?.text == "old route")
 
         await MainActor.run {
@@ -4383,13 +5080,12 @@ struct ChatViewModelTests {
         let newHistory = historyPayload(
             sessionKey: "agent:ops:work",
             messages: [assistantText("new scope", at: 2)])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:ops:work",
             activeAgentId: "ops",
             historyResponses: [oldHistory, newHistory],
             sessionRoutingContract: "global|work|ops",
-            requestHistoryHook: { _ in _ = await historyCalls.increment() })
-        try await loadAndWaitBootstrap(vm: vm)
+            requestHistoryHook: { _ in _ = await historyCalls.increment() }))
         #expect(vm.messages.first?.content.first?.text == "old scope")
 
         await MainActor.run {
@@ -4469,9 +5165,7 @@ struct ChatViewModelTests {
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "first partial"))
         let refreshedHistory = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "refreshed partial"))
-        let (_, vm) = await makeViewModel(historyResponses: [firstHistory, refreshedHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [firstHistory, refreshedHistory]))
         await MainActor.run { vm.refresh() }
 
         await vm.bootstrapTask?.value
@@ -4726,8 +5420,8 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `sequence gap keeps a settled run failure visible until reconnect`() async throws {
-        let (_, vm) = await makeViewModel(historyResponses: [historyPayload(), historyPayload(), historyPayload()])
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [historyPayload(), historyPayload(), historyPayload()]))
         vm.errorText = "Couldn’t finish the reply."
         await vm.handleTransportEvent(.seqGap)?.value
         #expect(vm.errorText == "Couldn’t finish the reply.")
@@ -4739,9 +5433,7 @@ struct ChatViewModelTests {
         let initialHistory = historyPayload()
         let recoveredHistory = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-recovered", text: "recovered partial"))
-        let (_, vm) = await makeViewModel(historyResponses: [initialHistory, recoveredHistory])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [initialHistory, recoveredHistory]))
         await vm.handleTransportEvent(.seqGap)?.value
 
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "recovered partial")
@@ -4751,9 +5443,7 @@ struct ChatViewModelTests {
         let history = textHistory(
             userText("same words", at: 1, idempotencyKey: "client-a:user"),
             userText("same words", at: 1, idempotencyKey: "client-b:user"))
-        let (_, vm) = await makeViewModel(historyResponses: [history])
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [history]))
 
         #expect(await MainActor.run { vm.messages.count } == 2)
     }
@@ -4773,8 +5463,9 @@ struct ChatViewModelTests {
         let message = userText("hello", at: 1)
         let firstHistory = historyPayload(sessionId: "revision-session-1", messages: [message])
         let secondHistory = historyPayload(sessionId: "revision-session-2", messages: [message])
-        let (_, vm) = await makeViewModel(historyResponses: [firstHistory, secondHistory])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "revision-session-1")
+        let (_, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [firstHistory, secondHistory]),
+            sessionId: "revision-session-1")
         let before = await MainActor.run { vm.timelineRevision }
 
         await MainActor.run { vm.refresh() }
@@ -4862,10 +5553,9 @@ struct ChatViewModelTests {
             sessionId: sessionId,
             assistantText("final answer", at: Date().timeIntervalSince1970 * 1000))
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm))
         await send.value
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
@@ -5043,13 +5733,12 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
         let recorder = await MainActor.run { ToolActivityRecorder() }
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             sendMessageStatus: "pending",
             onToolActivity: { id, name, isActive, sessionKey in
                 recorder.record(id: id, name: name, isActive: isActive, sessionKey: sessionKey)
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5071,13 +5760,12 @@ struct ChatViewModelTests {
     @Test func `prepared item-only completion settles notifications before the run ends`() async throws {
         let sessionId = "sess-main"
         let recorder = await MainActor.run { ToolActivityRecorder() }
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: sessionId)],
             sendMessageStatus: "pending",
             onToolActivity: { id, name, isActive, sessionKey in
                 recorder.record(id: id, name: name, isActive: isActive, sessionKey: sessionKey)
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5108,13 +5796,12 @@ struct ChatViewModelTests {
 
     @Test func `session switch ends tool activity under its original session`() async throws {
         let recorder = await MainActor.run { ToolActivityRecorder() }
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sendMessageStatus: "pending",
             onToolActivity: { id, name, isActive, sessionKey in
                 recorder.record(id: id, name: name, isActive: isActive, sessionKey: sessionKey)
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         let send = try #require(await sendUserMessage(vm))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5135,10 +5822,9 @@ struct ChatViewModelTests {
     @Test func `renders final chat event message when history is stale`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
@@ -5163,10 +5849,9 @@ struct ChatViewModelTests {
     @Test func `duplicate final events append one provisional reply`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5192,7 +5877,7 @@ struct ChatViewModelTests {
     @Test func `provider canonical history adopts provisional final reply`() async throws {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: sessionId)],
             historyResponseHook: { _, index, sentRunIds in
                 guard index > 0, let runId = sentRunIds.last else { return nil }
@@ -5209,8 +5894,7 @@ struct ChatViewModelTests {
                     userText("provider-bound request", at: now + 1, idempotencyKey: "\(runId):user"),
                     assistantText("provider-bound reply", at: now + 2, idempotencyKey: "provider-session:assistant"))
             },
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm, text: "provider-bound request"))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5237,11 +5921,10 @@ struct ChatViewModelTests {
             sessionId: sessionId,
             userText("older request", at: now - 2000, idempotencyKey: "older:user"),
             assistantText("same reply", at: now - 1000, idempotencyKey: "older:assistant"))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [olderHistory],
             historyResponseHook: { _, index, _ in index > 0 ? olderHistory : nil },
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         let send = try #require(await sendUserMessage(vm, text: "current request"))
         await send.value
         let runId = try await waitForLastSentRunId(transport)
@@ -5269,14 +5952,13 @@ struct ChatViewModelTests {
     {
         let refreshGate = AsyncGate()
         let historyCount = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload(), historyPayload()],
             requestHistoryHook: { _ in
                 // Refreshes the send and the final event start must not apply before the lagging snapshot does.
                 if await historyCount.increment() > 1 { await refreshGate.wait() }
             },
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
 
         // A snapshot requested now will contain neither the question nor the answer that follow.
         let laggingRequest = await MainActor.run { vm.beginHistoryRequest() }
@@ -5315,13 +5997,118 @@ struct ChatViewModelTests {
         await refresh?.value
     }
 
+    @Test func `side reply stays once under its question and out of other clients`() async throws {
+        let later = historyPayload(messages: [userText("next question", at: 9_000_000_000_000)])
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload(), later],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+
+        func sideResult(_ runID: String) throws -> OpenClawChatTransportEvent {
+            let payload = AnyCodable([
+                "kind": AnyCodable("btw"), "runId": AnyCodable(runID), "sessionKey": AnyCodable("main"),
+                "question": AnyCodable("what is left?"), "text": AnyCodable("Side answer."),
+                "isError": AnyCodable(true), "ts": AnyCodable(1), "seq": AnyCodable(1),
+            ])
+            let frame = EventFrame(type: "event", event: "chat.side_result", payload: payload)
+            #expect(OpenClawChatGatewayPayloadCodec.acceptsEvent(frame))
+            return try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
+        }
+        await vm.handleTransportEvent(try sideResult("another-client"))
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == ["/btw what is left?"])
+        await vm.handleTransportEvent(try sideResult(runId))
+        await vm.handleTransportEvent(try sideResult(runId))
+        let refresh = await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))
+        await send.value
+        await refresh?.value
+        #expect(await MainActor.run { vm.pendingRunCount } == 0)
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+
+        // The Gateway never saves the exchange, so a later turn's history must not drop it.
+        let request = await MainActor.run { vm.beginHistoryRequest() }
+        let decoded = await OpenClawChatViewModel.decodeMessages(later.messages ?? [])
+        _ = await MainActor.run {
+            vm.applyHistoryPayload(
+                later, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded)
+        }
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.", "next question",
+        ])
+    }
+
+    @Test @MainActor func `side reply does not answer or complete the main turn`() async throws {
+        let question = userText("main question", at: 1000)
+        let answer = assistantText("Main answer.", at: 2000)
+        let unanswered = historyPayload(messages: [question])
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [unanswered],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        vm.handleTransportEvent(.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        #expect(vm.messages.compactMap { $0.content.first?.text } == [
+            "main question", "/btw what is left?", "Side answer.",
+        ])
+        // A side reply is not a final waiting for history, which would hold the main run's narration open.
+        #expect(vm.provisionalFinalMessagesByID.isEmpty)
+        #expect(OpenClawChatViewModel.hasUnansweredLatestUser(in: vm.conversationMessages))
+        #expect(!vm.clearPendingRunIfAssistantMessagePresent(runId: "main-run", after: 0))
+
+        // A page without the main answer must not reject an earlier request that has it.
+        let earlier = vm.beginHistoryRequest()
+        let later = vm.beginHistoryRequest()
+        for (request, messages) in [(later, [question]), (earlier, [question, answer])] {
+            _ = await vm.applyHistoryPayload(
+                historyPayload(messages: messages), for: request, preservingOptimisticLocalMessages: true,
+                decodedMessages: OpenClawChatViewModel.decodeMessages(messages))
+        }
+        #expect(vm.messages.contains { $0.content.first?.text == "Main answer." })
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `side exchange does not split a main answer from its saved copy`(repliesFirst: Bool) async throws {
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload(messages: [userText("main question", at: 1000)])],
+            sendMessageStatus: "pending"))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        let sideReply = OpenClawChatTransportEvent.sideResult(OpenClawChatSideResultEvent(
+            runId: runId, sessionKey: "main", agentId: nil, text: "Side answer."))
+        if repliesFirst { vm.handleTransportEvent(sideReply) }
+
+        // The live answer and its saved copy carry different timestamps and only the first names its run.
+        let live = finalChatEvent(runId: "main-run", message: assistantText("Main answer.", at: 2000))
+        let saved = sessionMessageEvent(
+            role: "assistant", text: "Main answer.", timestamp: 3000, messageId: "saved-answer", messageSeq: 2)
+        vm.handleTransportEvent(live)
+        vm.handleTransportEvent(saved)
+        if !repliesFirst { vm.handleTransportEvent(sideReply) }
+        #expect(vm.messages.filter { $0.content.first?.text == "Main answer." }.count == 1)
+        #expect(vm.messages.contains { $0.content.first?.text == "Side answer." })
+    }
+
+    @Test func `run wait returns a side reply the live event missed`() throws {
+        let data = Data(#"""
+        {"runId":"run-1","status":"ok","endedAt":2,
+         "payloads":[{"text":"Side answer.","btw":{"question":"what is left?"},"isError":true}]}
+        """#.utf8)
+        #expect(try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) == .sideReply("Side answer."))
+    }
+
     @Test func `session message adopts provisional final event reply`() async throws {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -5329,8 +6116,7 @@ struct ChatViewModelTests {
                     await finalRefreshGate.wait()
                 }
             },
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await transport.waitForState { $0.sentRunIds.count >= 1 }
@@ -5374,7 +6160,7 @@ struct ChatViewModelTests {
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -5382,8 +6168,7 @@ struct ChatViewModelTests {
                     await finalRefreshGate.wait()
                 }
             },
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await transport.waitForState { $0.sentRunIds.count >= 1 }
@@ -5428,12 +6213,11 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             sendMessageHook: { runId in
                 OpenClawChatSendResponse(runId: runId, status: "pending")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let firstSend = try #require(await sendUserMessage(vm, text: "first turn"))
         await firstSend.value
@@ -5513,8 +6297,7 @@ struct ChatViewModelTests {
         let runId = "run-streaming"
         let history = historyPayload(
             inFlightRun: delivery == "delta-only" ? nil : OpenClawChatInFlightRun(runId: runId, text: "seed"))
-        let (_, vm) = await makeViewModel(historyResponses: [history])
-        try await loadAndWaitBootstrap(vm: vm)
+        let (_, vm) = try await bootstrapped(makeViewModel(historyResponses: [history]))
         defer { vm.detachTransport() }
         let agent = OpenClawChatTransportEvent.agent(OpenClawAgentEventPayload(
             runId: runId, seq: 1, stream: "assistant", ts: 1,
@@ -5544,14 +6327,13 @@ struct ChatViewModelTests {
     @Test @MainActor func `detached transport ignores late events and in-flight history`() async throws {
         let historyGate = AsyncGate()
         let historyStarted = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
                 _ = await historyStarted.increment()
                 await historyGate.wait()
                 return historyPayload(inFlightRun: OpenClawChatInFlightRun(runId: "retired-run", text: "stale"))
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         let refresh = Task { await vm.refreshHistoryAfterRun() }
         await historyStarted.wait { $0 >= 1 }
         #expect(await historyStarted.current() == 1)
@@ -5575,11 +6357,10 @@ struct ChatViewModelTests {
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = historyPayload(sessionId: sessionId, messages: [])
         let history3 = textHistory(sessionId: sessionId, assistantText("completed after wait", at: now + 60000))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2, history3],
             sendMessageStatus: "pending",
-            waitForRunCompletionHook: { _, _ in .terminal(.completed) })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            waitForRunCompletionHook: { _, _ in .terminal(.completed) }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
@@ -5642,7 +6423,7 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let sessionId = "sess-main"
         let empty = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [empty, empty, empty],
             requestHistoryHook: { _ in
                 if await historyCalls.increment() >= 3 {
@@ -5652,8 +6433,7 @@ struct ChatViewModelTests {
             sendMessageStatus: "pending",
             waitForRunCompletionHook: { _, _ in
                 .terminal(.failed(message: "Provider rejected the request"))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         await sendUserMessage(vm, text: "hello")?.value
         let runId = try #require(await transport.calls.sentRunIds.last)
@@ -5709,10 +6489,9 @@ struct ChatViewModelTests {
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = historyPayload(sessionId: sessionId, messages: [])
         let history3 = textHistory(sessionId: sessionId, assistantText("completed from lifecycle", at: now + 60000))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2, history3],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
@@ -5742,12 +6521,11 @@ struct ChatViewModelTests {
             inFlightRun: OpenClawChatInFlightRun(
                 runId: activeRunId,
                 text: "Still working"))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [initialHistory, activeHistory, activeHistory],
             sendMessageHook: { _ in
                 OpenClawChatSendResponse(runId: activeRunId, status: "pending")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await sendUserMessage(vm, text: "keep active stream")?.value
         #expect(await MainActor.run { vm.pendingRunCount == 1 && !vm.isSending })
@@ -5779,8 +6557,9 @@ struct ChatViewModelTests {
     @Test func `terminal ok send ack clears pending run without waiting for completion`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId, messages: [])
-        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [history, history]),
+            sessionId: sessionId)
 
         await sendUserMessage(vm, text: "cached")?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 && !vm.isSending })
@@ -5795,7 +6574,7 @@ struct ChatViewModelTests {
         let remoteRunId = "existing-active-run"
         let now = Date().timeIntervalSince1970 * 1000
         let responseGate = SessionSubscribeGate()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: sessionId)],
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
@@ -5806,8 +6585,7 @@ struct ChatViewModelTests {
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
@@ -5832,7 +6610,7 @@ struct ChatViewModelTests {
         let remoteRunId = "existing-active-run"
         let now = Date().timeIntervalSince1970 * 1000
         let responseGate = SessionSubscribeGate()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(sessionId: sessionId),
                 historyPayload(sessionId: sessionId, messages: []),
@@ -5840,8 +6618,7 @@ struct ChatViewModelTests {
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
@@ -5886,13 +6663,12 @@ struct ChatViewModelTests {
             sessionId: sessionId,
             messages: [activeUser, activeReply, newerUser])
         let responseGate = SessionSubscribeGate()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [initialHistory, canonicalHistory, canonicalHistory],
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
@@ -5940,7 +6716,7 @@ struct ChatViewModelTests {
             userText("same active request", at: now - 3000, idempotencyKey: "\(remoteRunId):user"),
             userText("newer request from another client", at: now - 2000, idempotencyKey: "other-client-run:user"),
             assistantText("OK", at: now - 1000))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -5951,8 +6727,7 @@ struct ChatViewModelTests {
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
@@ -5992,13 +6767,12 @@ struct ChatViewModelTests {
             userText("same active request", at: now - 3000, idempotencyKey: "\(remoteRunId):user"),
             userText("steer the active run", at: now - 2000),
             assistantText("steered reply", at: now - 1000, idempotencyKey: remoteRunId))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
@@ -6036,7 +6810,7 @@ struct ChatViewModelTests {
         let history = textHistory(
             sessionId: sessionId,
             userText("same active request", at: now - 1000, idempotencyKey: "\(remoteRunId):user"))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -6046,8 +6820,7 @@ struct ChatViewModelTests {
             },
             sendMessageHook: { _ in
                 OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = await sendUserMessage(vm, text: "same active request")
         await send?.value
@@ -6119,7 +6892,7 @@ struct ChatViewModelTests {
         let history = textHistory(
             sessionId: sessionId,
             userText("same active request", at: now - 1000, idempotencyKey: "\(remoteRunId):user"))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -6129,8 +6902,7 @@ struct ChatViewModelTests {
             },
             sendMessageHook: { _ in
                 OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = await sendUserMessage(vm, text: "same active request")
         await send?.value
@@ -6200,7 +6972,7 @@ struct ChatViewModelTests {
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
         let emptyHistory = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [emptyHistory, emptyHistory],
             requestHistoryHook: { _ in
                 let count = await historyCount.increment()
@@ -6211,8 +6983,7 @@ struct ChatViewModelTests {
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = await sendUserMessage(vm, text: "same active request")
         await responseGate.open()
@@ -6280,7 +7051,7 @@ struct ChatViewModelTests {
             userText("same active request", at: now, idempotencyKey: "\(remoteRunId):user"),
             assistantText("early final reply", at: now + 2, idempotencyKey: remoteRunId),
             userText("newer channel request", at: now + 3))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [emptyHistory, canonicalHistory],
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
@@ -6290,8 +7061,7 @@ struct ChatViewModelTests {
             sendMessageHook: { _ in
                 await responseGate.wait()
                 return OpenClawChatSendResponse(runId: remoteRunId, status: "in_flight")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let send = await sendUserMessage(vm, text: "same active request")
         transport.emit(
@@ -6370,15 +7140,14 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId, messages: [])
         let sendCount = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sendMessageHook: { runId in
                 let count = await sendCount.increment()
                 return OpenClawChatSendResponse(
                     runId: runId,
                     status: count == 1 ? "timeout" : "ok")
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         await sendUserMessage(vm, text: "first")?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 && !vm.isSending })
@@ -6396,10 +7165,9 @@ struct ChatViewModelTests {
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = textHistory(sessionId: sessionId, assistantText("final answer", at: now + 1))
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         try await sendMessageAndEmitFinal(
             transport: transport,
             vm: vm,
@@ -6419,10 +7187,9 @@ struct ChatViewModelTests {
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = historyPayload(sessionId: sessionId, messages: [])
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
         try await sendMessageAndEmitFinal(
             transport: transport,
             vm: vm,
@@ -6442,7 +7209,7 @@ struct ChatViewModelTests {
         let refreshGate = AsyncGate()
         let historyCallCount = AsyncCounter()
         let history1 = textHistory(sessionId: sessionId, assistantText("earlier answer", at: now + 1000))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1],
             requestHistoryHook: { _ in
                 if await historyCallCount.increment() == 2 {
@@ -6456,8 +7223,7 @@ struct ChatViewModelTests {
                     assistantText("earlier answer", at: now + 1000),
                     userText("hello from mac webchat", at: now + 5000, idempotencyKey: "\(runId):user"),
                     assistantText("final answer", at: now + 6000))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         let send = await sendUserMessage(vm, text: "hello from mac webchat")
         await historyCallCount.wait { $0 >= 2 }
         #expect(await historyCallCount.current() == 2)
@@ -6486,7 +7252,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let refreshGate = AsyncGate()
         let historyCallCount = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: sessionId)],
             requestHistoryHook: { _ in
                 if await historyCallCount.increment() == 2 {
@@ -6499,8 +7265,7 @@ struct ChatViewModelTests {
                     sessionId: sessionId,
                     userText("legacy echo", at: now + 5000),
                     assistantText("legacy answer", at: now + 6000))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         let send = await sendUserMessage(vm, text: "legacy echo")
         await historyCallCount.wait { $0 >= 2 }
         #expect(await historyCallCount.current() == 2)
@@ -6525,7 +7290,7 @@ struct ChatViewModelTests {
     @Test func `preserves local echo when another client sends identical text during refresh`() async throws {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: sessionId)],
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
@@ -6533,8 +7298,7 @@ struct ChatViewModelTests {
                     sessionId: sessionId,
                     userText("same words", at: now + 5000, idempotencyKey: "other-client:user"),
                     assistantText("other client's answer", at: now + 6000))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         await sendUserMessage(vm, text: "same words")?.value
 
         #expect(await MainActor.run {
@@ -6576,7 +7340,7 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
         let history1 = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1],
             historyResponseHook: { _, index, sentRunIds in
                 guard index > 0, let firstRunId = sentRunIds.first else { return nil }
@@ -6584,8 +7348,7 @@ struct ChatViewModelTests {
                     sessionId: sessionId,
                     userText("retry", at: now + 5000, idempotencyKey: "\(firstRunId):user"),
                     assistantText("first answer", at: now + 6000))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
         try await sendMessageAndEmitFinal(
             transport: transport,
             vm: vm,
@@ -6637,12 +7400,11 @@ struct ChatViewModelTests {
             userText("current question", at: now + 5000),
             assistantText("current answer", at: now + 6000),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(sessionId: sessionId, messages: oldMessages),
                 historyPayload(sessionId: sessionId, messages: boundedRefreshMessages),
-            ])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            ]), sessionId: sessionId)
         try await sendMessageAndEmitFinal(
             transport: transport,
             vm: vm,
@@ -6668,7 +7430,7 @@ struct ChatViewModelTests {
             userText("retry", at: now),
             assistantText("first answer", at: now + 1),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(sessionId: sessionId, messages: firstTurn),
                 historyPayload(sessionId: sessionId, messages: firstTurn),
@@ -6688,8 +7450,7 @@ struct ChatViewModelTests {
                     sessionId: sessionId,
                     userText("retry", at: responseTime, idempotencyKey: "\(runId):user"),
                     assistantText("second answer", at: responseTime + 1))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            }), sessionId: sessionId)
 
         let staleRefresh = vm.handleTransportEvent(.seqGap)
         await staleRefreshGate.waitUntilBlocked()
@@ -6722,7 +7483,7 @@ struct ChatViewModelTests {
             userText("older question", at: now - 2),
             assistantText("older answer", at: now - 1),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(sessionId: "sess-bootstrap", messages: staleTurn),
                 historyPayload(sessionId: "sess-stale", messages: staleTurn),
@@ -6740,8 +7501,7 @@ struct ChatViewModelTests {
                     sessionId: "sess-canonical",
                     userText("canonical redacted request", at: now, idempotencyKey: "\(runId):user"),
                     assistantText("canonical answer", at: now + 1, idempotencyKey: runId))
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-bootstrap")
+            }), sessionId: "sess-bootstrap")
 
         let staleRefresh = vm.handleTransportEvent(.seqGap)
         await staleRefreshGate.waitUntilBlocked()
@@ -6768,10 +7528,9 @@ struct ChatViewModelTests {
         let history1 = historyPayload()
         let history2 = textHistory(assistantText("from history", at: Date().timeIntervalSince1970 * 1000))
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
         let send = try #require(await sendUserMessage(vm))
         await send.value
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
@@ -6786,10 +7545,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `run error arriving after a sequence gap still reaches the user`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload(), historyPayload()],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
 
         let send = try #require(await sendUserMessage(vm))
         await send.value
@@ -6815,10 +7573,9 @@ struct ChatViewModelTests {
                     timestamp: now),
             ])
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
 
         let send = try #require(await sendUserMessage(vm))
         await send.value
@@ -6869,11 +7626,9 @@ struct ChatViewModelTests {
 
     @Test func `appends external session user message for active session`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:aiden:main",
-            historyResponses: [historyPayload(sessionKey: "agent:aiden:main")])
-
-        try await loadAndWaitBootstrap(vm: vm)
+            historyResponses: [historyPayload(sessionKey: "agent:aiden:main")]))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         transport.emit(sessionMessageEvent(
@@ -6898,12 +7653,10 @@ struct ChatViewModelTests {
 
     @Test func `appends global session user message for selected agent`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:work:main",
             historyResponses: [historyPayload(sessionKey: "global", canonicalKey: "global", agentId: "work")],
-            sessionRoutingContract: "global|main|main")
-
-        try await loadAndWaitBootstrap(vm: vm)
+            sessionRoutingContract: "global|main|main"))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         transport.emit(sessionMessageEvent(
@@ -6929,12 +7682,10 @@ struct ChatViewModelTests {
 
     @Test func `ignores global session user message for different agent`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:work:main",
             historyResponses: [historyPayload(sessionKey: "global", canonicalKey: "global", agentId: "work")],
-            sessionRoutingContract: "global|main|main")
-
-        try await loadAndWaitBootstrap(vm: vm)
+            sessionRoutingContract: "global|main|main"))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         transport.emit(sessionMessageEvent(
@@ -7047,9 +7798,7 @@ struct ChatViewModelTests {
 
     @Test func `ignores agent main session message for different current main alias`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel()
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel())
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         transport.emit(sessionMessageEvent(
@@ -7066,10 +7815,8 @@ struct ChatViewModelTests {
 
     @Test func `appends external session assistant message while run pending`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
-            sendMessageStatus: "pending")
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            sendMessageStatus: "pending"))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         await sendUserMessage(vm, text: "ping")?.value
@@ -7091,12 +7838,10 @@ struct ChatViewModelTests {
     }
 
     @Test func `dedupes gateway echo of local user message`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sendMessageHook: { runId in
                 OpenClawChatSendResponse(runId: runId, status: "pending")
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         let send = try #require(await sendUserMessage(vm, text: "echo me"))
@@ -7137,11 +7882,9 @@ struct ChatViewModelTests {
 
     @Test func `late correlated user echo replaces optimistic row after final`() async throws {
         let history = historyPayload()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
-            sendMessageStatus: "pending")
-
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         let send = try #require(await sendUserMessage(vm, text: "sensitive draft"))
@@ -7176,10 +7919,8 @@ struct ChatViewModelTests {
     }
 
     @Test func `metadata free same text event cannot consume pending local identity`() async throws {
-        let (transport, vm) = await makeViewModel(
-            sendMessageStatus: "pending")
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            sendMessageStatus: "pending"))
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         let send = try #require(await sendUserMessage(vm, text: "legacy echo"))
@@ -7257,9 +7998,7 @@ struct ChatViewModelTests {
 
     @Test func `ignores external session user message for other session`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel()
-
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel())
         #expect(await MainActor.run { vm.messages.isEmpty })
 
         transport.emit(sessionMessageEvent(
@@ -7297,8 +8036,9 @@ struct ChatViewModelTests {
     @Test func `clears streaming on external final event`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [history, history]),
+            sessionId: sessionId)
 
         emitAssistantText(transport: transport, runId: sessionId, text: "external stream")
         emitToolStart(transport: transport, runId: sessionId)
@@ -7313,16 +8053,20 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingToolCalls.isEmpty })
     }
 
-    @Test func `seq gap clears pending runs and auto refreshes history`() async throws {
+    @Test func `seq gap keeps the live reply until refreshed history settles it`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
         let history1 = historyPayload()
         let history2 = textHistory(assistantText("resynced after gap", at: now))
 
-        let (transport, vm) = await makeViewModel(
-            historyResponses: [history1, history2],
-            sendMessageStatus: "pending")
+        let gapHistory = SessionSubscribeGate()
+        let gaps = AsyncCounter()
 
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [history1, history2],
+            requestHistoryHook: { _ in
+                if await gaps.current() == 1 { await gapHistory.wait() }
+            },
+            sendMessageStatus: "pending"))
 
         let send = try #require(await sendUserMessage(vm, text: "hello"))
         await send.value
@@ -7335,8 +8079,14 @@ struct ChatViewModelTests {
             vm.streamingAssistantText == "stale partial" && vm.pendingToolCalls.count == 1
         })
 
+        _ = await gaps.increment()
         let gapRefresh = await vm.handleTransportEvent(.seqGap)
+        await gapHistory.waitUntilBlocked()
+        #expect(await MainActor.run {
+            vm.pendingRunCount == 1 && vm.streamingAssistantText == "stale partial" && vm.pendingToolCalls.count == 1
+        })
 
+        await gapHistory.release()
         await gapRefresh?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
         #expect(await MainActor.run { vm.messages.contains(where: { $0.role == "assistant" }) })
@@ -7493,10 +8243,9 @@ struct ChatViewModelTests {
                 contextTokens: nil,
                 mainSessionKey: "agent:aiden:main"))
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [before, after],
-            sessionsResponses: [sessions])
-        try await loadAndWaitBootstrap(vm: vm)
+            sessionsResponses: [sessions]))
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "before new" })
 
         await sendUserMessage(vm, text: "/new")?.value
@@ -7572,10 +8321,9 @@ struct ChatViewModelTests {
             code: 0,
             userInfo: [NSLocalizedDescriptionKey: "sessions.create not supported by this transport"])
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [before, after],
-            createSessionHook: { _, _ in throw unsupported })
-        try await loadAndWaitBootstrap(vm: vm)
+            createSessionHook: { _, _ in throw unsupported }))
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "before new" })
 
         await sendUserMessage(vm, text: "/new")?.value
@@ -7624,11 +8372,10 @@ struct ChatViewModelTests {
     }
 
     @Test func `new trigger keeps selected global agent scope`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "global",
             activeAgentId: "reviewer",
-            historyResponses: [historyPayload(sessionKey: "global"), historyPayload()])
-        try await loadAndWaitBootstrap(vm: vm)
+            historyResponses: [historyPayload(sessionKey: "global"), historyPayload()]))
 
         await sendUserMessage(vm, text: "/new")?.value
 
@@ -7639,11 +8386,10 @@ struct ChatViewModelTests {
     }
 
     @Test func `new trigger prefers explicit session agent over ambient agent`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: "agent:alice:main",
             activeAgentId: "main",
-            historyResponses: [historyPayload(sessionKey: "agent:alice:main"), historyPayload()])
-        try await loadAndWaitBootstrap(vm: vm)
+            historyResponses: [historyPayload(sessionKey: "agent:alice:main"), historyPayload()]))
 
         await sendUserMessage(vm, text: "/new")?.value
 
@@ -7670,8 +8416,7 @@ struct ChatViewModelTests {
         let before = textHistory(assistantText("before reset", at: 1))
         let after = textHistory(assistantText("after reset", at: 2))
 
-        let (transport, vm) = await makeViewModel(historyResponses: [before, after])
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(historyResponses: [before, after]))
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "before reset" })
 
         await sendUserMessage(vm, text: "/reset")?.value
@@ -7705,7 +8450,7 @@ struct ChatViewModelTests {
             sessionSettingsCASAvailable: true,
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(
                 hasActiveRun: true,
                 activeRunIds: ["run-active"])],
@@ -7715,8 +8460,7 @@ struct ChatViewModelTests {
                     hasActiveRun: true,
                     activeRunIds: ["run-active"]),
             ])],
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
@@ -7763,7 +8507,7 @@ struct ChatViewModelTests {
         let patchCalls = AsyncCounter()
         let releasePatch = AsyncGate()
         let catalog = permissionPatchCatalog()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
@@ -7771,8 +8515,7 @@ struct ChatViewModelTests {
                 await releasePatch.wait()
                 return nil
             },
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         await MainActor.run { vm.selectComposerPermissionMode(.guarded) }
@@ -7808,7 +8551,7 @@ struct ChatViewModelTests {
     @Test func `failed restrictive composer patch blocks only its dependent send`() async throws {
         let patchStarted = AsyncGate()
         let catalog = permissionPatchCatalog()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
@@ -7819,8 +8562,7 @@ struct ChatViewModelTests {
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "Restriction was not saved."])
             },
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         let send = await MainActor.run {
@@ -7852,7 +8594,7 @@ struct ChatViewModelTests {
 
     @Test func `session settings conflict preserves the draft before run admission`() async throws {
         let catalog = permissionPatchCatalog()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             sendMessageHook: { _ in
@@ -7863,8 +8605,7 @@ struct ChatViewModelTests {
                     details: [
                         "reason": AnyCodable(OpenClawChatSessionSettingsContract.changedErrorReason),
                     ])
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         await sendUserMessage(vm, text: "keep this draft")?.value
@@ -7893,10 +8634,9 @@ struct ChatViewModelTests {
             skills: [skill],
             skillsAvailable: true,
             toolOverrideMutationAvailable: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main"),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { !vm.composerSkillEnabled(skill) })
@@ -7930,7 +8670,7 @@ struct ChatViewModelTests {
             sessionSettingsCASAvailable: true,
             toolOverrideMutationAvailable: true)
         let failNext = TestFlag()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 if await failNext.take() {
@@ -7938,8 +8678,7 @@ struct ChatViewModelTests {
                 }
                 return nil
             },
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
         await MainActor.run { vm.input = "Check the release" }
         #expect(await MainActor.run { !vm.composerSkillEnabled(skill) })
@@ -7966,7 +8705,7 @@ struct ChatViewModelTests {
             blocked: false,
             agentFiltered: true)
         let gate = AsyncGate()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 await gate.wait()
@@ -7976,8 +8715,7 @@ struct ChatViewModelTests {
                 sessionSettingsAvailable: true,
                 skills: [skill],
                 skillsAvailable: true,
-                toolOverrideMutationAvailable: true))
-        try await loadAndWaitBootstrap(vm: vm)
+                toolOverrideMutationAvailable: true)))
         await vm.loadComposerCapabilities()
         vm.input = "draft"
         let activation = Task { await vm.turnOnComposerSkillAndInsert(skill) }
@@ -8017,10 +8755,9 @@ struct ChatViewModelTests {
             permissionMutationAvailable: true,
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { !vm.composerCapabilityControlsAvailable })
@@ -8039,10 +8776,9 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             modelMutationAvailable: true,
             effortMutationAvailable: false)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main"),
-            composerCapabilityCatalog: writeCatalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: writeCatalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { vm.composerModelMutationAvailable })
@@ -8061,10 +8797,9 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             modelMutationAvailable: true,
             effortMutationAvailable: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main"),
-            composerCapabilityCatalog: writeCatalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: writeCatalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { !vm.composerVerboseMutationAvailable })
@@ -8090,12 +8825,11 @@ struct ChatViewModelTests {
             toolAccessAvailable: true,
             sessionSettingsCASAvailable: true,
             toolOverrideMutationAvailable: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(
                 sessionId: nil,
                 toolOverrides: OpenClawChatSessionToolOverrides(mcpToolsDeny: ["github": ["create_issue"]])),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
 
         #expect(await vm.createIssueEnabled == false)
@@ -8143,10 +8877,9 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true)
         let denied = OpenClawChatSessionToolOverrides(
             mcpToolsDeny: ["github": ["create_issue"]])
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil, toolOverrides: denied),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
 
         #expect(await vm.createIssueEnabled == false)
@@ -8189,12 +8922,11 @@ struct ChatViewModelTests {
             connectorsAvailable: true,
             toolAccessAvailable: true,
             toolOverrideMutationAvailable: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(
                 sessionId: "sess-main",
                 toolOverrides: OpenClawChatSessionToolOverrides(webSearch: false)),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await vm.createIssueEnabled == false)
@@ -8228,7 +8960,7 @@ struct ChatViewModelTests {
                 toolOverrideMutationAvailable: true)
         }
         let catalogLoads = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil),
             composerCapabilityCatalogHook: { _, _ in
                 switch await catalogLoads.increment() {
@@ -8237,8 +8969,7 @@ struct ChatViewModelTests {
                 default:
                     catalog(allowedTool)
                 }
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await vm.loadComposerCapabilities()
 
         #expect(await vm.createIssueEnabled == false)
@@ -8341,10 +9072,9 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true,
             loadFailureMessage: "Could not load Web Search")
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
 
         await MainActor.run { vm.toggleComposerWebSearch() }
@@ -8359,10 +9089,9 @@ struct ChatViewModelTests {
         let catalog = OpenClawChatComposerCapabilityCatalog(
             sessionSettingsAvailable: true,
             toolOverrideMutationAvailable: false)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main", toolOverrides: overrides),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            composerCapabilityCatalog: catalog), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         #expect(await MainActor.run { vm.composerToolOverrides == overrides })
@@ -8381,10 +9110,9 @@ struct ChatViewModelTests {
             permissionMutationAvailable: true,
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: nil, toolOverrides: .init(webSearch: webSearch)),
-            composerCapabilityCatalog: catalog)
-        try await loadAndWaitBootstrap(vm: vm)
+            composerCapabilityCatalog: catalog))
         await vm.loadComposerCapabilities()
         await waitForObservedState {
             vm.composerCapabilityState.phase == .loaded || vm.composerCapabilityState.phase == .failed
@@ -8406,15 +9134,14 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             permissionMutationAvailable: true,
             canSelectFullPermission: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(sessionId: "sess-original")],
             sessionsResponses: composerSessions(sessionId: "sess-original", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             acquireSessionSettingsRouteLeaseHook: {
                 _ = await leaseStarted.increment()
                 await leaseGate.wait()
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-original")
+            }), sessionId: "sess-original")
         await vm.loadComposerCapabilities()
 
         let patchTarget = await vm.currentModelPatchTarget()
@@ -8438,7 +9165,7 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             permissionMutationAvailable: true,
             canSelectFullPermission: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessionsResponse([
                 sessionEntry(
@@ -8456,8 +9183,7 @@ struct ChatViewModelTests {
             acquireSessionSettingsRouteLeaseHook: {
                 _ = await leaseStarted.increment()
                 await leaseGate.wait()
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
         let patchTarget = await vm.currentModelPatchTarget()
@@ -8484,13 +9210,12 @@ struct ChatViewModelTests {
             permissionMutationAvailable: true,
             toolOverrideMutationAvailable: false,
             canSelectFullPermission: false)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalogHook: { _, _ in
                 let call = await calls.increment()
                 return call == 1 ? adminCatalog : downgradedCatalog
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await vm.loadComposerCapabilities()
         #expect(await MainActor.run { vm.composerCapabilityCatalog.canSelectFullPermission })
 
@@ -8563,7 +9288,7 @@ struct ChatViewModelTests {
             permissionMutationAvailable: true,
             canSelectFullPermission: true)
         let otherCatalog = OpenClawChatComposerCapabilityCatalog(sessionSettingsAvailable: true, skillsAvailable: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload(sessionKey: "other", sessionId: "sess-other")],
             sessionsResponses: [sessionsResponse([
                 sessionEntry(key: "main", updatedAt: 2, permissionMode: .guarded),
@@ -8573,8 +9298,7 @@ struct ChatViewModelTests {
                 if key == "other" { return otherCatalog }
                 if await mainLoads.increment() == 2 { await gate.wait() }
                 return loadedCatalog
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await waitForObservedState { vm.composerCapabilityCatalog.skillsAvailable }
         #expect(vm.composerCapabilityCatalog.skills.map(\.key) == ["stale"])
 
@@ -8617,7 +9341,7 @@ struct ChatViewModelTests {
             loadFailureMessage: failed)
         let calls = AsyncCounter()
         let gate = AsyncGate()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             composerCapabilityCatalogHook: { _, _ in
                 switch await calls.increment() {
                 case 1: return catalog
@@ -8626,8 +9350,7 @@ struct ChatViewModelTests {
                     await gate.wait()
                     return catalog
                 }
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await vm.loadComposerCapabilities()
         #expect(await MainActor.run {
             let add = vm.addSnapshot
@@ -8657,8 +9380,7 @@ struct ChatViewModelTests {
         let before = textHistory(assistantText("before compact", at: 1))
         let after = textHistory(assistantText("after compact", at: 2))
 
-        let (transport, vm) = await makeViewModel(historyResponses: [before, after])
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel(historyResponses: [before, after]))
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "before compact" })
 
         await sendUserMessage(vm, text: "/compact")?.value
@@ -8671,15 +9393,14 @@ struct ChatViewModelTests {
 
     @Test func `compact trigger shows generic error message on failure`() async throws {
         let history = historyPayload()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             compactSessionHook: { _ in
                 throw NSError(
                     domain: "TestCompact",
                     code: 42,
                     userInfo: [NSLocalizedDescriptionKey: "backend details should not leak"])
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         await sendUserMessage(vm, text: "/compact")?.value
 
@@ -8693,12 +9414,11 @@ struct ChatViewModelTests {
         let before = textHistory(assistantText("before compact", at: 1))
         let after = textHistory(assistantText("after compact", at: 2))
         let gate = AsyncGate()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [before, after],
             compactSessionHook: { _ in
                 await gate.wait()
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         #expect(vm.canRequestSessionCompact)
 
         vm.input = "/compact"
@@ -8729,7 +9449,7 @@ struct ChatViewModelTests {
     @Test func `compact trigger allows immediate retry after failure`() async throws {
         let history = historyPayload()
         let attemptCount = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             compactSessionHook: { _ in
                 let next = await attemptCount.increment()
@@ -8739,8 +9459,7 @@ struct ChatViewModelTests {
                         code: 42,
                         userInfo: [NSLocalizedDescriptionKey: "temporary failure"])
                 }
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         await sendUserMessage(vm, text: "/compact")?.value
 
@@ -8806,10 +9525,9 @@ struct ChatViewModelTests {
                 source: .command,
                 acceptsArgs: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload()],
-            commandResponses: [commands])
-        try await loadAndWaitBootstrap(vm: vm)
+            commandResponses: [commands]))
 
         await sendUserMessage(vm, text: "/model gpt-5")
         _ = try await waitForLastSentRunId(transport)
@@ -8836,10 +9554,9 @@ struct ChatViewModelTests {
         let commands = [
             commandChoice(name: "model", aliases: ["/model"], source: .command, acceptsArgs: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload()],
-            commandResponses: [commands])
-        try await loadAndWaitBootstrap(vm: vm)
+            commandResponses: [commands]))
 
         await sendUserMessage(vm, text: "/does-not-exist")
         _ = try await waitForLastSentRunId(transport)
@@ -8851,10 +9568,9 @@ struct ChatViewModelTests {
         let commands = [
             commandChoice(name: "model", aliases: ["/model"], source: .command, acceptsArgs: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload()],
-            commandResponses: [commands])
-        try await loadAndWaitBootstrap(vm: vm)
+            commandResponses: [commands]))
 
         await sendUserMessage(vm, text: "//does-not-trigger")
         _ = try await waitForLastSentRunId(transport)
@@ -8874,12 +9590,10 @@ struct ChatViewModelTests {
             modelChoice(id: "openai/gpt-4.1-mini", name: "GPT-4.1 mini", provider: "openai"),
         ]
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [models]))
 
         #expect(await MainActor.run { vm.showsModelPicker })
         #expect(await MainActor.run { vm.modelSelectionID } == "anthropic/claude-opus-4-6")
@@ -8910,12 +9624,10 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai"),
             modelChoice(id: "claude-opus-4-6", name: "Claude Opus 4.6"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [initialSessions, refreshedSessions],
             modelResponses: [models],
-            modelPickerStore: modelPickerStore)
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelPickerStore: modelPickerStore))
         #expect(vm.modelSelectionTargetDescription == "Changes the global default")
 
         vm.selectModel("openai/gpt-5.4")
@@ -8950,8 +9662,7 @@ struct ChatViewModelTests {
 
     @Test(arguments: ["/models", "/login"])
     @MainActor func `older Gateway leaves the composer quiet and slash commands usable`(command: String) async throws {
-        let (transport, vm) = await makeViewModel()
-        try await loadAndWaitBootstrap(vm: vm)
+        let (transport, vm) = try await bootstrapped(makeViewModel())
         await vm.fetchModels()
 
         #expect(vm.modelCatalogMessage == nil)
@@ -9005,14 +9716,13 @@ struct ChatViewModelTests {
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
         let other = modelChoice(id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic")
         let third = modelChoice(id: "gpt-5.5", name: "GPT-5.5", provider: "openai")
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse([
                 sessionEntry(model: current.modelID, modelProvider: current.provider),
                 sessionEntry(key: "mac-chat", updatedAt: 3, model: other.modelID, modelProvider: other.provider),
                 sessionEntry(key: "older", updatedAt: 2, model: third.modelID, modelProvider: third.provider),
             ])],
-            modelResponses: [[current, other, third]])
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [[current, other, third]]))
 
         // Nothing picked on this device: the chats give Recent; this chat's model leads with the check.
         let recents = vm.modelPickerCatalog().recents.map(\.selectionID)
@@ -9024,10 +9734,9 @@ struct ChatViewModelTests {
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
         // A second provider, so the root lists providers rather than one provider's models.
         let other = modelChoice(id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic")
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: current)],
-            modelResponses: [[current, other]])
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [[current, other]]))
 
         // Never picked on this device, so nothing is stored; the root still shows it, checked.
         #expect(vm.modelPickerCatalog().recents.map(\.selectionID) == [current.selectionID])
@@ -9039,11 +9748,10 @@ struct ChatViewModelTests {
     @Test @MainActor func `unavailable picker rows cannot change the selected model`() async throws {
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
         let unavailable = opusChoice(available: false, unavailableReason: "missing-auth")
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: current)],
             modelResponses: [[current, unavailable]],
-            modelAvailabilityIsSessionScoped: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            modelAvailabilityIsSessionScoped: true))
 
         #expect(!vm.canSelectModel(unavailable.selectionID))
         #expect(vm.modelUnavailableDescription(unavailable) == "Sign-in needed")
@@ -9059,11 +9767,10 @@ struct ChatViewModelTests {
             ("auth-failed", "Authentication failed. Review the provider credential or sign-in, then retry."),
         ] {
             let selected = opusChoice(available: false, unavailableReason: reason)
-            let (_, vm) = await makeViewModel(
+            let (_, vm) = try await bootstrapped(makeViewModel(
                 sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
-                modelAvailabilityIsSessionScoped: true)
-            try await loadAndWaitBootstrap(vm: vm)
+                modelAvailabilityIsSessionScoped: true))
             vm.input = "hello"
 
             #expect(vm.composerModelAvailabilityMessage == message)
@@ -9091,11 +9798,10 @@ struct ChatViewModelTests {
             ([missing, ready], false),
             ([missing, failed], false),
         ] {
-            let (_, vm) = await makeViewModel(
+            let (_, vm) = try await bootstrapped(makeViewModel(
                 sessionsResponses: [sessionsResponse(selecting: missing)],
                 modelResponses: [catalog],
-                modelAvailabilityIsSessionScoped: true)
-            try await loadAndWaitBootstrap(vm: vm)
+                modelAvailabilityIsSessionScoped: true))
 
             #expect(vm.hasNoConnectedModel == expected)
             #expect(vm.selectedModelUnavailableReason == .missingAuth)
@@ -9109,11 +9815,10 @@ struct ChatViewModelTests {
             ("missing-auth", false),
         ] {
             let selected = opusChoice(available: false, unavailableReason: reason)
-            let (_, vm) = await makeViewModel(
+            let (_, vm) = try await bootstrapped(makeViewModel(
                 sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
-                modelAvailabilityIsSessionScoped: sessionScoped)
-            try await loadAndWaitBootstrap(vm: vm)
+                modelAvailabilityIsSessionScoped: sessionScoped))
             vm.input = "hello"
 
             #expect(vm.composerModelAvailabilityMessage == nil)
@@ -9133,13 +9838,12 @@ struct ChatViewModelTests {
             name: "GPT-5.4",
             provider: "openai",
             available: true)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(sessionEntry(
                 model: "gpt-5.4",
                 modelProvider: "openai"))],
             modelResponses: [[unavailable, available]],
-            modelAvailabilityIsSessionScoped: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            modelAvailabilityIsSessionScoped: true))
         vm.input = "hello"
 
         #expect(vm.composerModelAvailabilityMessage == nil)
@@ -9187,12 +9891,11 @@ struct ChatViewModelTests {
         let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
         let available = opusChoice(available: true)
         let cooldown = opusChoice(available: false, unavailableReason: "cooldown")
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayload(), historyPayload()],
             sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelResponses: [[unavailable], [available], [cooldown]],
-            modelAvailabilityIsSessionScoped: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            modelAvailabilityIsSessionScoped: true))
         vm.input = "hello"
         #expect(!vm.canSend)
 
@@ -9472,11 +10175,10 @@ struct ChatViewModelTests {
         let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
         let available = opusChoice(available: true)
         let cooldown = opusChoice(available: false, unavailableReason: "cooldown")
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelResponses: [[unavailable], [available], [cooldown]],
-            modelAvailabilityIsSessionScoped: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            modelAvailabilityIsSessionScoped: true))
         vm.input = "hello"
         #expect(!vm.canSend)
 
@@ -9493,7 +10195,7 @@ struct ChatViewModelTests {
         let staleRefreshGate = AsyncGate()
         let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
         let available = opusChoice(available: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
@@ -9503,8 +10205,7 @@ struct ChatViewModelTests {
                 return OpenClawChatModelCatalogSnapshot(
                     choices: call == 2 ? [available] : [unavailable],
                     availabilityIsSessionScoped: true)
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         vm.input = "hello"
         #expect(!vm.canSend)
 
@@ -9524,7 +10225,7 @@ struct ChatViewModelTests {
         let refreshGate = AsyncGate()
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai", available: true)
         let next = opusChoice(available: true)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: current)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
@@ -9534,8 +10235,7 @@ struct ChatViewModelTests {
                 return OpenClawChatModelCatalogSnapshot(
                     choices: [current, next],
                     availabilityIsSessionScoped: true)
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         let refresh = Task { await vm.fetchModels() }
         await transport.waitForState { $0.modelAgentIDs.count >= 2 }
@@ -9565,7 +10265,7 @@ struct ChatViewModelTests {
             name: "Previous choice",
             provider: "fixture",
             available: true)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
@@ -9581,8 +10281,7 @@ struct ChatViewModelTests {
                 return OpenClawChatModelCatalogSnapshot(
                     choices: [unavailable],
                     availabilityIsSessionScoped: true)
-            })
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         vm.input = "hello"
 
         let staleRefresh = Task { await vm.fetchModels() }
@@ -9618,11 +10317,10 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `offline draft remains eligible for durable queue despite auth failure`() async throws {
         let selected = opusChoice(available: false, unavailableReason: "missing-auth")
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(selecting: selected)],
             modelResponses: [[selected]],
-            modelAvailabilityIsSessionScoped: true)
-        try await loadAndWaitBootstrap(vm: vm)
+            modelAvailabilityIsSessionScoped: true))
         transport.emit(.health(ok: false))
         await waitForObservedState { !vm.healthOK }
         vm.input = "queue me"
@@ -9643,12 +10341,10 @@ struct ChatViewModelTests {
             modelChoice(id: "openai/gpt-4.1-mini", name: "GPT-4.1 mini", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [models]))
 
         await MainActor.run { vm.selectModel(OpenClawChatViewModel.defaultModelSelectionID) }
 
@@ -9672,12 +10368,10 @@ struct ChatViewModelTests {
         let sessions = sessionsResponse(
             sessionEntry(key: "main", updatedAt: now, model: nil),
             ts: now)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
-            modelPickerStore: modelPickerStore)
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelPickerStore: modelPickerStore))
         await MainActor.run { vm.selectModel(selectedID) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await MainActor.run { vm.modelPickerSections.recent.map(\.selectionID) == [selectedID] })
@@ -9702,12 +10396,10 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-4.1-mini", name: "GPT-4.1 mini", provider: "openrouter"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [models]))
 
         #expect(await MainActor.run { vm.modelSelectionID } == "openrouter/gpt-4.1-mini")
 
@@ -9730,12 +10422,10 @@ struct ChatViewModelTests {
                 provider: "vercel-ai-gateway"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelResponses: [models]))
 
         await MainActor.run { vm.selectModel("vercel-ai-gateway/openai/gpt-5.4") }
 
@@ -9759,7 +10449,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4-pro", name: "GPT-5.4 Pro", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -9768,9 +10458,7 @@ struct ChatViewModelTests {
                     await firstPatchGate.wait()
                 }
             },
-            modelPickerStore: modelPickerStore)
-
-        try await loadAndWaitBootstrap(vm: vm)
+            modelPickerStore: modelPickerStore))
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -9800,7 +10488,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-middle", name: "Middle", provider: "openai"),
             modelChoice(id: "gpt-second", name: "Second", provider: "openai"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -9811,9 +10499,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-first" {
                     await firstPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await MainActor.run { vm.selectModel("openai/gpt-first") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
         await MainActor.run {
@@ -9841,7 +10527,7 @@ struct ChatViewModelTests {
         let models = [
             modelChoice(id: "gpt-5.6-luna", name: "Sol", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -9854,9 +10540,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-5.6-luna" {
                     await modelPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await MainActor.run {
             vm.selectModel("openai/gpt-5.6-luna")
             vm.selectThinkingLevel("ultra")
@@ -9884,7 +10568,7 @@ struct ChatViewModelTests {
         ]
         let gate = AsyncGate()
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -9892,9 +10576,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-5.4" {
                     await gate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -9927,7 +10609,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4-pro", name: "GPT-5.4 Pro", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -9940,9 +10622,7 @@ struct ChatViewModelTests {
                     await secondPatchGate.wait()
                     throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -9971,7 +10651,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-first", name: "First", provider: "openai"),
             modelChoice(id: "gpt-second", name: "Second", provider: "openai"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             setSessionModelHook: { model in
@@ -9981,9 +10661,7 @@ struct ChatViewModelTests {
                     domain: "test",
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "patch failed"])
-            })
-
-        try await loadAndWaitBootstrap(vm: vm)
+            }))
         await MainActor.run { vm.selectModel("openai/gpt-first") }
         await transport.waitForState { $0.patchedModels.count == 1 }
         await MainActor.run { vm.selectModel("openai/gpt-second") }
@@ -10002,11 +10680,9 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `switch session notifies session changed callback`() async throws {
         var changedSessionKeys: [String] = []
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
-            onSessionChanged: { changedSessionKeys.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onSessionChanged: { changedSessionKeys.append($0) }), sessionId: "sess-main")
 
         vm.switchSession(to: "other")
 
@@ -10017,11 +10693,9 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `sync session does not notify session changed callback`() async throws {
         var changedSessionKeys: [String] = []
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
-            onSessionChanged: { changedSessionKeys.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onSessionChanged: { changedSessionKeys.append($0) }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
 
@@ -10071,7 +10745,7 @@ struct ChatViewModelTests {
         let staleRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let staleRefreshReleasedCount = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 textHistory(sessionId: "sess-main-event-stale", assistantText("stale same-session event", at: 1)),
@@ -10084,9 +10758,7 @@ struct ChatViewModelTests {
                     await staleRefreshGate.wait()
                     _ = await staleRefreshReleasedCount.increment()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         let eventRefresh = vm.handleTransportEvent(.seqGap)
         await staleRefreshGate.waitUntilBlocked()
@@ -10115,7 +10787,7 @@ struct ChatViewModelTests {
         let sendRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 textHistory(
@@ -10135,9 +10807,7 @@ struct ChatViewModelTests {
                         code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "newer event refresh failed"])
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = try #require(vm.send())
@@ -10164,7 +10834,7 @@ struct ChatViewModelTests {
         let sendRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 textHistory(
@@ -10179,9 +10849,7 @@ struct ChatViewModelTests {
                 if count == 2 {
                     await sendRefreshGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = try #require(vm.send())
@@ -10212,7 +10880,7 @@ struct ChatViewModelTests {
         let sendRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 textHistory(
@@ -10227,9 +10895,7 @@ struct ChatViewModelTests {
                 if count == 2 {
                     await sendRefreshGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = try #require(vm.send())
@@ -10269,7 +10935,7 @@ struct ChatViewModelTests {
         let sendRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(deltaCursor: cursorBearing ? "0" : nil),
                 historyPayload(
@@ -10290,9 +10956,7 @@ struct ChatViewModelTests {
                 if count == 2 {
                     await sendRefreshGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = vm.send()
@@ -10324,7 +10988,7 @@ struct ChatViewModelTests {
             userText("older question", at: now - 2),
             assistantText("older answer", at: now - 1),
         ]
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(
                     messages: olderCompleteMessages,
@@ -10347,9 +11011,7 @@ struct ChatViewModelTests {
                 if count == 2 {
                     await sendRefreshGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = vm.send()
@@ -10385,7 +11047,7 @@ struct ChatViewModelTests {
             userText("older question", at: now - 2),
             assistantText("older answer", at: now - 1),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(
                     messages: olderCompleteMessages,
@@ -10415,9 +11077,7 @@ struct ChatViewModelTests {
                 if count == 3 {
                     await eventRefreshGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.input = "hello"
         let send = try #require(vm.send())
@@ -10586,7 +11246,8 @@ struct ChatViewModelTests {
                     assistantText("reply from later fallback", at: responseTime + 1))
             },
             sendMessageStatus: "pending")
-        vm.pendingRunRefreshDelaysMs = [20, 20, 60000]
+        vm.pendingRunRefreshDelaysMs = []
+        vm.pendingRunSteadyRefreshDelayMs = 20
 
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
 
@@ -10618,7 +11279,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `session activity without chat snapshot does not retain completed pending run`() async throws {
         let historyCalls = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             requestHistoryHook: { _ in _ = await historyCalls.increment() },
             historyResponseHook: { _, index, sentRunIds in
                 guard index > 0, let runId = sentRunIds.last else { return nil }
@@ -10630,9 +11291,7 @@ struct ChatViewModelTests {
                     ],
                     hasActiveRun: true)
             },
-            sendMessageStatus: "pending")
-
-        try await loadAndWaitBootstrap(vm: vm)
+            sendMessageStatus: "pending"))
         vm.input = "hello"
         let send = try #require(vm.send())
         await send.value
@@ -10648,7 +11307,7 @@ struct ChatViewModelTests {
     @Test @MainActor func `stale bootstrap history does not overwrite latest session`() async throws {
         let staleHistoryGate = SessionSubscribeGate()
         let staleHistoryReleasedCount = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(
@@ -10662,9 +11321,7 @@ struct ChatViewModelTests {
                     await staleHistoryGate.wait()
                     _ = await staleHistoryReleasedCount.increment()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
@@ -10694,7 +11351,7 @@ struct ChatViewModelTests {
         let staleBootstrapGate = SessionSubscribeGate()
         let otherHistoryCount = AsyncCounter()
         let staleBootstrapReleasedCount = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 textHistory(userText("main pending question", at: 1)),
                 historyPayload(
@@ -10713,9 +11370,7 @@ struct ChatViewModelTests {
                     await staleBootstrapGate.wait()
                     _ = await staleBootstrapReleasedCount.increment()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
@@ -10746,7 +11401,7 @@ struct ChatViewModelTests {
         let staleRefreshGate = SessionSubscribeGate()
         let mainHistoryCount = AsyncCounter()
         let staleRefreshReleasedCount = AsyncCounter()
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 textHistory(sessionId: "sess-main-gap-stale", assistantText("stale gap", at: 1)),
@@ -10762,9 +11417,7 @@ struct ChatViewModelTests {
                     await staleRefreshGate.wait()
                     _ = await staleRefreshReleasedCount.increment()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         let eventRefresh = vm.handleTransportEvent(.seqGap)
         await staleRefreshGate.waitUntilBlocked()
@@ -10793,15 +11446,13 @@ struct ChatViewModelTests {
         let modelPatchGate = SessionSubscribeGate()
         let modelPatchReleasedCount = AsyncCounter()
         let models = [modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             modelResponses: [models, models],
             setSessionModelHook: { _ in
                 await modelPatchGate.wait()
                 _ = await modelPatchReleasedCount.increment()
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.selectModel("openai/gpt-5.4")
         await modelPatchGate.waitUntilBlocked()
@@ -10824,7 +11475,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `stale sync bootstrap restores current active session subscription`() async throws {
         let staleSubscribeGate = SessionSubscribeGate()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(),
@@ -10834,9 +11485,7 @@ struct ChatViewModelTests {
                 if sessionKey == "other" {
                     await staleSubscribeGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
@@ -10856,7 +11505,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `stale subscribe failure reasserts current active session subscription`() async throws {
         let staleSubscribeGate = SessionSubscribeGate()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(),
@@ -10869,9 +11518,7 @@ struct ChatViewModelTests {
                         code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "stale subscribe failed after side effect"])
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
@@ -10892,7 +11539,7 @@ struct ChatViewModelTests {
         let staleSubscribeGate = SessionSubscribeGate()
         let staleRepairGate = SessionSubscribeGate()
         let mainSubscribeCount = AsyncCounter()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(),
@@ -10908,9 +11555,7 @@ struct ChatViewModelTests {
                         await staleRepairGate.wait()
                     }
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
@@ -10948,7 +11593,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(sessionKey: "other", sessionId: "sess-other"),
@@ -10961,9 +11606,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-5.4" {
                     try await Task.sleep(for: .milliseconds(200))
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -10998,7 +11641,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "alpha",
             historyResponses: [
                 historyPayload(),
@@ -11010,9 +11653,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-5.4" {
                     await patchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         let patchTarget = await MainActor.run { vm.currentModelPatchTarget() }
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -11055,7 +11696,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-alpha-next", name: "Alpha Next", provider: "openai"),
             modelChoice(id: "gpt-beta", name: "Beta", provider: "openai"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "alpha",
             historyResponses: [
                 historyPayload(sessionId: "sess-alpha"),
@@ -11067,9 +11708,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-alpha-next" {
                     await patchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-alpha")
+            }), sessionId: "sess-alpha")
         let patchTarget = await MainActor.run { vm.currentModelPatchTarget() }
         await MainActor.run { vm.selectModel("openai/gpt-alpha-next") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -11106,7 +11745,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-alpha", name: "Alpha", provider: "openai"),
             modelChoice(id: "gpt-beta", name: "Beta", provider: "openai"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "alpha",
             historyResponses: [
                 historyPayload(sessionId: "sess-alpha"),
@@ -11122,9 +11761,7 @@ struct ChatViewModelTests {
                 if model == "openai/gpt-alpha" {
                     await alphaGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-alpha")
+            }), sessionId: "sess-alpha")
         let alphaTarget = await vm.currentModelPatchTarget()
         await MainActor.run { vm.selectModel("openai/gpt-alpha") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -11163,7 +11800,7 @@ struct ChatViewModelTests {
             modelChoice(id: "model-a", name: "Model A", provider: "openai"),
             modelChoice(id: "model-b", name: "Model B", provider: "openai"),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: sessionKey,
             activeAgentId: "alpha",
             historyResponses: [historyPayload(sessionKey: sessionKey, sessionId: "sess-thread")],
@@ -11174,9 +11811,7 @@ struct ChatViewModelTests {
                 if model == "openai/model-a" {
                     await firstPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-thread")
+            }), sessionId: "sess-thread")
         await MainActor.run { vm.selectModel("openai/model-a") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
         #expect(await transport.calls.patchedModels == ["openai/model-a"])
@@ -11205,7 +11840,7 @@ struct ChatViewModelTests {
         ]
         let oldContract = "global|work|alpha"
         let newContract = "per-sender|work|alpha"
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionKey: sessionKey,
             activeAgentId: "alpha",
             historyResponses: [
@@ -11219,9 +11854,7 @@ struct ChatViewModelTests {
                 if model == "openai/model-a" {
                     await firstPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-old")
+            }), sessionId: "sess-old")
         await MainActor.run { vm.selectModel("openai/model-a") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
         #expect(await transport.calls.patchedModels == ["openai/model-a"])
@@ -11265,7 +11898,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.4-pro", name: "GPT-5.4 Pro", provider: "openai"),
         ]
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [
                 historyPayload(),
                 historyPayload(sessionKey: "other", sessionId: "sess-other"),
@@ -11283,9 +11916,7 @@ struct ChatViewModelTests {
                     await mainBootstrapListGate.wait()
                 }
                 return nil
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
@@ -11328,14 +11959,12 @@ struct ChatViewModelTests {
         let history = historyPayloadWithoutRunState()
         let callbackState = await MainActor.run { CallbackBox() }
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             initialThinkingLevel: "high",
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -11425,7 +12054,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai", reasoning: true),
             modelChoice(id: "gpt-5.6-terra", name: "GPT-5.6 Terra", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [initialSessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -11437,9 +12066,7 @@ struct ChatViewModelTests {
                 await staleListGate.wait()
                 return initialSessions
             },
-            initialThinkingLevel: "ultra")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "ultra"), sessionId: "sess-main")
         #expect(await MainActor.run {
             vm.modelSelectionID == "openai/gpt-5.6-sol" &&
                 vm.thinkingLevel == "ultra" &&
@@ -11487,15 +12114,13 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.6-sol", name: "Sol", provider: "openai", reasoning: true),
             modelChoice(id: "legacy-reasoning", name: "Legacy", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
                 openAIModelPatchResult("legacy-reasoning", thinking: nil),
             ],
-            initialThinkingLevel: "ultra")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "ultra"), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/legacy-reasoning") }
         await vm.waitForPendingSessionSettings(in: "main")
 
@@ -11527,7 +12152,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true),
             modelChoice(id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [solSessions],
             modelResponses: [models],
             listSessionsHook: { _ in
@@ -11541,9 +12166,7 @@ struct ChatViewModelTests {
                 }
                 return lunaSessions
             },
-            initialThinkingLevel: "ultra")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "ultra"), sessionId: "sess-main")
         transport.emit(.sessionsChanged(.init(sessionKey: "main", reason: "command-metadata")))
         await listCallCount.wait { $0 >= 2 }
         transport.emit(.sessionsChanged(.init(sessionKey: "main", reason: "command-metadata")))
@@ -11562,9 +12185,7 @@ struct ChatViewModelTests {
     @Test func `server provided thinking levels outside menu are preserved for send`() async throws {
         let history = historyPayloadWithoutRunState(thinkingLevel: "xhigh")
 
-        let (transport, vm) = await makeViewModel(historyResponses: [history])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+        let (transport, vm) = try await bootstrapped(makeViewModel(historyResponses: [history]), sessionId: "sess-main")
         #expect(await MainActor.run { vm.thinkingLevel } == "xhigh")
 
         let send = await sendUserMessage(vm, text: "hello")
@@ -11648,11 +12269,9 @@ struct ChatViewModelTests {
                 thinkingOptions: ["off", "low", "xhigh", "maximum"],
                 thinkingDefault: "xhigh"))
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
-            sessionsResponses: [sessions])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevel } == "adaptive")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off", "adaptive", "max"])
@@ -11676,13 +12295,11 @@ struct ChatViewModelTests {
                     provider: "openai",
                     reasoning: reasoning),
             ]
-            let (_, vm) = await makeViewModel(
+            let (_, vm) = try await bootstrapped(makeViewModel(
                 historyResponses: [history],
                 sessionsResponses: [offOnlySessions],
                 modelResponses: [models],
-                initialThinkingLevel: "medium")
-
-            try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+                initialThinkingLevel: "medium"), sessionId: "sess-main")
             #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off"])
 
             #expect(await MainActor.run { !vm.showsThinkingPicker })
@@ -11718,13 +12335,11 @@ struct ChatViewModelTests {
         let models = [
             modelChoice(id: "plain-model", name: "Plain Model", provider: "openai", reasoning: false),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
-            initialThinkingLevel: "medium")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "medium"), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.showsThinkingPicker })
 
         let send = await sendUserMessage(vm, text: "hello")
@@ -11746,12 +12361,10 @@ struct ChatViewModelTests {
         let models = [
             modelChoice(id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: false, thinkingLevels: levels),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            modelResponses: [models]), sessionId: "sess-main")
         #expect(await MainActor.run { vm.showsThinkingPicker })
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
 
@@ -11774,13 +12387,11 @@ struct ChatViewModelTests {
                 provider: "openai",
                 reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
-            initialThinkingLevel: "medium")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "medium"), sessionId: "sess-main")
         #expect(await MainActor.run { vm.showsThinkingPicker })
 
         let send = await sendUserMessage(vm, text: "hello")
@@ -11804,13 +12415,11 @@ struct ChatViewModelTests {
                 thinkingLevels: [thinkingOption("off"), thinkingOption("medium")]),
             modelChoice(id: "plain-model", name: "Plain Model", provider: "openai", reasoning: false),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
-            initialThinkingLevel: "medium")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "medium"), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/plain-model") }
         await vm.waitForPendingSessionSettings(in: "main")
         #expect(await MainActor.run { vm.sessions.first?.model == "plain-model" && !vm.showsThinkingPicker })
@@ -11846,7 +12455,7 @@ struct ChatViewModelTests {
                 provider: "openai",
                 reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -11856,9 +12465,7 @@ struct ChatViewModelTests {
                     throw NSError(domain: "test", code: 1)
                 }
             },
-            initialThinkingLevel: "medium")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialThinkingLevel: "medium"), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.isLoading })
         #expect(await MainActor.run { vm.modelSelectionID == "openai/plain-model" })
         #expect(await MainActor.run { !vm.showsThinkingPicker })
@@ -11899,7 +12506,7 @@ struct ChatViewModelTests {
                 provider: "openai",
                 reasoning: false),
         ]
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -11907,9 +12514,7 @@ struct ChatViewModelTests {
                 if model == "openai/plain-model" {
                     await modelPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         #expect(await MainActor.run { vm.modelSelectionID == "openai/reasoning-model" && vm.showsThinkingPicker })
 
         await MainActor.run { vm.selectModel("openai/plain-model") }
@@ -11936,7 +12541,7 @@ struct ChatViewModelTests {
             modelChoice(id: "model-x", name: "Model X", provider: "openai", reasoning: true),
             modelChoice(id: "model-y", name: "Model Y", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
             modelResponses: [models],
@@ -11944,9 +12549,7 @@ struct ChatViewModelTests {
                 if model == "openai/model-y" {
                     await modelPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.showsThinkingPicker })
 
         await MainActor.run { vm.selectModel("openai/model-y") }
@@ -11980,12 +12583,10 @@ struct ChatViewModelTests {
             modelChoice(id: "model-x", name: "Model X", provider: "openai", reasoning: true),
             modelChoice(id: "model-y", name: "Model Y", provider: "openai", reasoning: true),
         ]
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             sessionsResponses: [sessions],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            modelResponses: [models]), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.showsThinkingPicker })
         #expect(await MainActor.run { vm.contextUsageFraction } == 0.1)
 
@@ -12011,11 +12612,9 @@ struct ChatViewModelTests {
                 id: "reasoning-model", name: "Reasoning Model", provider: "openai", reasoning: true,
                 thinkingLevels: [thinkingOption("off"), thinkingOption("high")]),
         ]
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
-            modelResponses: [models])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            modelResponses: [models]), sessionId: "sess-main")
         #expect(await MainActor.run {
             vm.modelChoices.count == 2 &&
                 vm.modelSelectionID == OpenClawChatViewModel.defaultModelSelectionID
@@ -12052,11 +12651,9 @@ struct ChatViewModelTests {
             thinkingOptions: ["off", "max"],
             thinkingDefault: "max"))
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
-            sessionsResponses: [sessions])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevel } == "xhigh")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off", "max"])
@@ -12085,11 +12682,9 @@ struct ChatViewModelTests {
                 thinkingOptions: ["off", "adaptive", "max"],
                 thinkingDefault: "adaptive"))
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
-            sessionsResponses: [sessions])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == ["off"])
         #expect(await MainActor.run { vm.thinkingLevel } == "adaptive")
@@ -12116,11 +12711,9 @@ struct ChatViewModelTests {
                 thinkingOptions: ["off", "adaptive", "max"],
                 thinkingDefault: "adaptive"))
 
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
-            sessionsResponses: [sessions])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            sessionsResponses: [sessions]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.thinkingLevel } == "max")
         #expect(await MainActor.run { vm.thinkingLevelOptions.isEmpty })
@@ -12129,15 +12722,13 @@ struct ChatViewModelTests {
     @Test func `thinking patches are serialized without replay`() async throws {
         let history = historyPayloadWithoutRunState()
 
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history],
             setSessionThinkingHook: { level in
                 if level == "medium" {
                     try await Task.sleep(for: .milliseconds(200))
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
@@ -12151,14 +12742,13 @@ struct ChatViewModelTests {
     }
 
     @Test func `quick effort changes send only the latest after the one in flight`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayloadWithoutRunState()],
             setSessionThinkingHook: { level in
                 if level == "medium" {
                     try await Task.sleep(for: .milliseconds(200))
                 }
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
@@ -12175,14 +12765,13 @@ struct ChatViewModelTests {
     }
 
     @Test func `a send waits for a slow settings save only up to its bound`() async throws {
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [historyPayloadWithoutRunState()],
             setSessionThinkingHook: { level in
                 if level == "medium" {
                     try await Task.sleep(for: .seconds(5))
                 }
-            })
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count == 1 }
@@ -12206,7 +12795,7 @@ struct ChatViewModelTests {
 
     @Test func `default thinking selection clears override and adopts resolved level`() async throws {
         let preferenceChanges = await MainActor.run { OptionalCallbackBox() }
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(
                     model: nil,
@@ -12222,9 +12811,7 @@ struct ChatViewModelTests {
                     model: nil,
                     thinkingLevel: "medium")
             },
-            onThinkingPreferenceChanged: { preferenceChanges.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onThinkingPreferenceChanged: { preferenceChanges.values.append($0) }), sessionId: "sess-main")
         await MainActor.run {
             vm.selectThinkingLevel(OpenClawChatViewModel.inheritedThinkingSelectionID)
         }
@@ -12245,7 +12832,7 @@ struct ChatViewModelTests {
             sessionEntry(key: "main", updatedAt: 2, model: nil, thinkingLevel: "high"),
             sessionEntry(key: "other", updatedAt: 1, model: nil, thinkingLevel: "off"),
         ])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             sessionSettingsPatchHook: { patch in
@@ -12255,9 +12842,7 @@ struct ChatViewModelTests {
                 throw NSError(domain: "ChatViewModelTests", code: 1)
             },
             initialThinkingLevel: "high",
-            onThinkingPreferenceChanged: { preferenceChanges.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onThinkingPreferenceChanged: { preferenceChanges.values.append($0) }), sessionId: "sess-main")
         await MainActor.run {
             vm.selectThinkingLevel(OpenClawChatViewModel.inheritedThinkingSelectionID)
         }
@@ -12282,7 +12867,7 @@ struct ChatViewModelTests {
             sessionEntry(key: "main", updatedAt: 2, model: nil, thinkingLevel: "off"),
             sessionEntry(key: "other", updatedAt: 1, model: nil, thinkingLevel: "off"),
         ])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             sessionSettingsPatchHook: { patch in
@@ -12297,9 +12882,7 @@ struct ChatViewModelTests {
                     model: nil,
                     thinkingLevel: level)
             },
-            onThinkingLevelChanged: { callbacks.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onThinkingLevelChanged: { callbacks.values.append($0) }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
@@ -12314,18 +12897,16 @@ struct ChatViewModelTests {
     }
 
     @Test func `inherited verbosity does not masquerade as persisted override`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessionsResponse(sessionEntry(model: nil))],
-            initialVerboseLevel: "full")
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            initialVerboseLevel: "full"), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.verboseLevel } == OpenClawChatViewModel.inheritedThinkingSelectionID)
         #expect(await MainActor.run { vm.sessions.first?.verboseLevel } == nil)
     }
 
     @Test func `fast and verbosity rejection restores inherited overrides`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(
                     model: "fast-model",
@@ -12341,9 +12922,7 @@ struct ChatViewModelTests {
                     domain: "ChatViewModelTests",
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "rejected"])
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectFastMode("off") }
         await vm.waitForPendingSessionSettings(in: "main")
         #expect(await MainActor.run { vm.errorText } == "Couldn’t change Fast mode.")
@@ -12361,7 +12940,7 @@ struct ChatViewModelTests {
 
     @Test func `fast and verbosity default selections clear overrides`() async throws {
         let callbacks = await MainActor.run { OptionalCallbackBox() }
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(verboseLevel: "full", fastMode: .on, effectiveFastMode: .on)),
             ],
@@ -12381,9 +12960,7 @@ struct ChatViewModelTests {
                     thinkingLevel: nil)
             },
             initialVerboseLevel: "full",
-            onVerbosePreferenceChanged: { callbacks.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onVerbosePreferenceChanged: { callbacks.values.append($0) }), sessionId: "sess-main")
         await MainActor.run {
             vm.selectFastMode(OpenClawChatViewModel.inheritedThinkingSelectionID)
         }
@@ -12403,12 +12980,10 @@ struct ChatViewModelTests {
     }
 
     @Test func `legacy automatic fast override displays its effective state`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(fastMode: .automatic, effectiveFastMode: .off)),
-            ])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            ]), sessionId: "sess-main")
 
         #expect(await MainActor.run { vm.fastModeSelectionID } == "off")
         #expect(await MainActor.run { !vm.fastModeIsEnabled })
@@ -12430,7 +13005,7 @@ struct ChatViewModelTests {
             modelProvider: "fixture",
             fastMode: .off,
             effectiveFastMode: .off))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "alpha",
             historyResponses: [
                 historyPayload(sessionId: "sess-alpha"),
@@ -12444,9 +13019,7 @@ struct ChatViewModelTests {
                 await patchStarted.open()
                 await patchGate.wait()
                 throw NSError(domain: "ChatViewModelTests", code: 1)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-alpha")
+            }), sessionId: "sess-alpha")
         await MainActor.run { vm.selectFastMode("off") }
         await patchStarted.wait()
         await MainActor.run { vm.syncActiveAgentId("beta") }
@@ -12473,7 +13046,7 @@ struct ChatViewModelTests {
                 sessionEntry(key: "other", updatedAt: 1, model: nil, verboseLevel: "off"),
             ],
             ts: 1)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             sessionSettingsPatchHook: { patch in
@@ -12488,9 +13061,7 @@ struct ChatViewModelTests {
                     thinkingLevel: nil,
                     verboseLevel: level)
             },
-            onVerboseLevelChanged: { callbacks.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onVerboseLevelChanged: { callbacks.values.append($0) }), sessionId: "sess-main")
         await MainActor.run { vm.selectVerboseLevel("on") }
         await patchCount.wait { $0 >= 1 }
         #expect(await patchCount.current() == 1)
@@ -12519,7 +13090,7 @@ struct ChatViewModelTests {
                 sessionEntry(key: "other", updatedAt: 1, model: nil),
             ],
             ts: 1)
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             sessionSettingsPatchHook: { patch in
@@ -12527,9 +13098,7 @@ struct ChatViewModelTests {
                 if level == "on" { await firstPatchGate.wait() }
                 throw NSError(domain: "ChatViewModelTests", code: 1)
             },
-            onVerboseLevelChanged: { callbacks.values.append($0) })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            onVerboseLevelChanged: { callbacks.values.append($0) }), sessionId: "sess-main")
         await MainActor.run { vm.selectVerboseLevel("on") }
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
@@ -12547,7 +13116,7 @@ struct ChatViewModelTests {
 
     @Test func `failed latest thinking patch restores older accepted result`() async throws {
         let firstPatchGate = AsyncGate()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(model: nil, thinkingLevel: "off")),
             ],
@@ -12560,9 +13129,7 @@ struct ChatViewModelTests {
                         code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "rejected"])
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
         #expect(await transport.calls.patchedThinkingLevels == ["medium"])
@@ -12580,7 +13147,7 @@ struct ChatViewModelTests {
 
     @Test func `failed first thinking patch restores implicit preference state`() async throws {
         let callbackState = await MainActor.run { CallbackBox() }
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             setSessionThinkingHook: { _ in
                 throw NSError(
                     domain: "ChatViewModelTests",
@@ -12589,9 +13156,7 @@ struct ChatViewModelTests {
             },
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.prefersExplicitThinkingLevel })
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -12605,7 +13170,7 @@ struct ChatViewModelTests {
     }
 
     @Test func `two failed queued thinking patches restore the confirmed level`() async throws {
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [
                 sessionsResponse(sessionEntry(model: nil, thinkingLevel: "off")),
             ],
@@ -12614,9 +13179,7 @@ struct ChatViewModelTests {
                     domain: "ChatViewModelTests",
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "rejected"])
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run {
             vm.selectThinkingLevel("medium")
             vm.selectThinkingLevel("high")
@@ -12634,7 +13197,7 @@ struct ChatViewModelTests {
             sessionEntry(model: nil, thinkingLevel: "off"))
         let refreshedSessions = sessionsResponse(
             sessionEntry(key: "main", updatedAt: 2, model: nil, thinkingLevel: "high"))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [initialSessions, refreshedSessions],
             setSessionThinkingHook: { level in
                 if level == "max" {
@@ -12643,9 +13206,7 @@ struct ChatViewModelTests {
                         code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "rejected"])
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await vm.waitForPendingSessionSettings(in: "main")
 
@@ -12666,7 +13227,7 @@ struct ChatViewModelTests {
             sessionEntry(model: nil, thinkingLevel: "off"))
         let refreshedSessions = sessionsResponse(
             sessionEntry(key: "main", updatedAt: 2, model: nil, thinkingLevel: "high"))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [initialSessions, refreshedSessions],
             setSessionThinkingHook: { level in
                 guard level == "max" else { return }
@@ -12676,9 +13237,7 @@ struct ChatViewModelTests {
                     domain: "ChatViewModelTests",
                     code: 1,
                     userInfo: [NSLocalizedDescriptionKey: "rejected"])
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("max") }
         await patchStarted.wait()
         let refresh = Task { await vm.fetchSessions(limit: nil) }
@@ -12710,7 +13269,7 @@ struct ChatViewModelTests {
             modelChoice(id: "model-b", name: "B", provider: "openai", reasoning: true),
             modelChoice(id: "model-c", name: "C", provider: "openai", reasoning: true),
         ]
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             modelResponses: [models],
             modelPatchResults: [
                 openAIModelPatchResult("model-b", thinking: "off", levels: levels),
@@ -12731,9 +13290,7 @@ struct ChatViewModelTests {
                     return initialSessions
                 }
                 return refreshedSessions
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await vm.waitForPendingSessionSettings(in: "main")
 
@@ -12803,7 +13360,7 @@ struct ChatViewModelTests {
         let levels = ["off", "high"].map { thinkingOption($0) }
         let initialSessions = reasoningModelSessions(levels: levels)
         let models = reasoningModelChoices()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             modelResponses: [models],
             modelPatchResults: [
                 openAIModelPatchResult("model-b", thinking: "high", levels: levels),
@@ -12821,9 +13378,7 @@ struct ChatViewModelTests {
                     await staleListGate.wait()
                 }
                 return initialSessions
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         let refresh = Task { await vm.fetchSessions(limit: nil) }
         await listCallCount.wait { $0 >= 2 }
         #expect(await listCallCount.current() == 2)
@@ -12850,7 +13405,7 @@ struct ChatViewModelTests {
         let levels = ["off", "high"].map { thinkingOption($0) }
         let initialSessions = reasoningModelSessions(levels: levels)
         let models = reasoningModelChoices()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             modelResponses: [models],
             modelPatchResults: [
                 openAIModelPatchResult("model-b", thinking: "off", levels: levels),
@@ -12871,9 +13426,7 @@ struct ChatViewModelTests {
                     await staleListGate.wait()
                 }
                 return initialSessions
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         let refresh = Task { await vm.fetchSessions(limit: nil) }
         await listCallCount.wait { $0 >= 2 }
         #expect(await listCallCount.current() == 2)
@@ -12907,7 +13460,7 @@ struct ChatViewModelTests {
                 verboseLevel: "off",
                 fastMode: .off,
                 effectiveFastMode: .off))
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             modelResponses: [[modelChoice(
                 id: "model-a", name: "Model A", provider: "openai", supportsFastMode: true)]],
             sessionSettingsPatchHook: { patch in
@@ -12939,9 +13492,7 @@ struct ChatViewModelTests {
                 let call = await listCallCount.increment()
                 if call == 2 { await staleListGate.wait() }
                 return staleSessions
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         let refresh = Task { await vm.fetchSessions(limit: nil) }
         await listCallCount.wait { $0 >= 2 }
         #expect(await listCallCount.current() == 2)
@@ -12972,16 +13523,14 @@ struct ChatViewModelTests {
                 modelProvider: "openai",
                 thinkingLevel: "off",
                 thinkingLevels: levels))
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             thinkingPatchResults: [
                 openAIModelPatchResult("gpt-sol", thinking: "high", levels: levels),
             ],
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("ultra") }
         await vm.waitForPendingSessionSettings(in: "main")
 
@@ -13004,7 +13553,7 @@ struct ChatViewModelTests {
             modelChoice(id: "gpt-luna", name: "Luna", provider: "openai", reasoning: true),
         ]
         let callbackState = await MainActor.run { CallbackBox() }
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -13019,9 +13568,7 @@ struct ChatViewModelTests {
             initialThinkingLevel: "ultra",
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/gpt-luna") }
         await vm.waitForPendingSessionSettings(in: "main")
         #expect(await MainActor.run { vm.preferredThinkingLevel } == "ultra")
@@ -13056,14 +13603,12 @@ struct ChatViewModelTests {
             modelChoice(id: "model-b", name: "B", provider: "openai", reasoning: true),
             modelChoice(id: "model-c", name: "C", provider: "openai", reasoning: true),
         ]
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [initialSessions, refreshedSessions],
             modelResponses: [models],
             modelPatchResults: [
                 openAIModelPatchResult("model-b", thinking: "high", levels: oldLevels),
-            ])
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            ]), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await vm.waitForPendingSessionSettings(in: "main")
 
@@ -13086,7 +13631,7 @@ struct ChatViewModelTests {
         let sessions = reasoningModelSessions(levels: levels)
         let models = reasoningModelChoices()
         let callbackState = await MainActor.run { CallbackBox() }
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -13105,9 +13650,7 @@ struct ChatViewModelTests {
             },
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         #expect(await MainActor.run { !vm.prefersExplicitThinkingLevel })
         await MainActor.run { vm.selectModel("openai/model-b") }
         await modelPatchStarted.wait()
@@ -13129,7 +13672,7 @@ struct ChatViewModelTests {
         let levels = ["off", "medium"].map { thinkingOption($0) }
         let sessions = reasoningModelSessions(levels: levels)
         let models = reasoningModelChoices()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -13139,9 +13682,7 @@ struct ChatViewModelTests {
                 guard await captureCount.increment() == 1 else { return }
                 await firstCaptureStarted.open()
                 await allowFirstCapture.wait()
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await firstCaptureStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -13164,7 +13705,7 @@ struct ChatViewModelTests {
         let sessions = sessionsResponse(
             sessionEntry(model: "model-a", thinkingLevel: "off"))
         let models = reasoningModelChoices()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -13174,9 +13715,7 @@ struct ChatViewModelTests {
                 guard model == "openai/model-b" else { return }
                 await modelPatchStarted.open()
                 await modelPatchGate.wait()
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -13199,7 +13738,7 @@ struct ChatViewModelTests {
         let sessions = reasoningModelSessions(levels: levels)
         let models = reasoningModelChoices()
         let callbackState = await MainActor.run { CallbackBox() }
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             sessionsResponses: [sessions],
             modelResponses: [models],
             modelPatchResults: [
@@ -13220,9 +13759,7 @@ struct ChatViewModelTests {
             },
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -13250,7 +13787,7 @@ struct ChatViewModelTests {
             ],
             ts: 2)
         let models = reasoningModelChoices()
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             modelResponses: [models],
@@ -13261,9 +13798,7 @@ struct ChatViewModelTests {
                 guard model == "openai/model-b" else { return }
                 await modelPatchStarted.open()
                 await modelPatchGate.wait()
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectModel("openai/model-b") }
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
@@ -13293,7 +13828,7 @@ struct ChatViewModelTests {
             sessionEntry(key: mainKey, updatedAt: 2, model: nil, thinkingLevel: "off"),
             sessionEntry(key: otherKey, updatedAt: 1, model: nil, thinkingLevel: "off"),
         ])
-        let (_, vm) = await makeViewModel(
+        let (_, vm) = try await bootstrapped(makeViewModel(
             sessionKey: mainKey,
             activeAgentId: "alpha",
             historyResponses: [
@@ -13307,9 +13842,7 @@ struct ChatViewModelTests {
                 await patchStarted.open()
                 await patchGate.wait()
                 throw NSError(domain: "ChatViewModelTests", code: 1)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await patchStarted.wait()
         await MainActor.run { vm.switchSession(to: otherKey) }
@@ -13337,16 +13870,14 @@ struct ChatViewModelTests {
                 sessionEntry(key: "other", updatedAt: 1, model: nil, thinkingLevel: "off"),
             ],
             ts: 2)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: mainAndOtherHistory(),
             sessionsResponses: [sessions, sessions],
             setSessionThinkingHook: { level in
                 if level == "medium" {
                     await firstPatchGate.wait()
                 }
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
+            }), sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
         #expect(await transport.calls.patchedThinkingLevels == ["medium"])
@@ -13376,7 +13907,7 @@ struct ChatViewModelTests {
             sessionEntry(key: "agent:beta:other", updatedAt: 2, model: nil, thinkingLevel: "off"),
         ])
         let callbackState = await MainActor.run { CallbackBox() }
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             activeAgentId: "alpha",
             historyResponses: [
                 historyPayload(sessionId: "sess-alpha"),
@@ -13394,9 +13925,7 @@ struct ChatViewModelTests {
             },
             onThinkingLevelChanged: { level in
                 callbackState.values.append(level)
-            })
-
-        try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-alpha")
+            }), sessionId: "sess-alpha")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
         #expect(await transport.calls.patchedThinkingLevels == ["medium"])
@@ -13431,8 +13960,9 @@ struct ChatViewModelTests {
     @Test func `clears streaming on external error event`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [history, history]),
+            sessionId: sessionId)
 
         emitAssistantText(transport: transport, runId: sessionId, text: "external stream")
 
@@ -13523,8 +14053,9 @@ struct ChatViewModelTests {
     @Test func `stop cancels a run started outside the composer`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(historyResponses: [history, history]),
+            sessionId: sessionId)
 
         // A Talk consult starts its run outside this composer: only the Gateway advertises it.
         await MainActor.run { vm.updateActiveSessionRunIDs(["talk-consult-run"]) }
@@ -13544,13 +14075,54 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.hasAbortableRun })
     }
 
+    @Test(arguments: ["followed", "started", "snapshot", "queue", "off page", "alone"])
+    func `stop leaves the messages waiting behind the reply`(known: String) async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        // A chat just opened knows the runs only from the session list, until its history arrives.
+        var busyResponse: [String: Any] = [
+            "sessionKey": "main",
+            "sessionId": sessionId,
+            "messages": [Any](),
+            "pendingInputs": ["items": [["runId": "a-waiting", "state": "queued"]]],
+        ]
+        if known == "off page" {
+            busyResponse["pendingInputs"] = nil
+            busyResponse["inputReceipts"] = [["runId": "a-waiting", "state": "pending", "queued": true]]
+        }
+        if known == "snapshot" { busyResponse["inFlightRun"] = ["runId": "z-reply", "text": ""] }
+        let busy = try JSONDecoder().decode(
+            OpenClawChatHistoryPayload.self,
+            from: JSONSerialization.data(withJSONObject: busyResponse))
+        let stopping = AsyncCounter()
+        let (transport, vm) = try await bootstrapped(
+            makeViewModel(
+                historyResponses: [history],
+                historyResponseHook: { _, _, _ in await stopping.current() > 0 ? busy : nil }),
+            sessionId: sessionId)
+
+        _ = await stopping.increment()
+        await MainActor.run {
+            // The Gateway lists queued inputs with the reply, in ID order.
+            vm.updateActiveSessionRunIDs(known == "alone" ? ["a-waiting"] : ["a-waiting", "z-reply"])
+            if known == "followed" { vm.pendingRuns = ["z-reply"] }
+            if known == "started" { vm.acceptLiveRunSequence(runID: "z-reply", sequence: 1) }
+            vm.abort()
+        }
+        await waitForObservedState { !vm.isAborting }
+
+        #expect(await transport.calls.abortedRunIds == (known == "alone" ? [] : ["z-reply"]))
+        if known == "off page" {
+            #expect(await transport.calls.historyInputRunIDs.last == ["a-waiting", "z-reply"])
+        }
+    }
+
     @Test func `abort requests do not clear pending until aborted event`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
-        let (transport, vm) = await makeViewModel(
+        let (transport, vm) = try await bootstrapped(makeViewModel(
             historyResponses: [history, history],
-            sendMessageStatus: "pending")
-        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+            sendMessageStatus: "pending"), sessionId: sessionId)
 
         let send = try #require(await sendUserMessage(vm))
         await send.value
@@ -14927,6 +15499,38 @@ struct ChatHistoryCoalescingTests {
         await disconnected.bootstrapTask?.value
         #expect(disconnected.errorText == "not connected")
         #expect(disconnected.chatLoadFailure == nil)
+    }
+
+    @Test(arguments: [
+        (URLError(.cannotConnectToHost) as any Error, false, "not connected"),
+        (CancellationError(), false, "not connected"),
+        (CancellationError(), true, nil),
+        (
+            GatewayResponseError(
+                method: "chat.history", code: "INVALID_REQUEST", message: "Rejected", details: nil),
+            true,
+            "Couldn’t load this chat."),
+    ] as [(any Error, Bool, String?)])
+    @MainActor func `a chat blames its load only while its connection is up`(
+        error: any Error, connected: Bool, expected: String?) async
+    {
+        let refused = AsyncCounter()
+        let transport = TestChatTransport(
+            historyResponses: [historyPayload(messages: [assistantText("Saved reply", at: 1)])],
+            requestHistoryHook: { _ in if await refused.increment() > 1 { throw error } },
+            liveConnection: connected)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        let rows = model.messages.map(\.id)
+        #expect(!rows.isEmpty)
+
+        model.refresh()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == expected)
+        #expect(model.messages.map(\.id) == rows)
+        #expect(!model.isLoading)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {

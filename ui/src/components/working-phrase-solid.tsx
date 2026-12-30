@@ -2,8 +2,8 @@ import { createMemo, Show } from "solid-js";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 import { registerChatComposerEnglish } from "../i18n/locales/en-chat-composer.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { usePresentedTime } from "../lib/solid/presentation.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -42,15 +42,16 @@ type WorkingPhraseProps = {
   phrases: readonly string[] | undefined;
 };
 
-defineSolidBridge<WorkingPhraseProps>(
+export const WorkingPhrase = defineSolidBridge<WorkingPhraseProps>(
   "openclaw-working-phrase",
   (props, host) => {
     host.style.display = "contents";
+    const readTime = usePresentedTime();
     const label = createMemo(() => {
       if (props.startMs == null || props.phrases?.length === 0) {
         return undefined;
       }
-      const sinceShown = readVisibleTime(1_000) - props.startMs - WORKING_PHRASE_SHOW_AFTER_MS;
+      const sinceShown = readTime(1_000) - props.startMs - WORKING_PHRASE_SHOW_AFTER_MS;
       if (sinceShown < 0) {
         return undefined;
       }

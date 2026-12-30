@@ -30,12 +30,12 @@ lines=1000
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -t|--target)   target="${2-}"; shift 2 ;;
-    -p|--pattern)  pattern="${2-}"; shift 2 ;;
+    -t|--target)   target="${2?Missing value for $1 (see --help)}"; shift 2 ;;
+    -p|--pattern)  pattern="${2?Missing value for $1 (see --help)}"; shift 2 ;;
     -F|--fixed)    grep_flag="-F"; shift ;;
-    -T|--timeout)  timeout="${2-}"; shift 2 ;;
-    -i|--interval) interval="${2-}"; shift 2 ;;
-    -l|--lines)    lines="${2-}"; shift 2 ;;
+    -T|--timeout)  timeout="${2?Missing value for $1 (see --help)}"; shift 2 ;;
+    -i|--interval) interval="${2?Missing value for $1 (see --help)}"; shift 2 ;;
+    -l|--lines)    lines="${2?Missing value for $1 (see --help)}"; shift 2 ;;
     -h|--help)     usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
@@ -76,16 +76,21 @@ deadline=$((start_epoch + 10#$timeout))
 
 while true; do
   # -J joins wrapped lines, -S uses negative index to read last N lines
-  if pane_text="$(tmux capture-pane -p -J -t "$target" -S "-${lines}" 2>/dev/null)" &&
-    printf '%s\n' "$pane_text" | grep $grep_flag -- "$pattern" >/dev/null 2>&1; then
+  capture_failed=false
+  pane_text="$(tmux capture-pane -p -J -t "$target" -S "-${lines}" 2>&1)" || capture_failed=true
+  if [[ "$capture_failed" == false ]] &&
+    printf '%s\n' "$pane_text" | grep "$grep_flag" -- "$pattern" >/dev/null 2>&1; then
     exit 0
   fi
 
   now=$(date +%s)
   if (( now >= deadline )); then
-    echo "Timed out after ${timeout}s waiting for pattern: $pattern" >&2
-    echo "Last ${lines} lines from $target:" >&2
-    printf '%s\n' "$pane_text" >&2
+    if [[ "$capture_failed" == true ]]; then
+      printf 'Could not read tmux pane %s: %s\n' "$target" "$pane_text" >&2
+    else
+      printf 'Timed out after %ss waiting for pattern: %s\nLast %s lines from %s:\n%s\n' \
+        "$timeout" "$pattern" "$lines" "$target" "$pane_text" >&2
+    fi
     exit 1
   fi
 

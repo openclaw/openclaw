@@ -18,6 +18,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
+import { SshMachineForm } from "./ssh-machines.tsx";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
 function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
@@ -97,6 +98,83 @@ describe("device pairing dialog", () => {
     for (const [field, value] of fields) {
       expect(field).toHaveProperty("value", value);
     }
+  });
+
+  it("saves, keeps and removes SSH credentials", async () => {
+    const gateway = createApplicationGateway(
+      gatewaySnapshot(clientFor().client, true, ["config.patch"], ["operator.admin"]),
+    );
+    const config = createRuntimeConfigCapability(gateway.gateway);
+    onTestFinished(() => config.dispose());
+    const base = {
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: { host: "lab", user: "dev", port: 22, password: "saved", identityData: "saved" },
+          },
+        },
+      },
+    };
+    const patches: unknown[] = [];
+    vi.spyOn(config, "patchFromSnapshot").mockImplementation(async (build) => {
+      patches.push(build(base));
+      return false;
+    });
+    const view = mountSolid(() => (
+      <SshMachineForm
+        config={config}
+        machine={{
+          name: "Lab",
+          host: "lab",
+          user: "dev",
+          port: 22,
+          credentials: ["password", "identityData"],
+        }}
+        close={() => {}}
+      />
+    ));
+    const save = async () => {
+      view.getByRole("button", { name: "Save" }).click();
+      await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+      return patches.at(-1);
+    };
+    const saved = (settings: Record<string, unknown>) => ({
+      options: {
+        note: "Update SSH machines",
+        raw: {
+          gateway: {
+            nodes: { ssh: { Lab: { host: "lab", user: "dev", port: 22, ...settings } } },
+          },
+        },
+      },
+    });
+    const password = view.getByLabelText("Password");
+    expect(password).toHaveProperty("type", "password");
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({}));
+
+    fireEvent.input(view.getByLabelText("Private key"), { target: { value: "discard-key" } });
+    fireEvent.input(password, { target: { value: "new-placeholder" } });
+    view.getByRole("button", { name: "Remove saved value: Private key" }).click();
+    flush();
+    expect(await save()).toEqual(saved({ password: "new-placeholder", identityData: null }));
+
+    fireEvent.input(password, { target: { value: "" } });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Bench" },
+    });
+    flush();
+    expect(await save()).toEqual({ error: expect.stringContaining("rename") });
+    fireEvent.input(view.getByRole("textbox", { name: "Machine name" }), {
+      target: { value: "Lab" },
+    });
+    fireEvent.input(password, { target: { value: "discard-password" } });
+    view.getByRole("button", { name: "Remove saved value: Password" }).click();
+    flush();
+    expect(password).toHaveProperty("value", "");
+    expect(await save()).toEqual(saved({ password: null, identityData: null }));
+    fireEvent.input(password, { target: { value: "later-replacement" } });
+    expect(await save()).toEqual(saved({ password: "later-replacement", identityData: null }));
   });
 
   it("checks the existing setup status and retires the pending read on close", async () => {
@@ -228,7 +306,7 @@ describe("device pairing dialog", () => {
     expect(container.querySelector<HTMLAnchorElement>(".device-pair-setup__help")?.href).toBe(href);
   });
 
-  it("offers the apps beside the scan step", () => {
+  it("offers the apps without scan instructions when only a pairing code is available", () => {
     const selection = mountSolid(() => (
       <Pairing lifecycle={{ phase: "selection", access: "full" }} />
     ));
@@ -243,9 +321,7 @@ describe("device pairing dialog", () => {
       <Pairing lifecycle={lifecycle} nowMs={10_000} onGetApps={onGetApps} />
     ));
     const getApps = waiting.getByRole("button", { name: "Get the apps" });
-    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe(
-      "Official OpenClaw mobile apps connect automatically after scanning. Get the apps",
-    );
+    expect(getApps.closest(".device-pair-setup__waiting")?.textContent).toBe("Get the apps");
     getApps.click();
     expect(onGetApps).toHaveBeenCalledTimes(1);
   });

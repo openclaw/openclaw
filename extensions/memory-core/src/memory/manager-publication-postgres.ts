@@ -299,6 +299,7 @@ export function bindPostgresMemoryPublication(
         );
     rebuilding!.hasIndexedChunks ||= hasRows;
     rebuilding!.hasSemanticChunks ||= hasRows && source.model !== "fts-only";
+    rebuilding!.hasIndexedSessions ||= hasRows && source.source === "sessions";
   };
   const execute: Parameters<
     typeof bindSqliteWorkerDatabase<MemoryPublicationOperations>
@@ -393,6 +394,7 @@ export function bindPostgresMemoryPublication(
             serialized: null,
             hasIndexedChunks: false,
             hasSemanticChunks: false,
+            hasIndexedSessions: false,
             invalidatedSources: [],
             vectorState: { state: "empty" },
           };
@@ -411,7 +413,10 @@ export function bindPostgresMemoryPublication(
               "Memory index changed while full reindex was building; retry the full reindex.",
             );
           }
-          db.exec("DELETE FROM memory_index_chunks; DELETE FROM memory_index_sources");
+          const filter = command.input.preserveSessions ? " WHERE source = 'memory'" : "";
+          db.exec(
+            `DELETE FROM memory_index_chunks${filter}; DELETE FROM memory_index_sources${filter}`,
+          );
           if (rebuilding.hasVectorTable && metadata.vectorDims) {
             admitSearch(
               { "memory.vector": memoryVectorSearchSchema(metadata.vectorDims) },
