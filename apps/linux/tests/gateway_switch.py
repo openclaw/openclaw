@@ -663,7 +663,8 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.unlink()
         app = restart_for_registration()
         expect_current_handler()
-        if not (installed / "query-started").exists() or (installed / "query-finished").exists() or preferences.exists():
+        started = (installed / "query-started").exists()
+        if started != bool(shutil.which("timeout")) or (installed / "query-finished").exists() or preferences.exists():
             raise RuntimeError("Startup did not bound the external resolver and keep GIO usable")
         unavailable.write_bytes(failed_query)
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"

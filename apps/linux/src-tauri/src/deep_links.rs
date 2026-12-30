@@ -617,25 +617,35 @@ fn menu_conflict(mime: &str, conflicts: impl Fn(&str) -> bool) -> std::io::Resul
 }
 
 #[cfg(target_os = "linux")]
+fn desktop_read<T: Send + 'static>(
+    millis: u64,
+    lookup: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    // A disconnected mount can stall even a metadata read or a pipe
+    // close after a timeout. Only the startup thread may publish changes.
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(lookup());
+        })
+        .ok()?;
+    receive
+        .recv_timeout(std::time::Duration::from_millis(millis))
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
 fn backup_conflict(
     roots: impl Iterator<Item = PathBuf> + Send + 'static,
     mime: &str,
     exclude: &[&str],
 ) -> bool {
-    // Even a metadata lookup can stall on a linked mount. Only the
-    // startup thread may write. A late read cannot publish an offer.
     let mime = mime.to_owned();
     let exclude: Vec<_> = exclude.iter().map(|id| id.to_string()).collect();
-    let (send, receive) = std::sync::mpsc::channel();
-    let worker = std::thread::Builder::new().spawn(move || {
-        let found = declared_backup(roots, &mime, |id| !exclude.iter().any(|skip| skip == id));
-        let _ = send.send(found);
+    let result = desktop_read(500, move || {
+        declared_backup(roots, &mime, |id| !exclude.iter().any(|skip| skip == id))
     });
-    worker.is_err()
-        || !matches!(
-            receive.recv_timeout(std::time::Duration::from_millis(500)),
-            Ok(Ok(false))
-        )
+    !matches!(result, Some(Ok(false)))
 }
 
 #[cfg(target_os = "linux")]
@@ -661,13 +671,13 @@ fn declared_backup(
     for root in roots.filter(|dir| dir.is_dir()) {
         let mut directories = vec![root.clone()];
         while let Some(dir) = directories.pop() {
-            // Both xdg-utils versions descend through directory links.
-            // Scan the target once, including when a link points back up.
+            // A nested link can reach another root first. Revisit the
+            // root for its index and unprefixed IDs, but break cycles.
             let metadata = dir.metadata()?;
-            if !visited.insert((metadata.dev(), metadata.ino())) {
+            let at_root = dir == root;
+            if !visited.insert((metadata.dev(), metadata.ino())) && !at_root {
                 continue;
             }
-            let at_root = dir == root;
             for item in std::fs::read_dir(dir)? {
                 let item = item?;
                 count += 1;
@@ -1191,9 +1201,10 @@ fn xdg_default(mime: &str) -> Result<String, String> {
     // The generic resolver recursively follows directory links. Bound its
     // process group before panel startup. A timeout or a missing utility
     // takes the same GIO path as any other unavailable XDG backend.
-    let output = Command::new("timeout")
-        .args(["-k", "1", "2", "xdg-mime", "query", "default", mime])
-        .output()
+    let mut command = Command::new("timeout");
+    command.args(["-k", "1", "2", "xdg-mime", "query", "default", mime]);
+    let output = desktop_read(3500, move || command.output())
+        .ok_or("xdg-mime query timed out")?
         .map_err(|err| format!("xdg-mime query failed: {err}"))?;
     let id = std::str::from_utf8(&output.stdout)
         .map_err(|err| format!("Invalid desktop handler: {err}"))?
@@ -1368,16 +1379,24 @@ pub(crate) fn register_linux(
         let path = applications.join(&id);
         let old = legacy_test_target(&path, name, product, &mime)?;
         let command = format!("\"{}\" %u", old.display());
-        owns_entry(&id, Some(&path), Some(OsStr::new(&command)))
-            .ok()?
-            .then(|| LegacyProfile {
+        if !owns_entry(&id, Some(&path), Some(OsStr::new(&command))).ok()? {
+            return None;
+        }
+        desktop_read(500, move || {
+            use std::os::unix::fs::PermissionsExt;
+            // Follow disconnected targets for availability, but never
+            // infer the identity of a live command behind a symlink.
+            let offline = match old.metadata() {
+                Ok(file) => file.is_file() && file.permissions().mode() & 0o111 == 0,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            LegacyProfile {
                 id,
                 removal: None,
-                // A missing target behind a linked directory still needs
-                // a fallback. Neither the link nor the old ID is rewritten.
-                live: old.symlink_metadata().is_ok_and(|file| file.is_file()),
-                offline: matches!(old.try_exists(), Ok(false)),
-            })
+                live: !offline && old.symlink_metadata().is_ok_and(|file| file.is_file()),
+                offline,
+            }
+        })
     });
     // Both builds used the same ID. Its live command might belong to
     // either one. Offer the test handler behind the selected legacy slot
