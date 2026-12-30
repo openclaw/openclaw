@@ -167,6 +167,7 @@
   },
   "approvalPolicy": "never",
   "approvalsReviewer": "user",
+  "clientUserMessageId": null,
   "collaborationMode": {
     "mode": "default",
     "settings": {

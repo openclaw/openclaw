@@ -95,6 +95,15 @@ afterEach(() => {
 });
 
 describe("runResumeCommand", () => {
+  it("reports no match for a slash-only query with one unrelated session", async () => {
+    createGatewayClient([session]);
+    await runResumeCommand("/", {});
+    expect(mocks.error).toHaveBeenCalledWith('No recent session matched "/".');
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(mocks.selectStyled).not.toHaveBeenCalled();
+    expect(mocks.runTui).not.toHaveBeenCalled();
+  });
+
   it.each(["cancelled", "empty"])("does not launch the TUI for a %s picker", async (scenario) => {
     const client = createGatewayClient(
       scenario === "empty" ? [] : [{ key: "agent:main:alpha", displayName: "Alpha planning" }],

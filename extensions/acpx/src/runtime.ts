@@ -1383,6 +1383,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                   (host?.approvals && this.createApprovalPermissionHandler(host.approvals, input));
                 turn = delegate.startTurn({
                   ...request,
+                  ...(request.onElicitation
+                    ? { onElicitation: AsyncLocalStorage.bind(request.onElicitation) }
+                    : {}),
                   ...(onPermissionRequest ? { onPermissionRequest } : {}),
                   timeoutMs: 0,
                 });
