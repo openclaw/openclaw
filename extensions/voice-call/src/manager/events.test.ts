@@ -717,6 +717,70 @@ describe("processEvent (functional inbound calls)", () => {
     expect(hangupCalls).toHaveLength(1);
   });
 
+  it("uses the shorter unanswered callback brief deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const ctx = createContext({
+        provider: createProvider(),
+        config: inboundConfig({
+          maxConcurrentInboundCalls: 1,
+          inboundPolicy: "allowlist",
+          realtime: { enabled: true },
+          callbacks: { enabled: true, windowMinutes: 30, brief: { maxDurationSeconds: 30 } },
+        }),
+      });
+      await persistCallRecord(
+        ctx.storePath,
+        createCall({
+          callId: "previous",
+          providerCallId: "previous-provider",
+          direction: "outbound",
+          state: "completed",
+          to: "+15554444444",
+          startedAt: Date.now() - 1000,
+        }),
+      );
+      await processEvent(ctx, inboundEvent("callback", "callback-provider"));
+      expect(requireFirstActiveCall(ctx).metadata?.maxDurationSeconds).toBe(30);
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(ctx.activeCalls.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(ctx.activeCalls.size).toBe(0));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps capacity refusal after losing the history snapshot", async () => {
+    const hangup = vi.fn(async () => {
+      throw new Error("temporary");
+    });
+    const ctx = createContext({
+      provider: createProvider({ hangupCall: hangup }),
+      config: inboundConfig({ maxConcurrentInboundCalls: 1 }),
+    });
+    const first = inboundEvent("first", "one");
+    await processEvent(ctx, first);
+    await processEvent(ctx, inboundEvent("second", "two"));
+    await processEvent(ctx, { ...first, id: "end", type: "call.ended", reason: "completed" });
+    const state = getOptionalVoiceCallStateRuntime()?.state;
+    if (!state) {
+      throw new Error("missing state");
+    }
+    const events = state.openKeyedStoreV2({
+      namespace: "call-record-events",
+      maxEntries: 1100,
+      env: { OPENCLAW_STATE_DIR: ctx.storePath },
+    });
+    for (const row of await events.entries()) {
+      await events.delete(row.key);
+    }
+    expect(await callStore.findCallInStore(ctx.storePath, "two", ctx.stateRuntime)).toBeUndefined();
+    await processEvent(ctx, inboundEvent("fresh", "two"));
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangup).toHaveBeenCalledTimes(2);
+  });
+
   it("persists a failed capacity retry before another delivery", async () => {
     const hangup = vi.fn(async () => {
       throw new Error("temporary");

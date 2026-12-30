@@ -1,4 +1,5 @@
-const MAX_MANAGER_REPLAY_KEYS = 10_000;
+export const MAX_MANAGER_REPLAY_KEYS = 10_000;
+export const WEBHOOK_REPLAY_RESPONSE_TTL_MS = 10 * 60 * 1000;
 export const MAX_CALL_REPLAY_KEYS = 500;
 
 function pruneOldestEntries(keys: Set<string>): void {

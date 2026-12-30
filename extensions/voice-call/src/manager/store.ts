@@ -7,6 +7,8 @@ import { getOptionalVoiceCallStateRuntime, type VoiceCallStateRuntime } from "..
 import { CallRecordSchema, TerminalStates, type CallId, type CallRecord } from "../types.js";
 import {
   MAX_CALL_REPLAY_KEYS,
+  MAX_MANAGER_REPLAY_KEYS,
+  WEBHOOK_REPLAY_RESPONSE_TTL_MS,
   rememberManagerReplayKey,
   trimCallReplayKeys,
 } from "./replay-keys.js";
@@ -295,6 +297,26 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
     });
 }
 
+function refusalStore(storePath: string, stateRuntime?: VoiceCallStateRuntime["state"]) {
+  const state = stateRuntime ?? getOptionalVoiceCallStateRuntime()?.state;
+  if (!state) {
+    throw new Error("Voice Call state runtime not initialized");
+  }
+  return state.openKeyedStoreV2<CallRecord>({
+    namespace: "inbound-capacity-refusals",
+    maxEntries: MAX_MANAGER_REPLAY_KEYS,
+    env: { ...process.env, OPENCLAW_STATE_DIR: storePath },
+  });
+}
+
+export async function findCapacityRefusal(
+  storePath: string,
+  providerCallId: string,
+  stateRuntime?: VoiceCallStateRuntime["state"],
+) {
+  return refusalStore(storePath, stateRuntime).lookup(providerCallId);
+}
+
 export async function persistCallRecord(
   storePath: string,
   call: CallRecord,
@@ -303,6 +325,13 @@ export async function persistCallRecord(
 ): Promise<void> {
   try {
     const stores = createCallRecordStateStores(storePath, stateRuntime);
+    if (call.providerCallId && call.metadata?.rejectionReason === "inbound-capacity") {
+      await refusalStore(storePath, stateRuntime).register(
+        call.providerCallId,
+        { ...call, from: "unknown", to: "unknown", transcript: [] },
+        { ttlMs: WEBHOOK_REPLAY_RESPONSE_TTL_MS },
+      );
+    }
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
     const encoded = encodeCallRecordEvent(call);

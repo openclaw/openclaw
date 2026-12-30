@@ -545,6 +545,12 @@ describe("Voice-call webhook lifecycle", () => {
             expect(response.status).toBe(200);
             return response.text();
           };
+          if (!realtime) {
+            provider.registerCallStream("CAoutbound", "stream");
+            expect(await send("CAbusy", "1")).toContain("<Reject");
+            expect(manager.getActiveCalls()).toHaveLength(0);
+            provider.unregisterCallStream("CAoutbound", "stream");
+          }
           expect(await send("CAone", "1")).toContain("<Stream ");
           expect(await send("CAtwo", "1")).toContain("<Reject");
           expect(hangup).toHaveBeenCalledTimes(1);

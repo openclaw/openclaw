@@ -33,6 +33,10 @@ import {
 } from "./config.js";
 import { getHeader } from "./http-headers.js";
 import type { CallManager } from "./manager.js";
+import {
+  MAX_MANAGER_REPLAY_KEYS as WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES,
+  WEBHOOK_REPLAY_RESPONSE_TTL_MS,
+} from "./manager/replay-keys.js";
 import type { MediaStreamConfig } from "./media-stream.js";
 import { MediaStreamHandler } from "./media-stream.js";
 import type { VoiceCallProvider } from "./providers/base.js";
@@ -95,8 +99,6 @@ function buildTwilioResponse(content = ""): WebhookResponsePayload {
   };
 }
 
-const WEBHOOK_REPLAY_RESPONSE_TTL_MS = 10 * 60 * 1000;
-const WEBHOOK_REPLAY_RESPONSE_MAX_ENTRIES = 10_000;
 const WEBHOOK_REPLAY_RESPONSE_PRUNE_INTERVAL = 64;
 
 type StreamSpeechGeneration = { paused: boolean };
@@ -703,6 +705,20 @@ export class VoiceCallWebhookServer {
         const parsed = this.provider.parseWebhookEvent(ctx, {
           verifiedRequestKey: verification.verifiedRequestKey,
         });
+        if (
+          parsed.inboundBusy &&
+          this.config.maxConcurrentInboundCalls !== undefined &&
+          parsed.events.every(
+            (event) =>
+              event.direction === "inbound" &&
+              event.type !== "call.ended" &&
+              event.type !== "call.error" &&
+              event.providerCallId &&
+              !this.manager.getCallByProviderCallId(event.providerCallId),
+          )
+        ) {
+          return buildTwilioResponse('<Reject reason="busy" />');
+        }
         if (!isReplay && (await this.processParsedEvents(parsed.events))) {
           verification.releaseReplay?.();
         }
@@ -716,12 +732,9 @@ export class VoiceCallWebhookServer {
           const inbound = parsed.events.find((event) => event.direction === "inbound");
           if (
             inbound?.providerCallId &&
-            !this.manager.getCallByProviderCallId(inbound.providerCallId)
+            (await this.manager.wasRefusedForCapacity(inbound.providerCallId))
           ) {
-            const record = await this.manager.getCallFromMemoryOrStore(inbound.providerCallId);
-            if (record?.metadata?.rejectionReason === "inbound-capacity") {
-              return buildTwilioResponse('<Reject reason="busy" />');
-            }
+            return buildTwilioResponse('<Reject reason="busy" />');
           }
         }
         return {

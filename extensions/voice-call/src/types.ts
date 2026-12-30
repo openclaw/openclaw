@@ -122,6 +122,7 @@ export type ToolHandlerContext = {
 };
 
 export type ProviderWebhookParseResult = {
+  inboundBusy?: boolean;
   events: NormalizedEvent[];
   providerResponseBody?: string;
   providerResponseHeaders?: Record<string, string>;

@@ -23,8 +23,12 @@ import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
-import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
+import { findCallInStore, findCapacityRefusal, persistCallRecord } from "./store.js";
+import {
+  resolveCallMaxDurationSeconds,
+  resolveTranscriptWaiter,
+  startMaxDurationTimer,
+} from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
 
@@ -241,6 +245,17 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
+    if (
+      !retained &&
+      providerCallId &&
+      event.direction === "inbound" &&
+      ctx.config.maxConcurrentInboundCalls !== undefined
+    ) {
+      retained = await findCapacityRefusal(ctx.storePath, providerCallId, ctx.stateRuntime);
+      if (retained?.processedEventIds.includes(dedupeKey)) {
+        return { kind: "ignored" };
+      }
+    }
     refusedForCapacity =
       retained?.metadata?.rejectionReason === "inbound-capacity" &&
       retained.providerCallId === providerCallId &&
@@ -428,7 +443,9 @@ async function processEventInQueue(
           callId: activeCall.callId,
           timeoutMs: Math.max(
             1,
-            activeCall.startedAt + ctx.config.maxDurationSeconds * 1000 - Date.now(),
+            activeCall.startedAt +
+              resolveCallMaxDurationSeconds(activeCall, ctx.config.maxDurationSeconds) * 1000 -
+              Date.now(),
           ),
           onTimeout: (callId) => endCall(ctx, callId, { reason: "timeout" }),
         });

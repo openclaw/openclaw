@@ -25,6 +25,7 @@ import { copyCallRecord } from "./manager/state.js";
 import {
   canOpenCallRecordStore,
   findCallInStore,
+  findCapacityRefusal,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
   persistCallRecord,
@@ -662,6 +663,18 @@ export class CallManager {
 
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
+  }
+
+  async wasRefusedForCapacity(providerCallId: string): Promise<boolean> {
+    if (this.getCallByProviderCallId(providerCallId)) {
+      return false;
+    }
+    return this.runOperation(async () => {
+      const retained =
+        (await findCallInStore(this.storePath, providerCallId, this.stateRuntime)) ??
+        (await findCapacityRefusal(this.storePath, providerCallId, this.stateRuntime));
+      return retained?.metadata?.rejectionReason === "inbound-capacity";
+    });
   }
 
   async getCallFromMemoryOrStore(callId: CallId): Promise<CallRecord | undefined> {

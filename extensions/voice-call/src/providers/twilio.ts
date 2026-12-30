@@ -263,9 +263,11 @@ export class TwilioProvider implements VoiceCallProvider {
         this.callWebhookUrls.set(event.providerCallId, this.currentPublicUrl);
       }
 
+      const response = this.generateTwimlResponse(ctx);
       return {
         events: event ? [event] : [],
-        providerResponseBody: this.generateTwimlResponse(ctx),
+        providerResponseBody: response.body,
+        ...(response.inboundBusy ? { inboundBusy: true } : {}),
         providerResponseHeaders: { "Content-Type": "application/xml" },
         statusCode: 200,
       };
@@ -377,7 +379,7 @@ export class TwilioProvider implements VoiceCallProvider {
   private static readonly BUSY_TWIML =
     '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
-  private generateTwimlResponse(ctx: WebhookContext): string {
+  private generateTwimlResponse(ctx: WebhookContext): { body: string; inboundBusy?: boolean } {
     const params = new URLSearchParams(ctx.rawBody);
     const callbackType = normalizeOptionalString(ctx.query?.type);
     const isStatusCallback = callbackType === "status" || callbackType === "amd";
@@ -390,34 +392,36 @@ export class TwilioProvider implements VoiceCallProvider {
 
     if (callId && !isStatusCallback && storedTwiml) {
       this.twimlStorage.delete(callId);
-      return storedTwiml;
+      return { body: storedTwiml };
     }
     if (isStatusCallback) {
-      return TwilioProvider.EMPTY_TWIML;
+      return { body: TwilioProvider.EMPTY_TWIML };
     }
     if (ctx.query?.flow === "listen") {
       const webhookUrl = callSid ? this.callWebhookUrls.get(callSid) : undefined;
       if (!webhookUrl) {
-        return TwilioProvider.EMPTY_TWIML;
+        return { body: TwilioProvider.EMPTY_TWIML };
       }
-      return `<?xml version="1.0" encoding="UTF-8"?><Response>
+      return {
+        body: `<?xml version="1.0" encoding="UTF-8"?><Response>
   ${buildSpeechGather(webhookUrl, normalizeOptionalString(ctx.query?.language), normalizeOptionalString(ctx.query?.turnToken))}
-</Response>`;
+</Response>`,
+      };
     }
     if (direction === "inbound") {
       if (this.callStreamMap.size > 0) {
-        return TwilioProvider.BUSY_TWIML;
+        return { body: TwilioProvider.BUSY_TWIML, inboundBusy: true };
       }
     } else if (!(callId && direction?.startsWith("outbound")) && callStatus !== "in-progress") {
-      return TwilioProvider.EMPTY_TWIML;
+      return { body: TwilioProvider.EMPTY_TWIML };
     }
 
     if (!streamUrl || !callSid) {
-      return TwilioProvider.PAUSE_TWIML;
+      return { body: TwilioProvider.PAUSE_TWIML };
     }
     const url = new URL(streamUrl);
     url.searchParams.set("token", this.getStreamAuthToken(callSid));
-    return this.getStreamConnectXml(url.toString());
+    return { body: this.getStreamConnectXml(url.toString()) };
   }
 
   consumeInitialTwiML(ctx: WebhookContext): string | null {
