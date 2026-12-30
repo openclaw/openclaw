@@ -151,6 +151,10 @@ export async function commitConfirmedVisibleMessage(
   if (!existing && !route) {
     return { ok: false, reason: "destination conversation is unavailable" };
   }
+  const roles = Object.values(params.config.gateway?.roles?.definitions ?? {});
+  if (history && !existing && roles.some((role) => role.sandbox === "required")) {
+    return skipped("Conversation context skipped: the conversation has no session yet.");
+  }
   if (
     route &&
     (!existing ||

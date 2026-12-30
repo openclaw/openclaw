@@ -323,4 +323,26 @@ describe("Telegram transcript echo durable ownership", () => {
     await echo({ OriginatingTo: "telegram:-100456:topic:7" });
     expect(sendText).toHaveBeenCalledTimes(4);
   });
+
+  it("leaves session creation to the turn when a role requires a sandbox", async () => {
+    const cfg: OpenClawConfig = {
+      ...multiAgentConfig(),
+      gateway: {
+        roles: {
+          definitions: {
+            member: { sandbox: "required", sessions: { others: "none" }, agents: "*", scopes: [] },
+          },
+        },
+      },
+    };
+    const sessionKey = "agent:alpha:direct:123";
+    await echo(
+      { OriginatingTo: "telegram:123", MessageThreadId: undefined, SessionKey: sessionKey },
+      cfg,
+    );
+
+    expect(sendText).toHaveBeenCalledOnce();
+    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: "alpha" });
+    expect(listSessionEntriesCore({ agentId: "alpha", storePath })).toEqual([]);
+  });
 });
