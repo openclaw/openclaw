@@ -44,7 +44,7 @@ enum ExecAllowlistMatcher {
                 continue
             }
             if let argv = resolution.argv,
-               self.matchesArgPattern(argPattern, argv: argv, cwd: resolution.cwd)
+               self.matchesArgPattern(argPattern, argv: argv, resolution: resolution)
             {
                 return entry
             }
@@ -99,10 +99,13 @@ enum ExecAllowlistMatcher {
     /// use NUL separators plus a trailing sentinel; hand-authored patterns use
     /// one space between parsed arguments. Redirect-shaped tokens stay literal
     /// because resolution does not retain enough shell syntax provenance.
-    private static func matchesArgPattern(_ argPattern: String, argv: [String], cwd: String?) -> Bool {
+    private static func matchesArgPattern(
+        _ argPattern: String, argv: [String], resolution: ExecCommandResolution) -> Bool
+    {
         if argPattern.hasPrefix(self.cwdBoundArgPatternPrefix) {
-            guard let cwd else { return false }
-            return argPattern == ExecCommandResolution.cwdBoundArgPattern(argv: argv, cwd: cwd)
+            guard let cwd = resolution.cwd else { return false }
+            return argPattern == ExecCommandResolution.cwdBoundArgPattern(
+                argv: argv, cwd: cwd, alias: resolution.aliasPath)
         }
         if argPattern.hasPrefix(self.legacyArgPatternPrefix) {
             return false

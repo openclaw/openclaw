@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AllowAlwaysPattern,
@@ -18,14 +19,17 @@ export type PreparedRunExecPolicy = {
   ask: ExecAsk;
 };
 
+export type PreparedRunCoverage = {
+  complete: boolean;
+  patterns: AllowAlwaysPattern[];
+  dispatch?: { invocation: string; target: string; binding: string }[];
+};
+
 type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   execPolicy?: PreparedRunExecPolicy;
-  allowAlwaysCoverage?: {
-    complete: boolean;
-    patterns: AllowAlwaysPattern[];
-  };
+  allowAlwaysCoverage?: PreparedRunCoverage;
 };
 
 type SystemRunApprovalRuntimeContext =
@@ -58,9 +62,9 @@ function normalizePreparedRunExecPolicy(raw: unknown): PreparedRunExecPolicy | u
   return undefined;
 }
 
-function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunPayload["allowAlwaysCoverage"] {
+function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunCoverage | null | undefined {
   if (!isRecord(raw) || !Array.isArray(raw.patterns)) {
-    return undefined;
+    return isRecord(raw) && "dispatch" in raw ? null : undefined;
   }
   const patterns = raw.patterns.flatMap((entry): AllowAlwaysPattern[] => {
     if (!isRecord(entry)) {
@@ -73,10 +77,40 @@ function normalizeAllowAlwaysCoverage(raw: unknown): PreparedRunPayload["allowAl
     const argPattern = normalizeNonEmptyString(entry.argPattern);
     return [{ pattern, ...(argPattern ? { argPattern } : {}) }];
   });
-  return {
-    complete: raw.complete === true,
-    patterns,
-  };
+  const result: PreparedRunCoverage = { complete: raw.complete === true, patterns };
+  if ("dispatch" in raw) {
+    if (
+      !Array.isArray(raw.dispatch) ||
+      !raw.dispatch.length ||
+      patterns.length !== raw.patterns.length
+    ) {
+      return null;
+    }
+    result.dispatch = [];
+    const validPath = (value: unknown): value is string =>
+      typeof value === "string" &&
+      path.posix.isAbsolute(value) &&
+      !value.includes("\0") &&
+      path.posix.normalize(value) === value &&
+      value.trim() === value;
+    for (const entry of raw.dispatch) {
+      if (
+        !isRecord(entry) ||
+        !validPath(entry.invocation) ||
+        !validPath(entry.target) ||
+        typeof entry.binding !== "string" ||
+        !/^[a-f0-9]{64}$/.test(entry.binding)
+      ) {
+        return null;
+      }
+      result.dispatch.push({
+        invocation: entry.invocation,
+        target: entry.target,
+        binding: entry.binding,
+      });
+    }
+  }
+  return result;
 }
 
 export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload | null {
@@ -86,7 +120,7 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   const execPolicy = normalizePreparedRunExecPolicy(raw.execPolicy);
   const allowAlwaysCoverage = normalizeAllowAlwaysCoverage(raw.allowAlwaysCoverage);
   const plan = normalizeSystemRunApprovalPlan(raw.plan);
-  if (!plan) {
+  if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
   return {

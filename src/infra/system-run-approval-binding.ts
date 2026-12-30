@@ -301,14 +301,18 @@ export async function resolvePreparedFileOperandSnapshot(
     process.platform,
     { literalArgv: true, useCache: false },
   );
-  if (!resolution?.dispatch || resolution.policyBlocked) {
+  if (!resolution?.dispatch || (resolution.policyBlocked && resolution.blockedWrapper !== "env")) {
     return file;
   }
   const first = resolution.dispatch[0];
+  const scriptShell =
+    resolution.blockedWrapper === "env" && file.snapshot
+      ? unwrapArgvForMutableOperand(params.argv).argv[0]
+      : resolution.execution.rawExecutable;
   if (
     resolution.dispatch.length === 1 &&
     first &&
-    isPosixScriptShell(resolution.execution.rawExecutable) &&
+    isPosixScriptShell(scriptShell ?? "") &&
     (await isTransparentEnv(first))
   ) {
     return file;
@@ -326,8 +330,34 @@ export async function resolvePreparedFileOperandSnapshot(
     return prepared;
   }
   const { operands } = prepared.binding;
-  if (!launcher || operands.length !== resolution.dispatch.length + 1) {
+  if (!launcher || operands.length < resolution.dispatch.length + 1) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  if (
+    params.shellCommand &&
+    isPosixScriptShell(resolution.execution.rawExecutable) &&
+    !hasPosixShellStartupBeforeInlineCommand(params.argv)
+  ) {
+    const plan = await planShellAuthorization({
+      command: params.shellCommand,
+      shellArgv: resolution.effectiveArgv,
+      cwd: params.cwd,
+      env: params.env,
+    });
+    if (plan.ok) {
+      const commands = plan.groups.flatMap((group) =>
+        group.candidates.map((candidate) => candidate.sourceSegment),
+      );
+      const payload = await prepareSystemRunExecutableIdentityBinding({
+        ...params,
+        segments: segmentsForInspection(commands),
+        shellCommand: true,
+      });
+      if (!payload.ok) {
+        return payload;
+      }
+      operands.push(...payload.binding.operands);
+    }
   }
   const script = file.snapshot;
   const childIndex = params.argv.length - (resolution.effectiveArgv?.length ?? 0);
@@ -337,7 +367,7 @@ export async function resolvePreparedFileOperandSnapshot(
     sha256: operand.snapshot.sha256,
   }));
   if (script?.argvIndex === childIndex) {
-    const child = positions.at(-1);
+    const child = positions[resolution.dispatch.length];
     if (child?.path !== script.path || (child.sha256 && child.sha256 !== script.sha256)) {
       return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
     }
@@ -742,7 +772,10 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     }
     const launchers =
       segment.resolution?.shellLaunch?.launchers ??
-      (!params.shellCommand && !segment.sourceArgv && !segment.shellWrapper
+      (!segment.shellWrapper &&
+      (!segment.sourceArgv ||
+        (segment.sourceArgv.length === segment.argv.length &&
+          segment.sourceArgv.every((arg, i) => arg === segment.argv[i])))
         ? segment.resolution?.dispatch
         : undefined) ??
       (
@@ -761,7 +794,24 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (invocation?.unboundLauncher) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
-    if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
+    let primary = segment.resolution?.execution;
+    if (
+      invocation?.launchers.length &&
+      segment.resolution?.blockedWrapper === "env" &&
+      segment.resolution.dispatch?.at(-1)?.argv.length === effective?.length
+    ) {
+      if (
+        params.shellCommand &&
+        invocation.launchers.length > 1 &&
+        isPosixScriptShell(invocation.argv[0] ?? "")
+      ) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      for (const name of invocation.launchers.slice(1)) {
+        external.push(await resolveExternalLauncher([name], params));
+      }
+      primary = await resolveExternalLauncher(invocation.argv, params);
+    } else if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
       const innerLaunchers = invocation.launchers.slice(1);
       if (
         segment.resolution?.blockedWrapper !== "env" ||
@@ -773,7 +823,6 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         external.push(await resolveExternalLauncher([name], params));
       }
     }
-    const primary = segment.resolution?.execution;
     for (const execution of [...external, primary]) {
       if (!execution) {
         continue;
@@ -819,7 +868,10 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const identity = {
         executable: true as const,
         literalArgv: !params.shellCommand,
-        argv: execution === primary ? [...segment.argv] : [execution.rawExecutable],
+        argv:
+          execution === segment.resolution?.execution
+            ? [...segment.argv]
+            : [execution.rawExecutable],
         invocationPath,
         pathSearch,
       };

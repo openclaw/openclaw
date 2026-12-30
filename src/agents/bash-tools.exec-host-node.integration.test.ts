@@ -1093,9 +1093,104 @@ it("keeps lookup changes inside the substitution while requiring approval", asyn
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
-  await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist");
+  await expect(execute({ security: "allowlist" })).rejects.toThrow(
+    /^exec denied: host=node allowlist miss \(ask=off\)$/,
+  );
   expect(invokeCount).toBe(0);
 });
+
+it.skipIf(process.platform === "win32")(
+  "uses the prepared node lookup and local grants for bare launchers",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    const run = (prefix: string) =>
+      execute({ security: "allowlist", ask: "off", command: prefix + " " + request.command });
+    const child = { pattern: printfRealPath };
+    const policy = { security: "full", ask: "off" } as const;
+    saveRules([child], policy);
+    await expect(run("nice -n 1")).rejects.toThrow("allowlist");
+    expect((await run("env")).details.status).toBe("completed");
+    saveRules([child, { pattern: "/usr/bin/*" }], policy);
+    expect((await run("/usr/bin/nice -n 1")).details.status).toBe("completed");
+    saveRules([child, { pattern: "nice" }], policy);
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    saveRules([child, { pattern: "/usr/bin/nice" }], policy);
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    let legacy = false;
+    let captured: unknown;
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const coverage = response.payload.allowAlwaysCoverage;
+        if (legacy) {
+          delete coverage.dispatch;
+        } else if (captured) {
+          coverage.dispatch = captured;
+        } else {
+          captured = coverage.dispatch;
+        }
+      }
+      return response;
+    });
+    expect((await run("env nice -n 1")).details.status).toBe("completed");
+    await expect(run("nice -n 1 env")).rejects.toThrow("allowlist");
+    await expect(run("/usr/bin/nice -n 1")).rejects.toThrow("allowlist");
+    await expect(run("env nice -n 2")).rejects.toThrow("allowlist");
+    const other = path.join(request.workdir, "other");
+    await fs.mkdir(other);
+    await expect(
+      execute({
+        security: "allowlist",
+        ask: "off",
+        command: "env nice -n 1 " + request.command,
+        workdir: other,
+      }),
+    ).rejects.toThrow("allowlist");
+    legacy = true;
+    expect((await run("nice -n 1")).details.status).toBe("completed");
+    await expect(run("env")).rejects.toThrow("installed path for env");
+    expect((await run("/usr/bin/env")).details.status).toBe("completed");
+    expect(invokeCount).toBe(7);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "offers recovery only on unattended legacy misses and reviews the original command",
+  async () => {
+    const invoke = rpc.getMockImplementation();
+    if (!invoke) {
+      throw new Error("missing node transport fixture");
+    }
+    saveRules([{ pattern: printfRealPath }, { pattern: "/usr/bin/nice" }], {
+      security: "allowlist",
+      ask: "off",
+    });
+    rpc.mockImplementation(async (method, options, params) => {
+      const response = await invoke(method, options, params);
+      if (method === "node.invoke" && params.command === "system.run.prepare") {
+        const coverage = response.payload.allowAlwaysCoverage;
+        delete coverage.dispatch;
+        coverage.patterns = coverage.patterns.slice(-1);
+      }
+      return response;
+    });
+    const command = "nice -n 1 " + request.command;
+    const run = (text: string) => execute({ security: "allowlist", ask: "off", command: text });
+    await expect(run(command)).rejects.toThrow(/installed path for nice.*update the node/);
+    expect(invokeCount).toBe(0);
+    expect((await run("/usr/bin/" + command)).details.status).toBe("completed");
+    const pending = executeWithApproval({ command });
+    await waitForDecision(pending);
+    const review = rpc.mock.calls.find(([method]) => method === "exec.approval.request");
+    expect(review?.[2].systemRunPlan.argv).toEqual(buildNodeShellCommand(command, "darwin"));
+    resolveDecision({ decision: "allow-once" });
+    expect((await pending).details.status).toBe("completed");
+    expect(invokeCount).toBe(2);
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "checks the prepared wrapper chain before dispatch",

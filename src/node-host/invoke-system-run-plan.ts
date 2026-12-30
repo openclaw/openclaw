@@ -174,6 +174,7 @@ export async function hardenApprovedExecutionPaths(params: {
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||
+    resolution?.dispatch ||
     (resolution?.wrapperChain?.length ?? 0) !== 0
   ) {
     return hardened;

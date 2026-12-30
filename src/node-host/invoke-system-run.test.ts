@@ -1530,6 +1530,72 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["outer", "inner"])(
+    "reuses the exact %s shell launcher grant only for the saved invocation",
+    async (position) => {
+      const cwd = fixtureDir("saved-launcher-");
+      const prefix = ["/usr/bin/nice", "-n", "1"];
+      const shell = ["/bin/sh", "-c"];
+      const child = "/usr/bin/printf ok";
+      const command =
+        position === "outer"
+          ? [...prefix, ...shell, child]
+          : [...shell, [...prefix, child].join(" ")];
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist: [] } } }));
+      const request = { security: "allowlist", ask: "on-miss", cwd, command } as const;
+      expectOk((await runLocal({ ...request, approvalDecision: "allow-always" })).sendInvokeResult);
+      expect(loadExecApprovals().agents?.main?.allowlist?.map((rule) => rule.pattern)).toEqual([
+        "/usr/bin/nice",
+        "/usr/bin/printf",
+        expect.stringMatching(/^=node-command:/),
+      ]);
+      expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+      for (const changed of [
+        { cwd: fixtureDir("other-launcher-") },
+        { command: command.map((arg) => arg.replace("1", "2")) },
+      ]) {
+        expect((await runLocal({ ...request, ...changed })).runCommand).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["assignment", "shell lookup"])(
+    "retains and rechecks the reviewed launcher chain with %s",
+    async (kind) => {
+      const cwd = fixtureDir("reviewed-prefix-");
+      const outer = executable(cwd, "nice");
+      const bin = path.join(cwd, "bin");
+      fs.mkdirSync(bin);
+      const inner = executable(bin, kind === "assignment" ? "env" : "reviewed-task");
+      vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+      const command =
+        kind === "assignment"
+          ? [outer, inner, "REPORT=1", "/usr/bin/printf", "ok"]
+          : [outer, "/bin/sh", "-c", "reviewed-task ok"];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      const approval = { preparedPlan: prepared.plan, approvalDecision: "allow-once" } as const;
+      expect(runArgv((await runLocal(approval)).runCommand)).toEqual(command);
+      for (const file of [outer, inner]) {
+        const original = fs.readFileSync(file);
+        fs.appendFileSync(file, "changed");
+        expect((await runLocal(approval)).runCommand).not.toHaveBeenCalled();
+        fs.writeFileSync(file, original);
+        const changed = await runLocal({
+          ...approval,
+          commitExecAuthorization: async (params) => {
+            const assertCurrent = await commitExecAuthorizationLocked(params);
+            fs.appendFileSync(file, "changed");
+            return assertCurrent;
+          },
+        });
+        expect(changed.runCommand).not.toHaveBeenCalled();
+        fs.writeFileSync(file, original);
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["absolute", "alias"])(
     "binds a reviewed private launcher with an %s path to an installed child",
     async (pathKind) => {

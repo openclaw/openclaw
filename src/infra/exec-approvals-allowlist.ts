@@ -39,7 +39,9 @@ import {
 } from "./exec-authorization-plan.js";
 import {
   type CommandResolution,
+  type ShellLauncher,
   isInstalledGitShell,
+  installedNodeLauncherName,
   isInstalledPowerShell,
   isPosixScriptShell,
   isShellApplet,
@@ -175,7 +177,9 @@ type ExecAllowlistContext = {
   allowShellBuiltins?: boolean;
   enforcePlannedArgv?: boolean;
   transportArgv?: string[];
+  transportDispatch?: ShellLauncher[];
   remoteAbsolutePaths?: boolean;
+  preparedDispatch?: ReadonlyMap<string, ShellLauncher>;
 };
 
 function normalizeSkillBinResolvedPath(value: string | undefined): string | null {
@@ -369,11 +373,15 @@ function resolveSegmentSourceArgv(segment: ExecCommandSegment): string[] {
 
 async function matchDispatch(resolution: CommandResolution | null, context: ExecAllowlistContext) {
   const matches = [];
-  for (const launcher of resolution?.dispatch ?? []) {
-    if (await isTransparentEnv(launcher)) {
+  for (const selected of resolution?.dispatch ?? []) {
+    const prepared = context.preparedDispatch?.get(JSON.stringify(selected.argv));
+    const launcher = prepared ?? selected;
+    const installed = prepared && installedNodeLauncherName(prepared);
+    if (prepared ? installed === "env" : await isTransparentEnv(launcher)) {
       continue;
     }
     const remote =
+      !prepared &&
       context.remoteAbsolutePaths &&
       !isWindowsPlatform(context.platform) &&
       process.platform !== "win32" &&
@@ -382,7 +390,10 @@ async function matchDispatch(resolution: CommandResolution | null, context: Exec
     if (!target || (await isAmbiguousShellScriptPath(launcher.rawExecutable, context.cwd))) {
       return null;
     }
-    const rules = (await isTrustedSystemExecutable(launcher.rawExecutable, launcher))
+    const trusted = prepared
+      ? installed
+      : await isTrustedSystemExecutable(launcher.rawExecutable, launcher);
+    const rules = trusted
       ? context.allowlist
       : context.allowlist.filter((entry) => entry.pattern === target || entry.pattern === "*");
     const match = matchAllowlist(
@@ -391,6 +402,7 @@ async function matchDispatch(resolution: CommandResolution | null, context: Exec
       launcher.argv,
       context.platform,
       context.cwd,
+      true,
     );
     if (!match) {
       return null;
@@ -472,6 +484,7 @@ async function resolveSegmentAllowlistMatch(params: {
         effectiveArgv,
         params.context.platform,
         params.context.cwd,
+        Boolean(resolution?.dispatch || resolution?.transport),
       ) ??
       (remoteAbsolutePath && executableResolution
         ? matchAllowlist(
@@ -815,6 +828,9 @@ async function evaluateAuthorizationPlan(params: {
     let segment = candidate.sourceSegment;
     let context = index < trustedCount ? params.context : unbound;
     const resolution = segment.resolution;
+    if (resolution && context.transportDispatch) {
+      resolution.transport = context.transportDispatch;
+    }
     if (
       resolution &&
       isPosixScriptShell(resolution.execution.rawExecutable) &&
@@ -822,6 +838,7 @@ async function evaluateAuthorizationPlan(params: {
     ) {
       const shellLaunch = await resolveExternalLaunchers({
         argv: segment.argv,
+        dispatch: resolution.dispatch,
         cwd: context.cwd,
         env: context.env,
         shellCommand: true,
@@ -1049,7 +1066,13 @@ async function matchRetainedShellLaunchers(
   const launch =
     source.resolution?.shellLaunch ??
     (source.resolution?.wrapperChain?.length
-      ? await resolveExternalLaunchers({ argv: source.argv, cwd, env, shellCommand: false })
+      ? await resolveExternalLaunchers({
+          argv: source.argv,
+          dispatch: source.resolution.dispatch,
+          cwd,
+          env,
+          shellCommand: false,
+        })
       : undefined);
   const interpreter = source.resolution?.execution;
   if (
@@ -1066,6 +1089,13 @@ async function matchRetainedShellLaunchers(
       return undefined;
     }
     if (await isTrustedSystemExecutable(execution.rawExecutable, execution)) {
+      continue;
+    }
+    if (
+      allowlist &&
+      source.resolution?.dispatch?.includes(execution) &&
+      execution.resolvedRealPath !== scriptPath
+    ) {
       continue;
     }
     if (
@@ -1086,13 +1116,7 @@ async function matchRetainedShellLaunchers(
     if (!match) {
       return undefined;
     }
-    if (
-      !source.resolution?.dispatch?.some(
-        (launcher) => launcher.resolvedRealPath === execution.resolvedRealPath,
-      )
-    ) {
-      matches.push({ ...match, resolvedPath: execution.resolvedRealPath });
-    }
+    matches.push({ ...match, resolvedPath: execution.resolvedRealPath });
   }
   return matches;
 }
@@ -1325,6 +1349,9 @@ async function collectAllowAlwaysPatterns(
       segment.argv,
       params.cwd ?? process.cwd(),
       params.platform,
+      segment.resolution?.dispatch || segment.resolution?.transport
+        ? segment.resolution.execution
+        : undefined,
     );
     addAllowAlwaysPattern(out, candidatePath, argPattern);
     return;
@@ -1337,7 +1364,12 @@ async function collectAllowAlwaysPatterns(
     addAllowAlwaysPattern(
       out,
       candidatePath,
-      buildCwdBoundHashedArgPattern(segment.argv, params.cwd ?? process.cwd(), params.platform),
+      buildCwdBoundHashedArgPattern(
+        segment.argv,
+        params.cwd ?? process.cwd(),
+        params.platform,
+        segment.resolution?.execution,
+      ),
     );
     return;
   }
@@ -1417,7 +1449,9 @@ export async function resolveAllowAlwaysPatternEntries(params: {
     if (!child.length) {
       continue;
     }
-    for (const launcher of segment.resolution?.dispatch ?? []) {
+    const resolution = segment.resolution;
+    const launchers = [...(resolution?.transport ?? []), ...(resolution?.dispatch ?? [])];
+    for (const launcher of launchers) {
       if (await isTransparentEnv(launcher)) {
         continue;
       }
@@ -1427,7 +1461,12 @@ export async function resolveAllowAlwaysPatternEntries(params: {
       addAllowAlwaysPattern(
         patterns,
         launcher.resolvedRealPath,
-        buildCwdBoundHashedArgPattern(launcher.argv, params.cwd ?? process.cwd(), params.platform),
+        buildCwdBoundHashedArgPattern(
+          launcher.argv,
+          params.cwd ?? process.cwd(),
+          params.platform,
+          launcher,
+        ),
       );
     }
     for (const entry of child) {
@@ -1502,7 +1541,11 @@ export async function evaluateShellAllowlistWithAuthorization(
       ...(await evaluateExecAllowlist({ ...params, analysis })),
     };
   }
-  const result = await evaluateShellPayload(params);
+  const result = await evaluateShellPayload({
+    ...params,
+    transportArgv: transport?.effectiveArgv,
+    transportDispatch: transport?.dispatch,
+  });
   if (!transport?.dispatch || transport.policyBlocked) {
     return { ...result, ...emptyExecAllowlistEvaluation() };
   }
@@ -1510,7 +1553,7 @@ export async function evaluateShellAllowlistWithAuthorization(
   const windows = isWindowsPlatform(params.platform);
   if (windows || !payload) {
     result.segments = [{ ...segment, inspection: result.segments }];
-  } else if (!payload.resolution?.shellLaunch) {
+  } else {
     payload.inspection = [segment, ...(payload.inspection ?? [])];
   }
   const matches = await matchDispatch(transport, params);
@@ -1524,6 +1567,7 @@ export async function evaluateShellAllowlistWithAuthorization(
       transport.effectiveArgv,
       params.platform,
       params.cwd,
+      true,
     );
     const resolution = payload?.resolution;
     if (

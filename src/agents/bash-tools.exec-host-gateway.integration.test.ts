@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect((await run("report")).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
     expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
-      `${launcher} ${path.basename(fs.realpathSync(shell)) === "sh" ? fs.realpathSync(shell) : shell} ./job.sh report`,
+      `${launcher} ${shell} ./job.sh report`,
     );
   });
 

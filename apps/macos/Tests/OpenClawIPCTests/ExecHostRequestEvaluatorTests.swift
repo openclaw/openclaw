@@ -4,6 +4,54 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test(arguments: ["unchanged", "retarget", "edit", "replace"])
+    func `retained launcher preflight`(change: String) async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? files.removeItem(at: root) }
+        let outer = root.appendingPathComponent("env")
+        let inner = root.appendingPathComponent("bin/env")
+        let marker = root.appendingPathComponent("started")
+        try files.createDirectory(at: inner.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createSymbolicLink(atPath: inner.path, withDestinationPath: "/usr/bin/env")
+        let script = "#!/bin/sh\n/usr/bin/touch started\nexec \"$@\"\n"
+        try script.write(to: outer, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: outer.path)
+        let command = [outer.path, "--", inner.path, "--", "/usr/bin/true"]
+        let env = ["PATH": "/usr/bin:/bin"]
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        let resolutions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: cwd.path, env: env)
+        let selected = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: resolutions))
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(resolutions)
+        if change == "retarget" {
+            try files.removeItem(at: inner)
+            try files.createSymbolicLink(atPath: inner.path, withDestinationPath: "/usr/bin/true")
+        } else if change == "edit" {
+            let handle = try FileHandle(forWritingTo: outer)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("exit 1\n".utf8))
+            try handle.close()
+        } else if change == "replace" {
+            try script.write(to: outer, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: outer.path)
+        }
+        let result = await ExecHostExecutor.runApprovedCommand(
+            authorization: .currentPolicy(evaluatedSecurity: .full, evaluatedAsk: .off, basis: nil),
+            command: selected,
+            cwd: cwd,
+            env: env,
+            timeout: 2,
+            executableSnapshots: snapshots)
+        #expect(files.fileExists(atPath: marker.path) == (change == "unchanged"))
+        if change == "unchanged" {
+            #expect(result.preflightError == nil)
+        } else {
+            #expect(result.preflightError?.contains("approved executable changed") == true)
+        }
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,

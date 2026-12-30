@@ -335,9 +335,9 @@ Rerun in the original directory, select **Always allow here**, and verify before
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
-- Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
+- Every part of a chain (`&&`, `||`, `;`) must be allowed.
+- Redirection and command substitution (`$()` and backticks) are unsupported. Single-quote literal text.
+- Assignments (`NAME=value cmd` or `NAME=value; cmd`) need more than the allowlist, even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
 - The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
@@ -348,7 +348,8 @@ Verified system `env` without modifiers needs only child approval.
 For wrapped Windows shells, approve shell arguments and use absolute paths.
 
 For unattended jobs, approve private wrappers and interpreters by exact path,
-arguments, and working directory.
+arguments, and working directory. If an older node can't identify `env` or `nice`,
+specify its installed path or update the node. Required permissions still apply.
 
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or commands with blank arguments may offer only **Allow once** or **Deny**.

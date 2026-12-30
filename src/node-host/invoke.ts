@@ -19,6 +19,7 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  evaluateShellAllowlistWithAuthorization,
   getLegacyExecApprovalsAgentError,
   minSecurity,
   maxAsk,
@@ -34,8 +35,11 @@ import {
   type ExecApprovalsSnapshot,
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
-import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
-import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import { preparedLauncherBinding } from "../infra/exec-command-resolution.js";
+import {
+  extractShellWrapperCommand,
+  resolveShellWrapperTransportArgv,
+} from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -130,20 +134,26 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     if (!shellWrapper.command) {
       return { complete: false, patterns: [] };
     }
-    const authorizationPlan = await planShellAuthorization({
+    const analysis = await evaluateShellAllowlistWithAuthorization({
       command: shellWrapper.command,
+      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      transportArgv: params.argv,
+      allowlist: [],
+      safeBins: new Set(),
       cwd,
       env: params.env,
       platform: process.platform,
     });
-    if (!authorizationPlan.ok) {
+    if (!analysis.analysisOk) {
       return { complete: false, patterns: [] };
     }
-    const candidates = authorizationPlan.groups.flatMap((group) => group.candidates);
-    segments = candidates
-      .filter((candidate) => candidate.allowAlways)
-      .map((candidate) => candidate.sourceSegment);
-    complete = segments.length === candidates.length;
+    const candidates = analysis.authorizationPlan?.ok
+      ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
+      : undefined;
+    segments = analysis.segments.filter(
+      (_, index) => !candidates || candidates[index]?.allowAlways,
+    );
+    complete = segments.length === analysis.segments.length;
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -158,7 +168,30 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     platform: process.platform,
     strictInlineEval: params.strictInlineEval,
   });
-  return { ...coverage, complete: coverage.complete && complete };
+  const launchers = [
+    ...(segments[0]?.resolution?.transport ?? []),
+    ...segments.flatMap(({ resolution }) => resolution?.dispatch ?? []),
+  ];
+  const dispatch =
+    cwd && process.platform !== "win32"
+      ? launchers.flatMap((launcher, index) => {
+          const { resolvedPath: invocation, resolvedRealPath: target } = launcher;
+          return invocation && target
+            ? [
+                {
+                  invocation,
+                  target,
+                  binding: preparedLauncherBinding(params.argv, cwd, index, launcher),
+                },
+              ]
+            : [];
+        })
+      : [];
+  return {
+    ...coverage,
+    complete: coverage.complete && complete,
+    ...(dispatch.length && dispatch.length === launchers.length ? { dispatch } : {}),
+  };
 }
 
 export type { NodeInvokeRequestPayload } from "./invoke-types.js";

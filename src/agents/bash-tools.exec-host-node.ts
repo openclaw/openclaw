@@ -175,7 +175,13 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
-    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
+    const launcher = approvalAnalysis.unverifiedLegacyLauncher;
+    const recovery = launcher
+      ? `. The node did not identify the launcher. Specify the installed path for ${launcher} or update the node. Keep all required launcher and command permissions.`
+      : "";
+    throw execHostShared.execDeniedError(
+      `exec denied: host=node allowlist miss (ask=off)${recovery}`,
+    );
   }
   if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
     throw execHostShared.execDeniedError(

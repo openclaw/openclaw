@@ -617,6 +617,13 @@ describe("node host invoke", () => {
       expect(payload.allowAlwaysCoverage?.patterns?.[0]?.pattern).toBe(
         fs.realpathSync("/bin/echo"),
       );
+      const wrapped = await invokeCommand("system.run.prepare", {
+        command: ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "/bin/echo ok"],
+      });
+      expect(JSON.parse(wrapped.result?.payloadJSON ?? "{}").allowAlwaysCoverage).toMatchObject({
+        complete: true,
+        patterns: [{ pattern: "/usr/bin/nice" }, { pattern: fs.realpathSync("/bin/echo") }],
+      });
     },
   );
 

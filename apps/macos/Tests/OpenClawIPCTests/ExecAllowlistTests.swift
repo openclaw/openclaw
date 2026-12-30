@@ -765,6 +765,54 @@ struct ExecAllowlistTests {
             #expect(ExecAllowlistMatcher.matchAll(entries: [child, wrapper], resolutions: resolutions).count == 2)
             #expect(ExecCommandResolution.bindForAllowlistExecution(
                 command: command, rawCommand: nil, resolutions: resolutions) == command)
+            let saved = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: root.path, env: nil)
+            #expect(saved.map(\.pattern) == [target.path, tool])
+            let entries = saved.map { ExecAllowlistEntry(pattern: $0.pattern, argPattern: $0.argPattern) }
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions).count == 2)
+            let other = root.appendingPathComponent("other-\(name)").appendingPathComponent(name)
+            try FileManager.default.createDirectory(
+                at: other.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: other, withDestinationURL: target)
+            let changed = ExecCommandResolution.resolveForAllowlist(
+                command: [other.path] + command.dropFirst(), rawCommand: nil, cwd: root.path, env: nil)
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: changed).isEmpty)
+            try FileManager.default.removeItem(at: launcher)
+            try FileManager.default.createSymbolicLink(atPath: launcher.path, withDestinationPath: tool)
+            let captured = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: root.path, env: nil, selection: (resolutions, command))
+            #expect(captured == saved)
+            let redirected = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: root.path, env: nil)
+            #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: redirected).isEmpty)
+        }
+    }
+
+    @Test func `saved child invocation under env`() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tool = "/usr/bin/printf"
+        let commands = try [tool, "alternate", "printf"].map { token in
+            if token == tool { return ["/usr/bin/env", tool, "ok"] }
+            let link = root.appendingPathComponent(token)
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: tool)
+            return ["/usr/bin/env", link.path, "ok"]
+        }
+        for original in commands {
+            let entries = ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: original, cwd: root.path, env: nil)
+                .map { ExecAllowlistEntry(pattern: $0.pattern, argPattern: $0.argPattern) }
+            for command in commands {
+                let positions = ExecCommandResolution.resolveForAllowlist(
+                    command: command, rawCommand: nil, cwd: root.path, env: nil)
+                let matches = ExecAllowlistMatcher.matchAll(entries: entries, resolutions: positions)
+                #expect(matches.count == (original == command ? 1 : 0))
+                #expect(ExecCommandResolution.bindForAllowlistExecution(
+                    command: command, rawCommand: nil, resolutions: positions) == Array(command.dropFirst()))
+            }
         }
     }
 

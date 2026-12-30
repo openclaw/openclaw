@@ -37,6 +37,12 @@ enum ExecHostExecutor {
         let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self))
+        if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: cannot verify the selected executables",
+                reason: "approval-required")
+        }
         let approvalSource = validatedRequest.approvalSource
         let security = ExecHostRequestEvaluator.effectiveSecurity(
             context: context,
@@ -77,9 +83,7 @@ enum ExecHostExecutor {
                     reason: "approval-cancelled")
             }
 
-            if decision != .deny {
-                explicitlyApproved = true
-            }
+            explicitlyApproved = explicitlyApproved || decision != .deny
             persistAllowlist = decision == .allowAlways
 
             switch ExecHostRequestEvaluator.evaluate(

@@ -33,7 +33,36 @@ export type ExecutableResolution = {
   executableName: string;
 };
 
-type ShellLauncher = ExecutableResolution & { argv: string[] };
+export type ShellLauncher = ExecutableResolution & { argv: string[] };
+
+export function installedNodeLauncherName(launcher: ShellLauncher) {
+  const name = path.posix.basename(launcher.rawExecutable);
+  const installed = (value?: string) => value === `/usr/bin/${name}` || value === `/bin/${name}`;
+  return installed(launcher.resolvedPath) && installed(launcher.resolvedRealPath)
+    ? name
+    : undefined;
+}
+
+export function preparedLauncherBinding(
+  argv: readonly string[],
+  cwd: string,
+  index: number,
+  launcher: ShellLauncher,
+) {
+  return crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        argv,
+        cwd,
+        index,
+        launcher.argv,
+        launcher.resolvedPath,
+        launcher.resolvedRealPath,
+      ]),
+    )
+    .digest("hex");
+}
 
 export type CommandResolution = {
   kind: "command";
@@ -42,6 +71,7 @@ export type CommandResolution = {
   effectiveArgv?: string[];
   wrapperChain?: string[];
   dispatch?: ShellLauncher[];
+  transport?: ShellLauncher[];
   shellLaunch?: Awaited<ReturnType<typeof resolveExternalLaunchers>>;
   policyBlocked?: boolean;
   blockedWrapper?: string;
@@ -330,6 +360,7 @@ export async function resolveExternalLauncher(
 
 export async function resolveExternalLaunchers(params: {
   argv: string[];
+  dispatch?: ShellLauncher[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand: boolean;
@@ -368,7 +399,14 @@ export async function resolveExternalLaunchers(params: {
       }
       blocksScript ||= shellPosition && wrapper === "builtin";
       shellPosition = false;
-      launchers.push(await resolveExternalLauncher(sourceArgv, lookup));
+      const selected =
+        position === "command" &&
+        params.dispatch?.find(
+          (entry) =>
+            entry.argv.length === sourceArgv.length &&
+            entry.argv.every((arg, i) => sourceArgv[i] === arg),
+        );
+      launchers.push(selected || (await resolveExternalLauncher(sourceArgv, lookup)));
     }
     if (position !== "command") {
       launchers.push(await resolveExternalLauncher(plan.argv, lookup));
@@ -528,10 +566,15 @@ export function buildCwdBoundHashedArgPattern(
   argv: string[],
   cwd: string,
   platform?: string | null,
+  invocation?: ExecutableResolution,
 ): string {
   const normalizedCwd = normalizeGrantCwd(cwd, platform);
   const subject = `${Buffer.byteLength(normalizedCwd, "utf8")}\x00${normalizedCwd}\x00${renderGeneratedHashedArgPatternSubject(argv)}`;
-  const digest = crypto.createHash("sha256").update(subject, "utf8").digest("hex");
+  const hash = crypto.createHash("sha256");
+  if (invocation?.resolvedPath && invocation.resolvedPath !== invocation.resolvedRealPath) {
+    hash.update(`alias\0${invocation.resolvedPath}\0`);
+  }
+  const digest = hash.update(subject, "utf8").digest("hex");
   return `${CWD_BOUND_HASHED_ARG_PATTERN_PREFIX}${digest}`;
 }
 
@@ -614,6 +657,7 @@ export function matchAllowlist(
   argv?: string[],
   platform?: string | null,
   cwd?: string,
+  retainInvocation = false,
 ): ExecAllowlistEntry | null {
   if (!entries.length) {
     return null;
@@ -667,7 +711,12 @@ export function matchAllowlist(
       if (cwd === undefined) {
         continue;
       }
-      cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform);
+      cwdBoundHash ??= buildCwdBoundHashedArgPattern(
+        argv,
+        cwd,
+        platform,
+        retainInvocation ? resolution : undefined,
+      );
       if (entry.argPattern === cwdBoundHash) {
         return entry;
       }

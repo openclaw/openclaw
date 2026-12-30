@@ -438,6 +438,38 @@ it.each([
   ).toStrictEqual([]);
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps saved launcher and child grants specific to the authorized invocation and target",
+  async () => {
+    const f = fixture();
+    const tool = f.exe("report");
+    const launcher = f.exe("nice");
+    const selected = path.join(f.dir, "selected");
+    fs.mkdirSync(selected);
+    for (const [target, name] of [
+      [tool, "alternate"],
+      [tool, "report"],
+      [launcher, "nice"],
+      [launcher, "env"],
+    ] as const) {
+      const link = path.join(selected, name);
+      fs.symlinkSync(target, link);
+      const command = (token: string) =>
+        target === tool ? `/usr/bin/env ${token} item` : `${token} ${tool} item`;
+      const original = [...(await f.persist(command(target))).entries];
+      const alias = [...(await f.persist(command(link))).entries];
+      await f.expectAllowed(command(target), original, true);
+      await f.reject(command(link), original);
+      await f.expectAllowed(command(link), alias, true);
+      await f.reject(command(target), alias);
+      fs.unlinkSync(link);
+      fs.symlinkSync(f.exe("replacement"), link);
+      await f.reject(command(link), alias);
+      fs.unlinkSync(link);
+    }
+  },
+);
+
 it("matches persisted shell script paths through dispatch wrappers", async () => {
   if (process.platform === "win32") {
     return;

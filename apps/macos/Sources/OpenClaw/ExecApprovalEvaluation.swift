@@ -247,15 +247,16 @@ enum ExecApprovalEvaluator {
             rawCommand: allowlistRawCommand,
             cwd: effectiveCwd,
             env: env)
-        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
-            command: command,
-            cwd: effectiveCwd,
-            env: env,
-            rawCommand: allowlistRawCommand)
         let boundCommand = ExecCommandResolution.bindForAllowlistExecution(
             command: command,
             rawCommand: allowlistRawCommand,
             resolutions: allowlistResolutions)
+        let allowAlwaysPatterns = ExecCommandResolution.resolveAllowAlwaysPatterns(
+            command: command,
+            cwd: effectiveCwd,
+            env: env,
+            rawCommand: allowlistRawCommand,
+            selection: (allowlistResolutions, boundCommand))
         let allowlistMatches = ExecAllowlistMatcher.matchAll(
             entries: approvals.allowlist,
             resolutions: allowlistResolutions)

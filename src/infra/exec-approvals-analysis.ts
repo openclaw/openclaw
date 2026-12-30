@@ -64,10 +64,12 @@ export function resolvePlannedSegmentArgv(
   const realPath = execution?.resolvedRealPath?.trim();
   const lookupPath = execution?.resolvedPath?.trim();
   const resolvedExecutable =
-    (dispatch || options?.safeBin || (execution && isShellApplet(execution))) &&
-    realPath &&
     lookupPath &&
-    path.basename(realPath) !== path.basename(lookupPath)
+    (dispatch ||
+      segment.resolution?.transport ||
+      ((options?.safeBin || (execution && isShellApplet(execution))) &&
+        realPath &&
+        path.basename(realPath) !== path.basename(lookupPath)))
       ? lookupPath
       : (realPath ?? lookupPath ?? "");
   if (resolvedExecutable) {
@@ -90,10 +92,7 @@ export function resolvePlannedSegmentArgv(
     ) {
       return null;
     }
-    prefix.push(
-      path.basename(target) === path.basename(invoked) ? target : invoked,
-      ...launcher.argv.slice(1, offset),
-    );
+    prefix.push(invoked, ...launcher.argv.slice(1, offset));
   }
   return [...prefix, ...argv];
 }
