@@ -379,18 +379,61 @@ function readLabeledReply(
     if (!lines.every((line) => /^\d+\.(?:\s|$)/.test(line))) {
       return undefined;
     }
-    const areExactOptions = lines.every((line, index) =>
-      questions[index]?.options?.some(({ label: name, value }) => line === name || line === value),
-    );
-    return questions.map((question, index) =>
-      areExactOptions && lines[index] ? readAnswer(lines[index], question) : [],
-    );
+    const { answers } = readUserInputAnswers(questions, inputText, readAnswer);
+    const read = questions.map(({ id }) => answers[id]?.answers ?? []);
+    const complete = [
+      readCompleteHeadings(questions, lines, readAnswer),
+      readCompleteChoices(questions, lines),
+    ].filter((values) => values !== undefined);
+    const isClear =
+      complete.length > 0 &&
+      complete.every((values) => JSON.stringify(values) === JSON.stringify(read));
+    return isClear ? read : questions.map(() => []);
   }
   const isClear = labels.every((match) => match && questions[Number(match[1]) - 1]);
   return questions.map((question, index) => {
     const [match, repeated] = labels.filter((entry) => Number(entry?.[1]) === index + 1);
     return isClear && match?.[2] && !repeated ? readAnswer(match[2], question) : [];
   });
+}
+
+function readCompleteHeadings(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  lines: readonly string[],
+  readAnswer: UserInputAnswerReader,
+): string[][] | undefined {
+  const entries = lines.flatMap((line) => [...parseKeyedAnswers(line)]);
+  const matches = questions.map(({ id, header, question }) =>
+    entries.filter(([key]) =>
+      [id, header, question].some((heading) => heading.toLowerCase() === key),
+    ),
+  );
+  const isComplete =
+    lines.length === questions.length &&
+    matches.every((found) => found.length === 1) &&
+    new Set(matches.flat()).size === lines.length;
+  return isComplete
+    ? questions.map((question, index) => readAnswer(matches[index]?.[0]?.[1] ?? "", question))
+    : undefined;
+}
+
+function readCompleteChoices(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  lines: readonly string[],
+): string[][] | undefined {
+  const choices = questions.map((question, index) =>
+    readAskUserAnswer(lines[index] ?? "", question),
+  );
+  const isComplete =
+    lines.length === questions.length &&
+    questions.every(({ options }, index) => {
+      const values = choices[index] ?? [];
+      return (
+        values.length > 0 &&
+        values.every((choice) => options?.some(({ label, value }) => (value ?? label) === choice))
+      );
+    });
+  return isComplete ? choices : undefined;
 }
 
 function normalizeAgentHarnessUserInputAnswers(

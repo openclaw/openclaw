@@ -97,19 +97,43 @@ describe.each([
       expected: { first: ["1."], second: ["2."] },
     },
     {
-      name: "keeps exact options and values starting with a number",
+      name: "keeps complete choices starting with a number",
       questions: [
-        {
-          ...question("data", "Data"),
-          options: [
-            { label: "Keep", value: "1. keep" },
-            { label: "Drop", value: "2. drop" },
-          ],
-        },
-        question("logs", "Logs", ["1. Drop", "2. Keep"]),
+        question("low", "Risk", ["1. Low", "2. High"]),
+        question("high", "Cost", ["1. Low", "2. High"]),
       ],
-      reply: "2. drop\n\n1. Drop",
-      expected: { data: ["2. drop"], logs: ["1. Drop"] },
+      reply: "1. low\n2. high",
+      expected: { low: ["1. Low"], high: ["2. High"] },
+    },
+    {
+      name: "keeps values and several choices starting with a number",
+      questions: [
+        { ...question("data", "Data"), options: [{ label: "Keep", value: "1. keep" }] },
+        { ...question("checks", "Checks", ["1. Unit", "2. Lint"]), multiSelect: true },
+      ],
+      reply: "1. keep\n2. lint, 1. unit",
+      expected: { data: ["1. keep"], checks: ["2. Lint", "1. Unit"] },
+    },
+    {
+      name: "keeps complete headings starting with a number",
+      questions: [question("region", "1. Region"), question("mode", "2. Mode")],
+      reply: "2. Mode: Fast\n1. Region: East",
+      expected: { region: ["East"], mode: ["Fast"] },
+    },
+    {
+      name: "asks again when headings and choices disagree",
+      questions: [
+        question("region", "1. Region", ["1. Region: East"]),
+        question("mode", "2. Mode", ["2. Mode: Fast"]),
+      ],
+      reply: "1. Region: East\n2. Mode: Fast",
+      expected: { region: [], mode: [] },
+    },
+    {
+      name: "asks again when one line has a heading and one is a choice",
+      questions: [question("region", "1. Region"), question("mode", "Mode", ["2. Fast"])],
+      reply: "1. Region: East\n2. Fast",
+      expected: { region: [], mode: [] },
     },
     {
       name: "asks again when only one line is an exact option",
