@@ -1,6 +1,7 @@
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { readReplyDispatcherSilentProgress } from "../dispatch-dispatcher.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
@@ -55,10 +56,12 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   inputParams: DispatchFromConfigParams,
   allowActiveQueueResolution: boolean,
 ): Promise<DispatchFromConfigResult> {
+  const adoptSilentProgressDraft = readReplyDispatcherSilentProgress(inputParams.dispatcher);
+  const replyOptions = prepareInternalGetReplyOptions(inputParams.replyOptions, inputParams.ctx);
   const source = await prepareReplySourceInput(
     inputParams.ctx,
     inputParams.cfg,
-    prepareInternalGetReplyOptions(inputParams.replyOptions, inputParams.ctx),
+    adoptSilentProgressDraft ? { ...replyOptions, adoptSilentProgressDraft } : replyOptions,
   );
   const params = { ...inputParams, replyOptions: source.options };
   const messageAuditTerminal = createInboundMessageAuditTerminal(params);

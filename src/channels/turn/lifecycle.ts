@@ -395,6 +395,18 @@ async function dispatchChannelTurnWithDeliveryOwner(
       agentRun = [start.runId, start.executionIdentityToken];
     }),
   };
+  const prepareProgress = delivery.preparePayload?.bind(delivery);
+  const adoptSilentProgressDraft: InternalGetReplyOptions["adoptSilentProgressDraft"] =
+    prepareProgress && replyOptions.adoptQueuedFollowupProgressDraft
+      ? async (adopt) => {
+          let adopted = false;
+          await prepareProgress(
+            {},
+            { kind: "final", adoptProgressDraft: (draft) => (adopted = adopt(draft)) },
+          );
+          return adopted;
+        }
+      : undefined;
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
     : undefined;
@@ -634,6 +646,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
                 cfg: params.cfg,
                 ...(ownership === "routed-delivery"
                   ? {
+                      adoptSilentProgressDraft,
                       ...(params.admission?.kind === "observeOnly"
                         ? { suppressOutboundHooks: true as const }
                         : {}),

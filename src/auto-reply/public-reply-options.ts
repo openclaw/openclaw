@@ -41,6 +41,7 @@ export function publicReplyOptions(
     return undefined;
   }
   const publicOptions = { ...options };
+  Reflect.deleteProperty(publicOptions, "adoptSilentProgressDraft");
   Reflect.deleteProperty(publicOptions, "replyExpectation");
   Reflect.deleteProperty(publicOptions, "internalEventExecution");
   Reflect.deleteProperty(publicOptions, "onReplyOperationAdmitted");

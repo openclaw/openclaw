@@ -149,6 +149,13 @@ export async function runTelegramDispatchTurn(
           }),
           dispatchReplyFromConfig: turn.opts.dispatchReplyFromConfig,
           delivery: {
+            preparePayload: async (payload, info) => {
+              if (info.adoptProgressDraft && Object.keys(payload).length === 0) {
+                await enqueueDraftEvent(turn, () => adoptProgressDraft(turn, undefined, info));
+                return null;
+              }
+              return payload;
+            },
             deliverWithProviderMessageSending: (payload, info) =>
               enqueueDraftEvent(turn, () => deliverReply(turn, payload, info), "delivery"),
             deliverPreparedWithProviderMessageSending: (plan, info) =>
@@ -273,11 +280,7 @@ function holdQueuedNotice(turn: Turn): () => void {
 
 type DispatchReplyOptions = NonNullable<
   ChannelInboundTurnPlan<"provider_message_sending">["replyOptions"]
-> & {
-  adoptSilentProgressDraft: (
-    adopt: NonNullable<Parameters<typeof adoptProgressDraft>[2]["adoptProgressDraft"]>,
-  ) => Promise<boolean>;
-};
+>;
 
 function createTelegramDispatchReplyOptions(
   turn: Turn,
@@ -425,10 +428,6 @@ function createTelegramDispatchReplyOptions(
     },
     adoptQueuedFollowupProgressDraft: (payload, adopt) =>
       adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
-    adoptSilentProgressDraft: async (adopt) =>
-      (await enqueueDraftEvent(turn, () =>
-        adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
-      )) === true,
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;
