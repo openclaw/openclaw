@@ -183,7 +183,7 @@ function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
     "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there:",
     "openclaw channels status --probe",
     target.override
-      ? `To check this computer's Gateway instead, unset OPENCLAW_GATEWAY_URL and run ${localProbe}. To keep the override, the check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.`
+      ? "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway."
       : undefined,
   ]
     .filter(Boolean)

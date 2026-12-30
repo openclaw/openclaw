@@ -123,7 +123,7 @@ const separateGateway = [
   "openclaw channels status --probe",
 ];
 const overrideHint =
-  "To check this computer's Gateway instead, unset OPENCLAW_GATEWAY_URL and run openclaw --profile work channels status --probe. To keep the override, the check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.";
+  "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway.";
 
 async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
   await runChannelsAddWizardFlow({
@@ -187,22 +187,35 @@ it("sends terminal setup in remote mode to the Gateway's own environment", async
   }
 });
 
+const localGateway: OpenClawConfig = { gateway: { mode: "local", port: 19555 } };
 it.each([
-  ["this profile's own local port, which can be an SSH tunnel", "ws://127.0.0.1:19555"],
-  ["another address", "wss://gateway.example.test"],
-  ["another local port", "ws://127.0.0.1:19556"],
-])("ends terminal setup for an OPENCLAW_GATEWAY_URL set to %s", async (_name, url) => {
-  vi.stubEnv("OPENCLAW_PROFILE", "work");
-  vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
-  try {
-    const prompter = await runTerminalSetup({ gateway: { mode: "local", port: 19555 } });
+  [
+    "this profile's own local port, which can be an SSH tunnel",
+    "ws://127.0.0.1:19555",
+    localGateway,
+  ],
+  ["another address", "wss://gateway.example.test", localGateway],
+  ["another local port", "ws://127.0.0.1:19556", localGateway],
+  [
+    "another address in remote mode",
+    "wss://override.example.test",
+    { gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } } },
+  ],
+] as const)(
+  "ends terminal setup for an OPENCLAW_GATEWAY_URL set to %s",
+  async (_name, url, config) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", url);
+    try {
+      const prompter = await runTerminalSetup(config);
 
-    expect(prompter.plain).toHaveBeenCalledWith([...separateGateway, overrideHint].join("\n"));
-    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+      expect(prompter.plain).toHaveBeenCalledWith([...separateGateway, overrideHint].join("\n"));
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it.each([
   {
