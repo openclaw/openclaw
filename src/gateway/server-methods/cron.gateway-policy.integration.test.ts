@@ -2215,6 +2215,10 @@ it.each(["ownerless", "someone else's"])(
         "can't be handed over any more",
       );
       expect(await readJobs()).toEqual(before);
+      const offered = async (client: GatewayClient) =>
+        (await call(client, "cron.get", { id: job.id }))[1];
+      expect(await offered(admin)).toMatchObject({ canAcceptTransfer: true });
+      expect(await offered(tokenAdmin)).not.toMatchObject({ canAcceptTransfer: true });
       await rpc(admin, request);
       expect((await readJobs()).jobs[0]).toMatchObject({
         ownerProfileId: "gateway-owner",

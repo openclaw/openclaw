@@ -24,7 +24,7 @@ const UNREADABLE_GUEST_LIMIT = {
   source: { agentId: id, sessionId: id, lifecycleRevision: null, creatorProfileId: id, root: id },
 };
 const UNKNOWN_PERSON_ERROR =
-  "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
+  "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.";
 
 function savedSnapshot(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) {

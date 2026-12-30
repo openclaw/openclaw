@@ -73,7 +73,7 @@ export function resolveCronTakeover(
   if (job.streamExecutionHost === "sandbox") {
     return "recreate";
   }
-  if (!id || id === GATEWAY_OWNER_PROFILE_ID) {
+  if (!id || (id === GATEWAY_OWNER_PROFILE_ID && !job.canAcceptTransfer)) {
     return job.ownerProfileId ? "signIn" : undefined;
   }
   return "ready";

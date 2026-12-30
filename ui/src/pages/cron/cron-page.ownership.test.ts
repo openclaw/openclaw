@@ -550,6 +550,7 @@ async function openTakeover(
   options: {
     viewer?: string;
     turnOn?: () => CronJob;
+    taken?: Partial<CronJob>;
     scopes?: string[];
   } = {},
 ) {
@@ -572,6 +573,7 @@ async function openTakeover(
         ownerProfileId: patch.ownerProfileId,
         enabled: current.enabled && current.payload.kind !== "command",
         configRevision: "taken",
+        ...options.taken,
       });
     },
   });
@@ -653,6 +655,34 @@ it.each([
   expect(page.querySelector(shown("take-over"))).toBeNull();
 });
 
+it.each([true, false])(
+  "drops the previous owner's model after a takeover (unsaved text: %s)",
+  async (unsaved) => {
+    const { page, takeOver } = await openTakeover(
+      scheduledJob("weekly", {
+        ownerProfileId: "alex",
+        configRevision: "initial",
+        payload: { kind: "agentTurn", message: "digest", model: "openai/previous-owner" },
+        state: { lastRunStatus: "error", lastError: refusal("requester-access-ended") },
+      }),
+      { taken: { payload: { kind: "agentTurn", message: "digest" }, state: {} } },
+    );
+    expect(page.cron.cronForm.payloadModel).toBe("openai/previous-owner");
+    expect(page.querySelector(shown("lost-access"))).not.toBeNull();
+    if (unsaved) {
+      page.patchForm({ payloadText: "My unsaved prompt" });
+      await page.settle();
+    }
+    await takeOver();
+    expect(page.cron.cronForm).toMatchObject({
+      payloadModel: "",
+      payloadText: unsaved ? "My unsaved prompt" : "digest",
+    });
+    expect(page.cron.cronFormEdited).toBe(unsaved);
+    expect(page.querySelector(shown("lost-access"))).toBeNull();
+  },
+);
+
 it("says why a command taken over is still off when it can't be turned on", async () => {
   const { page, takeOver } = await openTakeover(
     scheduledJob("weekly", {
@@ -697,6 +727,13 @@ it.each([
     job: {},
     says: "To take over this automation, sign in with your own profile.",
     button: false,
+  },
+  {
+    name: "another person's (verified)",
+    viewer: "gateway-owner",
+    job: { canAcceptTransfer: true },
+    says: "Owner: Alex",
+    button: true,
   },
   {
     name: "another person's",

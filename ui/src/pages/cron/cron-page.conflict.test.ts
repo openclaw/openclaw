@@ -90,6 +90,7 @@ it.each([
     expect(request).toHaveBeenCalledWith("cron.get", { id: staleJob.id });
     expect(page.cron).toMatchObject({ cronJobs: [], cronJobsTotal: 0 });
     expect(dom.inputValue(page, "#cron-name")).toBe("My stale edit");
+    expect(page.cron.cronForm.description).toBe("Latest Gateway definition");
     expect(dom.text(page, ".cron-detail-title")).toBe("Edit automation");
     expect(page.querySelector('.cron-page[data-view="edit"]')).not.toBeNull();
     expect(page.textContent).toContain(

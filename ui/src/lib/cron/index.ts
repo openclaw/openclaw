@@ -514,8 +514,7 @@ async function updateCronJobDefinition(
       state.cronEditingJob?.id === job.id &&
       state.cronEditingJob.configRevision === job.configRevision
     ) {
-      const nextForm = { ...state.cronForm, enabled: updatedJob.enabled };
-      setCronEditState(state, updatedJob, nextForm, state.cronFormEdited);
+      replaceEditedCronJob(state, updatedJob);
     }
     if (warning) {
       reportFeedback(warning, "cronNotice");
@@ -561,11 +560,33 @@ async function updateCronJobDefinition(
 }
 
 function replaceEditedCronJob(state: CronState, job: CronJob) {
-  if (state.cronFormEdited) {
-    setCronEditState(state, job, { ...state.cronForm, enabled: job.enabled }, true);
-  } else {
+  const { cronForm: form, cronEditingJob: previous } = state;
+  if (!state.cronFormEdited || !previous) {
     startCronEdit(state, job);
+    return;
   }
+  const before = editFormFor(state, previous);
+  const draft = editFormFor(state, job);
+  const sameKind =
+    before.payloadKind === draft.payloadKind && before.scheduleKind === draft.scheduleKind;
+  for (const [key, value] of Object.entries(form)) {
+    if (
+      key !== "enabled" &&
+      key !== "originalScheduleAt" &&
+      (!sameKind || value !== Reflect.get(before, key))
+    ) {
+      Reflect.set(draft, key, value);
+    }
+  }
+  setCronEditState(state, job, draft, true);
+}
+
+function editFormFor(state: CronState, job: CronJob) {
+  const form = jobToForm(job, state.cronForm);
+  if (state.cronEditingDisplayName) {
+    form.name = job.displayName ?? job.name;
+  }
+  return form;
 }
 
 async function reloadCronJobsSnapshot(state: CronState) {
@@ -719,14 +740,10 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
 }
 
 export function startCronEdit(state: CronState, job: CronJob) {
-  const form = jobToForm(job, state.cronForm);
   state.cronEditingDisplayName =
     !isReadOnlyCronPayload(job.payload) &&
     !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
-  if (state.cronEditingDisplayName) {
-    form.name = job.displayName ?? job.name;
-  }
-  setCronEditState(state, job, form);
+  setCronEditState(state, job, editFormFor(state, job));
 }
 
 function buildCloneName(name: string, existingNames: Set<string>) {

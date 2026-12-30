@@ -4,6 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
@@ -531,6 +532,10 @@ export function planCronJobMutation(
       }
       retireTransferredCronAuthority(nextJob);
       delete nextJob.systemEventAccount;
+      const failure = nextJob.state.lastError;
+      if (readOperatorRefusalCause(failure) || failure?.startsWith("This automation ")) {
+        delete nextJob.state.lastError;
+      }
     }
     const transferError =
       previousJob && !previousJob.enabled && nextJob.enabled

@@ -122,7 +122,9 @@ export function cronViewerAccess(
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
-    return { canManage };
+    const sharedAdmin =
+      human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter && human.admin;
+    return { canManage, ...(current && sharedAdmin ? { canAcceptTransfer: true } : {}) };
   }
   const offer =
     current &&
