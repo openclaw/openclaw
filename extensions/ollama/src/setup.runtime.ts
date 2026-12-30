@@ -13,6 +13,7 @@ import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
+  OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_MODEL,
   resolveOllamaSetupDefaultBaseUrl,
 } from "./defaults.js";
@@ -408,13 +409,14 @@ function isUsableOllamaChatModel(
   if (!configured) {
     return false;
   }
+  const contextWindow = configured.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
   return (
     Math.min(
-      configured.contextWindow,
-      configured.contextTokens ?? configured.contextWindow,
+      contextWindow,
+      configured.contextTokens ?? contextWindow,
       ((configured.api ?? "ollama") === "ollama"
         ? resolveOllamaConfiguredNumCtx(configured)
-        : undefined) ?? configured.contextWindow,
+        : undefined) ?? contextWindow,
     ) >= CONTEXT_WINDOW_HARD_MIN_TOKENS
   );
 }
