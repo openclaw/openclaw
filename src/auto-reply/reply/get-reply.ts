@@ -418,13 +418,44 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
+      let mediaProvider = provider;
+      let mediaModel = model;
+      if (
+        preprocessingState?.sessionEntry &&
+        !hasResolvedTurnModelOverride &&
+        !utilityModelSelectionLocked
+      ) {
+        const { modelOverride: storedMediaModelOverride } = await resolveReplyStoredModelSelection({
+          sessionEntry: preprocessingState.sessionEntry,
+          sessionStore: {},
+          sessionKey: preprocessingState.sessionKey,
+          parentSessionKey:
+            preprocessingState.sessionEntry.parentSessionKey ??
+            finalized.ModelParentSessionKey ??
+            finalized.ParentSessionKey,
+          defaultProvider,
+          defaultModel,
+          primaryProvider: provider,
+          primaryModel: model,
+          sessionModelSelectionLocked: utilityModelSelectionLocked,
+          hasResolvedTurnModelOverride,
+        });
+        if (storedMediaModelOverride) {
+          mediaProvider = storedMediaModelOverride.provider;
+          mediaModel = storedMediaModelOverride.model;
+        }
+      }
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
           recordAudioApiKeyFailures:
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
-          activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
+          activeModel: resolveActiveMediaModel(
+            mediaProvider,
+            mediaModel,
+            preparedModelCatalog?.entries,
+          ),
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
