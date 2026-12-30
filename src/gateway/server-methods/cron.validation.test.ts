@@ -824,19 +824,11 @@ describe("cron method validation", () => {
       },
       { context },
     );
-    expectCronReply(
-      respond,
-      expect.objectContaining({
-        total: 1,
-        jobs: [
-          expect.objectContaining({
-            id: "check",
-            sessionRelation: "source",
-            retirementRetentionMs: 2592000000,
-          }),
-        ],
-      }),
-    );
+    const page = requireRecord(respond.mock.calls[0]?.[1], "archive effects");
+    expect(page).toMatchObject({
+      total: 1,
+      jobs: [{ id: "check", sessionRelation: "source", retirementRetentionMs: 2592000000 }],
+    });
   });
 
   it("rejects caller-scoped cron.list for a foreign explicit agentId", async () => {
