@@ -24,9 +24,12 @@ it.each([
   expect(tokens).toMatchObject([{ type: "code", lang, text: code }]);
 });
 
-it.each(["~zod please summarize:\n1. parent\n   - child", "- [ ] todo\n- [x] done"])(
-  "extractMessageText keeps native lists from %j",
-  (markdown) => expect(extractMessageText(markdownToStory(markdown))).toBe(markdown),
+it.each([
+  "~zod please summarize:\n1. parent\n   - child",
+  "- [ ] todo\n- [x] done",
+  "> first\n> second\n>\n> third",
+])("extractMessageText keeps native structure from %j", (markdown) =>
+  expect(extractMessageText(markdownToStory(markdown))).toBe(markdown),
 );
 
 const MAX_DEPTH = 100;

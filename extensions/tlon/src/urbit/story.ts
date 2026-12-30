@@ -88,19 +88,19 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
-    pattern: /^\*\*\*(?![\s*])(.+?)(?<!\s)\*\*\*/,
+    pattern: /^\*\*\*(?![\s*])((?:(?!\*\*\*).)+)(?<!\s)\*\*\*/,
     render: (match) => ({
       bold: [{ italics: parseInlineMarkdown(expectDefined(match[1], "bold italic body capture")) }],
     }),
   },
   {
-    pattern: /^\*\*(?!\s)(.+?)(?<!\s)\*\*/,
+    pattern: /^\*\*(?!\s)((?:(?!\*\*).)+)(?<!\s)\*\*/,
     render: (match) => ({
       bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
     }),
   },
   {
-    pattern: /^__(?!\s)(.+?)(?<!\s)__(?![\p{L}\p{N}])/u,
+    pattern: /^__(?!\s)((?:(?!__).)+)(?<!\s)__(?![\p{L}\p{N}])/u,
     wordStart: true,
     render: (match) => ({
       bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
@@ -120,7 +120,7 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     }),
   },
   {
-    pattern: /^~~(?!\s)(.+?)(?<!\s)~~/,
+    pattern: /^~~(?!\s)((?:(?!~~).)+)(?<!\s)~~/,
     render: (match) => ({
       strike: parseInlineMarkdown(expectDefined(match[1], "strikethrough body capture")),
     }),
@@ -163,8 +163,8 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
 function parseInlineMarkdown(text: string): StoryInline[] {
   const result: StoryInline[] = [];
   let remaining = text;
+  let insideWord = false;
   while (remaining.length > 0) {
-    const insideWord = /[\p{L}\p{N}_]/u.test(text.charAt(text.length - remaining.length - 1));
     let consumed = 1;
     let inline: StoryInline = remaining.charAt(0);
     for (const rule of INLINE_MARKDOWN_RULES) {
@@ -182,6 +182,7 @@ function parseInlineMarkdown(text: string): StoryInline[] {
       }
     }
     result.push(inline);
+    insideWord = /[\p{L}\p{N}_]\p{M}*$/u.test(remaining.slice(0, consumed));
     remaining = remaining.slice(consumed);
   }
   return mergeAdjacentStrings(result);
@@ -585,14 +586,25 @@ export function markdownToStory(markdown: string): Story {
         if (quoteLine === undefined || !BLOCKQUOTE_LINE_PATTERN.test(quoteLine)) {
           break;
         }
-        quoteLines.push(quoteLine.slice(2));
+        const quoteText = quoteLine.slice(2);
+        quoteLines.push(quoteText.trim() ? quoteText : "");
         i++;
       }
-      const { inlines, imageBlocks } = parseInlinesWithBreaks(quoteLines.join("\n").trim());
-      if (inlines.length > 0) {
-        story.push({ inline: [{ blockquote: inlines }] });
+      if (quoteLines.every((quoteLine) => !quoteLine)) {
+        story.push({
+          inline: parseInlinesWithBreaks(quoteLines.map(() => ">").join("\n")).inlines,
+        });
+        continue;
       }
-      story.push(...imageBlocks);
+      const parts = quoteLines
+        .join("\n")
+        .split(/(\n{2,})/)
+        .map(parseInlinesWithBreaks);
+      const blockquote = parts.flatMap((part) => part.inlines);
+      if (blockquote.length > 0) {
+        story.push({ inline: [{ blockquote }] });
+      }
+      story.push(...parts.flatMap((part) => part.imageBlocks));
       continue;
     }
 

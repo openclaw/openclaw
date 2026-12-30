@@ -87,6 +87,13 @@ it.each<[string, Story]>([
       ...inline("after"),
     ],
   ],
+  [">\n>   text", inline({ blockquote: [{ break: null }, "  text"] })],
+  [
+    "> *first\n>\n> second*",
+    inline({ blockquote: ["*first", { break: null }, { break: null }, "second*"] }),
+  ],
+  [">", inline(">")],
+  ["**first ** and **last**", inline("**first ** and ", { bold: ["last"] })],
   ["***both*** done", inline({ bold: [{ italics: ["both"] }] }, " done")],
   ["- see **![chart](https://example.com/chart.png)**", [...inline("- see "), chart]],
   [
@@ -100,12 +107,14 @@ it.each<[string, Story]>([
 ])("renders Markdown without losing structure: %s", (markdown, expected) => {
   expect(markdownToStory(markdown)).toEqual(expected);
 });
-it.each(["5 * 3 * 2 = 30", "a ** b ** c", "1 ~~ 2 ~~ 3", "run snake_case_ and x__y__ now"])(
-  "keeps delimiters that are not emphasis: %s",
-  (markdown) => {
-    expect(markdownToStory(markdown)).toEqual(plain(markdown));
-  },
-);
+it.each([
+  "5 * 3 * 2 = 30",
+  "a ** b ** c",
+  "1 ~~ 2 ~~ 3",
+  "run snake_case_ and x__y__ or 𐐀_name_ or e\u0301_name_ now",
+])("keeps delimiters that are not emphasis: %s", (markdown) => {
+  expect(markdownToStory(markdown)).toEqual(plain(markdown));
+});
 
 it.each([
   ["intro\n- one\n- two\noutro"],

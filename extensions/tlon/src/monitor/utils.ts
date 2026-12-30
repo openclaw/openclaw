@@ -194,7 +194,7 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0, omitCode =
       return "@all";
     }
   }
-  if (topLevel && "break" in record) {
+  if ("break" in record) {
     return "\n";
   }
   const code = readStringField(record, "inline-code") || readStringField(record, "code");
@@ -234,7 +234,10 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0, omitCode =
   if (strike) {
     return `~~${inner}~~`;
   }
-  return `> ${inner}`;
+  return inner
+    .split("\n")
+    .map((line) => (line ? `> ${line}` : ">"))
+    .join("\n");
 }
 
 function extractInlineText(items: readonly unknown[], depth: number, omitCode: boolean): string {
