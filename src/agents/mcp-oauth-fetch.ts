@@ -38,7 +38,9 @@ export function withMcpOAuthBearer(params: {
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
-    const signal = init?.signal ?? request.signal;
+    const signal =
+      init?.signal ??
+      (input instanceof Request && init?.signal === undefined ? input.signal : request.signal);
     const requestUrl = request.url;
     if (new URL(requestUrl).origin !== resourceOrigin) {
       return await params.fetchFn(requestUrl, await toFetchInit(request, signal));
