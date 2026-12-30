@@ -23,6 +23,7 @@ export function createSessionEventRefreshCoordinator({
   let timer: ReturnType<typeof setTimeout> | 0 = 0;
   let nextAllowed = 0;
   let nextFirstWork = 0;
+  let checkFirstWork: (() => boolean) | undefined;
   let pending: object | null = null;
   let revision = 0;
   let queued = false;
@@ -41,7 +42,23 @@ export function createSessionEventRefreshCoordinator({
   };
 
   const arm = (debounce = true) => {
-    if (!active || pending || !needsRefresh() || timer) {
+    if (!active || pending || !needsRefresh() || (checkFirstWork && windowRead)) {
+      return;
+    }
+    if (checkFirstWork) {
+      const early =
+        retryAt === null &&
+        !windowWake?.retryAt &&
+        monotonicNow() >= nextFirstWork &&
+        checkFirstWork();
+      checkFirstWork = undefined;
+      if (early) {
+        clearTimer();
+        timer = setTimeout(() => start(true), 0);
+        return;
+      }
+    }
+    if (timer) {
       return;
     }
     const delay = debounce ? SESSION_EVENT_REFRESH_DEBOUNCE_MS * (1 - 0.2 * Math.random()) : 0;
@@ -93,6 +110,7 @@ export function createSessionEventRefreshCoordinator({
     revision += 1;
     clearTimer();
     queued = false;
+    checkFirstWork = undefined;
     retryAt = null;
   };
   const acceptWindowExpiry = (receipt: SessionWindowExpiry | null | undefined, append = false) => {
@@ -169,6 +187,8 @@ export function createSessionEventRefreshCoordinator({
         }
         if (windowWake?.queued) {
           arm(false);
+        } else if (checkFirstWork) {
+          arm();
         }
       };
     },
@@ -190,18 +210,10 @@ export function createSessionEventRefreshCoordinator({
       clearTimer();
       arm(false);
     },
-    schedule(firstWork = false) {
+    schedule(firstWork?: () => boolean) {
       queued = true;
-      if (
-        firstWork &&
-        retryAt === null &&
-        !windowWake?.retryAt &&
-        monotonicNow() >= nextFirstWork
-      ) {
-        start(true);
-      } else {
-        arm();
-      }
+      checkFirstWork ??= firstWork;
+      arm();
     },
     setActive(next: boolean, markDirty = false) {
       active = next;

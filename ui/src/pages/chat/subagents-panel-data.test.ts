@@ -2043,41 +2043,62 @@ describe("subagent roster pages and selected membership", () => {
   it("keeps an inspected worker while its working and finished windows settle separately", async () => {
     const active = runningChild("settling");
     const next = runningChild("next");
+    const removed = runningChild("removed");
     const older = child("older");
-    const done = { ...active, hasActiveRun: false, activeRunIds: [], status: "done" } as const;
+    const done = child("settling");
     const confirmed = createDeferred<SessionsListResult>();
-    let settled = false;
+    let working = [active, next, removed];
     const f = fixture(
       (params) =>
         params.subagentView === "working"
-          ? page(settled ? [next] : [active])
-          : params.subagentView === "finished" && settled
+          ? page(working)
+          : working.length < 3
             ? confirmed.promise
             : page([older]),
       () => history(active),
-      (params) => ({ session: params.key === active.key ? (settled ? done : active) : null }),
+      (params) => ({ session: params.key === active.key ? done : null }),
     );
-    onTestFinished(() => confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 })));
+    const finalPage = page([done, older], { ts: 2 });
+    onTestFinished(() => confirmed.resolve(finalPage));
     await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === active.key);
     f.data.selection.select(active.key);
-    settled = true;
-    f.connection.publishEvent("sessions.changed", {
-      sessionKey: active.key,
-      reason: "run-end",
-      ts: Date.now(),
-      ancestorSessions: [],
-      session: { ...done, updatedAt: Date.now(), childOwnerSessionKeys: [parentKey] },
-    });
+    const change = (row: GatewaySessionRow, reason = "run-end") =>
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: row.key,
+        reason,
+        ancestorSessions: [],
+        session: {
+          ...row,
+          status: "done",
+          hasActiveRun: false,
+          activeRunIds: [],
+          updatedAt: Date.now(),
+          childOwnerSessionKeys: [parentKey],
+        },
+      });
+    const keys = () => f.data.rows.map((row) => row.session.key);
+    change(active);
     expect(view(f)?.session.key).toBe(active.key);
+    working = [next, removed];
     await f.refreshWindow("working");
-    expect(f.data.rows.map((row) => row.session.key)).toEqual([next.key, done.key, older.key]);
+    expect(keys()).toEqual([next.key, removed.key, active.key, older.key]);
+    change(next);
+    working = [removed];
+    await f.refreshWindow("working");
+    expect(keys()).toEqual([removed.key, next.key, active.key, older.key]);
+    expect(f.data.hasCompleteRoster).toBe(true);
+    change(removed);
+    change(removed, "delete");
+    expect(keys()).toEqual([next.key, active.key, older.key]);
+    change(next, "delete");
+    expect(keys()).toEqual([active.key, older.key]);
     expect(f.data.hasCompleteRoster).toBe(true);
     const transfer = f.refreshWindow("finished");
     expect(f.data.selection.target?.key).toBe(active.key);
-    confirmed.resolve(page([{ ...done, activeRunIds: [] }, older], { ts: 2 }));
+    confirmed.resolve(finalPage);
     await transfer;
-    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 3);
-    expect(f.data.rows[1]?.session).toMatchObject({ key: active.key, status: "done" });
+    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 2);
+    expect(view(f)?.session).toMatchObject({ key: active.key, status: "done" });
   });
 
   it.each([false, true])(

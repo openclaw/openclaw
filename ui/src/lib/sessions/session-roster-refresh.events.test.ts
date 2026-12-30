@@ -759,6 +759,8 @@ describe("session roster event traffic", () => {
       childOwnerSessionKeys: [parent.key],
       status: "queued",
     });
+    const pending = createDeferred<SessionsListResult>();
+    let workingReads = 0;
     let retired = false;
     const reads: Record<string, number> = {};
     const harness = fixture(async (method, params) => {
@@ -768,7 +770,8 @@ describe("session roster event traffic", () => {
       reads[owner ?? "primary"] = (reads[owner ?? "primary"] ?? 0) + 1;
       const rows = !owner ? [parent, child] : owner === parent.key && !retired ? [child] : [];
       if (Reflect.get(params ?? {}, "subagentView")) {
-        return sessionsResult(retired ? [] : [listed], 5);
+        workingReads++;
+        return workingReads === 2 ? pending.promise : sessionsResult(retired ? [] : [listed], 5);
       }
       return { ...sessionsResult(rows, 1), hasMore: false, totalCount: rows.length };
     });
@@ -804,14 +807,22 @@ describe("session roster event traffic", () => {
     harness.emit(snapshot(parent));
     await advance(5_000);
     expect(listRows(working)).toEqual([]);
-    const beforeSpawn = reads[parent.key]!;
+    expect(workingReads).toBe(2);
+    harness.emit(snapshot(listed, { ancestorSessions: [parent] }));
+    expect(workingReads).toBe(2);
+    pending.resolve(sessionsResult([], 4));
+    await advance(50);
+    expect(workingReads).toBe(3);
+    expect(listRows(working)).toEqual([]);
     retired = false;
     for (let n = 0; n < 10; n++) {
       const worker = { ...listed, key: `agent:main:subagent:${n}`, sessionId: `worker-${n}` };
       harness.emit(snapshot(worker, { ancestorSessions: [parent] }));
       await advance(50);
     }
-    expect(reads[parent.key]).toBe(beforeSpawn + 1);
+    expect(workingReads).toBe(3);
+    await advance(5_000);
+    expect(workingReads).toBe(4);
     expect(listRows(working)).toMatchObject([{ key: listed.key, status: "queued" }]);
   });
   it("refreshes whole-roster owner counts when an unseen session changes below the sampled page", async () => {

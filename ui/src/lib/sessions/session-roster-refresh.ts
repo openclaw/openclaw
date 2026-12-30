@@ -114,18 +114,21 @@ export function createSessionRosterRefresh(
         ) {
           void refreshManagedList(entry, { append: false, invalidated: true });
         } else {
-          const firstWork =
+          const ownedWork =
             entry.scope.subagentView === "working" &&
             entry.scope.spawnedBy !== undefined &&
             options.workingOwners?.includes(entry.scope.spawnedBy) &&
-            !entry.pending &&
             entry.listeners.size > 0 &&
-            isPageActive(entry) &&
-            !entry.snapshot.error &&
-            entry.snapshot.result?.sessions.some(
-              (row) => row.status === "queued" || isUnfinishedSubagent(row),
-            ) === false;
-          entry.coordinator.schedule(firstWork);
+            isPageActive(entry);
+          entry.coordinator.schedule(
+            ownedWork
+              ? () =>
+                  !entry.snapshot.error &&
+                  entry.snapshot.result?.sessions.some(
+                    (row) => row.status === "queued" || isUnfinishedSubagent(row),
+                  ) === false
+              : undefined,
+          );
         }
       }
     }

@@ -18,7 +18,7 @@ type ChildList = {
   verifyThrough?: number;
   requestedRows?: number;
   previousPrefix?: readonly GatewaySessionRow[];
-  handoff?: { after: number; visible: Set<string>; departed?: GatewaySessionRow[] };
+  handoff?: { after: number; visible: Set<string>; departed: GatewaySessionRow[] };
   covering?: Promise<void>;
   retryCoverage?: boolean;
 };
@@ -71,7 +71,7 @@ function branchRows(branch: Branch): { rows: readonly GatewaySessionRow[]; confl
     if (!list || !result || !handoff) {
       return result;
     }
-    const sessions = handoff.departed?.filter((row) => settledTransfer(list, row)) ?? [];
+    const sessions = handoff.departed.filter((row) => settledTransfer(list, row));
     for (const row of result.sessions) {
       if (handoff.visible.has(row.key)) {
         sessions.push(row);
@@ -166,6 +166,7 @@ export class SubagentsPanelChildren {
   private more: Partial<Record<ChildView, ChildList>> = {};
   private appending?: { list: ChildList; done: Promise<void> };
   private retry?: ChildList;
+  private readonly unsubscribe: () => void;
 
   constructor(
     private readonly sessions: SessionCapability,
@@ -178,6 +179,27 @@ export class SubagentsPanelChildren {
     },
   ) {
     this.revealed = new Map(options.revealedDepths);
+    this.unsubscribe = sessions.subscribe(({ deletedSessions }) => {
+      if (!deletedSessions.length) {
+        return;
+      }
+      let changed = false;
+      for (const branch of this.branches.values()) {
+        const handoff = branch.windows.finished?.handoff;
+        if (handoff) {
+          const kept = handoff.departed.filter((row) => !this.deleted(row));
+          changed ||= kept.length !== handoff.departed.length;
+          handoff.departed = kept;
+        }
+      }
+      if (changed) {
+        this.publish();
+      }
+    });
+  }
+
+  private deleted(row: GatewaySessionRow): boolean {
+    return this.sessions.deletionState(row.key, row.agentId, row.sessionId) !== undefined;
   }
 
   revealedDepths(): SubagentsPanelDepths {
@@ -260,7 +282,7 @@ export class SubagentsPanelChildren {
       return;
     }
     if (sample === handoff.after) {
-      if (!list.previousPrefix || !handoff.departed) {
+      if (!list.previousPrefix || !handoff.departed.length) {
         return;
       }
       const held = new Set(list.previousPrefix.map((row) => row.key));
@@ -300,18 +322,20 @@ export class SubagentsPanelChildren {
       return;
     }
     const present = new Set(after.sessions.map((row) => row.key));
-    const departed = before.sessions.filter((row) => !present.has(row.key));
+    const departed = before.sessions.filter((row) => !present.has(row.key) && !this.deleted(row));
     if (!departed.length) {
       return;
-    }
-    if (other.handoff) {
-      other.handoff.departed = undefined;
     }
     const handoff = (other.handoff ??= {
       after: after.ts,
       visible: new Set(other.snapshot?.result?.sessions.map((session) => session.key)),
-      departed,
+      departed: [],
     });
+    const leaving = new Set(departed.map((row) => row.key));
+    handoff.departed = [
+      ...departed,
+      ...handoff.departed.filter((row) => !present.has(row.key) && !leaving.has(row.key)),
+    ];
     handoff.after = Math.max(handoff.after, after.ts);
     for (const row of departed) {
       handoff.visible.delete(row.key);
@@ -339,13 +363,15 @@ export class SubagentsPanelChildren {
     list.covering = Promise.resolve()
       .then(async () => {
         if (this.current(list) && list.handoff && !list.snapshot?.loading) {
+          const after = list.handoff.after;
           await this.read(list, undefined, list.requestedRows);
-          list.retryCoverage = Boolean(list.handoff);
+          list.retryCoverage = list.handoff?.after === after;
         }
       })
       .finally(() => {
         list.covering = undefined;
         if (this.current(list)) {
+          void this.coverDepartures(list);
           this.publish();
         }
       });
@@ -641,7 +667,7 @@ export class SubagentsPanelChildren {
       lists.every(
         (list) =>
           hasFullPage(list) &&
-          (!list.handoff || list.handoff.departed?.every((row) => settledTransfer(list, row))),
+          (!list.handoff || list.handoff.departed.every((row) => settledTransfer(list, row))),
       );
     if (complete && !covering && lists.every((list) => !list.snapshot?.loading)) {
       this.revealed.clear();
@@ -731,6 +757,7 @@ export class SubagentsPanelChildren {
 
   dispose(): void {
     this.disposed = true;
+    this.unsubscribe();
     for (const branch of this.branches.values()) {
       this.release(branch);
     }
