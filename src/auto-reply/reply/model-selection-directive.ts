@@ -254,22 +254,14 @@ export function resolveModelDirectiveSelection(params: {
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
     const fuzzy = resolveFuzzy({ provider, fragment });
-    const fuzzyKey = fuzzy && modelKey(fuzzy.provider, fuzzy.model).toLowerCase();
-    if (
-      fuzzy &&
-      (!deniedExplicit ||
-        fuzzy.model.toLowerCase() === fragment.toLowerCase() ||
-        fuzzyKey === fragment.toLowerCase())
-    ) {
+    const fuzzyKey = fuzzy && modelKey(fuzzy.provider, fuzzy.model);
+    if (fuzzy && (!deniedExplicit || fuzzy.model === fragment || fuzzyKey === fragment)) {
       return { selection: fuzzy };
     }
   }
 
   const selection = resolveFuzzy({ fragment: rawTrimmed });
-  if (
-    selection &&
-    (!deniedExplicit || selection.model.toLowerCase() === rawTrimmed.toLowerCase())
-  ) {
+  if (selection && (!deniedExplicit || selection.model === rawTrimmed)) {
     return { selection };
   }
   if (params.requireKnownModel && !isExactSelection) {

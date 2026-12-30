@@ -145,14 +145,18 @@ it("rejects a configured fallback that the explicit policy does not allow", () =
   expect(result.error).toContain('Model "external/sensitive" is not allowed.');
 });
 
-it("rejects a denied provider/model instead of switching to a near-match", () => {
+it.each([
+  ["xai/grok-4.7", "xai/grok-4.3"],
+  ["xai/grok-4.3x", "xai/grok-4.3"],
+  ["custom/foo", "custom/Foo"],
+  ["vendor/model", "router/vendor/Model"],
+])("rejects denied %s instead of selecting %s", (raw, allowed) => {
   const { result } = resolveDirective({
-    cfg: config({ modelPolicy: { allow: ["openai/safe", "xai/grok-4.3"] } }),
-    raw: "xai/grok-4.7",
+    cfg: config({ modelPolicy: { allow: ["openai/safe", allowed] } }),
+    raw,
   });
-
   expect(result.selection).toBeUndefined();
-  expect(result.error).toContain('Model "xai/grok-4.7" is not allowed.');
+  expect(result.error).toContain("is not allowed");
 });
 
 it("keeps a fully matching namespaced model available through its allowed provider", () => {
