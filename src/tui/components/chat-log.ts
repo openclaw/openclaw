@@ -36,10 +36,13 @@ type TrackedTool = {
   runId?: string;
 };
 
+type SavedAssistantPrefix = { text: string; rows: Component[] };
+
 type TrackedAssistantRun = {
   streaming?: MarkdownMessageComponent;
   frozen: Set<MarkdownMessageComponent>;
   finalized: Set<MarkdownMessageComponent>;
+  savedPrefix?: SavedAssistantPrefix;
   committedText?: string;
   latestText?: string;
 };
@@ -108,6 +111,9 @@ export class ChatLog extends Container {
         for (const [runId, run] of this.assistantRuns.entries()) {
           if (run.streaming === oldest) {
             run.streaming = undefined;
+          }
+          if (run.savedPrefix?.rows.includes(oldest)) {
+            run.savedPrefix = undefined;
           }
           run.frozen.delete(oldest);
           run.finalized.delete(oldest);
@@ -434,10 +440,23 @@ export class ChatLog extends Container {
     return streamingRunId;
   }
 
-  private resolveAssistantSegment(runId: string, text: string) {
-    const run = this.assistantRuns.get(runId);
-    const committed = run?.committedText;
-    if (!run || !committed) {
+  private resolveAssistantSegment(run: TrackedAssistantRun, fullText: string) {
+    let text = fullText;
+    const saved = run.savedPrefix;
+    if (saved && text.startsWith(saved.text)) {
+      const tail = text.slice(saved.text.length).replace(/^(?:\r?\n)+/u, "");
+      const wouldEvictPrefix =
+        !run.streaming &&
+        tail.length > 0 &&
+        this.children.length >= this.maxComponents &&
+        saved.rows.some((row) => row === this.children[0]);
+      if (!wouldEvictPrefix) {
+        text = tail;
+      }
+    }
+    run.latestText = text;
+    const committed = run.committedText;
+    if (!committed) {
       return text;
     }
     if (text.startsWith(committed)) {
@@ -465,9 +484,13 @@ export class ChatLog extends Container {
     }
   }
 
-  restoreAssistantStream(runId: string, prefix: string, tail: string) {
-    this.getAssistantRun(runId).committedText = prefix;
-    this.updateAssistant(prefix + tail, runId);
+  restoreAssistantStream(runId: string, prefix: SavedAssistantPrefix, tail: string) {
+    if (prefix.rows.every((row) => this.children.includes(row))) {
+      this.getAssistantRun(runId).savedPrefix = prefix;
+      this.updateAssistant(prefix.text + tail, runId);
+    } else if (tail) {
+      this.updateAssistant(tail, runId);
+    }
   }
 
   updateAssistant(text: string, runId = "default") {
@@ -476,13 +499,12 @@ export class ChatLog extends Container {
 
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
-    run.latestText = text;
-    const segmentText = this.resolveAssistantSegment(runId, text);
+    const segmentText = this.resolveAssistantSegment(run, text);
     if (run.streaming) {
       run.streaming.setText(segmentText);
       return;
     }
-    if (!reserveEmpty && !segmentText && run.committedText !== undefined) {
+    if (!reserveEmpty && !segmentText && (run.savedPrefix || run.committedText !== undefined)) {
       return;
     }
     run.finalized.clear();
@@ -494,11 +516,12 @@ export class ChatLog extends Container {
   finalizeAssistant(text: string, runId?: string, images: readonly TuiImageSource[] = []) {
     const effectiveRunId = runId ?? "default";
     const run = this.getAssistantRun(effectiveRunId);
-    const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
+    const segmentText = this.resolveAssistantSegment(run, text);
     const existing = run.streaming;
     const finalized = new Set([...run.finalized, ...run.frozen]);
     let lastAssistant: MarkdownMessageComponent | undefined;
     run.frozen.clear();
+    run.savedPrefix = undefined;
     run.committedText = undefined;
     run.latestText = undefined;
     if (segmentText || images.length > 0) {
@@ -528,6 +551,7 @@ export class ChatLog extends Container {
       this.assistantRuns.set(effectiveRunId, run);
     }
     this.releaseAssistantRunIfEmpty(effectiveRunId, run);
+    return lastAssistant;
   }
 
   finishAssistant(runId: string) {
@@ -562,6 +586,7 @@ export class ChatLog extends Container {
       segment.setText(segment === last ? text : "");
       segment.setImages([]);
     }
+    run.savedPrefix = undefined;
     run.committedText = undefined;
     run.latestText = undefined;
   }

@@ -1143,16 +1143,22 @@ describe("tui session actions", () => {
     {
       textFromMessage: [1, 2],
       text: "",
+      prefix: "NOTE-1\n\n  NOTE-2",
       messages: [
         userMessage("Check progress", "request", 1),
         assistantMessage("NOTE-1"),
-        assistantMessage("NOTE-2"),
+        assistantMessage("  NOTE-2"),
       ],
     },
-    { textFromMessage: 0, text: "\n\nNOTE-2", messages: [assistantMessage("NOTE-1")] },
+    {
+      textFromMessage: 0,
+      text: "\n\nNOTE-2",
+      prefix: "NOTE-1",
+      messages: [assistantMessage("NOTE-1")],
+    },
   ])(
     "shows saved progress once when resuming from $textFromMessage",
-    async ({ textFromMessage, text, messages }) => {
+    async ({ textFromMessage, text, prefix, messages }) => {
       const runId = "active-cli";
       const chatLog = new ChatLog();
       const { loadHistory, events } = createHarness({
@@ -1173,17 +1179,46 @@ describe("tui session actions", () => {
           chatLog.startTool("check", "read", {}, runId);
         }
         handlers.handleChatEvent(
-          assistantEvent(runId, mainSession.key, 1, "delta", "NOTE-1\n\nNOTE-2\n\nNOTE-3"),
+          assistantEvent(runId, mainSession.key, 1, "delta", prefix + text + "\n\nNOTE-3"),
         );
         expect(notes()).toEqual(["NOTE-1", "NOTE-2", "NOTE-3"]);
         handlers.handleChatEvent({
-          ...assistantEvent(runId, mainSession.key, 2, "delta", "NOTE-4"),
+          ...assistantEvent(runId, mainSession.key, 2, "delta", prefix + "\n\nNOTE-4"),
           replace: true,
         });
         expect(notes()).toEqual(text ? ["NOTE-1", "NOTE-4"] : ["NOTE-1", "NOTE-2", "NOTE-4"]);
+        handlers.handleChatEvent({
+          ...assistantEvent(runId, mainSession.key, 3, "delta", "NOTE-5"),
+          replace: true,
+        });
+        expect(notes()).toEqual(text ? ["NOTE-1", "NOTE-5"] : ["NOTE-1", "NOTE-2", "NOTE-5"]);
       } finally {
         handlers.dispose();
       }
+    },
+  );
+
+  it.each([19, 20])(
+    "keeps live text when %i later entries force the saved row out",
+    async (count) => {
+      const chatLog = new ChatLog(20);
+      const messages = [
+        assistantMessage("NOTE-1"),
+        ...Array.from({ length: count }, (_, i) => assistantMessage(`Update ${i}`)),
+      ];
+      const { loadHistory } = createHarness({
+        chatLog,
+        backend: {
+          loadHistory: mockHistory(messages, {
+            sessionInfo: mainSession,
+            inFlightRun: { runId: "active", textFromMessage: 0, text: "" },
+          }),
+        },
+      });
+      await loadHistory();
+      expect(renderChat(chatLog).includes("NOTE-1")).toBe(count === 19);
+      chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");
+      expect(renderChat(chatLog).match(/NOTE-\d/g)).toEqual(["NOTE-1", "NOTE-2"]);
     },
   );
 
@@ -1194,11 +1229,12 @@ describe("tui session actions", () => {
       backend: {
         loadHistory: mockHistory([assistantMessage("Before")], {
           sessionInfo: mainSession,
-          inFlightRun: { runId: "active", textFromMessage: [0, 1], text: "" },
+          inFlightRun: { runId: "active", textFromMessage: [0, 1], text: "Buffered tail" },
         }),
       },
     });
     await loadHistory();
+    expect(renderChat(chatLog)).toContain("Buffered tail");
     chatLog.updateAssistant("Before and after", "active");
     expect(renderChat(chatLog)).toContain("Before and after");
   });

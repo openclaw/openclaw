@@ -1,4 +1,4 @@
-import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
+import { getCapabilities, type Component, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
@@ -12,6 +12,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
@@ -19,7 +20,6 @@ import type { ChatLog } from "./components/chat-log.js";
 import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
-  extractContentFromMessage,
   formatPrimitiveString,
   extractTextFromMessage,
   formatTuiErrorMessage,
@@ -79,20 +79,24 @@ type SessionActionContext = {
   flushEditorSubmit?: () => void;
 };
 
-function readSavedAssistantPrefix(messages: unknown[], source: number | number[] | undefined) {
-  if (source === undefined) {
-    return "";
-  }
+function readSavedAssistantPrefix(
+  messages: unknown[],
+  source: number | number[],
+  rendered: ReadonlyMap<unknown, Component>,
+) {
   const parts: string[] = [];
+  const rows: Component[] = [];
   for (const index of Array.isArray(source) ? source : [source]) {
-    const message = Number.isSafeInteger(index) ? asOptionalRecord(messages[index]) : undefined;
-    const text = message?.role === "assistant" ? extractContentFromMessage(message) : "";
-    if (!text) {
-      return "";
+    const message = Number.isSafeInteger(index) ? messages[index] : undefined;
+    const row = rendered.get(message);
+    const text = extractAssistantPhaseText(message);
+    if (!row || !text) {
+      return undefined;
     }
+    rows.push(row);
     parts.push(text);
   }
-  return parts.join("\n\n");
+  return rows.length ? { text: parts.join("\n\n").trim(), rows } : undefined;
 }
 
 export function createSessionActions(context: SessionActionContext) {
@@ -550,6 +554,8 @@ export function createSessionActions(context: SessionActionContext) {
       const activityByMessageId = new Map(
         record.activity?.map((entry) => [entry.messageId, entry.items]),
       );
+      const source = record.inFlightRun?.textFromMessage;
+      const rendered = source === undefined ? undefined : new Map<unknown, Component>();
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
         if (
@@ -606,7 +612,14 @@ export function createSessionActions(context: SessionActionContext) {
             const privateRunId = readPrivateCommandDisplay(message)
               ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
               : undefined;
-            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
+            const row = chatLog.finalizeAssistant(
+              text,
+              privateRunId,
+              extractTuiImageSources(message),
+            );
+            if (row) {
+              rendered?.set(message, row);
+            }
           }
           continue;
         }
@@ -630,10 +643,10 @@ export function createSessionActions(context: SessionActionContext) {
       const inFlightRunId = formatPrimitiveString(record.inFlightRun?.runId, "");
       const inFlightText = formatPrimitiveString(record.inFlightRun?.text, "");
       if (inFlightRunId) {
-        const prefix = readSavedAssistantPrefix(
-          record.messages ?? [],
-          record.inFlightRun?.textFromMessage,
-        );
+        const prefix =
+          rendered && source !== undefined
+            ? readSavedAssistantPrefix(record.messages ?? [], source, rendered)
+            : undefined;
         if (prefix) {
           chatLog.restoreAssistantStream(inFlightRunId, prefix, inFlightText);
         } else if (inFlightText) {
