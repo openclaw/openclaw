@@ -50,7 +50,11 @@ const { buildChannelInboundEventContext, createChannelPartialDeliveryError } =
 vi.mock("openclaw/plugin-sdk/channel-pairing", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-pairing")>()),
   createChannelPairingChallengeIssuer:
-    ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
+    ({
+      upsertPairingRequest,
+    }: {
+      upsertPairingRequest: (args: unknown) => Promise<{ refused?: string }>;
+    }) =>
     async ({
       senderId,
       onCreated,
@@ -60,8 +64,10 @@ vi.mock("openclaw/plugin-sdk/channel-pairing", async (importOriginal) => ({
       onCreated?: () => void;
       sendPairingReply?: (text: string) => Promise<void>;
     }) => {
-      await upsertPairingRequest({ id: senderId, meta: {} });
-      onCreated?.();
+      const result = await upsertPairingRequest({ id: senderId, meta: {} });
+      if (!result.refused) {
+        onCreated?.();
+      }
       if (pairingDeliveryMocks.invokePairingReply) {
         await sendPairingReply?.(pairingDeliveryMocks.challenge);
       }
@@ -106,7 +112,12 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
 }));
 const { readAllowFromStoreMock, upsertPairingRequestMock } = vi.hoisted(() => ({
   readAllowFromStoreMock: vi.fn(async () => [] as string[]),
-  upsertPairingRequestMock: vi.fn(async (_args: unknown) => ({ code: "CODE", created: true })),
+  upsertPairingRequestMock: vi.fn(
+    async (_args: unknown): Promise<{ code: string; created: boolean; refused?: string }> => ({
+      code: "CODE",
+      created: true,
+    }),
+  ),
 }));
 const downloadLineMediaMock = vi.hoisted(() => vi.fn());
 const getUserDisplayNameMock = vi.hoisted(() => vi.fn(async (userId: string) => userId));
@@ -175,6 +186,13 @@ function rejectedReplyToken() {
     statusText: "Bad Request",
     headers: new Headers(),
     body: "invalid reply token",
+  });
+}
+
+function acceptedReplyWithoutReceipt() {
+  return createChannelPartialDeliveryError(new Error("activity store unavailable"), {
+    messageIds: ["accepted-notice"],
+    visibleReplySent: true,
   });
 }
 
@@ -509,22 +527,24 @@ describe("handleLineWebhookEvents", () => {
       expect(
         calls.flatMap(({ texts }) => texts).every((part) => part.length > 0 && part.length <= 20),
       ).toBe(true);
-      if (outcome === "uncertain") {
-        expect(calls).toHaveLength(1);
-      } else {
-        const accepted = outcome === "accepted" ? calls : calls.slice(1);
-        expect(accepted.map(({ texts }) => texts.length)).toEqual([5, 5, 3]);
-        expect(accepted.flatMap(({ texts }) => texts).join("")).toBe(challenge);
-      }
+      const complete = outcome === "accepted" ? calls : calls.slice(1);
+      expect(complete.map(({ texts }) => texts.length)).toEqual([5, 5, 3]);
+      expect(complete.flatMap(({ texts }) => texts).join("")).toBe(challenge);
     },
   );
 
   it.each([
     { failure: rejectedReplyToken(), pushes: 1 },
-    { failure: new Error("reply transport failed"), pushes: 0 },
+    { failure: new Error("reply transport failed"), pushes: 1 },
+    { failure: new DOMException("reply timed out", "AbortError"), pushes: 1 },
+    { failure: acceptedReplyWithoutReceipt(), pushes: 0 },
+    { failure: new Error("queue-full notice failed"), refused: "queue-full", pushes: 0 },
   ])(
-    "pushes a pairing challenge only after confirmed non-delivery: $failure.message",
-    async ({ failure, pushes }) => {
+    "pushes a pairing code again unless LINE accepted the reply: $failure.message",
+    async ({ failure, refused, pushes }) => {
+      if (refused) {
+        upsertPairingRequestMock.mockResolvedValueOnce({ code: "", created: false, refused });
+      }
       pairingDeliveryMocks.invokePairingReply = true;
       pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(failure);
       pairingDeliveryMocks.pushMessagesLine.mockResolvedValue(noticePushResult);
@@ -703,12 +723,7 @@ describe("handleLineWebhookEvents", () => {
         if (revoked) {
           readAllowFromStoreMock.mockResolvedValue([]);
         }
-        throw partial
-          ? createChannelPartialDeliveryError(new Error("activity store unavailable"), {
-              messageIds: ["accepted-notice"],
-              visibleReplySent: true,
-            })
-          : rejectedReplyToken();
+        throw partial ? acceptedReplyWithoutReceipt() : rejectedReplyToken();
       });
       pairingDeliveryMocks.pushMessagesLine.mockResolvedValueOnce(noticePushResult);
       await receive(noticeEvent(`notice-fallback-${revoked}-${partial}`));

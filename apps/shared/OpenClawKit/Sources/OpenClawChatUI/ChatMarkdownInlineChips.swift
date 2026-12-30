@@ -181,6 +181,9 @@ enum ChatMarkdownInlineChips {
     private static let explicitPathPrefix = Self.regex(#"^(?:~/|\.{1,2}/|/|[A-Za-z]:[\\/])"#)
     private static let hostLocalHref = Self.regex(
         #"^(?:~/|/(?:Users|home|tmp|private/tmp|var/folders|private/var/folders)/|/[A-Za-z]:/|[A-Za-z]:[\\/])"#)
+    private static let encodedSeparator = Self.regex("%2[fF]|%5[cC]")
+    private static let windowsURLPath = Self.regex("^/[A-Za-z]:/")
+    private static let unsafePath = Self.regex(#"\p{Cc}|(?:^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])"#)
     private static let fileReferenceMarker = CharacterSet(charactersIn: "/\\:")
 
     /// ui/src/components/markdown-file-links.ts:40-94
@@ -208,6 +211,26 @@ enum ChatMarkdownInlineChips {
             return nil
         }
         return parsed
+    }
+
+    private static func relativeFileTarget(_ link: URL) -> FileTarget? {
+        guard link.scheme == nil, OpenClawChatSessionLink.parse(link, context: nil) == nil else { return nil }
+        let href = link.relativeString.removingPercentEncoding ?? link.relativeString
+        return self.fileTarget(href, authored: true) ??
+            (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
+    }
+
+    private static func localFileTarget(_ link: URL) -> FileTarget? {
+        guard ["file", "sandbox"].contains(link.scheme?.lowercased()),
+              let parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
+              ["", "localhost"].contains(parts.host?.lowercased() ?? "")
+        else { return nil }
+        let encoded = self.splitLineSuffix(parts.percentEncodedPath)
+        guard !self.matches(self.encodedSeparator, encoded.path),
+              var path = encoded.path.removingPercentEncoding
+        else { return nil }
+        if self.matches(self.windowsURLPath, path) { path.removeFirst() }
+        return self.matches(self.unsafePath, path) ? nil : FileTarget(path: path, line: encoded.line)
     }
 
     private static func isAllowlistedBareFilename(_ raw: String, _ bare: NSRegularExpression) -> Bool {
@@ -490,11 +513,7 @@ enum ChatMarkdownInlineChips {
                 guard generated || (plainLabel && (label == "#\(item.number)" || label == item.reference))
                 else { continue }
                 chips.append(Chip(range: range, mark: .github(kind: item.kind, url: link, label: item.reference)))
-            } else if link.scheme == nil, OpenClawChatSessionLink.parse(link, context: nil) == nil {
-                let href = link.relativeString.removingPercentEncoding ?? link.relativeString
-                let target = self.fileTarget(href, authored: true) ??
-                    (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
-                guard let target else { continue }
+            } else if let target = self.localFileTarget(link) ?? self.relativeFileTarget(link) {
                 // Authored labels stay as written.
                 chips.append(Chip(range: range, mark: .file(ChatInlineFileReference(
                     path: target.path,

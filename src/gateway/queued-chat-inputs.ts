@@ -24,6 +24,8 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { loadCronJobsStoreWithConfigJobs } from "../cron/store.js";
+import { hashSavedLoginJob } from "../cron/store/row-codec.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
@@ -200,12 +202,24 @@ type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
 
 async function readScriptWakeJob(
   context: GatewayRequestContext,
-  jobId: string,
+  origin: ScriptWakeOrigin,
 ): Promise<
-  { job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>> } | QueuedInputReplayFailure
+  | {
+      job: Awaited<ReturnType<GatewayRequestContext["cron"]["readJob"]>>;
+      current: boolean;
+      converted: boolean;
+    }
+  | QueuedInputReplayFailure
 > {
   try {
-    return { job: await context.cron.readJob(jobId) };
+    const job = await context.cron.readJob(origin.jobId);
+    if (!job || resolveCronJobConfigRevision(job) === origin.jobRevision) {
+      return { job, current: job !== undefined, converted: false };
+    }
+    const loaded = await loadCronJobsStoreWithConfigJobs(context.cronStorePath);
+    const stored = loaded.configJobs[loaded.store.jobs.findIndex(({ id }) => id === job.id)];
+    const converted = hashSavedLoginJob(job.id, stored) === origin.jobRevision;
+    return { job, current: converted, converted };
   } catch (error) {
     return scriptWakeReadFailure(context, error);
   }
@@ -275,12 +289,12 @@ async function recoverScriptWake(
   signal: AbortSignal,
   assertCurrent: () => void,
 ): Promise<QueuedInputReplayFailure | undefined> {
-  const lookup = await readScriptWakeJob(context, origin.jobId);
+  const lookup = await readScriptWakeJob(context, origin);
   assertCurrent();
   if ("error" in lookup) {
     return lookup;
   }
-  const { job } = lookup;
+  const { job, current, converted } = lookup;
   if (!job || job.payload.kind !== "script") {
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
@@ -304,7 +318,8 @@ async function recoverScriptWake(
   }
   assertCurrent();
   if (
-    expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
+    !current ||
+    !expectedTarget.retainedScriptWake ||
     !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
   ) {
     throw new Error("The automation or its original conversation changed.");
@@ -342,7 +357,7 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin },
+    recoverScriptWake: { row, origin, converted },
     assertCurrent,
     abortSignal: signal,
   });
@@ -628,13 +643,12 @@ export async function continueSessionQueuedInputs(
           continue;
         }
         if (scriptWake) {
-          const lookup = await readScriptWakeJob(context, scriptWake.jobId);
+          const lookup = await readScriptWakeJob(context, scriptWake);
           assertCurrent();
           if (
             "error" in lookup
               ? lookup.retryScriptWake
-              : lookup.job?.payload.kind === "script" &&
-                resolveCronJobConfigRevision(lookup.job) === scriptWake.jobRevision
+              : lookup.job?.payload.kind === "script" && lookup.current
           ) {
             return { ...failure, retryScriptWake: true };
           }

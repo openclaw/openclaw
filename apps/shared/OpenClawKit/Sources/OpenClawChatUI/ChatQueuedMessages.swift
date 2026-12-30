@@ -28,6 +28,10 @@ struct ChatMessageQueue: Equatable {
         self.released = [next.id]
     }
 
+    mutating func release(_ messageIDs: Set<UUID>) {
+        self.released.formUnion(messageIDs)
+    }
+
     func holds(_ messageID: UUID) -> Bool {
         self.held.contains { $0.id == messageID }
     }
@@ -71,7 +75,7 @@ extension OpenClawChatViewModel {
             unsent.insert(id)
         }
         let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
-        let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
+        let sessionMode = self.activeSessionEntry()?.effectiveQueueMode
         let joinsReply = Set(inFlight.filter {
             let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
             return mode == "steer" || mode == "interrupt"
@@ -101,19 +105,39 @@ extension OpenClawChatViewModel {
         let earlierOnItsWay = gatewayHoldsOldest || inFlight.count > 1 && !waiting.contains(inFlight[0].id)
         waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !joinsReply.contains($0) })
         guard !waiting.isEmpty else { return .empty }
+        let started = waiting.intersection(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
+        waiting.subtract(started)
         let rows = self.messages.filter { waiting.contains($0.id) }
-        return ChatMessageQueue(
+        var queue = ChatMessageQueue(
             waiting: rows,
             offline: !self.healthOK,
             replyAhead: earlierOnItsWay || self.hasReplyAhead(of: rows),
             unsent: unsent)
+        queue.release(started)
+        return queue
     }
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
     private func hasReplyAhead(of queued: [OpenClawChatMessage]) -> Bool {
+        self.awaitsPromisedResult || self.hasRunActivity(besides: queued)
+    }
+
+    private func hasRunActivity(besides queued: [OpenClawChatMessage]) -> Bool {
         let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
         let queuedRuns = Set(queued.compactMap(\.workRunID))
-        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasBlockingRunActivity
+        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasPendingRunActivity
+    }
+
+    var awaitsPromisedResult: Bool {
+        self.activeSessionEntry()?.awaitsPromisedResult == true
+    }
+
+    var hasOnlyHeldRuns: Bool {
+        guard self.optimisticSendMessageID != nil || !self.outboxStatesByMessageID.isEmpty,
+              self.awaitsPromisedResult
+        else { return false }
+        let held = self.messageQueue.held
+        return !held.isEmpty && !self.hasRunActivity(besides: held)
     }
 }
 

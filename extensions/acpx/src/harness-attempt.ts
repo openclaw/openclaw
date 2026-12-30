@@ -137,7 +137,31 @@ const CONTAINED_HOST_OWNED_TOOLS = [
   "process",
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
+const AGY_GENERATION_FAILURE_PREFIX =
+  "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after ";
+const AGY_GENERATION_FAILURE_SUFFIX = " attempts";
 const AGY_COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->";
+
+function findAgyGenerationFailure(text: string, streaming = false) {
+  const start = text.lastIndexOf("\n⚠") + 1;
+  if (text[start] !== "⚠") {
+    return undefined;
+  }
+  const notice = text.slice(start).replaceAll("\r\n", "\n").trimEnd();
+  const [, attempts, suffix] =
+    (notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
+      ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
+      : undefined) ?? [];
+  const complete = suffix === AGY_GENERATION_FAILURE_SUFFIX;
+  const partial =
+    streaming &&
+    (AGY_GENERATION_FAILURE_PREFIX.startsWith(notice) ||
+      (suffix !== undefined && AGY_GENERATION_FAILURE_SUFFIX.startsWith(suffix)));
+  if ((!complete && !partial) || isInsideCode(start, findCodeRegions(text))) {
+    return undefined;
+  }
+  return { start, attempts: complete ? attempts : undefined };
+}
 
 function stripAgyCompletionMarker(text: string, streaming = false): string {
   const lastLineStart = text.lastIndexOf("\n") + 1;
@@ -683,16 +707,23 @@ export async function runAcpHarnessAttempt(params: {
     const separator = preserveSegmentSpacing ? leadingBreak : "\n\n";
     return `${text}${separator}${reply.slice(0, control.length).toUpperCase() === control ? reply.slice(control.length) : reply}`;
   };
+  const readGenerationFailure = (joined: string, streaming = false) => {
+    if (!segmentText.trimStart().startsWith("⚠")) {
+      return undefined;
+    }
+    return findAgyGenerationFailure(joined, streaming);
+  };
   const visibleText = () => {
     if (!antigravity) {
       return joinedText();
     }
     const joined = stripAgyCompletionMarker(joinedText(), true).trimEnd();
-    const notice = AGY_NOTICE.exec(joined);
-    if (!notice) {
+    const noticeStart =
+      readGenerationFailure(joined, true)?.start ?? AGY_NOTICE.exec(joined)?.index;
+    if (noticeStart === undefined) {
       return joined;
     }
-    const visible = joined.slice(0, notice.index).trimEnd();
+    const visible = joined.slice(0, noticeStart).trimEnd();
     return isSilentReplyText(visible) ? "" : visible;
   };
   const finishSegment = () => {
@@ -1230,6 +1261,11 @@ export async function runAcpHarnessAttempt(params: {
           })
         : undefined,
       contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      params.agent === "antigravity" &&
+      toolNames.includes("dispatch_action") &&
+      targetToolNames.some((name) => !toolNames.includes(name))
+        ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
+        : undefined,
       // Other runtimes get this from the core tool-call style section; ACP agents bring
       // native tools unless contained, so ask for the same pre-tool commentary.
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
@@ -2053,6 +2089,11 @@ export async function runAcpHarnessAttempt(params: {
     if (partialDeliveryFailure) {
       throw partialDeliveryFailure.error;
     }
+    const readGenerationAttempts = () =>
+      antigravity && outcome.stopReason === "end_turn"
+        ? readGenerationFailure(stripAgyCompletionMarker(joinedText()))?.attempts
+        : undefined;
+    let generationAttempts = readGenerationAttempts();
     finishSegment();
     let backendError = takeBackendError(true);
     let retried = false;
@@ -2074,6 +2115,7 @@ export async function runAcpHarnessAttempt(params: {
       delete turn.attachments;
       outcome = await consumeAcpTurnStream(stream);
       assertActive();
+      generationAttempts = readGenerationAttempts();
       finishSegment();
       backendError = takeBackendError(false);
     }
@@ -2083,27 +2125,39 @@ export async function runAcpHarnessAttempt(params: {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
     }
-    if (
-      !cancelled &&
-      !retried &&
-      toolStarts > 0 &&
-      lastSilentAt === toolStarts &&
-      lastVisibleAt < toolStarts
-    ) {
+    // Antigravity sends exhausted generation as assistant text before a normal end_turn.
+    const generationFailure =
+      !cancelled && generationAttempts
+        ? new Error(
+            `${params.label} could not finish generating a response after ${generationAttempts} attempts.`,
+          )
+        : undefined;
+    if (generationFailure) {
       text = "";
-      preToolFallbackText = "";
-    }
-    if (!text && preToolFallbackText) {
-      text = preToolFallbackText;
-      pendingNewAssistantStream = false;
-    }
-    if (antigravity) {
-      text = stripAgyCompletionMarker(text);
-    }
-    if (!text && sawSilentSegment) {
-      text = SILENT_REPLY_TOKEN;
+      reasoning = "";
     } else {
-      await publishText(text);
+      if (
+        !cancelled &&
+        !retried &&
+        toolStarts > 0 &&
+        lastSilentAt === toolStarts &&
+        lastVisibleAt < toolStarts
+      ) {
+        text = "";
+        preToolFallbackText = "";
+      }
+      if (!text && preToolFallbackText) {
+        text = preToolFallbackText;
+        pendingNewAssistantStream = false;
+      }
+      if (antigravity) {
+        text = stripAgyCompletionMarker(text);
+      }
+      if (!text && sawSilentSegment) {
+        text = SILENT_REPLY_TOKEN;
+      } else {
+        await publishText(text);
+      }
     }
     await drainPartialReply();
     if (approvalFailure) {
@@ -2114,11 +2168,12 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (emptyReply && denied) {
+    if (!generationFailure && emptyReply && denied) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
+      !generationFailure &&
       (emptyReply ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
@@ -2230,7 +2285,14 @@ export async function runAcpHarnessAttempt(params: {
         ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
         ...(text ? [{ type: "text" as const, text }] : []),
       ],
-      stopReason: cancelled ? "aborted" : outcome.stopReason === "max_tokens" ? "length" : "stop",
+      stopReason: generationFailure
+        ? "error"
+        : cancelled
+          ? "aborted"
+          : outcome.stopReason === "max_tokens"
+            ? "length"
+            : "stop",
+      ...(generationFailure ? { errorMessage: generationFailure.message } : {}),
       timestamp: Date.now(),
       usage: {
         input: inputTokens,
@@ -2279,6 +2341,7 @@ export async function runAcpHarnessAttempt(params: {
     assistant = written.message;
     assistantIdempotencyKey = assistantItemId;
     terminalAnchor = written.anchor;
+    failure = generationFailure;
     messages = (
       await SessionManager.openModelContextAsync(transcript, {
         cwd: input.workspaceDir,

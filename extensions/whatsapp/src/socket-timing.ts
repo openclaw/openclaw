@@ -11,6 +11,8 @@ import {
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { markWhatsAppNativeReplyAbsent } from "./inbound/send-result.js";
+import { resolveQuotedMessageOptionsForSend } from "./quoted-message.js";
 
 export type WhatsAppSocketTimingOptions = {
   keepAliveIntervalMs?: number;
@@ -130,7 +132,14 @@ export function createWhatsAppSocketOperationTimeoutAdapter(
     sendMessage: (jid, content, options) =>
       runOperation(
         "sendMessage",
-        () => (options ? sock.sendMessage(jid, content, options) : sock.sendMessage(jid, content)),
+        () => {
+          const resolvedOptions = resolveQuotedMessageOptionsForSend(options);
+          const nativeReplyAbsent = !resolvedOptions?.quoted;
+          const result = resolvedOptions
+            ? sock.sendMessage(jid, content, resolvedOptions)
+            : sock.sendMessage(jid, content);
+          return nativeReplyAbsent ? result.then(markWhatsAppNativeReplyAbsent) : result;
+        },
         (promise) => hooks?.onSendMessageTimeout?.({ jid, promise }),
       ),
     sendPresenceUpdate: (presence, jid) =>

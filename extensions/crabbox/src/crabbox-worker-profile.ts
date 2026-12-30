@@ -105,6 +105,7 @@ export type CrabboxMachineShape = Readonly<{
   cpu?: number;
   memoryGb?: number;
   label?: string;
+  arch?: "x64" | "arm64";
 }>;
 
 export const CRABBOX_WORKER_PROVIDER_ID = "crabbox";
@@ -457,9 +458,22 @@ export function resolveCrabboxProvisionProfile(
   return { profile: { ...resolved, class: resolved.class, warmImage: true } };
 }
 
+export function resolveCrabboxNodeRuntimeTarget(
+  profile: WorkerProfile,
+  machineClass?: string,
+  os?: string,
+): { platform: string } {
+  const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
+  return {
+    platform:
+      parsed.target === "macos" ? "darwin" : parsed.target === "windows/normal" ? "win32" : "linux",
+  };
+}
+
 export function listCrabboxMachineOptions(
-  configuredClass: string | undefined,
+  configuredClassValue: string | undefined,
   shapes: readonly CrabboxMachineShape[] = [],
+  configuredOs?: string,
 ): readonly WorkerMachineOption[] {
   const seen = new Set<string>();
   const options: WorkerMachineOption[] = [];
@@ -479,6 +493,8 @@ export function listCrabboxMachineOptions(
     if (candidates.length === 0) {
       continue;
     }
+    const configuredClass =
+      configuredOs === undefined || configuredOs === os ? configuredClassValue : undefined;
     const remaining = MAX_CRABBOX_MACHINE_OPTIONS - options.length;
     const reserveDefault =
       configuredClass !== undefined &&
