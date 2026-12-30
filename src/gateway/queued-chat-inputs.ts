@@ -102,7 +102,9 @@ export async function noticeUndeliveredSend(
     (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
   ) {
     context.logGateway.warn(
-      `Could not notify the sender of message ${send.runId} because its chat ${sourceSessionKey} no longer exists or was reset.`,
+      send.unconfirmed
+        ? `Message ${send.runId} from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`
+        : `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
     );
     return;
   }
