@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createBrowserManageProgram,
   findBrowserManageCall as findCall,
@@ -23,6 +24,51 @@ describe("browser manage timeout option", () => {
   beforeEach(() => {
     gateway.mockClear();
     getBrowserCliRuntimeCapture().resetRuntimeCapture();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  describe.each([
+    [["open", "https://example.test"], "/tabs/open"],
+    [["tab", "new"], "/tabs/action"],
+  ] as const)("tab creation via %j", (args, path) => {
+    const tab = "plugin.browser.client.open-tab";
+    const management = "plugin.browser.cli.management";
+    it.each([
+      [{}, undefined, 45_000],
+      [{ [tab]: 5_000 }, undefined, 45_000],
+      [{ [tab]: 90_000 }, undefined, 95_000],
+      [
+        {
+          [tab]: 180_000,
+          "plugin.browser.navigation.max": 60_000,
+          "plugin.browser.transport-grace": 700,
+        },
+        undefined,
+        60_700,
+      ],
+      [{ [tab]: MAX_TIMER_TIMEOUT_MS }, undefined, MAX_TIMER_TIMEOUT_MS - 130_000],
+      [{ [tab]: 90_000, [management]: 45_000 }, undefined, 45_000],
+      [{ [tab]: 90_000, [management]: 120_000 }, undefined, 120_000],
+      [{ [tab]: 90_000, [management]: 120_000 }, "30000", 30_000],
+      [{ [tab]: 90_000, [management]: 45_000 }, "150000", 150_000],
+    ] as const)("uses %j and --timeout %s", async (settings, flag, expected) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(settings));
+      await run("--json", ...args, ...(flag ? ["--timeout", flag] : []));
+      expectBudget(path, expected);
+    });
+  });
+
+  it.each([
+    [["tab"], "/tabs/action"],
+    [["tab", "label", "tab-1", "work"], "/tabs/action"],
+    [["tabs"], "/tabs"],
+  ] as const)("keeps %j independent of the tab-open budget", async (args, path) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 90_000 }));
+    await run("--json", ...args);
+    expectBudget(path, 45_000);
   });
 
   it.each([

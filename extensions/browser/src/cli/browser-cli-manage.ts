@@ -7,6 +7,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { resolveOptionalBrowserOpenTabTimeoutMs } from "../browser/act-policy.js";
 import { formatBrowserGraphicsSummary } from "../browser/chrome.graphics.js";
 import type {
   BrowserCreateProfileResult,
@@ -28,6 +29,7 @@ import {
   resolveBrowserProfileQuery as resolveProfileQuery,
   runBrowserCliCommand as runBrowserCommand,
   runBrowserCliRequest,
+  withBrowserActionTimeoutSlack,
   type BrowserParentOpts,
 } from "./browser-cli-shared.js";
 
@@ -41,6 +43,16 @@ function resolveBrowserManagementTimeout(
   return timeout === undefined
     ? fallbackMs
     : parseBrowserPositiveIntegerOption(timeout, "--timeout");
+}
+
+function resolveTabOpenManagementTimeout(): number | undefined {
+  const tabMs = resolveOptionalBrowserOpenTabTimeoutMs();
+  return tabMs === undefined
+    ? undefined
+    : resolveTimeoutMs(
+        "plugin.browser.cli.management",
+        Math.max(BROWSER_MANAGE_REQUEST_TIMEOUT_MS, withBrowserActionTimeoutSlack(tabMs)),
+      );
 }
 
 type BrowserDoctorCheck = {
@@ -309,12 +321,12 @@ export function registerBrowserManageCommands(
 ) {
   const runManagementRequest = <T = unknown>(
     command: Command,
-    params: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent" | "timeoutMs">,
+    params: Omit<Parameters<typeof runBrowserCliRequest<T>>[0], "parent">,
   ) =>
     runBrowserCliRequest<T>({
       parent: parentOpts(command),
       ...params,
-      timeoutMs: resolveBrowserManagementTimeout(command),
+      timeoutMs: resolveBrowserManagementTimeout(command, params.timeoutMs),
     });
 
   browser
@@ -454,6 +466,7 @@ export function registerBrowserManageCommands(
     .action(async (opts: { label?: string }, cmd) => {
       await runManagementRequest<{ tab?: BrowserTab }>(cmd, {
         path: "/tabs/action",
+        timeoutMs: resolveTabOpenManagementTimeout(),
         body: { action: "new", label: opts.label },
         successMessage: ({ tab: opened }) =>
           opened?.tabId
@@ -513,6 +526,7 @@ export function registerBrowserManageCommands(
     .action(async (url: string, opts: { label?: string }, cmd) => {
       await runManagementRequest<BrowserTab>(cmd, {
         path: "/tabs/open",
+        timeoutMs: resolveTabOpenManagementTimeout(),
         body: { url, ...(opts.label ? { label: opts.label } : {}) },
         successMessage: (tabLocal) =>
           `opened: ${tabLocal.url}\n${tabLocal.tabId ? `tab: ${tabLocal.tabId}\n` : ""}${tabLocal.label ? `label: ${tabLocal.label}\n` : ""}id: ${tabLocal.targetId}`,
