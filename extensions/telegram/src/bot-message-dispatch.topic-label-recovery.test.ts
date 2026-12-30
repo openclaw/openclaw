@@ -33,7 +33,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
   const http = useTelegramHttpFixture();
   it("names from the first task after a greeting and model selection, outside the closed turn scope", async () => {
     replyWith("Done");
-    generateTopicLabel.mockResolvedValueOnce("NO_TOPIC").mockImplementation(async () => {
+    generateTopicLabel.mockResolvedValueOnce('"no_topic".').mockImplementation(async () => {
       await new Promise(setImmediate);
       getAsyncWorkSignal()?.throwIfAborted();
       return "Invoice review";

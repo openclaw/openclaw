@@ -552,7 +552,7 @@ export const dispatchTelegramMessage = async (
           agentId: dispatchContext.route.agentId,
           agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
         });
-        if (!label || label === "NO_TOPIC") {
+        if (!label || label.toUpperCase().includes("NO_TOPIC")) {
           logVerbose("auto-topic-label: no topic to name");
           return;
         }
