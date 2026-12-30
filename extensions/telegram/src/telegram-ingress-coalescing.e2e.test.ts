@@ -976,6 +976,7 @@ describe("Telegram durable ingress coalescing", () => {
 
   it("holds a queued forward for typed text that already waits with a forward", async () => {
     const { monitor } = await createMonitor({
+      textFragmentGapMs: 60_000,
       config: {
         messages: { inbound: { debounceMs: 1_000 } },
         channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
