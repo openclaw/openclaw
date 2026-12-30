@@ -36,9 +36,7 @@ import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
-  cronJobMatchesCallerScope,
   cronJobMatchesDeclarationScope,
-  cronPersonalJobMatches,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
@@ -49,8 +47,6 @@ import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import {
   canTakeCronJobOwnership,
-  captureHumanCronAccess,
-  cronJobOwnerChosenName,
   isAnotherPersonsCronJob,
   isOwnCronJob,
 } from "./cron-human-owner.js";
@@ -418,25 +414,16 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     creatorOptions.disposeOperatorSource?.();
   }
   if ("declaredElsewhere" in result && result.declaredElsewhere) {
-    const existing = result.job;
-    const ownedByCaller = isOwnCronJob(existing, creatorProfileId);
-    const readable = callerScope
-      ? Boolean(callerScope.manageAll) ||
-        cronPersonalJobMatches(existing, callerScope) ||
-        cronJobMatchesCallerScope({ job: existing, callerScope, defaultAgentId })
-      : captureHumanCronAccess(client).canManage(existing);
-    const runBy = !ownedByCaller && readable ? cronJobOwnerChosenName(existing) : undefined;
+    const ownedByCaller = isOwnCronJob(result.job, creatorProfileId);
     respond(
       true,
       {
         created: false,
         updated: false,
-        existing: { ownedByCaller, ...(runBy ? { runBy } : {}) },
+        existing: { ownedByCaller },
         message: ownedByCaller
           ? "This automation is already set up in this conversation, and you run it, so nothing was changed."
-          : runBy
-            ? `This automation is already set up in this conversation. ${runBy} runs it, so nothing was changed.`
-            : "This automation is already set up in this conversation, so nothing was changed.",
+          : "This automation is already set up in this conversation, so nothing was changed.",
       },
       undefined,
     );

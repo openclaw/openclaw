@@ -2,7 +2,18 @@ import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { CronJob } from "./types.js";
 
-export function cronDeclarationInSession(
+const SESSION_PR_DECLARATION_KEY = /^session-pr:v1:[a-f0-9]{64}:(?:autoFix|autoMerge|autoArchive)$/;
+
+export function cronDeclarationMatchesConversation(
+  job: Pick<CronJob, "owner" | "declarationKey">,
+  owner: { agentId?: string; sessionKey: string; accountId?: string },
+): boolean {
+  return SESSION_PR_DECLARATION_KEY.test(job.declarationKey ?? "")
+    ? cronDeclarationInSession(job, owner)
+    : cronDeclarationOwnedBy(job, owner);
+}
+
+function cronDeclarationInSession(
   job: Pick<CronJob, "owner">,
   owner: { agentId?: string; sessionKey: string },
 ): boolean {

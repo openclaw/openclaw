@@ -664,10 +664,7 @@ export const CronAddJobResultSchema = closedObject({
 export const CronDeclarationExistsResultSchema = closedObject({
   created: Type.Literal(false),
   updated: Type.Literal(false),
-  existing: closedObject({
-    ownedByCaller: Type.Boolean(),
-    runBy: Type.Optional(NonEmptyString),
-  }),
+  existing: closedObject({ ownedByCaller: Type.Boolean() }),
   message: NonEmptyString,
 });
 

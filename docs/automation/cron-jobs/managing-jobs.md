@@ -101,6 +101,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - An agent-turn job needs `operator.write` authority to run. If missing, the owner saves or enables it with that scope.
 - Only a personal automation's owner and administrators can change it. An administrator who changes what it does on **Automations** becomes its owner when allowed. If an older one still runs as someone else, its owner saves it again.
 - Owner status is checked before each change. If access is denied, ask as an owner or administrator, or use **Automations**.
+- If you ask for an automation the conversation already has and can't change it from there, such as one you turned on from the CI panel or one another person set up, the agent tells you it's already set up. Nothing is changed or copied. To change it, use **Automations** or ask its owner.
 
 ### When plans change
 
@@ -166,6 +167,7 @@ openclaw automations edit <jobId> --clear-agent
 - `automations run <jobId>` returns once the run is queued. `--wait` polls the `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`.
 - The agent tool's `run` action defaults to `runMode: "due"`; pass `runMode: "force"` to run now. It returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Jobs in the main or calling session return at once, since they start after the turn ends.
 - `cron.run` with `mode: "if-enabled"` never overrides a disabled job. Use it for event sources.
+- `cron.add` with a `declarationKey` updates the caller's matching job. If the owner's conversation already has a job under that key that the caller can't change, nothing is saved and the result has no `job`: `{ created: false, updated: false, existing: { ownedByCaller }, message }`. `ownedByCaller` is `true` when the caller runs that job. Treat this result as already set up and don't retry.
 - Clearing **Timeout (seconds)** in the Control UI restores the [default time limit](/automation/cron-jobs/how-it-works). In `cron.update`, a number sets it, `timeoutSeconds: null` clears it, and omission keeps it.
 
 An automation created from a conversation cannot run in another conversation's workspace or worktree. If its named destination gains one, switch the destination back to the creating conversation or to **Its own session** (`openclaw automations edit <jobId> --session isolated`). To use the other workspace, create the automation there.

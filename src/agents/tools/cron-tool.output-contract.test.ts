@@ -486,7 +486,6 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
   }
   if ("existing" in added) {
     const ownedByCaller: boolean = added.existing.ownedByCaller;
-    const runBy: string | undefined = added.existing.runBy;
     const message: string = added.message;
     return;
   }

@@ -610,6 +610,30 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
     autoFix,
   );
+  const accountDeclaration = (accountId: string) =>
+    cronService.add(
+      {
+        name: `Daily report (${accountId})`,
+        declarationKey: "daily-report",
+        agentId: "main",
+        sessionKey: byAlice.sessionKey,
+        owner: { agentId: "main", sessionKey: byAlice.sessionKey, accountId },
+        enabled: false,
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        sessionTarget: `session:${byAlice.sessionKey}`,
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Send the daily report" },
+        delivery: { mode: "none" },
+      },
+      { matchesExisting: () => false },
+    );
+  await expect(accountDeclaration("default")).resolves.toMatchObject({ created: true });
+  await expect(accountDeclaration("work")).resolves.toMatchObject({ created: true });
+  expect(
+    (await fixture.read())
+      .filter((job) => job.declarationKey === "daily-report")
+      .map((job) => job.owner?.accountId),
+  ).toEqual(["default", "work"]);
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },

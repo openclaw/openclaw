@@ -43,7 +43,6 @@ import {
   projectCatalogUserProfileIdentity,
   resolveCatalogProfile,
   toUserProfile,
-  userProfileEditableDisplayName,
 } from "./user-profiles-internal.js";
 import { UserProfileNotFoundError } from "./user-profiles-schema.js";
 import type {
@@ -742,14 +741,6 @@ export function getResidentUserProfileDisplay(
     throw new UserProfileNotFoundError(profileId);
   }
   return projectUserProfileDisplay(profile);
-}
-
-export function getResidentUserProfileChosenName(
-  profileId: string,
-  options: OpenClawStateDatabaseOptions = {},
-): string | undefined {
-  const profile = resolveCatalogProfile(requireResidentProfileCatalog(options), profileId);
-  return (profile && userProfileEditableDisplayName(profile.display_name)) || undefined;
 }
 
 export function resolveUserProfileReference(
