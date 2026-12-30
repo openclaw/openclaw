@@ -34,9 +34,11 @@ import type { ChatPaneModelControl } from "../chat-pane-model-control.tsx";
 import type { ChatRealtimeView } from "../chat-realtime.ts";
 import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
+import type { ChatPageHost } from "../chat-state-host.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
+import type { QueuedMessageEdit } from "../queued-message-edit.ts";
 import type { ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -62,6 +64,23 @@ type ChatQueuedEditProps = {
   onEditChange?: (text: string, mentions?: readonly HumanMention[]) => void;
   onEditSubmit?: () => void;
   onCancel: () => void;
+};
+
+export type ChatQueueControls<Edit = ChatQueuedEditProps> = {
+  onQueueCopy?: (id: string) => void;
+  onQueueResume?: () => void;
+  onQueueClear?: () => void;
+  queuedEdit?: Edit;
+};
+
+type ChatQueueBinding = Pick<ChatQueuedEditProps, "editingId" | "source"> & {
+  bind: (
+    controls: (
+      state: ChatPageHost,
+      edit: QueuedMessageEdit | null,
+      blocked: boolean,
+    ) => ChatQueueControls,
+  ) => ChatQueueControls;
 };
 
 type ChatMobileActivities = {
@@ -237,16 +256,12 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onAbort?: () => void;
   onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
-  onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
-  onQueueResume?: () => void;
   providerPaused?: boolean;
-  onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
-  queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
   goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
@@ -259,7 +274,8 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onGatewayQuestionSubmit?: (id: string, answers: Record<string, string[]>) => void | Promise<void>;
   onGatewayQuestionSkip?: (id: string) => void | Promise<void>;
 } & ChatSessionProgressProps &
-  Partial<ChatRealtimeView>;
+  Partial<ChatRealtimeView> &
+  ChatQueueControls<ChatQueuedEditProps | ChatQueueBinding>;
 
 type ScopedComposerDraft = {
   key: string;

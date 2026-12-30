@@ -15,7 +15,7 @@ import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
-import { chatQueueRetryPositions } from "../chat-send-presentation.ts";
+import { chatQueueRetryAction } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -367,7 +367,21 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
-  const retryPositions = props.failedMessageEdit ? chatQueueRetryPositions(props.queue) : undefined;
+  const retryPositions = new Map<string, number>();
+  const pendingDeliveryKeys: string[] = [];
+  for (const { message, key } of unpersistedUsers) {
+    const { pendingDelivery, pendingSend } = userMessageDelivery(
+      message,
+      pendingSteerForMessage,
+      activeInputRunId,
+    );
+    if (pendingDelivery) {
+      pendingDeliveryKeys.push(key);
+    }
+    if (pendingSend && chatQueueRetryAction(pendingSend, props)) {
+      retryPositions.set(pendingSend.id, retryPositions.size + 1);
+    }
+  }
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -437,6 +451,7 @@ export function projectChatTranscript(
       userAvatar: props.userAvatar ?? null,
       channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
+      editingQueuedMessageId: props.editingQueuedMessageId,
       failedMessageEdit: props.failedMessageEdit,
       retryPositions,
       connected: props.connected,
@@ -547,9 +562,10 @@ export function projectChatTranscript(
     props.onReact,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
+    props.editingQueuedMessageId,
     props.failedMessageEdit?.onEdit,
     ...(props.failedMessageEdit?.ids ?? []),
-    ...(retryPositions?.keys() ?? []),
+    ...retryPositions.keys(),
     Boolean(props.onSteerNow),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),
@@ -755,11 +771,7 @@ export function projectChatTranscript(
       : (contentRows.find((content) => content.key === row.key)?.content ?? row.content);
   return {
     isDirectThread,
-    pendingDeliveryKeys: unpersistedUsers.flatMap(({ message, key }) =>
-      userMessageDelivery(message, pendingSteerForMessage, activeInputRunId).pendingDelivery
-        ? [key]
-        : [],
-    ),
+    pendingDeliveryKeys,
     positionIndex: showLoadingSkeleton
       ? { markers: [], markerIdsByMessageId: new Map() }
       : {

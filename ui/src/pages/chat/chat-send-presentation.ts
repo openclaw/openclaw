@@ -1,14 +1,20 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import type { ChatSendStatusActions } from "./components/chat-message-send-status-view.tsx";
 
-export function chatQueueRetryPositions(queue: readonly ChatQueueItem[]) {
-  const positions = new Map<string, number>();
-  for (const item of queue) {
-    if (item.sendState === "failed" || item.sendState === "held") {
-      positions.set(item.id, positions.size + 1);
-    }
+export function chatQueueRetryAction(
+  status: { id: string; state: ChatQueueItem["sendState"] },
+  actions: ChatSendStatusActions,
+) {
+  if (
+    status.id === actions.editingQueuedMessageId ||
+    (status.state !== "failed" && status.state !== "held")
+  ) {
+    return undefined;
   }
-  return positions;
+  return actions.queuedMessageAction?.id === status.id
+    ? (actions.queuedMessageAction.onAction ?? actions.onRetryQueuedMessage)
+    : actions.onRetryQueuedMessage;
 }
 
 export function isChatSendReconnecting(

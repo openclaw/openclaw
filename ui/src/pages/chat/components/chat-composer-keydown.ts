@@ -32,7 +32,7 @@ type ComposerKeyDownDeps = {
   goalComposer: GoalComposer;
 };
 
-function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
+export function matchesSendShortcut(event: KeyboardEvent, sendShortcut: ChatSendShortcut): boolean {
   return (
     event.key === "Enter" &&
     !event.shiftKey &&
@@ -247,25 +247,4 @@ export function stopRunFromEscape({
   }
   onStop();
   return true;
-}
-
-export function handleQueueEditKeydown(
-  event: KeyboardEvent,
-  edit: ChatComposerProps["queuedEdit"],
-  sendShortcut: ChatSendShortcut = "enter",
-): void {
-  if (keepMobileReturnNative(event)) {
-    return;
-  }
-  if (isComposingKeyboardEvent(event)) {
-    return;
-  }
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    edit?.onCancel();
-  } else if (matchesSendShortcut(event, sendShortcut)) {
-    event.preventDefault();
-    edit?.onEditSubmit?.();
-  }
 }

@@ -28,7 +28,6 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
@@ -55,7 +54,7 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
+  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage"
 >;
 
 type PendingPermissionChange = {
@@ -83,21 +82,13 @@ export function createChatPaneQueuedEditProps(
     (!canEditFailed &&
       edit?.source.sendState === "failed" &&
       shouldRenderQueuedSendInThread(edit.source));
-  const ids =
-    canEditFailed && !blocked && !edit && state.chatQueue.length
-      ? editableFailedMessageIds(state)
-      : undefined;
+  const ids = canEditFailed && !blocked && !edit && editableFailedMessageIds(state);
   return {
-    failedMessageEdit: ids?.size ? { ids, onEdit: state.editQueuedChatMessage } : undefined,
+    failedMessageEdit: ids ? { ids, onEdit: state.editQueuedChatMessage } : undefined,
     queuedEdit: {
       editingId: edit?.id ?? null,
-      editingText: edit?.draftText,
-      editingMentions: edit?.mentions,
       source: edit?.source,
-      onEdit: blocked ? undefined : state.editQueuedChatMessage,
-      onEditChange: blocked ? undefined : state.updateQueuedChatMessageEdit,
-      onEditSubmit: blocked ? undefined : state.submitQueuedChatMessageEdit,
-      onCancel: state.cancelQueuedChatMessageEdit,
+      bind: (controls) => controls(state, edit, blocked),
     },
   };
 }
@@ -645,11 +636,6 @@ export function createChatPaneSessionActionCallbacks(params: {
     return false;
   };
   return {
-    onQueueCopy: (id) =>
-      void mutateChatPendingInput(state, {
-        kind: "copy",
-        inputId: id.slice("pending-input:".length),
-      }),
     onAbort:
       params.sessionParticipationBlocked || !canStop
         ? undefined

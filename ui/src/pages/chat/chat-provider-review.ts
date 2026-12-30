@@ -12,6 +12,7 @@ import {
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatQueueForScope } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 
 export type ChatProviderReview = NonNullable<GatewaySessionRow["providerReview"]>;
 
@@ -92,6 +93,12 @@ export function holdProviderReviewQueuedInputs(
         !item.pendingRunId &&
         item.sendState !== "held" &&
         item.sendState !== "executing-command" &&
+        !(
+          item.sendState === "failed" &&
+          item.sendAttempts === 0 &&
+          item.sendSubmittedAtMs !== undefined &&
+          isQueuedMessageBeingEdited(host, item.id)
+        ) &&
         (item.routingSessionKey === undefined ||
           uiConversationMatches(host, sessionKey, item.routingSessionKey, item.agentId, agentId)),
     )

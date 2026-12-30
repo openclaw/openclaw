@@ -4,7 +4,7 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { PendingSteer } from "../chat-pending-inputs.ts";
-import { isChatSendReconnecting } from "../chat-send-presentation.ts";
+import { chatQueueRetryAction, isChatSendReconnecting } from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
@@ -14,6 +14,7 @@ export type ChatSendStatusActions = {
   onSteerNow?: (runId: string) => void;
   connected?: boolean;
   onRetryQueuedMessage?: (id: string) => void;
+  editingQueuedMessageId?: string | null;
   failedMessageEdit?: {
     ids: ReadonlySet<string>;
     onEdit: (id: string, source: "transcript") => void;
@@ -30,52 +31,6 @@ export type ChatSendStatusActions = {
 };
 
 type SendStatus = ReturnType<typeof readPendingSendStatus>;
-
-function SendStatusAction(props: {
-  kind: "retry" | "edit" | "discard";
-  id: string;
-  callback?: (id: string) => void;
-  label?: string;
-  retryPositions?: ReadonlyMap<string, number>;
-}) {
-  const accessibleName = () => {
-    if (props.kind === "discard") {
-      return undefined;
-    }
-    const action =
-      props.label ??
-      t(props.kind === "edit" ? "chat.queue.editUnsentMessage" : "chat.queue.retryQueuedMessage");
-    const positions = props.retryPositions;
-    const position = positions?.get(props.id);
-    return position && positions && positions.size > 1
-      ? t("chat.queue.retryQueuedMessageAt", {
-          action,
-          position: String(position),
-          count: String(positions.size),
-        })
-      : action;
-  };
-  return (
-    <Show when={props.callback}>
-      <span class="chat-send-status__part">
-        <span aria-hidden="true">{"·"}</span>
-        <button
-          class={["chat-send-status__action", `chat-send-status__${props.kind}`]}
-          type="button"
-          aria-label={accessibleName()}
-          title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
-          onClick={(event: MouseEvent) => {
-            if (props.kind === "retry" || event.detail <= 1) {
-              props.callback?.(props.id);
-            }
-          }}
-        >
-          {props.label ?? t(`chat.queue.${props.kind}`)}
-        </button>
-      </span>
-    </Show>
-  );
-}
 
 export function ChatSendStatus(props: {
   status: SendStatus;
@@ -94,14 +49,65 @@ export function ChatSendStatus(props: {
   const needsReview = () => props.status?.state === "failed" || props.status?.state === "held";
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
   const restoring = () => props.actions.connected === true && props.status?.reconciling;
-  const retry = () =>
-    needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
   const discard = () =>
-    !restoring() && (needsReview() || reconnecting() || props.status?.state === "submitting")
+    props.status?.id !== props.actions.editingQueuedMessageId &&
+    !restoring() &&
+    (needsReview() || reconnecting() || props.status?.state === "submitting")
       ? action()
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
+  const edit = () => {
+    const status = props.status;
+    const editor = props.actions.failedMessageEdit;
+    return status?.state === "failed" && !action() && editor?.ids.has(status.id)
+      ? (id: string) => editor.onEdit(id, "transcript")
+      : undefined;
+  };
+  const retry = () => props.status && chatQueueRetryAction(props.status, props.actions);
+  const button = (
+    kind: "retry" | "edit" | "discard",
+    callback: () => ((id: string) => void) | null | undefined,
+  ) => {
+    const label = () => (kind === "retry" ? action()?.label : undefined);
+    const accessibleName = () => {
+      if (kind === "discard") {
+        return undefined;
+      }
+      const name =
+        label() ??
+        t(kind === "edit" ? "chat.queue.editUnsentMessage" : "chat.queue.retryQueuedMessage");
+      const positions = props.actions.retryPositions;
+      const position = props.status && positions?.get(props.status.id);
+      return position && positions && positions.size > 1
+        ? t("chat.queue.retryQueuedMessageAt", {
+            action: name,
+            position: String(position),
+            count: String(positions.size),
+          })
+        : name;
+    };
+    return (
+      <Show when={callback()}>
+        <span class="chat-send-status__part">
+          <span aria-hidden="true">{"·"}</span>
+          <button
+            class={["chat-send-status__action", `chat-send-status__${kind}`]}
+            type="button"
+            aria-label={accessibleName()}
+            title={kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
+            onClick={(event: MouseEvent) => {
+              if (props.status && (kind === "retry" || event.detail <= 1)) {
+                callback()?.(props.status.id);
+              }
+            }}
+          >
+            {label() ?? t(`chat.queue.${kind}`)}
+          </button>
+        </span>
+      </Show>
+    );
+  };
   const label = (state: NonNullable<SendStatus>["state"]) => {
     if (restoring()) {
       return t("connection.restoring");
@@ -129,25 +135,9 @@ export function ChatSendStatus(props: {
               <span role="status">{label(status().state)}</span>
             </span>
           </Show>
-          <SendStatusAction
-            kind="retry"
-            id={status().id}
-            callback={retry()}
-            label={action()?.label}
-          />
-          <SendStatusAction
-            kind="edit"
-            id={status().id}
-            callback={
-              status().state === "failed" &&
-              !action() &&
-              props.actions.failedMessageEdit?.ids.has(status().id)
-                ? (id) => props.actions.failedMessageEdit?.onEdit(id, "transcript")
-                : undefined
-            }
-            retryPositions={props.actions.retryPositions}
-          />
-          <SendStatusAction kind="discard" id={status().id} callback={discard()} />
+          {button("retry", retry)}
+          {button("edit", edit)}
+          {button("discard", discard)}
         </span>
       )}
     </Show>

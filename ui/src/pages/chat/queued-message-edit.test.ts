@@ -35,6 +35,7 @@ import {
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
@@ -506,6 +507,7 @@ it("fences peer actions while editing", async () => {
   beginEdit(host as never, original.id);
 
   expect(isEditing(peer as never, original.id)).toBe(true);
+  expect(beginEdit(peer, original.id)).toBe("conflict");
   expect(moveQueued(peer as never, original.id, original.id)).toBe("rejected");
   await retryQueued(peer as never, original.id, { source: "user" });
   await steerQueued(peer as never, original.id);
@@ -602,6 +604,24 @@ it("rejects a stale transcript Edit after Retry returns the message to the queue
   ).not.toBeNull();
   expect(beginEdit(host, "queued-1", "transcript")).toBe("unavailable");
   expect(beginEdit(host, "queued-1")).toBe("started");
+});
+
+it("sends only the explicit correction after provider review", async () => {
+  const { host, sendRequest } = sendFixture([
+    { sendState: "failed", sendAttempts: 0, sendSubmittedAtMs: 1 },
+    { sendState: "waiting-idle", sendAttempts: 0 },
+  ]);
+  expect(beginEdit(host, "queued-1", "transcript")).toBe("started");
+  updateEdit(host, "Corrected message");
+  expect(holdProviderReviewQueuedInputs(host)).toBe(true);
+  await resumeStoredChatOutboxes(host);
+  expect(sendRequest).not.toHaveBeenCalled();
+  expect(activeEdit(host)?.draftText).toBe("Corrected message");
+  await submitQueuedEdit(host);
+  expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "Corrected message" }),
+  );
+  expect(host.chatQueue).toMatchObject([{ id: "queued-2", sendState: "held" }]);
 });
 
 it("keeps captured edit custody when main defaults change", async () => {

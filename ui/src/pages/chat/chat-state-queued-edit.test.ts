@@ -73,6 +73,19 @@ it.each([
   },
 );
 
+it("reports changed status for a stale transcript Edit and clears it on a valid edit", () => {
+  const { state } = createControllerFixture(true);
+  const item = enqueueChatMessage(state, "Waiting again")!;
+  state.editQueuedChatMessage(item.id, "transcript");
+  expect(state.chatError).toBe(
+    "The message status changed. Use the actions now shown for this message.",
+  );
+  expect(state.chatQueuedEdit).toBeFalsy();
+  state.editQueuedChatMessage(item.id);
+  expect(state.chatQueuedEdit?.draftText).toBe("Waiting again");
+  expect(state.chatError).toBeNull();
+});
+
 it.each(["edit", "guard", "discard", "fallback"] as const)(
   "keeps private-draft discard scoped during %s",
   async (scenario) => {

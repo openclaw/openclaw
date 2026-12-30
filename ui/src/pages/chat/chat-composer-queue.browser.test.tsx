@@ -23,6 +23,7 @@ function drawQueue(
 ) {
   const [editing, setEditing] = createSignal(editingId);
   const onEdit = vi.fn((id: string) => setEditing(id));
+  const onEditChange = vi.fn();
   const { container } = mountSolid(() => (
     <ChatQueue
       queue={[
@@ -30,7 +31,7 @@ function drawQueue(
         { id: "second", text: "Second queued prompt", createdAt: 2, sendState: "waiting-idle" },
       ]}
       {...overrides}
-      queuedEdit={{ editingId: editing(), onEdit, onCancel: () => setEditing(null) }}
+      queuedEdit={{ editingId: editing(), onEdit, onEditChange, onCancel: () => setEditing(null) }}
       onQueueRemove={vi.fn()}
     />
   ));

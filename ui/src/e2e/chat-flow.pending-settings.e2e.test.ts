@@ -70,8 +70,13 @@ suite.define(() => {
     const editor = main.getByRole("textbox", { name: "Edit queued message" });
     await edit.click();
     expect(await editor.inputValue()).toBe(original);
+    const status = outgoing.locator(".chat-send-status");
+    await status.getByText("Not sent", { exact: true }).waitFor();
+    expect(await status.getByRole("button").count()).toBe(0);
     await editor.fill("Not this version");
     await main.getByRole("button", { name: "Cancel editing and keep the queued message" }).click();
+    await status.getByRole("button", { name: "Retry queued message", exact: true }).waitFor();
+    await status.getByRole("button", { name: "Discard", exact: true }).waitFor();
     await edit.click();
     expect(await editor.inputValue()).toBe(original);
     expect(await composer(page).inputValue()).toBe(newer);

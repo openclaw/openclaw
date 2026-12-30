@@ -153,9 +153,6 @@ export type ChatPageHost = ChatHost &
     steerQueuedChatMessage: (id: string) => Promise<void>;
     moveQueuedChatMessage: (id: string, targetId: string) => void;
     editQueuedChatMessage: (id: string, source?: "transcript") => void;
-    updateQueuedChatMessageEdit: (draftText: string, mentions?: readonly HumanMention[]) => void;
-    submitQueuedChatMessageEdit: () => void;
-    cancelQueuedChatMessageEdit: () => void;
     handleCloseSidebar: (slot: "detail" | "workspace") => void;
     updateSidebarLayout: (
       layout: SidebarLayout,

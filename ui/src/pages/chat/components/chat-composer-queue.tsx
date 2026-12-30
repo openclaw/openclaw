@@ -6,6 +6,7 @@ import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatQueueBlockedEnglish } from "../../../i18n/locales/en-chat-queue-blocked.ts";
+import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
 import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
@@ -18,31 +19,45 @@ import type {
 import { updateHumanMentions, type HumanMentionInput } from "../../../lib/chat/human-mentions.ts";
 import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
-import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
+import {
+  clearCompositionEnd,
+  isComposingKeyboardEvent,
+  recordCompositionEnd,
+} from "../../../lib/ime.ts";
 import { connectedElementRef, elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
+import { mutateChatPendingInput } from "../chat-pending-inputs.ts";
 import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
+import { clearChatQueue, resumeChatQueue, resumeStoredChatOutboxes } from "../chat-send-actions.ts";
 import {
   describeChatQueueAttachmentLabels,
   isChatSendReconnecting,
 } from "../chat-send-presentation.ts";
+import type { ChatPageHost } from "../chat-state-host.ts";
+import {
+  activeQueuedMessageEdit,
+  cancelQueuedMessageEdit,
+  type QueuedMessageEdit,
+  updateQueuedMessageEdit,
+} from "../queued-message-edit.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
-import { handleQueueEditKeydown } from "./chat-composer-keydown.ts";
+import { matchesSendShortcut } from "./chat-composer-keydown.ts";
 import { ChatQueueCopyAction } from "./chat-composer-queue-copy.tsx";
 import { QueueMessageText } from "./chat-composer-queue-text.tsx";
-import type { ChatComposerProps } from "./chat-composer-types.ts";
+import type { ChatComposerProps, ChatQueueControls } from "./chat-composer-types.ts";
 
 registerEnglishCatalog(registerChatQueueBlockedEnglish);
 
-type ChatQueueProps = {
+type ChatQueueProps = ChatQueueControls & {
   queue: ChatQueueItem[];
   displayQueue?: ChatQueueDisplayItem[];
   connected?: boolean;
   offline?: boolean;
   canRemoveServerQueued?: boolean;
+  disabledReasonId?: string;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   availability?: Pick<
@@ -51,12 +66,8 @@ type ChatQueueProps = {
   >;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
-  onQueueResume?: () => void;
-  onQueueClear?: () => void;
-  queuedEdit?: ChatComposerProps["queuedEdit"];
   sendShortcut?: ChatComposerProps["sendShortcut"];
   onQueueRemove: (id: string) => void;
-  onQueueCopy?: (id: string) => void;
 };
 
 type ChatQueueReorder = {
@@ -202,6 +213,14 @@ function mountQueueEditInput(
   });
 }
 
+function queueBlockedReason(availability: ChatQueueProps["availability"]) {
+  return availability?.providerPaused
+    ? t("chat.queue.resumeAfterReview")
+    : (availability?.disabledReason ??
+        availability?.submitDisabledReason ??
+        t("chat.queue.resumeUnavailable"));
+}
+
 export function renderChatQueueSolid(props: ChatQueueProps) {
   const visibleQueue = createMemo(() => {
     const items = (props.displayQueue ?? props.queue).filter(
@@ -254,13 +273,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
         : null;
   });
   const resumeBlockedReason = () =>
-    props.availability?.canSend !== false
-      ? undefined
-      : props.availability.providerPaused
-        ? t("chat.queue.resumeAfterReview")
-        : (props.availability.disabledReason ??
-          props.availability.submitDisabledReason ??
-          t("chat.queue.resumeUnavailable"));
+    props.availability?.canSend === false ? queueBlockedReason(props.availability) : undefined;
   let scrollRegion: HTMLDivElement | undefined;
   onSettled(() => () => {
     if (queueDragScroll?.container === scrollRegion) {
@@ -371,6 +384,93 @@ function setDropTarget(event: DragEvent, active: boolean): void {
   }
 }
 
+const ChatQueue = renderChatQueueSolid;
+
+function bindQueueControls(
+  state: ChatPageHost,
+  edit: QueuedMessageEdit | null,
+  blocked: boolean,
+): ChatQueueControls {
+  return {
+    onQueueCopy: (id) =>
+      void mutateChatPendingInput(state, {
+        kind: "copy",
+        inputId: id.slice("pending-input:".length),
+      }),
+    onQueueResume: () => resumeChatQueue(state),
+    onQueueClear: () => clearChatQueue(state),
+    queuedEdit: {
+      editingId: edit?.id ?? null,
+      editingText: edit?.draftText,
+      editingMentions: edit?.mentions,
+      source: edit?.source,
+      onEdit: blocked ? undefined : state.editQueuedChatMessage,
+      onEditChange: blocked
+        ? undefined
+        : (text, mentions) => updateQueuedMessageEdit(state, text, mentions),
+      onEditSubmit: blocked
+        ? undefined
+        : () => {
+            if (edit && activeQueuedMessageEdit(state) === edit) {
+              void state
+                .handleSendChat(edit.draftText, {
+                  attachmentsOverride: [...edit.attachments],
+                  mentionsOverride: edit.mentions,
+                  resumeQueuedMessageEditId: edit.id,
+                })
+                .catch(() => undefined);
+            }
+          },
+      onCancel: () => {
+        if (cancelQueuedMessageEdit(state)) {
+          void resumeStoredChatOutboxes(state);
+        }
+      },
+    },
+  };
+}
+
+export function ComposerChatQueue(view: {
+  composer: ChatComposerProps;
+  disabledReasonId?: string;
+}) {
+  const canAct = () =>
+    view.composer.connected && view.composer.canSend && !view.composer.submitDisabledReason;
+  const controls = createMemo(() => {
+    const composer = view.composer;
+    const queuedEdit = composer.queuedEdit;
+    return queuedEdit && "bind" in queuedEdit
+      ? queuedEdit.bind(bindQueueControls)
+      : {
+          queuedEdit,
+          onQueueCopy: composer.onQueueCopy,
+          onQueueResume: composer.onQueueResume,
+          onQueueClear: composer.onQueueClear,
+        };
+  });
+  return (
+    <ChatQueue
+      queue={view.composer.queue}
+      displayQueue={view.composer.displayQueue}
+      connected={view.composer.connected}
+      offline={view.composer.offline}
+      canRemoveServerQueued={canAct()}
+      onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
+      onQueueSteer={view.composer.onQueueSteer}
+      availability={view.composer}
+      disabledReasonId={view.disabledReasonId}
+      onQueueMove={view.composer.onQueueMove}
+      pausedQueueIds={view.composer.pausedQueueIds}
+      onQueueResume={controls().onQueueResume}
+      onQueueClear={controls().onQueueClear}
+      queuedEdit={controls().queuedEdit}
+      sendShortcut={view.composer.sendShortcut}
+      onQueueRemove={view.composer.onQueueRemove}
+      onQueueCopy={controls().onQueueCopy}
+    />
+  );
+}
+
 function ChatQueueItem(rowProps: {
   item: ChatQueueDisplayItem;
   controls: ChatQueueProps;
@@ -443,6 +543,14 @@ function ChatQueueItem(rowProps: {
   const steered = () => item().queueMode === "steer" && stateLabel() === null;
   const busy = () => item().sendState === "executing-command";
   const editing = () => edit()?.editingId === item().id;
+  const editBlockedReason = () =>
+    editing() && rowProps.controls.availability?.canSend === false && !edit()?.onEditChange
+      ? queueBlockedReason(rowProps.controls.availability)
+      : undefined;
+  const sharedReasonId = () =>
+    rowProps.controls.availability?.providerPaused ? undefined : rowProps.controls.disabledReasonId;
+  const editReasonId = () =>
+    editBlockedReason() ? (sharedReasonId() ?? `chat-queue-edit-reason-${menuId}`) : undefined;
   const mentionText = () => edit()?.editingText ?? item().text;
   const mentions = () => edit()?.editingMentions;
   const steerOffered = () =>
@@ -652,6 +760,9 @@ function ChatQueueItem(rowProps: {
             liveValue(() => edit()?.editingText ?? item().text, fitQueueEditInput),
           ]}
           aria-label={t("chat.queue.editQueuedMessage")}
+          disabled={Boolean(editBlockedReason())}
+          aria-describedby={editReasonId()}
+          title={editBlockedReason()}
           onBeforeInput={(event) => {
             queueMentionInputs.set(event.currentTarget, {
               value: event.currentTarget.value,
@@ -680,9 +791,19 @@ function ChatQueueItem(rowProps: {
             }
             edit()?.onEditChange?.(textarea.value, nextMentions);
           }}
-          onKeyDown={(event) =>
-            handleQueueEditKeydown(event, edit(), rowProps.controls.sendShortcut)
-          }
+          onKeyDown={(event) => {
+            if (keepMobileReturnNative(event) || isComposingKeyboardEvent(event)) {
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              edit()?.onCancel();
+            } else if (matchesSendShortcut(event, rowProps.controls.sendShortcut ?? "enter")) {
+              event.preventDefault();
+              edit()?.onEditSubmit?.();
+            }
+          }}
           onCompositionEnd={recordCompositionEnd}
           onKeyUp={clearCompositionEnd}
           onBlur={clearCompositionEnd}
@@ -735,6 +856,7 @@ function ChatQueueItem(rowProps: {
                 size={28}
                 icon="atSign"
                 label={t("chat.mentions.remove")}
+                disabled={Boolean(editBlockedReason())}
                 onClick={() => {
                   edit()?.onEditChange?.(mentionText(), []);
                   const editor = queueEditor.read();
@@ -749,6 +871,9 @@ function ChatQueueItem(rowProps: {
               class="chat-queue__edit-submit"
               type="button"
               aria-label={t("chat.runControls.sendMessage")}
+              disabled={!edit()?.onEditSubmit}
+              aria-describedby={editReasonId()}
+              title={editBlockedReason()}
               onClick={() => edit()?.onEditSubmit?.()}
             >
               <Icon name="check" />
@@ -823,7 +948,13 @@ function ChatQueueItem(rowProps: {
           />
         )}
       </span>
-      {item().sendError && !reconnecting() ? (
+      {editBlockedReason() ? (
+        !sharedReasonId() && (
+          <span class="chat-queue__error" id={editReasonId()}>
+            {editBlockedReason()}
+          </span>
+        )
+      ) : item().sendError && !reconnecting() ? (
         <span class="chat-queue__error">
           {failed() && stateLabel() ? <span class="chat-queue__badge">{stateLabel()}</span> : null}
           <span class="chat-queue__error-text">{item().sendError}</span>

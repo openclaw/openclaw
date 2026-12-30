@@ -431,6 +431,7 @@
 }
 
 .chat-queue__remove:disabled:not([aria-busy="true"]),
+.chat-queue__edit-submit:disabled,
 .chat-queue__more:disabled {
   color: color-mix(in srgb, var(--muted) 34%, transparent);
   cursor: default;
@@ -439,7 +440,7 @@
 .chat-queue__remove:hover:not(:disabled),
 .chat-queue__remove[aria-busy="true"]:hover,
 .chat-queue__more:hover:not(:disabled),
-.chat-queue__edit-submit:hover,
+.chat-queue__edit-submit:hover:not(:disabled),
 .chat-queue__edit-cancel:hover {
   color: var(--text);
   background: var(--surface-hover);

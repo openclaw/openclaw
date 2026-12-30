@@ -60,13 +60,10 @@ import {
 import { createInputHistoryNavigation } from "./input-history-request.ts";
 import { cancelChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import {
-  activeQueuedMessageEdit,
   beginQueuedMessageEdit,
-  cancelQueuedMessageEdit,
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_EDIT_CONFLICT_ERROR,
   QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR,
-  updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
@@ -382,35 +379,16 @@ export function createPageState(
     }
   };
   state.editQueuedChatMessage = (id, source) => {
-    if (beginQueuedMessageEdit(state, id, source) === "unavailable") {
-      setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
-    } else {
-      for (const key of ["lastError", "chatError"] as const) {
-        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR) {
-          state[key] = null;
-        }
-      }
-    }
-  };
-  state.updateQueuedChatMessageEdit = (draftText, mentions) => {
-    updateQueuedMessageEdit(state, draftText, mentions);
-  };
-  state.submitQueuedChatMessageEdit = () => {
-    const edit = activeQueuedMessageEdit(state);
-    if (!edit) {
+    const outcome = beginQueuedMessageEdit(state, id, source);
+    const changed = t("chat.queue.editStatusChanged");
+    if (outcome !== "started") {
+      setChatError(state, outcome === "conflict" ? QUEUED_MESSAGE_EDIT_CONFLICT_ERROR : changed);
       return;
     }
-    void state
-      .handleSendChat(edit.draftText, {
-        attachmentsOverride: [...edit.attachments],
-        mentionsOverride: edit.mentions,
-        resumeQueuedMessageEditId: edit.id,
-      })
-      .catch(() => undefined);
-  };
-  state.cancelQueuedChatMessageEdit = () => {
-    if (cancelQueuedMessageEdit(state)) {
-      void resumeStoredChatOutboxes(state);
+    for (const key of ["lastError", "chatError"] as const) {
+      if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === changed) {
+        state[key] = null;
+      }
     }
   };
   const transientResources = new Set<"desktop">();
