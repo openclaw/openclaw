@@ -1,6 +1,6 @@
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  assertOkOrThrowHttpError,
+  assertOkOrThrowProviderError,
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   readProviderBinaryResponse,
@@ -141,7 +141,7 @@ export function createClawRouterConverseStream(
             throw new Error("ClawRouter Converse did not return a complete EventStream response");
           }
           if (response.status === 402 || response.status === 403) {
-            await assertOkOrThrowHttpError(response, "ClawRouter Converse", {
+            await assertOkOrThrowProviderError(response, "ClawRouter Converse API error", {
               requestHeaders: headers,
               signal,
               bodyTimeoutMs: remaining,

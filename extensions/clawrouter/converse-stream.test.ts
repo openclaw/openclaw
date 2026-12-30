@@ -420,6 +420,7 @@ it.each(["provider_budget_exhausted", "budget_exhausted"])(
         Response.json({ error: { code, message: "Denied" } }, { status: 402 });
       const result = await (await f.call()(f.model, context, { apiKey: KEY })).result();
       expect(result).toMatchObject({ stopReason: "error", errorCode: code });
+      expect(result.errorMessage).toContain("API error (402)");
       expect(f.requests).toHaveLength(1);
     });
   },
