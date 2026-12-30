@@ -17,8 +17,15 @@ const EXTENDED_RETENTION_MODELS = new Set([
   "gpt-4.1",
 ]);
 
+type PromptCacheModel = Pick<Model, "id" | "provider" | "baseUrl" | "params">;
+
+function routedOpenAIModelId(model: PromptCacheModel): string | undefined {
+  const upstream = model.params?.openaiPromptCacheModel;
+  return typeof upstream === "string" && model.id === `openai/${upstream}` ? upstream : undefined;
+}
+
 export function resolveOpenAIPromptCacheParams(
-  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  model: PromptCacheModel,
   cacheRetention: CacheRetention,
   compat: Required<
     Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
@@ -41,7 +48,7 @@ export function resolveOpenAIPromptCacheParams(
 }
 
 function resolveOpenAIPromptCacheLifetimeParams(
-  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  model: PromptCacheModel,
   cacheRetention: CacheRetention,
   compat: Required<
     Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
@@ -55,7 +62,9 @@ function resolveOpenAIPromptCacheLifetimeParams(
   ) {
     return {};
   }
-  if (isOpenAIPromptCacheOptionsModel(model)) {
+  const routed = routedOpenAIModelId(model);
+  const id = routed ?? model.id;
+  if (isOpenAIPromptCacheOptionsModel(id)) {
     return promptCacheTtl || cacheRetention === "long"
       ? { prompt_cache_options: { ttl: promptCacheTtl ?? "30m" } }
       : {};
@@ -63,21 +72,21 @@ function resolveOpenAIPromptCacheLifetimeParams(
   if (cacheRetention !== "long") {
     return {};
   }
-  const modelId = model.id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
-  return !isNativeOpenAIEndpoint(model) || EXTENDED_RETENTION_MODELS.has(modelId)
+  const modelId = id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  return (!routed && !isNativeOpenAIEndpoint(model)) || EXTENDED_RETENTION_MODELS.has(modelId)
     ? { prompt_cache_retention: "24h" }
     : {};
 }
 
-function isOpenAIPromptCacheOptionsModel(model: Pick<Model, "id">): boolean {
-  const version = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
+function isOpenAIPromptCacheOptionsModel(id: string): boolean {
+  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(id);
   return Boolean(
     version && (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6)),
   );
 }
 
 export function resolveOpenAIPromptCacheLifetimeMs(
-  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  model: PromptCacheModel,
   cacheRetention: CacheRetention,
   compat: Required<
     Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
@@ -89,10 +98,11 @@ export function resolveOpenAIPromptCacheLifetimeMs(
   if (ttl) {
     return ttl === "12h" ? 12 * 60 * 60_000 : 30 * 60_000;
   }
+  const routed = routedOpenAIModelId(model);
   return cacheRetention !== "none" &&
     compat.supportsPromptCacheKey &&
-    isNativeOpenAIEndpoint(model) &&
-    isOpenAIPromptCacheOptionsModel(model)
+    (routed !== undefined || isNativeOpenAIEndpoint(model)) &&
+    isOpenAIPromptCacheOptionsModel(routed ?? model.id)
     ? 30 * 60_000
     : undefined;
 }
