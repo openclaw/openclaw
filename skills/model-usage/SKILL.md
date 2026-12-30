@@ -34,7 +34,7 @@ CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` on 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Run the bundled script with your installation's JavaScript runtime. The examples use Node.js:
+2. Run the bundled script with your installation's JavaScript runtime. The Node.js examples use OpenClaw's supported versions (24.16.0 or later on 24.x, or 26.1.0 or later).
 
 ```bash
 node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
@@ -42,7 +42,7 @@ node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
 node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
 ```
 
-For a Bun-only installation, replace `node` with `bun --no-install` in these examples and the file/stdin examples below:
+If Node.js is older or absent, you can use Bun for these commands and the file and stdin examples below.
 
 ```bash
 bun --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
