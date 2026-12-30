@@ -375,10 +375,13 @@ openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Confirm to enable or renew. Use `--env KEY=VALUE` for overrides and
+Choose an example that matches only one rule for that path. Confirm to enable or renew.
+Use `--env KEY=VALUE` for overrides and
 `--expires-in-days 7` to limit reuse. Keep the same context, shell and executable spelling.
 Use plain words separated by single spaces within the displayed rule. Quotes and expansions need separate review.
-Revoking keeps the executable rule.
+Revoking keeps the executable rule. If several rules for that path have login permission,
+`--revoke` stops without changing any of them. Use [approvals get and set](/cli/approvals#replace-approvals-from-a-file)
+to remove `loginStartup` from just the intended rule in the current Node policy.
 
 Direct integrations can skip login startup. Prepare exact argv and cwd with `system.run.prepare`,
 then pass the approved plan to `system.run`. Absolute paths can change `$0`.

@@ -38,6 +38,7 @@ function buildExecMetadata(request: ExecApprovalRequest): ApprovalMetadataView[]
     ["Agent", request.request.agentId],
     ["CWD", request.request.cwd],
     ["Host", request.request.host],
+    ["Node", request.request.host === "node" ? request.request.nodeId : null],
   ]);
   if (Array.isArray(request.request.envKeys) && request.request.envKeys.length > 0) {
     metadata.push({ label: "Env Overrides", value: request.request.envKeys.join(", ") });
@@ -131,6 +132,8 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
   const base = buildApprovalViewBase(normalizedRequest, "pending");
   const reviewedOperation = resolveLoginReview({
     command: base.approvalKind === "exec" ? base.commandText : "",
+    host: exec?.host,
+    nodeId: exec?.nodeId,
     loginOperation,
     warningText: exec?.warningText,
     expiresAtMs: normalizedRequest.expiresAtMs,
@@ -143,6 +146,13 @@ export function buildPendingApprovalView(request: ApprovalRequestInput): Pending
         : resolveExecApprovalRequestAllowedDecisions(normalizedRequest.request);
   return {
     ...base,
+    ...(loginOperation && !reviewedOperation && base.approvalKind === "exec"
+      ? {
+          warningText: [base.warningText, "Review the full request in OpenClaw to approve."]
+            .filter(Boolean)
+            .join("\n"),
+        }
+      : {}),
     actions: buildTypedApprovalActionDescriptors({
       approvalCommandId: normalizedRequest.id,
       approvalKind: normalizedRequest.approvalKind,

@@ -26,7 +26,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   wholeLoginAllowed?: true;
-  loginRule?: { id: string; binding: string; active: boolean };
+  loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
@@ -113,7 +113,14 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
     typeof loginRule.binding === "string" &&
     /^[a-f0-9]{64}$/u.test(loginRule.binding) &&
     typeof loginRule.active === "boolean"
-      ? { loginRule: { id: loginRule.id, binding: loginRule.binding, active: loginRule.active } }
+      ? {
+          loginRule: {
+            id: loginRule.id,
+            binding: loginRule.binding,
+            active: loginRule.active,
+            unique: loginRule.unique === true,
+          },
+        }
       : {}),
     ...(raw.execHost === "app"
       ? {

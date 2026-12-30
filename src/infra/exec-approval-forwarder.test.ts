@@ -648,6 +648,8 @@ describe("exec approval forwarder", () => {
         request: {
           ...baseRequest.request,
           ask: "always",
+          host: "node",
+          nodeId: "device-west",
           loginOperation: "a".repeat(64),
           warningText,
         },

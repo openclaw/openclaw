@@ -3,7 +3,7 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
-import { evaluateShellAllowlistWithAuthorization } from "./exec-approvals-allowlist.js";
+import { evaluateAuthorizationPlan } from "./exec-approvals-allowlist.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
@@ -17,7 +17,6 @@ import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
   isGeneratedHashedArgPattern,
-  matchAllowlist,
   realpathForExec,
   resolveExecutableRealPath,
   resolveExternalLauncher,
@@ -151,21 +150,8 @@ async function prepareLoginRule(params: {
   if (!rules.length) {
     return;
   }
-  const evaluated = await evaluateShellAllowlistWithAuthorization({
-    command,
-    cwd,
-    env,
-    platform: process.platform,
-    safeBins: new Set(),
-    allowlist: rules,
-  });
-  const plan = evaluated.authorizationPlan;
-  if (
-    !evaluated.allowlistSatisfied ||
-    !plan?.ok ||
-    plan.groups.length !== 1 ||
-    plan.groups[0]?.candidates.length !== 1
-  ) {
+  const plan = await planShellAuthorization({ command, cwd, env, platform: process.platform });
+  if (!plan.ok || plan.groups.length !== 1 || plan.groups[0]?.candidates.length !== 1) {
     return;
   }
   const candidate = plan.groups[0].candidates[0];
@@ -202,19 +188,32 @@ async function prepareLoginRule(params: {
         entry.argPattern ?? null,
       ]),
     );
-  const active = matchAllowlist(
+  const select = async (allowlist: ExecAllowlistEntry[]) => {
+    if (!allowlist.length) {
+      return;
+    }
+    const evaluated = await evaluateAuthorizationPlan({
+      plan,
+      context: {
+        allowlist,
+        cwd,
+        env,
+        platform: process.platform,
+        safeBins: new Set(),
+        allowShellBuiltins: true,
+      },
+    });
+    return evaluated.allowlistSatisfied ? evaluated.segmentAllowlistEntries[0] : undefined;
+  };
+  const active = await select(
     rules.filter(
       (entry) =>
         entry.loginStartup &&
         (entry.loginStartup.expiresAt === undefined || entry.loginStartup.expiresAt > Date.now()) &&
         entry.loginStartup.binding === bindingFor(entry),
     ),
-    execution,
-    words,
-    process.platform,
-    cwd,
   );
-  const entry = active ?? evaluated.segmentAllowlistEntries[0];
+  const entry = active ?? (await select(rules));
   if (!entry?.id) {
     return;
   }
@@ -224,6 +223,7 @@ async function prepareLoginRule(params: {
       id: entry.id,
       binding: bindingFor(entry),
       active: Boolean(active),
+      unique: !(await select(rules.filter((other) => other !== entry))),
       expiresAt: entry.loginStartup?.expiresAt,
     },
   };

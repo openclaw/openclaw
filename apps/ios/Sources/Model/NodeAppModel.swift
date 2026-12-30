@@ -9815,7 +9815,9 @@ extension NodeAppModel {
             self.presentPendingExecApprovalFromInbox(item.id)
         }
         guard Self.execApprovalInboxKey(self.pendingExecApprovalPrompt) == item.id else { return }
-        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue, reviewedPrompt: reviewedPrompt)
+        await self.resolvePendingExecApprovalPrompt(
+            decision: decision.rawValue,
+            reviewedPrompt: reviewedPrompt ?? (item.prompt.requiresLoginReview ? nil : item.prompt))
     }
 
     func resolvePendingExecApprovalPrompt(decision: String, reviewedPrompt: ExecApprovalPrompt? = nil) async {

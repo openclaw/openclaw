@@ -281,6 +281,7 @@ export function buildNodeSystemRunInvoke(params: {
   target: NodeExecutionTarget;
   prepared: PreparedNodeRun;
   request: ExecuteNodeHostCommandParams;
+  requireLoginAllowlist?: boolean;
   approved?: boolean;
   approvalDecision?: "allow-once" | "allow-always" | null;
   approvalSource?: "ask-fallback";
@@ -317,6 +318,7 @@ export function buildNodeSystemRunInvoke(params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
       ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
+      ...(params.requireLoginAllowlist ? { requireLoginAllowlist: true } : {}),
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,

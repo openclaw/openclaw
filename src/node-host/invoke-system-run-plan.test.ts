@@ -625,7 +625,12 @@ describe("hardenApprovedExecutionPaths", () => {
         allowlist.push({ ...glob, pattern });
         for (let i = 0; i < 2; i++) {
           allowlist.reverse();
-          expect.soft(await prepare("/bin/echo two")).toMatchObject({ id: "echo", active: true });
+          expect.soft(await prepare("/bin/echo two")).toMatchObject({
+            id: "echo",
+            active: true,
+            unique: pattern !== echo.pattern,
+          });
+          expect.soft(await prepare("/bin/echo three")).toMatchObject({ id: "echo", unique: true });
         }
         allowlist.pop();
       }
@@ -634,6 +639,23 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await prepare("/bin/echo two"))?.active).toBe(false);
       expect.soft(await prepare("/usr/bin/env /bin/echo ok")).toBeUndefined();
       expect.soft(await prepare("/bin/sh ./run.sh")).toBeUndefined();
+      const shell = allowlist.find((entry) => entry.id === "sh");
+      const bare = await prepare("/bin/sh");
+      if (!shell || !bare) {
+        throw new Error("missing bare shell rule");
+      }
+      shell.loginStartup = { binding: bare.binding };
+      const script = path.join(tmp, "report.sh");
+      fs.writeFileSync(script, "echo report\n");
+      allowlist.push({ id: "script", pattern: shell.pattern, argPattern: "^.*report[.]sh$" });
+      for (let i = 0; i < 2; i++) {
+        allowlist.reverse();
+        expect.soft(await prepare(`/bin/sh ${script}`)).toMatchObject({
+          id: "script",
+          active: false,
+          unique: true,
+        });
+      }
     },
   );
 

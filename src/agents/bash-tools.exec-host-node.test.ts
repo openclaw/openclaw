@@ -1310,6 +1310,7 @@ describe("executeNodeHostCommand", () => {
     setHostPolicy("allowlist", "on-miss");
     const result = await reviewNode(allowReviewer(), { command });
     expect(result.details?.status).toBe("completed");
+    expect(getRunParams().requireLoginAllowlist).toBe(true);
     expect(registerApprovalMock).not.toHaveBeenCalled();
   });
 

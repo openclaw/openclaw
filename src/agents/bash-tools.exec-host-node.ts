@@ -707,6 +707,11 @@ async function reviewNodeHostCommand(
         target,
         prepared,
         request: params,
+        requireLoginAllowlist:
+          login &&
+          effectiveSecurity === "allowlist" &&
+          !inlineApprovedByAsk &&
+          !inlineApprovalSource,
         approved: inlineApprovalSource ? undefined : inlineApprovedByAsk,
         approvalDecision: inlineApprovalSource ? null : inlineApprovalDecision,
         approvalSource: inlineApprovalSource,

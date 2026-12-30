@@ -215,12 +215,16 @@ function completeApprovalText(value: string | null | undefined) {
 
 export function resolveLoginReview(params: {
   command: string;
+  host?: string | null;
+  nodeId?: string | null;
   loginOperation?: string | null;
   warningText?: string | null;
   expiresAtMs?: number;
   nowMs?: number;
 }) {
   return params.loginOperation &&
+    (params.host === "gateway" ||
+      (params.host === "node" && completeApprovalText(params.nodeId))) &&
     completeApprovalText(params.command) &&
     (params.warningText === LOGIN_APPROVAL_WARNING ||
       params.warningText?.startsWith(LOGIN_APPROVAL_WARNING + "\n")) &&
@@ -254,7 +258,6 @@ export function canReviewLogin(details: ExecApprovalLookup, id: string) {
     details.id === id &&
     completeApprovalText(details.cwd) &&
     Number.isFinite(details.expiresAtMs) &&
-    (details.host === "gateway" || (details.host === "node" && Boolean(details.nodeId))) &&
     Array.isArray(details.allowedDecisions) &&
     details.allowedDecisions.includes("deny") &&
     Boolean(resolveLoginReview({ ...details, command: details.commandText ?? "" }))

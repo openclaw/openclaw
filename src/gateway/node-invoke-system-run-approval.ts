@@ -160,6 +160,7 @@ function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unkno
     "command",
     "rawCommand",
     "systemRunPlan",
+    "requireLoginAllowlist",
     "cwd",
     "env",
     "executionContext",

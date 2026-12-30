@@ -228,7 +228,7 @@ export async function buildSystemRunApprovalPlan(
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
       wholeLoginAllowed?: true;
-      loginRule?: { id: string; binding: string; active: boolean };
+      loginRule?: { id: string; binding: string; active: boolean; unique: boolean };
     }
   | SystemRunBindingFailure
 > {

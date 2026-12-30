@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { Command } from "commander";
 import JSON5 from "json5";
+import { Value } from "typebox/value";
 import {
   isWellFormedApprovalId,
   type ApprovalDecision,
@@ -13,6 +14,7 @@ import {
   type ApprovalKind,
   type ApprovalResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import { ApprovalScopeSchema } from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type {
   ExecApprovalGrantsListResult,
   ExecApprovalGrantsRevokeResult,
@@ -28,6 +30,7 @@ import { isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { resolveConfiguredAgentId } from "../agents/agent-scope-config.js";
 import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
+import { buildPendingApprovalView } from "../infra/approval-view-model.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
@@ -341,12 +344,40 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   const description =
     typeof request.description === "string" && request.description ? request.description : null;
   const prose = title && description ? `${title}: ${description}` : (title ?? description);
+  const warningText = typeof request.warningText === "string" ? request.warningText : undefined;
+  const loginOperation = normalizeOptionalString(request.loginOperation);
+  const isLogin =
+    kind === "exec" && (loginOperation || warningText?.startsWith(LOGIN_APPROVAL_WARNING));
+  const scope =
+    isLogin && Value.Check(ApprovalScopeSchema, request.scope) ? request.scope : undefined;
+  const login = isLogin
+    ? buildPendingApprovalView({
+        id,
+        createdAtMs,
+        expiresAtMs,
+        request: {
+          command: command ?? "",
+          agentId,
+          warningText,
+          loginOperation,
+          host: normalizeOptionalString(request.host),
+          nodeId: normalizeOptionalString(request.nodeId),
+          cwd: normalizeOptionalString(request.cwd),
+          envKeys: Array.isArray(request.envKeys)
+            ? request.envKeys.filter((key): key is string => typeof key === "string")
+            : undefined,
+          scope,
+        },
+      })
+    : undefined;
   const summarySource =
-    kind === "exec"
-      ? command
-      : kind === "plugin" && command
-        ? `${prose ? `${prose} — ` : ""}Command: ${command}`
-        : prose;
+    login?.approvalKind === "exec"
+      ? login.commandText
+      : kind === "exec"
+        ? command
+        : kind === "plugin" && command
+          ? `${prose ? `${prose} — ` : ""}Command: ${command}`
+          : prose;
   return {
     id,
     kind,
@@ -355,10 +386,18 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
     createdAtMs,
     expiresAtMs,
     summary: summarySource ?? "(summary unavailable)",
-    ...(kind === "exec" &&
-    typeof request.warningText === "string" &&
-    request.warningText.startsWith(LOGIN_APPROVAL_WARNING)
-      ? { warningText: request.warningText }
+    ...(login?.approvalKind === "exec"
+      ? {
+          warningText,
+          metadata: login.metadata,
+          reviewedLogin: Boolean(
+            login.cwd &&
+            (!request.scope || scope) &&
+            login.actions.some(
+              ({ action }) => action?.type === "approval" && action.reviewedOperation,
+            ),
+          ),
+        }
       : {}),
   };
 }
@@ -770,11 +809,20 @@ export function registerExecApprovalsCli(program: Command) {
           defaultRuntime.log(
             `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
           );
-          if (entry.warningText) {
-            defaultRuntime.log(escapeApprovalTextForTerminal(entry.warningText));
-            defaultRuntime.log(
-              "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
-            );
+          if (entry.metadata) {
+            for (const { label, value } of entry.metadata) {
+              defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(value)}`);
+            }
+            if (entry.warningText) {
+              defaultRuntime.log(escapeApprovalTextForTerminal(entry.warningText));
+            }
+            if (entry.reviewedLogin) {
+              defaultRuntime.log(
+                "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
+              );
+            } else {
+              defaultRuntime.log("Review the full request in OpenClaw to approve.");
+            }
           }
         }
       });
@@ -1283,15 +1331,13 @@ export function registerExecApprovalsCli(program: Command) {
           const matches = allowlistEntries.filter(
             (entry) => entry.pattern === pattern && !entry.source,
           );
-          const selected =
-            opts.revoke && matches.length > 1
-              ? matches.filter((entry) => entry.loginStartup)
-              : matches;
-          const entry = selected[0];
-          if (selected.length !== 1 || !entry?.id) {
-            throw new Error("Specify one existing executable rule from approvals get.");
-          }
           if (opts.revoke) {
+            const selected =
+              matches.length > 1 ? matches.filter((entry) => entry.loginStartup) : matches;
+            const entry = selected[0];
+            if (selected.length !== 1 || !entry?.id) {
+              throw new Error("Specify one existing executable rule from approvals get.");
+            }
             delete entry.loginStartup;
             await saveSnapshotTargeted({ ...context, opts });
             return;
@@ -1342,9 +1388,13 @@ export function registerExecApprovalsCli(program: Command) {
             isRecord(response) ? response.payload : undefined,
           );
           const rule = prepared?.loginRule;
+          const selected = matches.filter((entry) => entry.id === rule?.id);
+          const entry = selected[0];
           if (
             !rule ||
-            rule.id !== entry.id ||
+            !entry ||
+            selected.length !== 1 ||
+            (matches.length > 1 && !rule.unique) ||
             prepared.plan.agentId !== agentKey ||
             !prepared.plan.cwd ||
             prepared.plan.argv.length !== command.length ||

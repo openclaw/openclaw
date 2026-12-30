@@ -28,12 +28,28 @@ function approvalAction(
 
 describe("buildPendingApprovalView", () => {
   it("marks only affirmative actions for a disclosed login offer", () => {
-    const view = (warningText?: string, expiresAtMs = Date.now() + 60_000) =>
+    const view = (warningText?: string, expiresAtMs = Date.now() + 60_000, nodeId = "node-1") =>
       buildPendingApprovalView({
         ...approvalRequestBase,
         expiresAtMs,
-        request: { command: "/bin/echo ok", loginOperation: "a".repeat(64), warningText },
+        request: {
+          command: "/bin/echo ok",
+          loginOperation: "a".repeat(64),
+          host: "node",
+          nodeId,
+          cwd: "/work",
+          warningText,
+        },
       });
+    for (const nodeId of ["node-1", "node-2"]) {
+      expect.soft(view(LOGIN_APPROVAL_WARNING, undefined, nodeId).metadata).toContainEqual({
+        label: "Node",
+        value: nodeId,
+      });
+    }
+    expect
+      .soft(view(LOGIN_APPROVAL_WARNING, undefined, "").actions.map((a) => a.decision))
+      .toEqual(["deny"]);
     const [once, always, deny] = view(LOGIN_APPROVAL_WARNING).actions;
     expect(once?.action).toHaveProperty("reviewedOperation", "dynamic-login");
     expect(always?.action).toHaveProperty("reviewedOperation", "dynamic-login");

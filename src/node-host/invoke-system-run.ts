@@ -220,6 +220,12 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     return invalid("command required");
   }
 
+  if (
+    opts.params.requireLoginAllowlist !== undefined &&
+    typeof opts.params.requireLoginAllowlist !== "boolean"
+  ) {
+    return invalid("requireLoginAllowlist invalid");
+  }
   const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
   const commandText = command.commandText;
   const approvalPlan =
@@ -361,7 +367,9 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny("SYSTEM_RUN_DENIED: exec approval policy changed; request approval again");
   }
   const evaluationPolicySnapshot = parsed.delayedApprovalPolicySnapshot ?? currentPolicySnapshot;
-  const baseSecurity = effectivePolicy.security;
+  const baseSecurity = opts.params.requireLoginAllowlist
+    ? minSecurity(effectivePolicy.security, "allowlist")
+    : effectivePolicy.security;
   const fallbackRequest = parsed.approvalSource === "ask-fallback";
   const security = fallbackRequest
     ? minSecurity(baseSecurity, approvals.agent.askFallback)

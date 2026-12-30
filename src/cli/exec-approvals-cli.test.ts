@@ -915,6 +915,7 @@ describe("exec approvals login rule management", () => {
     };
     const binding = "ab".repeat(32);
     const example = "/bin/echo ok";
+    let unique = true;
     const prompt = vi.spyOn(await import("./prompt.js"), "promptText");
     const writes: unknown[] = [];
     const choose = [
@@ -950,7 +951,7 @@ describe("exec approvals login rule management", () => {
               argv: ["/bin/sh", "-lc", example],
               loginOperation: "aa".repeat(32),
             },
-            loginRule: { id: entry.id, binding, active: false },
+            loginRule: { id: entry.id, binding, active: false, unique },
             execPolicy: { security: "allowlist", ask: "on-miss" },
           },
         };
@@ -996,6 +997,16 @@ describe("exec approvals login rule management", () => {
           nodeId: "node-1",
           baseHash: "initial",
           file: { version: 1, agents: { main: { allowlist: [other, entry] } } },
+        });
+        snapshot.file.agents.main.allowlist = [other, entry];
+        unique = false;
+        await expect(runApprovalsCommand(review)).rejects.toThrow("__exit__:1");
+        expect(writes).toHaveLength(2);
+        unique = true;
+        prompt.mockResolvedValueOnce("yes");
+        await runApprovalsCommand(review);
+        expect(writes[2]).toMatchObject({
+          file: { agents: { main: { allowlist: [other, allowed] } } },
         });
       });
     } finally {

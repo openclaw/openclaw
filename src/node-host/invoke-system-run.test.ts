@@ -365,6 +365,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     executionContext?: InvokeOptions["params"]["executionContext"];
     rawCommand?: string | null;
     systemRunPlan?: SystemRunApprovalPlan | null;
+    requireLoginAllowlist?: boolean;
     preparedPlan?: SystemRunApprovalPlan;
     cwd?: string;
     agentId?: string;
@@ -474,6 +475,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           executionContext: params.executionContext,
           rawCommand: dispatchRawCommand,
           systemRunPlan,
+          requireLoginAllowlist: params.requireLoginAllowlist,
           cwd: dispatchCwd,
           agentId: dispatchAgentId,
           approvalDecision: params.approvalDecision,
@@ -1291,6 +1293,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectOk(result.sendInvokeResult);
         expect(result.runCommand).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "enforces restrictive login dispatch on a full node without restricting independent access",
+    async () => {
+      const cwd = fixtureDir("login-policy-");
+      const rawCommand = "/bin/echo ok";
+      const command = buildNodeShellCommand(rawCommand, "linux");
+      approvalsStore.saveExecApprovals(
+        policy("full", "off", "deny", {
+          main: { allowlist: [{ pattern: fs.realpathSync("/bin/echo") }] },
+        }),
+      );
+      const request = { security: "full", ask: "off", cwd, command, rawCommand } as const;
+      const restricted = await runLocal({ ...request, requireLoginAllowlist: true });
+      expect.soft(restricted.runCommand).not.toHaveBeenCalled();
+      const independent = await runLocal(request);
+      expect(runArgv(independent.runCommand)).toEqual(command);
     },
   );
 

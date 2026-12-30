@@ -51,7 +51,7 @@ async function runWidePendingCommand() {
 
 function pendingEntry(
   id: string,
-  request: Record<string, string>,
+  request: Record<string, unknown>,
   createdAgo: number,
   expiresIn = 60_000,
 ) {
@@ -236,6 +236,43 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(writtenJson()).toMatchObject({ applied: true, alreadyResolved: false });
   });
 
+  it("identifies each login target and standing scope before offering a reviewed reply", async () => {
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "exec.approval.list"
+        ? ["node-1", "node-2", null].map((nodeId, index) =>
+            pendingEntry(
+              "case-" + index,
+              {
+                command: "PGPASSWORD=private /bin/echo ok",
+                warningText: LOGIN_APPROVAL_WARNING,
+                loginOperation: "a".repeat(64),
+                host: "node",
+                nodeId,
+                cwd: "/work",
+                envKeys: ["LANG"],
+                scope: { kind: "standing-grant", automation: "Nightly report", command: "private" },
+              },
+              5000,
+            ),
+          )
+        : [],
+    );
+    await runApprovalsCommand(["approvals", "pending"]);
+    const output = runtimeOutput().split("Full request text").at(-1);
+    expect(output).toContain("Node: node-1");
+    expectOutput(
+      "Node: node-2",
+      "Host: node",
+      "CWD: /work",
+      "LANG",
+      "Nightly report",
+      "PGPASSWORD=***",
+      "Review the full request",
+    );
+    expect(output?.match(/--reviewed-login/g)).toHaveLength(2);
+    expect(runtimeOutput()).not.toContain("private");
+  });
+
   it("renders pending approvals from all three approval kinds", async () => {
     callGatewayFromCli.mockImplementation(async (method: string) => {
       if (method === "exec.approval.list") {
@@ -244,6 +281,10 @@ describe("exec approvals pending and resolve CLI", () => {
             "exec-\u202E1",
             {
               warningText: LOGIN_APPROVAL_WARNING,
+              loginOperation: "a".repeat(64),
+              host: "node",
+              nodeId: "node-1",
+              cwd: "/work",
               command: `printf '${"x".repeat(120)}' \u001B]52;c;--osc-hidden-action\u0007 --full-command-tail`,
               agentId: "m\u202Ea",
               sessionKey: "agent:main:discord:dm:1",

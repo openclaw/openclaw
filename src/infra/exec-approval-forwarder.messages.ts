@@ -88,6 +88,8 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
     loginOperation &&
     !resolveLoginReview({
       command,
+      host: request.request.host,
+      nodeId: request.request.nodeId,
       loginOperation,
       warningText,
       expiresAtMs: request.expiresAtMs,
