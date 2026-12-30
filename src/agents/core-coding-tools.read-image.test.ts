@@ -64,7 +64,10 @@ it.each([false, true])(
     finalizeAgentToolAvailability(tools);
     expect(await notice(file)).not.toContain("view_image");
     finalizeAgentToolAvailability(withViewer);
-    expect(await notice(file)).toContain("view_image on the same path");
+    const expectedPath = sandboxed ? "/workspace/pixel.png" : "./pixel.png";
+    expect(await notice(file)).toContain(
+      `view_image with ${JSON.stringify({ path: expectedPath })}`,
+    );
     const aliases = ["@pixel.png", " pixel.png"];
     if (process.platform !== "win32") {
       aliases.push("MEDIA:pixel.png", "pixel.png ");
@@ -78,6 +81,19 @@ it.each([false, true])(
     }
     finalizeAgentToolAvailability(withViewer, { toolExecutionAllow: ["read"] });
     expect(await notice(file)).not.toContain("view_image");
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "suggests the workspace file after Windows drive conversion",
+  async () => {
+    const root = tempDirs.make("openclaw-read-mount-image-");
+    await fs.writeFile(path.join(root, "pixel.png"), png);
+    const { withViewer, notice } = imageTools(root);
+    finalizeAgentToolAvailability(withViewer);
+    const mounted =
+      "/mnt/" + root.charAt(0).toLowerCase() + root.slice(2).replaceAll("\\", "/") + "/pixel.png";
+    expect(await notice(mounted)).toContain('view_image with {"path":"./pixel.png"}');
   },
 );
 

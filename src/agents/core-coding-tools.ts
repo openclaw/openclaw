@@ -330,9 +330,9 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let viewerAvailable = false;
-    const canViewImage = (filePath: string) => {
+    const resolveImageViewerPath = (filePath: string) => {
       if (!viewerAvailable) {
-        return false;
+        return undefined;
       }
       if (sandbox && sandboxFsBridge) {
         const { containerPath } = sandboxFsBridge.resolvePath({
@@ -340,12 +340,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           cwd: sandbox.workspaceDir,
         });
         const relative = relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath);
-        return relative !== null && !relative.startsWith("@");
+        return relative !== null && !relative.startsWith("@") ? containerPath : undefined;
       }
-      return (
-        relativePathInsideSandboxRoot(options.containmentRoot, filePath) !== null &&
-        !path.relative(options.codingRoot, filePath).startsWith("@")
-      );
+      if (relativePathInsideSandboxRoot(options.containmentRoot, filePath) === null) {
+        return undefined;
+      }
+      const relative = path.relative(options.codingRoot, filePath);
+      return relative.startsWith("@") ? undefined : "./" + relative.split(path.sep).join("/");
     };
     const read = sandboxRoot
       ? createSandboxedReadTool({
@@ -354,7 +355,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
-          canViewImage,
+          resolveImageViewerPath,
           onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
@@ -363,7 +364,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
-            canViewImage,
+            resolveImageViewerPath,
             onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,

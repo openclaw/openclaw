@@ -296,7 +296,7 @@ console.log("headless-read-ok");`,
       const tool = createReadToolDefinition("/workspace", {
         ...IMAGE_OPTIONS,
         modelHasVision: false,
-        canViewImage: () => true,
+        resolveImageViewerPath: () => "./pixel.png",
         operations: {
           resolvePath: (input) => "/workspace/" + input,
           access: async () => {},
@@ -310,6 +310,23 @@ console.log("headless-read-ok");`,
       expect(textContent(result)).not.toContain("view_image");
     },
   );
+
+  it("suggests the resolved workspace image instead of expanding a home alias twice", async () => {
+    const tool = createReadToolDefinition("/workspace", {
+      ...IMAGE_OPTIONS,
+      modelHasVision: false,
+      resolveImageViewerPath: (absolutePath) =>
+        absolutePath === "/workspace/pixel.png" ? "./pixel.png" : undefined,
+      operations: {
+        resolvePath: () => "/workspace/pixel.png",
+        access: async () => {},
+        readFile: async () => PNG_BYTES,
+        detectImageMimeType: async () => "image/png",
+      },
+    });
+    const result = await executeRead(tool, { path: "~/workspace/pixel.png" });
+    expect(textContent(result)).toContain('view_image with {"path":"./pixel.png"}');
+  });
 
   it("converts BMP files to PNG attachments", async () => {
     const { tool, filePath } = await fileFixture("pixel.bmp", ONE_PIXEL_BMP, IMAGE_OPTIONS);

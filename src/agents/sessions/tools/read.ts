@@ -233,7 +233,7 @@ export interface ReadToolOptions {
   maxBytes?: number;
   modelBudget?: ToolResultBudget;
   modelHasVision?: boolean;
-  canViewImage?: (absolutePath: string) => boolean;
+  resolveImageViewerPath?: (absolutePath: string) => string | undefined;
   onReadAudio?: ((clip: {
     data: Buffer;
     mimeType: "audio/wav" | "audio/mpeg";
@@ -684,14 +684,18 @@ function createReadToolDefinitionInternal(
                 : [`Read image file [${mimeType}]`, processed.message];
               if (nonVisionImageNote) {
                 notes.push(nonVisionImageNote);
+                const viewerPath =
+                  processed.ok && !note
+                    ? options?.resolveImageViewerPath?.(absolutePath)
+                    : undefined;
                 if (
-                  processed.ok &&
-                  !note &&
-                  options?.canViewImage?.(absolutePath) &&
+                  viewerPath &&
                   isLiteralViewerPath(path) &&
                   isLiteralViewerPath(relative(cwd, absolutePath))
                 ) {
-                  notes.push("To inspect the image, call view_image on the same path.");
+                  notes.push(
+                    `To inspect the image, call view_image with ${JSON.stringify({ path: viewerPath })}.`,
+                  );
                 }
               }
               content = [{ type: "text", text: notes.join("\n") }];
