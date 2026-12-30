@@ -68,7 +68,7 @@ fn generated_target(
         return Some(path);
     }
     // Tauri wrote no record and always quoted the program.
-    if path != target && !command.starts_with('"') {
+    if !command.starts_with('"') {
         return None;
     }
     let name = path.file_name()?;
@@ -213,11 +213,11 @@ fn can_repair_target(
     // Only portable registrations store a version. Once we have a command
     // record, an offline native binary and a renamed image are distinct.
     let original = entry.string("Desktop Entry", REGISTERED_EXEC).ok();
-    let replaces_record = original
+    let keeps_record = original
         .as_deref()
-        .is_some_and(|saved| desktop_exec(target).as_deref() != Some(saved));
-    if previous != target || replaces_record {
-        // Only replace a command while its launch settings are intact.
+        .is_some_and(|saved| desktop_exec(target).as_deref() == Some(saved));
+    if previous != target || !keeps_record {
+        // Only adopt a command while its launch settings are intact.
         // Tauri omits the MIME delimiter and preserves ours when it appends
         // Exec. A second MIME type would also be redirected by a repair.
         let matching_type = entry.value("Desktop Entry", "MimeType").is_ok_and(|value| {
@@ -279,16 +279,15 @@ fn can_repair_target(
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
         // The updater can replace a local build in place without renaming
-        // it. Trust the running release at the recorded path. After a move
+        // it. Trust the running release at the selected path. After a move
         // only a saved calendar version can supersede that local filename.
-        let updated_local = original.is_some()
-            && recorded.is_some()
-            && crate::updater::calendar_release_key(running).is_some()
-            && (previous == target
-                || recorded
-                    .as_deref()
-                    .and_then(crate::updater::calendar_release_key)
-                    .is_some());
+        let saved_release = original.is_some()
+            && recorded
+                .as_deref()
+                .and_then(crate::updater::calendar_release_key)
+                .is_some();
+        let updated_local = (previous == target || saved_release)
+            && crate::updater::calendar_release_key(running).is_some();
         let live = state == PreviousTarget::RunnableImage;
         return named.into_iter().chain(recorded.as_deref()).all(|version| {
             (updated_local && version == env!("CARGO_PKG_VERSION"))
@@ -1172,6 +1171,10 @@ mod tests {
             let target = dir.join("OpenClaw.AppImage");
             assert!(repair(&image, &target, local));
             assert!(!repair(&image, &target, "2026.12.23"));
+            assert!(repair(&image, &image, "2026.12.23"));
+            entry.remove_key("Desktop Entry", "Terminal").unwrap();
+            assert!(!repair(&image, &image, "2026.12.23"));
+            entry.set_boolean("Desktop Entry", "Terminal", false);
         }
         let image = dir.join("portable.AppImage");
         let target = dir.join("other/portable.AppImage");
@@ -1282,6 +1285,9 @@ mod tests {
             Some(image)
         );
         let wrapper = format!("{} %u", missing.join(binary).display());
+        assert!(
+            generated_target(&wrapper, None, binary, "OpenClaw", &missing.join(binary)).is_none()
+        );
         assert_eq!(
             generated_target(&wrapper, Some(&registered), binary, "OpenClaw", &release),
             None
