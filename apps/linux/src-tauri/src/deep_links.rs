@@ -1074,8 +1074,11 @@ fn saved_registration(
 
 #[cfg(target_os = "linux")]
 fn xdg_default(mime: &str) -> Result<String, String> {
-    let output = Command::new("xdg-mime")
-        .args(["query", "default", mime])
+    // The generic resolver recursively follows directory links. Bound its
+    // process group before panel startup. A timeout or a missing utility
+    // takes the same GIO path as any other unavailable XDG backend.
+    let output = Command::new("timeout")
+        .args(["-k", "1", "2", "xdg-mime", "query", "default", mime])
         .output()
         .map_err(|err| format!("xdg-mime query failed: {err}"))?;
     let id = std::str::from_utf8(&output.stdout)

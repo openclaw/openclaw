@@ -636,6 +636,20 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query was treated as an unassigned scheme")
+        # A resolver trapped in cacheless discovery must not hold up the
+        # panel. It can leave partial output before it stops responding.
+        failed_query = unavailable.read_bytes()
+        unavailable.write_text(
+            '#!/bin/sh\ntouch "$HOME/installed/query-started"\necho stale.desktop\n'
+            'sleep 6\ntouch "$HOME/installed/query-finished"\n'
+        )
+        generated.unlink()
+        cache.unlink()
+        app = restart_for_registration()
+        expect_current_handler()
+        if not (installed / "query-started").exists() or (installed / "query-finished").exists() or preferences.exists():
+            raise RuntimeError("Startup did not bound the external resolver and keep GIO usable")
+        unavailable.write_bytes(failed_query)
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         cache.unlink(missing_ok=True)
         generated.write_text(old_entry)
