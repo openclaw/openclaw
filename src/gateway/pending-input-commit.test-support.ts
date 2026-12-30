@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 
-/** Refuse one fixture's real worker commit without replacing its mutation or settlement. */
 export function refusePendingInputCommit(params: {
   operation: "stage" | "complete" | "finish";
   message: string;

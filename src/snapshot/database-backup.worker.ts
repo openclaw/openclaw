@@ -7,12 +7,10 @@ import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import {
   discardPostgresNamespace,
   fingerprintPostgresDatabase,
-  pruneOrphanedPostgresCaptures,
 } from "./database-backup-core.worker.js";
 import {
   capturePostgresBackupInWorker,
   preparePostgresRestoreInWorker,
-  inspectPostgresUpgradeInWorker,
   preflightPostgresUpgradeInWorker,
   clonePostgresUpgradeInWorker,
   retirePostgresUpgradeInWorker,
@@ -21,9 +19,6 @@ import {
 } from "./database-backup.operations.js";
 
 serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
-  if (task.operation === "inspect-upgrade") {
-    return control.runNativeSection(() => inspectPostgresUpgradeInWorker(task.params));
-  }
   if (task.operation === "preflight-upgrade") {
     return control.runNativeSection(() => preflightPostgresUpgradeInWorker(task.params));
   }
@@ -45,20 +40,10 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
       }),
     );
   }
-  if (
-    task.operation === "fingerprint" ||
-    task.operation === "family" ||
-    task.operation === "prune"
-  ) {
+  if (task.operation === "fingerprint" || task.operation === "family") {
     const anchor = readBackupEngine(task.params.sourcePath);
     if (anchor.engine !== "postgres") {
       throw new Error("PostgreSQL anchor disappeared.");
-    }
-    if (task.operation === "prune") {
-      const { directoryPrefix } = task.params;
-      return withDatabasePortConnection(task.params.config, (client) =>
-        pruneOrphanedPostgresCaptures(client, { storeId: anchor.storeId, directoryPrefix }),
-      );
     }
     if (task.operation === "fingerprint") {
       return withDatabasePortConnection(task.params.config, (client) =>

@@ -1,8 +1,6 @@
 import { withEnvAsync } from "../test-utils/env.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "./process-env.js";
 
-// Capture before platform mocks or env replacement: clearing a Windows fork's native
-// parent removes libuv's bootstrap fallback. Uppercase roots also survive logical POSIX probes.
 const nativePlatform = process.platform;
 const nativeBootstrapEnv: NodeJS.ProcessEnv =
   nativePlatform === "win32"
@@ -32,7 +30,6 @@ export function diagnosticEnvReportScript(routing: NodeJS.ProcessEnv): string {
   })`;
 }
 
-// Clear ambient values before launching fixtures: even the pre-fix child sees only fixture inputs.
 export async function withSyntheticDiagnosticEnv(
   routing: NodeJS.ProcessEnv,
   run: () => Promise<void>,

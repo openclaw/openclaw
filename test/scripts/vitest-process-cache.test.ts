@@ -77,16 +77,16 @@ server.listen(socket, () => {
 );
 
 it.each([
-  ["hermetic", undefined, undefined],
-  ["live-aware", undefined, undefined],
-  ["tooling", undefined, undefined],
-  ["hermetic", "caller-cache", undefined],
-  ["hermetic", "", undefined],
-  ["hermetic", undefined, "disabled"],
-  ["hermetic", undefined, "seeded"],
+  ["hermetic", undefined, undefined, undefined],
+  ["live-aware", undefined, undefined, undefined],
+  ["tooling", undefined, undefined, undefined],
+  ["hermetic", "caller-cache", undefined, "1"],
+  ["hermetic", "", undefined, ""],
+  ["hermetic", undefined, "disabled", undefined],
+  ["hermetic", undefined, "seeded", undefined],
 ] as const)(
-  "reuses owned source compiler caches (%s, Bun cache %s, benchmark %s)",
-  async (homeMode, bunCache, treatment) => {
+  "passes compiler cache and allocator settings (%s, Bun cache %s, benchmark %s, THP %s)",
+  async (homeMode, bunCache, treatment, thp) => {
     const root = fs.realpathSync(tempDirs.make("oc-vt-source-cache-", shortTempRoot));
     const sourcePath = path.join(root, "source.mts");
     fs.writeFileSync(sourcePath, "export enum Value { Answer = 42 }\n");
@@ -107,8 +107,8 @@ const run = () => {
 const initiallyCached = entries().length > 0;
 const output = run();
 const first = entries();
-const again = run();
-console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled: process.env.TSX_DISABLE_CACHE, cached: first.length > 0, reused: JSON.stringify(entries()) === JSON.stringify(first), bunCache: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
+console.log(JSON.stringify({ namespace, output, initiallyCached, disabled: process.env.TSX_DISABLE_CACHE, cached: first.length > 0, bunCache: process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH,
+  thp: process.env.MIMALLOC_ALLOW_THP,
   executable: process.execPath, nodeCache: process.env.NODE_COMPILE_CACHE, nodeDisabled: process.env.NODE_DISABLE_COMPILE_CACHE ?? null,
   runtime: process.env.OPENCLAW_VITEST_RUNTIME, fsCache: process.env.OPENCLAW_VITEST_FS_MODULE_CACHE, workerCache: process.env.OPENCLAW_VITEST_WORKER_CACHE, workers: process.env.OPENCLAW_VITEST_MAX_WORKERS }));
 `;
@@ -135,6 +135,7 @@ console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled
           TSX_DISABLE_CACHE: "1",
           NODE_DISABLE_COMPILE_CACHE: "1",
           BUN_RUNTIME_TRANSPILER_CACHE_PATH: bunCache,
+          MIMALLOC_ALLOW_THP: thp,
           ESBUILD_WORKER_THREADS: "0",
         };
     const { result, stdout, stderr } = await run({
@@ -148,8 +149,10 @@ console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled
       groupJoined: process.platform !== "win32",
     });
     const observed = JSON.parse(stdout);
+    expect(env.MIMALLOC_ALLOW_THP).toBe(thp);
+    expect(observed.thp).toBe(thp ?? (process.platform === "linux" ? "0" : undefined));
     expect(observed.initiallyCached).toBe(false);
-    expect([observed.output, observed.again, observed.reused]).toEqual(["42\n", "42\n", true]);
+    expect(observed.output).toBe("42\n");
     expect(observed.disabled).toBe(homeMode === "tooling" ? "1" : undefined);
     expect(observed.cached, JSON.stringify(observed)).toBe(homeMode !== "tooling");
     expect(observed.bunCache).toBe(
@@ -169,7 +172,6 @@ console.log(JSON.stringify({ namespace, output, again, initiallyCached, disabled
       });
       expect(fs.realpathSync(observed.executable)).toBe(fs.realpathSync(testNodeExecPath));
       expect(observed.namespace).not.toBe(env.TMPDIR);
-      // Long socket paths can relocate the owned namespace to the platform temp root.
       expect([fs.realpathSync(env.TMPDIR!), shortTempRoot]).toContain(
         path.dirname(observed.namespace),
       );

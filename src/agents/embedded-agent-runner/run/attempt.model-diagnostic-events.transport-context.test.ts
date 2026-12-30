@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import type { Api } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
@@ -29,6 +30,84 @@ function wrap(
 afterEach(() => resetDiagnosticEventsForTest());
 
 describe("model stream transport context", () => {
+  it.each([
+    ["openai-completions", 2000, 2000, undefined],
+    ["openai-responses", 2000, 2000, undefined],
+    ["anthropic-messages", 2000, 2000, undefined],
+    ["google-generative-ai", 2000, 2000, undefined],
+    ["google-interactions", 2000, 2000, undefined],
+    ["openai-chatgpt-responses", 2000, undefined, undefined],
+    ["google-vertex", 2000, undefined, undefined],
+    ["openai-responses", undefined, undefined, undefined],
+    ["openai-responses", 2000, 3000, 3000],
+  ] as const)(
+    "projects the header setting for %s without changing SDK options",
+    async (api, headersTimeoutMs, expected, callerTimeoutMs) => {
+      let seen: ReturnType<typeof getModelTransportContext>;
+      let forwarded: unknown;
+      const options = {
+        maxTokens: 100,
+        ...(callerTimeoutMs === undefined ? {} : { timeoutMs: callerTimeoutMs }),
+      };
+      const response = await wrap(
+        (_model, _context, streamOptions) => {
+          seen = getModelTransportContext();
+          forwarded = streamOptions;
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => makeAssistantMessageFixture(),
+          };
+        },
+        { api, headersTimeoutMs },
+      )(
+        makeProviderModelFixture<Api>({
+          id: "fixture-model",
+          provider: "openai",
+          api,
+          baseUrl: "https://example.invalid",
+        }),
+        { messages: [] },
+        options,
+      );
+      await response.result();
+      expect(seen?.headersTimeoutMs).toBe(expected);
+      expect(seen?.timeoutMs).toBe(callerTimeoutMs);
+      expect(forwarded).toMatchObject(options);
+      if (callerTimeoutMs === undefined) {
+        expect(forwarded).not.toHaveProperty("timeoutMs");
+      }
+    },
+  );
+
+  it.each([undefined, 0, 2])(
+    "marks an explicit retry budget of %s for the transport",
+    async (providerRetryMaxRetries) => {
+      let managed = false;
+      const stream = wrap(
+        (_model, _context, options) => {
+          managed = options?.openclawProviderRetryManaged === true;
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => makeAssistantMessageFixture(),
+          };
+        },
+        { providerRetryMaxRetries },
+      );
+      await (
+        await stream(
+          makeProviderModelFixture({
+            api: "google-interactions",
+            provider: "google",
+            id: "fixture-model",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          }),
+          { messages: [] },
+        )
+      ).result();
+      expect(managed).toBe(providerRetryMaxRetries !== undefined);
+    },
+  );
+
   it.each(["return", "throw"] as const)(
     "keeps interleaved iterator context across awaits and %s without changing the caller",
     async (close) => {
@@ -118,7 +197,6 @@ describe("model stream transport context", () => {
       }
       expect(seen).toEqual(expected);
       expect(sourceReturn).toHaveBeenCalledTimes(close === "return" ? 2 : 0);
-      // Diagnostic throws deliberately leave cleanup with the provider.
       expect(sourceThrow).not.toHaveBeenCalled();
       expect(getModelTransportContext()).toBeUndefined();
       expect(callerContext.getStore()).toBeUndefined();

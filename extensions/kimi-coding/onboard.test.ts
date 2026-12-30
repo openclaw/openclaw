@@ -18,12 +18,27 @@ describe("kimi coding onboard", () => {
       models: [
         {
           id: "kimi-for-coding",
-          name: "Kimi Code",
+          name: "Kimi K2.8 Preview",
           reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: "low",
+            low: "low",
+            medium: "high",
+            high: "high",
+            xhigh: "max",
+            max: "max",
+          },
           input: ["text", "image"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 262144,
+          contextWindow: 1_048_576,
           maxTokens: 32768,
+          compat: {
+            supportedReasoningEfforts: ["low", "high", "max"],
+            defaultThinkingLevel: "high",
+            adaptiveThinking: true,
+            thinkingRequired: true,
+          },
         },
       ],
     });

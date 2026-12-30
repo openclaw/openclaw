@@ -84,7 +84,6 @@ suite.define(() => {
         const link = page.locator(
           `.chat-thread a.markdown-session-link[href="${destinationPath}"]`,
         );
-        // Settle title decoration before deferring the separate navigation lookup.
         await link
           .and(page.locator(`.markdown-session-link--titled[data-session-key="${destinationKey}"]`))
           .waitFor({ state: "visible" });
@@ -99,19 +98,16 @@ suite.define(() => {
         });
         expect(await getInitialHistoryRequests(gateway, destinationKey)).toEqual([]);
 
-        // Hold the new hello so navigation can change while the old route is interrupted.
         await gateway.deferNext("connect");
         const previousConnects = (await requests("connect")).length;
         await gateway.closeLatest(4000, "session subscription recovery failed");
         await gateway.waitForRequest("connect", { after: previousConnects });
         if (navigateAway) {
-          // People opens Activity.
           await page.locator('openclaw-app-sidebar [data-navigation-view="online"]').click();
           await expect.poll(() => new URL(page.url()).pathname).toBe("/activity");
         }
         await gateway.resolveDeferred("connect");
         await waitForControlUiGatewayReady(page);
-        // A response belonging to the retired socket must not restore the abandoned route.
         await gateway.resolveDeferred("sessions.resolve");
 
         if (navigateAway) {

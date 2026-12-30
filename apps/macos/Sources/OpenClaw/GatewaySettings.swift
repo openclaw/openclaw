@@ -12,6 +12,8 @@ struct GatewaySettings: View {
     }
 
     @State private var profiles: [MacGatewayProfile]
+    @State private var tailscaleSignInProfileIDs: Set<String> = []
+    @State private var isSavingSignInChoice = false
     @State private var hasLoaded: Bool
     @State private var isLoading = false
     @State private var isRemoving = false
@@ -63,7 +65,8 @@ struct GatewaySettings: View {
             GatewayProfileEditor(
                 name: presentation.name,
                 address: presentation.address,
-                isReconnecting: presentation.isReconnecting)
+                isReconnecting: presentation.isReconnecting,
+                personalProfileIDs: self.tailscaleSignInProfileIDs)
             { profile in
                 self.profiles.removeAll { $0.id == profile.id }
                 self.profiles.append(profile)
@@ -163,6 +166,23 @@ struct GatewaySettings: View {
                     Text(verbatim: profile.name)
                     Text(verbatim: profile.url.absoluteString)
                 }
+                if self.tailscaleSignInProfileIDs.contains(profile.id) ||
+                    (profile.url.scheme == "wss" && profile.url.host?.hasSuffix(".ts.net") == true)
+                {
+                    Toggle(isOn: Binding(
+                        get: { self.tailscaleSignInProfileIDs.contains(profile.id) },
+                        set: { enabled in
+                            self.isSavingSignInChoice = true
+                            Task { await self.setTailscaleSignIn(profile, enabled: enabled) }
+                        })) {
+                            Text("Sign in with my Tailscale account")
+                            Text("""
+                            Chat and the Dashboard act as your Tailscale user, not the shared owner. \
+                            No shared token is sent.
+                            """)
+                        }
+                        .disabled(self.isRemoving || self.isSavingSignInChoice)
+                }
             }
         }
     }
@@ -172,6 +192,18 @@ struct GatewaySettings: View {
         defer { self.isLoading = false }
         do {
             self.profiles = try await MacGatewayProfileStore.shared.profiles()
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func setTailscaleSignIn(_ profile: MacGatewayProfile, enabled: Bool) async {
+        defer { self.isSavingSignInChoice = false }
+        do {
+            try await MacGatewayProfileStore.shared.setPersonalTailscaleAuthentication(
+                profileID: profile.id, enabled: enabled)
+            self.tailscaleSignInProfileIDs = try await MacGatewayProfileStore.shared.personalTailscaleProfileIDs()
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -197,11 +229,35 @@ struct GatewayProfileEditor: View {
     @State private var url: String
     @State private var token = ""
     @State private var password = ""
+    @State private var showSignIn = false
+    @FocusState private var signInField: GatewayEndpointStore.Credential?
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var connectionTask: Task<Void, Never>?
     @State private var signInProgress = GatewayBrowserSignInProgress()
     private let isReconnecting: Bool
+    private let personalProfileIDs: Set<String>
+
+    private static func entry(_ field: Binding<String>, clearing other: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { field.wrappedValue },
+            set: { value in
+                field.wrappedValue = value
+                if !value.isEmpty { other.wrappedValue = "" }
+            })
+    }
+
+    private var savesForLater: Bool {
+        guard self.isReconnecting, self.token.nonEmpty != nil || self.password.nonEmpty != nil,
+              let url = try? GatewayBrowserSignInCoordinator.gatewayURL(from: self.url)
+        else { return false }
+        return self.personalProfileIDs.contains(MacGatewayProfileStore.profileID(url: url))
+    }
+
+    private var actionTitle: String {
+        if self.savesForLater { return String(localized: "Save") }
+        return self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Connect")
+    }
 
     let onSaved: (MacGatewayProfile) -> Void
     let onCancel: (() -> Void)?
@@ -210,12 +266,14 @@ struct GatewayProfileEditor: View {
         name: String = "",
         address: String = "",
         isReconnecting: Bool = false,
+        personalProfileIDs: Set<String> = [],
         onCancel: (() -> Void)? = nil,
         onSaved: @escaping (MacGatewayProfile) -> Void)
     {
         _name = State(initialValue: name)
         _url = State(initialValue: address)
         self.isReconnecting = isReconnecting
+        self.personalProfileIDs = personalProfileIDs
         self.onCancel = onCancel
         self.onSaved = onSaved
     }
@@ -246,17 +304,19 @@ struct GatewayProfileEditor: View {
             .gridColumnAlignment(.leading)
             .disabled(self.isSaving)
 
-            DisclosureGroup("Token or password") {
+            DisclosureGroup("Token or password", isExpanded: self.$showSignIn) {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 12) {
                     GridRow {
                         Text("Token")
-                        SecureField("Optional", text: self.$token)
+                        SecureField("Optional", text: Self.entry(self.$token, clearing: self.$password))
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .token)
                     }
                     GridRow {
                         Text("Password")
-                        SecureField("Optional", text: self.$password)
+                        SecureField("Optional", text: Self.entry(self.$password, clearing: self.$token))
                             .textFieldStyle(.roundedBorder)
+                            .focused(self.$signInField, equals: .password)
                     }
                 }
                 .padding(.top, 8)
@@ -288,7 +348,7 @@ struct GatewayProfileEditor: View {
                     self.dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button(self.isReconnecting ? String(localized: "Reconnect") : String(localized: "Connect")) {
+                Button(self.actionTitle) {
                     self.connectionTask = Task { await self.save() }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -305,19 +365,25 @@ struct GatewayProfileEditor: View {
         self.errorMessage = nil
         defer { self.isSaving = false }
         do {
+            let saveForLater = self.savesForLater
             let profile = try await GatewayBrowserSignInCoordinator.connect(
                 name: self.name,
                 address: self.url,
                 token: self.token,
                 password: self.password,
-                progress: self.signInProgress)
+                progress: self.signInProgress,
+                verifyConnection: !saveForLater)
             WebChatManager.shared.gatewayProfileDidSave(profileID: profile.id)
             self.onSaved(profile)
-            AppNavigationActions.openGateway(.profile(profile.id))
+            if !saveForLater { AppNavigationActions.openGateway(.profile(profile.id)) }
             self.dismiss()
         } catch is CancellationError {
             return
         } catch {
+            if case let MacGatewayProfileError.signInRequired(field, _) = error {
+                self.showSignIn = true
+                self.signInField = field
+            }
             self.errorMessage = error.localizedDescription
         }
     }

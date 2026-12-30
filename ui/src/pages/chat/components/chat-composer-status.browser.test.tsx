@@ -114,7 +114,7 @@ describe("inline compaction status", () => {
     expect(rects[0]!.right).toBeLessThanOrEqual(container.getBoundingClientRect().right);
   });
 
-  it.each(["active", "cleared"] as const)("preserves the %s fallback pill", async (phase) => {
+  it.each(["active", "cleared"] as const)("handles the %s fallback notice", async (phase) => {
     mountSolid(
       () =>
         renderFallbackIndicatorSolid({
@@ -126,13 +126,18 @@ describe("inline compaction status", () => {
         }),
       { container },
     );
+    if (phase === "active") {
+      expect(container.querySelector("openclaw-tooltip")).toBeNull();
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(container.getBoundingClientRect().height).toBe(0);
+      return;
+    }
     await container.querySelector("openclaw-tooltip")!.updateComplete;
     const indicator = container.querySelector<HTMLElement>(".compaction-indicator")!;
     const icon = indicator.querySelector("svg")!;
     expect(getComputedStyle(indicator).borderTopWidth).toBe("1px");
     expect(getComputedStyle(indicator).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(icon).width).toBe("16px");
-    expect(indicator.querySelector(".compaction-indicator__glyph")).toBeNull();
     expect(indicator.getAttribute("role")).toBe("status");
   });
 });

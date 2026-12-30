@@ -11,8 +11,6 @@ export function resolveDoctorUpdateRun(
   env: NodeJS.ProcessEnv,
   runId = env[UPDATE_RUN_ID_ENV]?.trim() || undefined,
 ) {
-  // Published CLI parents omit the run ID but give actual package Doctor this
-  // result channel. Candidate rehearsal strips both selectors.
   const run =
     runId !== undefined
       ? getUpdateRun(runId, { env })
@@ -25,7 +23,6 @@ export function resolveDoctorUpdateRun(
 export function hasCompletedUpdateModelRetirement(
   run: Pick<UpdateRunRecord, "steps"> | undefined,
 ): boolean {
-  // Only the selected run's durable completion retires its warning; absence is not success.
   return (
     run?.steps.some((step) => step.step === RETIREMENT_STEP && step.status === "completed") ?? false
   );
@@ -42,7 +39,6 @@ export function hasDeferredUpdateModelRetirement(
   );
 }
 
-/** Completion is published by Doctor only after its repaired config is durable. */
 export function recordUpdateModelRetirement(
   status: "deferred" | "completed",
   env: NodeJS.ProcessEnv = process.env,
@@ -69,7 +65,6 @@ export function recordUpdateModelRetirement(
     },
     { env },
   );
-  // Update the same warning row so durable completion retires the pending warning.
   recordUpdateRunStep(
     run.runId,
     {

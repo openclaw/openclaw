@@ -130,7 +130,6 @@ it.each([
           owner: { agentDir, model: `${provider}/tools${pinned ? `@${profileId}` : ""}` },
         },
       },
-      // An explicit pin remains usable outside automatic rotation.
       ...(pinned ? { auth: { order: { [provider]: [] } } } : {}),
     };
 

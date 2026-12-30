@@ -23,7 +23,16 @@ const componentDiagnostics = [
 ];
 
 it("enforces Solid 2 rules across UI helpers and plugin views", () => {
-  // Exercise the actual path-scoped config, including non-UI negative controls.
+  const workspace = tempDirs.make("solid-lint-workspace-");
+  fs.copyFileSync(".oxlintrc.json", path.join(workspace, ".oxlintrc.json"));
+  for (const name of ["scripts", "tools", "node_modules"]) {
+    fs.symlinkSync(path.resolve(name), path.join(workspace, name), "junction");
+  }
+  function fixtureDirectory(root: string) {
+    const directory = path.join(workspace, root, "solid-lint-test");
+    fs.mkdirSync(directory, { recursive: true });
+    return directory;
+  }
   const scopes = [
     { root: "ui/src/lib/reactive", extension: "ts", diagnostics: helperDiagnostics },
     { root: "ui/src/lib/reactive", extension: "tsx", diagnostics: componentDiagnostics },
@@ -36,27 +45,26 @@ it("enforces Solid 2 rules across UI helpers and plugin views", () => {
   ];
   const expected = new Map<string, string[]>();
   for (const { root, extension, diagnostics } of scopes) {
-    const directory = tempDirs.make("solid-lint-test-", path.resolve(root));
+    const directory = fixtureDirectory(root);
     for (const name of ["invalid", "valid"]) {
       const file = path.join(directory, name + "." + extension);
       fs.copyFileSync("ui/fixtures/solid-lint/" + name + "." + extension + ".txt", file);
       expected.set(
-        path.relative(process.cwd(), file).replaceAll("\\", "/"),
+        path.relative(workspace, file).replaceAll("\\", "/"),
         name === "invalid" ? diagnostics : [],
       );
     }
   }
-  const dataDirectory = tempDirs.make("solid-lint-test-", path.resolve("ui/src/lib"));
-  const dataFile = path.join(dataDirectory, "plain-data.ts");
+  const dataFile = path.join(fixtureDirectory("ui/src/lib"), "plain-data.ts");
   fs.writeFileSync(
     dataFile,
     "export function readLabel(props: { label: string }) { return props.label; }",
   );
-  expected.set(path.relative(process.cwd(), dataFile).replaceAll("\\", "/"), []);
+  expected.set(path.relative(workspace, dataFile).replaceAll("\\", "/"), []);
   const result = spawnSync(
     process.execPath,
     ["scripts/run-oxlint.mjs", "--openclaw-focused-config", "--format", "json", ...expected.keys()],
-    { encoding: "utf8" },
+    { cwd: workspace, encoding: "utf8" },
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(1);

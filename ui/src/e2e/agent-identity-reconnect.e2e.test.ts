@@ -25,7 +25,6 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
       const methods = ["agent.identity.get", "cron.list", "models.list"];
-      // The sidebar reads the agent's automations and desktop Details reads the session's.
       await Promise.all([
         gateway.waitForRequest("agent.identity.get"),
         gateway.waitForRequest("models.list"),
@@ -65,7 +64,6 @@ suite.define(() => {
         "agents.list",
         "agent.identity.get",
       ];
-      // Keep the normal one-minute Processes poll outside the config-change measurement.
       const processReads = (await gateway.getRequests("sessions.processes.list")).length;
       await page.clock.fastForward(60_000);
       await gateway.waitForRequest("sessions.processes.list", { after: processReads });
@@ -129,7 +127,6 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
-          // Include an existing browser cache; reconnect must rediscover the target live.
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -150,6 +147,7 @@ suite.define(() => {
           await captureUiProof(suite, page, "identity", "reconnected.png");
           const retried = await gateway.waitForRequest("agents.update", { after: beforeRetry });
           expect(retried.params).toMatchObject({ agentId: "main", name: "Lunar museum guide" });
+          await page.locator(".settings-save-status").getByText("Saved", { exact: true }).waitFor();
           await expect.poll(() => name.isEnabled()).toBe(true);
           const updates = (await gateway.getRequests("agents.update")).length;
           await name.fill("Lunar museum curator");

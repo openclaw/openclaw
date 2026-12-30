@@ -79,7 +79,6 @@ describe("Git ref mutation timing", () => {
     });
 
   beforeEach(() => {
-    // Advance past the previous owner's window without resetting its live singleton.
     clockEpoch += 120_000;
     clock = clockEpoch;
     vi.spyOn(performance, "now").mockImplementation(() => clock);

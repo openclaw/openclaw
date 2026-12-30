@@ -35,6 +35,21 @@ project was synchronized.
    `environmentId` and `dock: "right"`. Verify the app is ready before claiming
    success. An allocated machine or a blank desktop alone is insufficient.
 
+## Existing direct native desktop (not Team-attached)
+
+From the checkout root that claimed the lease, start the bundled helper with
+ordinary `exec`, `background: true`, and no guessed `timeoutSeconds`:
+
+```sh
+node "{baseDir}/scripts/direct-portal.mjs" <provider> <canonical-lease-id>
+```
+
+Use the allocated provider and ID. The foreground bridge keeps its original exec
+grant, stops at the broker’s total lease limit or confirmed release, and still
+obeys any shorter caller or session limit. Use **Open VNC** on the existing
+authenticated Crabbox lease page; the bridge deliberately redacts viewer URLs.
+Keep the process handle to stop just the bridge. Do not use daemon mode or open a second box.
+
 ## Web apps
 
 1. When the `portal` tool is available, open a portal for the environment and

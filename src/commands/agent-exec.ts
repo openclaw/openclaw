@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +10,11 @@ import { createAgentToolExecutionBudget } from "../agents/agent-tool-source-exec
 import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
+  runOwnedAgentCleanup,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
+import type { JoinCliCommandResources } from "../cli/runtime-cleanup-scope.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -82,12 +86,11 @@ function isStructuredTimeoutError(error: unknown): boolean {
   return false;
 }
 
-/** Run one isolated embedded agent turn and project its stable CLI result. */
-export async function agentExecCommand(
+export async function prepareAgentExecCommand(
   positionalMessage: string | undefined,
   opts: AgentExecCliOptions,
   runtime: RuntimeEnv,
-): Promise<AgentExecCommandResult> {
+): Promise<(joinCliResources?: JoinCliCommandResources) => Promise<AgentExecCommandResult>> {
   const sessionId = randomUUID();
   const abortController = new AbortController();
   const signal = abortController.signal;
@@ -103,6 +106,8 @@ export async function agentExecCommand(
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
+  let physicalTemporaryStateDir: string | undefined;
+  let temporaryIdentity: BigIntStats | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -122,14 +127,16 @@ export async function agentExecCommand(
     const prompt = await resolveAgentExecPrompt(positionalMessage, opts.messageFile);
     const cwd = await requireDirectory(opts.cwd ?? process.cwd(), "Working directory");
     const { createProcessSignalBridge } = await import("../infra/process-signal-bridge.js");
-    // Admit cancellation before creating state so signals unwind temporary runs too.
     signalBridge = createProcessSignalBridge();
     abortSignal = AbortSignal.any([signal, signalBridge.signal]);
     const stateDir = opts.stateDir
       ? await requireDirectory(opts.stateDir, "State directory")
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
-    // Cleanup owns only the temporary state directory, never the caller's --state-dir.
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
+    if (temporaryStateDir) {
+      temporaryIdentity = await fs.lstat(temporaryStateDir, { bigint: true });
+      physicalTemporaryStateDir = await fs.realpath(temporaryStateDir);
+    }
     configIo = await import("../config/io.js");
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
     const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
@@ -144,8 +151,6 @@ export async function agentExecCommand(
         snapshotIo.clearRuntimeConfigSnapshot();
       }
     };
-    // Load before redirecting state, then undo its env/shell imports so later runs
-    // cannot inherit these credentials. The loader rolls back its own failed loads.
     const { restoreEnvChangesIfUnchanged, snapshotEnv } = configIo;
     const envBeforeConfigLoad = snapshotEnv(process.env);
     const loadedConfig = await resolveExecBaseConfig(opts);
@@ -171,17 +176,14 @@ export async function agentExecCommand(
       opts,
     });
     if (temporaryStateDir || opts.isolated) {
-      // Throwaway state must never create stores in the operator's PostgreSQL namespaces.
       runConfig.database = { engine: "sqlite" };
       runSourceConfig.database = runConfig.database;
     }
-    // Plugin discovery and its index keep the operator's roots after state moves.
     const inheritInstalledPlugins = opts.isolated !== true && opts.authEnvOnly !== true;
     const pluginInstallContext = inheritInstalledPlugins
       ? await import("../plugins/install-root-context.js")
       : undefined;
     const pluginInstallRoots = pluginInstallContext?.resolvePluginInstallRoots();
-    // Without --timeout the run's deadline owner resolves agents.defaults.timeoutSeconds.
     if (opts.timeout !== undefined && parseStrictNonNegativeInteger(opts.timeout) === undefined) {
       throw new Error("--timeout must be a non-negative integer in seconds.");
     }
@@ -191,8 +193,6 @@ export async function agentExecCommand(
     }
     const { resolveAgentDir, resolveAmbientOwnerAgentId } =
       await import("../agents/agent-scope-config.js");
-    // Credentials follow the inherited agentDir, which runConfig strips for isolation.
-    // Resolve their owner before redirecting state so default paths also stay real.
     const execAgentId = resolveAmbientOwnerAgentId(baseConfig, undefined, {
       surface: "agent exec",
       hint: "Set agents.defaults.systemAgent.agentId.",
@@ -203,8 +203,6 @@ export async function agentExecCommand(
         import("../agents/lazy-exec-tool.js"),
       ]);
       const execHost = resolveExecToolConfig({ cfg: runConfig, agentId: execAgentId }).host;
-      // Exec creates a fresh explicit (non-main) session. Preserve its configured
-      // isolation instead of launching a fixer against a remote or sandbox copy.
       if (
         resolveSandboxConfigForAgent(runConfig, execAgentId).mode !== "off" ||
         execHost === "node" ||
@@ -213,8 +211,6 @@ export async function agentExecCommand(
         throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
       }
     }
-    // Auth, session keys, and SQLite ownership must share one resolved owner.
-    // Splitting these paths can select an agent's store but emit a `main` key.
     const storedAuthAgentDir = resolveAgentDir(baseConfig, execAgentId);
     runtimePaths = await import("../config/paths.js");
     const storedAuthStateDir = runtimePaths.resolveStateDir();
@@ -223,7 +219,6 @@ export async function agentExecCommand(
       OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH,
       OPENCLAW_WORKSPACE_DIR: process.env.OPENCLAW_WORKSPACE_DIR,
     };
-    // The published runtime snapshot owns config while state/workspace paths are redirected.
     process.env.OPENCLAW_STATE_DIR = stateDir;
     delete process.env.OPENCLAW_CONFIG_PATH;
     process.env.OPENCLAW_WORKSPACE_DIR = cwd;
@@ -232,7 +227,6 @@ export async function agentExecCommand(
     if (temporaryStateDir) {
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");
-      // Temporary runs own their resources without borrowing maintenance schema authority.
       temporaryDatabaseScope = createOpenClawDatabaseMaintenanceScope();
     }
     const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =
@@ -241,7 +235,6 @@ export async function agentExecCommand(
         import("../infra/database-engine/context.js"),
       ]);
     installDatabaseEngineSelection(await resolveDatabaseEngineSelection(runConfig));
-    // Publish in memory; a temporary config file would expose resolved provider keys to tools.
     snapshotIo.setRuntimeConfigSnapshot(runConfig, runSourceConfig);
     const [
       { withAuthProfileStoreAgentDir, withEnvOnlyAuthProfileStore },
@@ -310,9 +303,7 @@ export async function agentExecCommand(
           stopLocalAuditWriter = (
             await import("./agent-local-audit.js")
           ).startAgentLocalAuditWriter(runConfig, { stateDir });
-        } catch {
-          // Admission emits a bounded warning if the direct-process writer is unavailable.
-        }
+        } catch {}
       }
       try {
         return await toolBudget.run(() =>
@@ -326,7 +317,6 @@ export async function agentExecCommand(
       }
     };
     const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
-    // A caller's --state-dir is shared state: a running Gateway owns it.
     const result = await runtimeCleanup.run(() =>
       temporaryDatabaseScope
         ? temporaryDatabaseScope.run(run)
@@ -379,8 +369,6 @@ export async function agentExecCommand(
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
     await waitForLocalBackgroundWork(abortSignal);
   }
-  // Delayed worker registration can outlive its lexical maintenance scope. Drain the
-  // exact temporary owners before the scope closes and the filesystem root is removed.
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");
@@ -411,53 +399,99 @@ export async function agentExecCommand(
   runCleanupStep(() => restoreEnvironment?.());
   runCleanupStep(() => restoreOverrideEnvironment?.());
   runCleanupStep(() => restoreConfigEnvironment?.());
-  runCleanupStep(() => configIo?.clearConfigCache());
   runCleanupStep(() =>
     restoreRuntimeConfigSnapshot
       ? restoreRuntimeConfigSnapshot()
       : configIo?.clearRuntimeConfigSnapshot(),
   );
   runCleanupStep(() => runtimePaths?.pinRuntimePaths());
-  if (temporaryStateDir && !cleanupError) {
-    try {
-      await fs.rm(temporaryStateDir, { recursive: true, force: true });
-    } catch (error) {
-      cleanupError ??= error;
+  return async (joinCliResources) => {
+    if (joinCliResources) {
+      try {
+        const { createSubsystemLogger } = await import("../logging/subsystem.js");
+        await runtimeCleanup.run(() =>
+          runOwnedAgentCleanup({
+            sessionId,
+            runId: sessionId,
+            oneShotCliRun: true,
+            settlement: "required",
+            step: "CLI capture retirement",
+            cleanup: () =>
+              joinCliResources(async () => {
+                if (physicalTemporaryStateDir) {
+                  const { confirmPluginCapturesRetired } =
+                    await import("../plugins/plugin-capture-retirement.js");
+                  await confirmPluginCapturesRetired(physicalTemporaryStateDir);
+                }
+              }),
+            log: createSubsystemLogger("agent/exec"),
+          }),
+        );
+      } catch (error) {
+        cleanupError ??= error;
+      }
     }
-  }
-  if (cleanupError) {
-    recordAgentCleanupFailure();
-    const cleanupFailure = new Error(
-      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
-    );
-    if (commandResult.envelope.ok) {
-      commandResult = resultForEnvelope({
-        ...commandResult.envelope,
-        ok: false,
-        status: "error",
-        error: { message: cleanupFailure.message, kind: "cleanup" },
-      });
-    } else {
-      runtime.error(cleanupFailure.message);
+    if (temporaryStateDir && !cleanupError) {
+      try {
+        const current = await fs
+          .lstat(temporaryStateDir, { bigint: true })
+          .catch(ignoreMissingPath);
+        if (
+          current &&
+          (!temporaryIdentity?.isDirectory() ||
+            !current.isDirectory() ||
+            current.ino === 0n ||
+            (process.platform === "win32" && current.dev === 0n) ||
+            temporaryIdentity.dev !== current.dev ||
+            temporaryIdentity.ino !== current.ino ||
+            temporaryIdentity.birthtimeNs !== current.birthtimeNs)
+        ) {
+          throw new Error(
+            "The temporary agent state path no longer identifies the allocated directory. Inspect the new directory before retrying the command.",
+          );
+        }
+        if (current) {
+          await fs.rm(temporaryStateDir, { recursive: true, force: true });
+        }
+      } catch (error) {
+        cleanupError ??= error;
+      }
     }
-  }
+    const receivedSignal = signalBridge?.getReceivedSignal();
+    if (cleanupError) {
+      recordAgentCleanupFailure();
+      const cleanupFailure = new Error(
+        `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
+      );
+      if (!commandResult.envelope.ok || receivedSignal) {
+        runtime.error(cleanupFailure.message);
+      }
+      if (commandResult.envelope.ok) {
+        commandResult = resultForEnvelope({
+          ...commandResult.envelope,
+          ok: false,
+          status: "error",
+          error: { message: cleanupFailure.message, kind: "cleanup" },
+        });
+      }
+    }
 
-  const receivedSignal = signalBridge?.getReceivedSignal();
-  signalBridge?.dispose();
-  if (receivedSignal) {
-    runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+    signalBridge?.dispose();
+    if (receivedSignal) {
+      runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+      return commandResult;
+    }
+
+    const envelope = commandResult.envelope;
+    const json = opts.json === true;
+    if (json) {
+      writeRuntimeJson(runtime, envelope);
+    } else if (envelope.final) {
+      writeRuntimeStdout(runtime, envelope.final);
+    }
+    if (!envelope.ok && envelope.error) {
+      runtime.error(envelope.error.message);
+    }
     return commandResult;
-  }
-
-  const envelope = commandResult.envelope;
-  const json = opts.json === true;
-  if (json) {
-    writeRuntimeJson(runtime, envelope);
-  } else if (envelope.final) {
-    writeRuntimeStdout(runtime, envelope.final);
-  }
-  if (!envelope.ok && envelope.error) {
-    runtime.error(envelope.error.message);
-  }
-  return commandResult;
+  };
 }

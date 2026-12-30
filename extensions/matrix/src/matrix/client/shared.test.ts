@@ -138,7 +138,6 @@ describe("shared Matrix client generations", () => {
     const secondAuth = {
       ...firstAuth,
       homeserver: "https://matrix.example.org/base",
-      // Historical Matrix user IDs may contain both characters in the localpart.
       userId: "@alice|@bob:example.org",
     } satisfies MatrixAuth;
     const { client, replacementClient } = clients();
@@ -423,7 +422,6 @@ describe("shared Matrix client generations", () => {
         }
         taskFinished();
       });
-      // Finally releases the escape so a failed assertion still joins every task.
       registerTasks(monitor, tasks, taskAdmissionClosed.resolve, () =>
         Promise.race([tasks.waitForIdle(), releaseTestDrain.promise]),
       );
@@ -689,8 +687,6 @@ describe("shared Matrix client runtime ownership", () => {
     const auth = authFor("lifecycle-cancelled-creation");
     let next: Promise<SharedLease> | undefined;
     const firstOwner = registerOwner(() => {
-      // Registration exposes the created client before its first lease is admitted.
-      // Let the successor wait for that custody before cancelling the first caller.
       next = nextOwner.acquire(auth);
       queueMicrotask(() => caller.abort());
     });

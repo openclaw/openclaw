@@ -11,7 +11,9 @@ import UniformTypeIdentifiers
 enum PhotoAlbumFixture {
     static var messages: [OpenClawChatMessage]? {
         #if DEBUG
-        self.message(timestamp: Date().timeIntervalSince1970 * 1000).map { [$0] }
+        let now = Date().timeIntervalSince1970 * 1000
+        return SinglePhotoFixture.current?.messages ?? self.markdownImage(timestamp: now).map { [$0] }
+            ?? self.message(timestamp: now).map { [$0] }
         #else
         nil
         #endif
@@ -22,6 +24,20 @@ enum PhotoAlbumFixture {
     private static let prefix = "artifact_managed_image_album-"
     private static let inbound = "media://inbound/album-"
     private static let failedCover = Mutex(false)
+    private static let failedOriginal = Mutex(false)
+
+    static func original(id: String) throws -> OpenClawChatMediaData? {
+        if id == self.prefix + "4",
+           ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-fail-original-once"),
+           self.failedOriginal.withLock({ failed in
+               defer { failed = true }
+               return !failed
+           })
+        {
+            throw URLError(.timedOut)
+        }
+        return self.image(id: id, side: 768)
+    }
 
     static func thumbnail(id: String) throws -> OpenClawChatMediaData? {
         if ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-fail-cover-once"),
@@ -37,42 +53,73 @@ enum PhotoAlbumFixture {
         return self.image(id: id, side: 480)
     }
 
+    static func markdownImage(timestamp: Double) -> OpenClawChatMessage? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-markdown-image-fixture") else { return nil }
+        let png = [
+            "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAAuElEQVR42u3RQQ0AIAwAselDDG/EIWVBy3SwNTkF17j51Liw",
+            "ALAAC7AAC7AACzBgARZgARZgARZgwAIswAIswAIswAIMWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIs",
+            "wAIMWIAFWIAFWIAFeDzwOluNAwxYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmABBizAAizAAizAAgxYgAVYgAVYgAUY",
+            "sADr0wru0QAnYHv5AwAAAABJRU5ErkJggg==",
+        ].joined()
+        let text = "Here is the mountain view:\n\n"
+            + "![Mountain view](data:image/png;base64,\(png))\n\nThe trail follows the ridge."
+        return .init(
+            role: "assistant",
+            content: [.init(type: "text", text: text)],
+            timestamp: timestamp,
+            transcriptMessageID: "fixture-markdown-image")
+    }
+
     static func message(timestamp: Double) -> OpenClawChatMessage? {
         let args = ProcessInfo.processInfo.arguments
         guard let flag = args.firstIndex(of: self.flag), args.indices.contains(flag + 1),
               let count = Int(args[flag + 1]), [5, 9, 20].contains(count) else { return nil }
         let user = !args.contains("--openclaw-photo-album-assistant")
-        var content = (1...count).map { index in
+        let captioned = !user && args.contains("--openclaw-photo-album-captions")
+        let photos = (1...count).map { index in
             OpenClawChatMessageContent(
                 type: "image",
                 mimeType: "image/png",
                 fileName: "Study \(index).png",
                 artifactId: user ? nil : self.prefix + String(index),
                 url: user ? self.inbound + String(index) : nil,
-                alt: "Study \(index)",
+                alt: captioned ? "Banner \(index)" : "Study \(index)",
                 width: 768,
-                height: 768)
+                height: captioned ? 192 : 768)
         }
-        if !args.contains("--openclaw-photo-album-no-text") {
+        var content = photos
+        if captioned {
+            content = [.init(type: "text", text: "Here are the final banners.")]
+            for (index, photo) in photos.enumerated() {
+                content.append(.init(type: "text", text: "Banner \(index + 1):"))
+                content.append(photo)
+            }
+        } else if !args.contains("--openclaw-photo-album-no-text") {
             content.append(.init(type: "text", text: "Compare the first image with the last one."))
         }
-        return .init(role: user ? "user" : "assistant", content: content, timestamp: timestamp)
+        return .init(
+            role: user ? "user" : "assistant",
+            content: content,
+            timestamp: timestamp,
+            transcriptMessageID: "fixture-album")
     }
 
     static func image(id: String, side: Int) -> OpenClawChatMediaData? {
         guard ProcessInfo.processInfo.arguments.contains(self.flag),
               let prefix = [self.prefix, self.inbound].first(where: { id.hasPrefix($0) }),
-              let index = Int(id.dropFirst(prefix.count)), (1...20).contains(index),
-              let context = CGContext(
-                  data: nil,
-                  width: side,
-                  height: side,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+              let index = Int(id.dropFirst(prefix.count)), (1...20).contains(index)
         else { return nil }
-        context.scaleBy(x: CGFloat(side), y: CGFloat(side))
+        let height = ProcessInfo.processInfo.arguments.contains("--openclaw-photo-album-captions") ? side / 4 : side
+        guard let context = CGContext(
+            data: nil,
+            width: side,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.scaleBy(x: CGFloat(side), y: CGFloat(height))
         let hues = [(0.29, 0.53, 0.63), (0.74, 0.46, 0.29), (0.36, 0.54, 0.40), (0.53, 0.44, 0.62)]
         let (r, g, b) = hues[(index - 1) % hues.count]
         context.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
@@ -110,8 +157,10 @@ extension LocalFixtureChatTransport {
         kind: OpenClawChatMediaKind,
         playback _: OpenClawChatPlaybackMode?) async throws -> OpenClawChatLoadedMedia?
     {
+        if let media = try await ResourceTileFixture.media(id: artifactId) { return media }
         guard kind == .image else { return nil }
-        return PhotoAlbumFixture.image(id: artifactId, side: 768).map(OpenClawChatLoadedMedia.data)
+        let image = try SinglePhotoFixture.current?.image(id: artifactId) ?? PhotoAlbumFixture.original(id: artifactId)
+        return image.map(OpenClawChatLoadedMedia.data)
     }
 }
 #endif

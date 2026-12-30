@@ -1,46 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../security/dangerous-tools.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
+import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
 import type { CronStoredJob } from "./types.js";
 
-// The resident profile catalog is the profile requester's existing owner; the test
-// controls whether the requester's profile is current.
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return {
-      assertCurrent,
-      readCurrentFacts: () => {
-        assertCurrent();
-        return {
-          profileId,
-          emails: [],
-          assignedRole: null,
-          githubLogin: null,
-          openclawIdAccountIds: [],
-        };
-      },
-    };
-  },
-}));
-// A stand-in for the plugin-provided standing-intents tool, which needs an
-// explicit owner identity that no scheduled run carries.
 const intentTools = vi.hoisted(() => () => [
   {
     name: "intent",
@@ -56,7 +34,6 @@ vi.mock("../agents/openclaw-plugin-tools.js", async (importOriginal) => ({
   resolveOpenClawPluginToolsForOptionsAsync: async () => intentTools(),
 }));
 
-// Owner-only tools that pass their gate stop at the in-process Gateway, which refuses.
 vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/tools/in-process-gateway.js")>()),
   callInProcessGatewayTool: async () => {
@@ -64,36 +41,45 @@ vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
   },
 }));
 
+const spawnSubagentDirect = vi.hoisted(() => vi.fn());
+vi.mock("../agents/subagents/spawn/subagent-spawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/spawn/subagent-spawn.js")>()),
+  spawnSubagentDirect,
+}));
+
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { createAgentHarnessHostCapabilities } = await import("../agents/harness/host-capability.js");
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
+const { PARENT_KEY, RUN_KEY, scheduledTestJob, seedScheduledSessions, prepareScheduledTestRun } =
+  await import("./execution-context-run.test-support.js");
 const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
-const { prepareCronRunAdmission } = await import("./run-admission.js");
 
-const PARENT_KEY = "agent:main:dashboard:parent";
-const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const PROFILE = { type: "human", source: "profile", id: "profile-requester" } as const;
+const PROFILE = { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID } as const;
 const OWNER_ONLY: ReadonlySet<string> = new Set(GATEWAY_OWNER_ONLY_CORE_TOOLS);
 const TOOLS_ALLOW = ["*"];
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          sessions: { others: "view" },
+          agents: ["main"],
+          scopes: ["operator.sessions.read", "operator.sessions.write", "operator.cron"],
+        },
+      },
+    },
+  },
+};
+let memberProfileId: string;
+let releaseProfiles: (() => void) | undefined;
 
 function job(overrides: Partial<CronStoredJob>): CronStoredJob {
-  return {
-    id: "job-1",
-    agentId: "main",
+  return scheduledTestJob({
     name: "Owner authority",
-    enabled: true,
-    createdAtMs: 0,
-    updatedAtMs: 0,
-    schedule: { kind: "every", everyMs: 60_000 },
-    sessionTarget: "isolated",
-    wakeMode: "now",
     payload: { kind: "agentTurn", message: "work" },
-    delivery: { mode: "none" },
-    state: {},
     ...overrides,
-  } as CronStoredJob;
+  });
 }
 
 const linked = { sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" } };
@@ -105,96 +91,126 @@ const accountPolicy = {
   },
 } as Partial<CronStoredJob>;
 
-/**
- * One stored job per principal kind, with the sender bit both runtimes must share.
- * An owner run is an internal turn and carries no sender bit.
- */
+function withIdentityScopes(scopes: OperatorScope[]): OpenClawConfig {
+  return {
+    ...CFG,
+    gateway: {
+      ...CFG.gateway,
+      auth: { identityScopes: { "admin@example.test": scopes } },
+    },
+  };
+}
+
+function savedSignInJob(profileId: string, proxyIdentity?: string) {
+  const operatorSource = createTestCronOperatorSource(PARENT_KEY);
+  const { source } = operatorSource;
+  const snapshot = {
+    ...source.snapshot,
+    profileId,
+    ...(proxyIdentity
+      ? {
+          authPolicy: {
+            ...source.snapshot.authPolicy,
+            authMethod: "trusted-proxy",
+            verifiedIdentity: proxyIdentity,
+          },
+        }
+      : {}),
+  } as typeof source.snapshot;
+  return job({
+    operatorSource: {
+      ...operatorSource,
+      source: { ...source, snapshot },
+    },
+    ownerProfileId: memberProfileId,
+  });
+}
+
 const PRINCIPALS = [
   {
     name: "operator job (trusted policy)",
-    job: job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () => job({ scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
   {
     name: "unbound parent (key only)",
-    job: job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
+    job: () => job({ ...accountPolicy, owner: { agentId: "main", sessionKey: PARENT_KEY } }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with an owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: PROFILE }),
     senderIsOwner: undefined,
   },
   {
     name: "parent with a non-owner profile requester",
-    job: job({ ...linked, createdActor: PROFILE }),
+    job: () => job({ ...linked, createdActor: { ...PROFILE, id: memberProfileId } }),
     senderIsOwner: false,
-    profileCurrent: false,
   },
   {
     name: "parent with no recorded requester",
-    job: job({ ...linked, ...accountPolicy }),
+    job: () => job({ ...linked, ...accountPolicy }),
     senderIsOwner: false,
   },
   {
     name: "v2026.10.6 operator-linked parent (trusted policy, no requester)",
-    job: job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
+    job: () =>
+      job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
+  },
+  {
+    name: "saved operator sign-in with admin",
+    job: () => savedSignInJob(memberProfileId),
+    scopes: ["operator.admin"],
+    senderIsOwner: undefined,
+  },
+  {
+    name: "saved admin sign-in whose person now has only write",
+    job: () => savedSignInJob(memberProfileId),
+    scopes: ["operator.write"],
+    senderIsOwner: false,
   },
 ] as const;
 
 useWidgetHarness();
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  ensureGatewayOwnerProfile(null);
+  memberProfileId = ensureProfileForEmail("scheduled-member@example.test").id;
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
-function seedParent() {
-  replaceSessionEntrySync(
-    { sessionKey: PARENT_KEY },
-    { sessionId: "parent-session", lifecycleRevision: "rev-1", updatedAt: Date.now() },
-  );
-  replaceSessionEntrySync(
-    { sessionKey: RUN_KEY },
-    { sessionId: "run-session", updatedAt: Date.now() },
-  );
-}
-
-// Admits an occurrence and its run the way the isolated executor does.
-async function admitRun(stored: CronStoredJob) {
-  const occurrence = await admitScheduledOccurrence({
-    cfg: CFG,
+async function admitRun(
+  stored: CronStoredJob,
+  scopes?: readonly string[],
+  admittedWith: { cfg?: OpenClawConfig; occurrence?: ScheduledOccurrence } = {},
+) {
+  const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
+    occurrence: admittedWith.occurrence,
+    cfg: admittedWith.cfg ?? CFG,
     job: stored,
-    agentId: "main",
-    trigger: "cron",
-  });
-  const scheduledExecution = await occurrence.mint({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
-    runSessionKey: RUN_KEY,
-    toolsAllow: TOOLS_ALLOW,
-  });
-  const admission = prepareCronRunAdmission({
-    cfg: CFG,
-    agentId: "main",
-    runId: "run-1",
     sessionKey: RUN_KEY,
-    jobId: stored.id,
-    deliveryAttemptFence: null,
-    scheduledExecution,
+    toolsAllow: TOOLS_ALLOW,
+    operatorAuthority:
+      scopes &&
+      createTestOperatorAuthority({
+        profileId: stored.operatorSource?.source.snapshot.profileId ?? "",
+        scopes,
+      }),
   });
   const admitted = await admission.preparedRunAdmission.admit("embedded");
-  // The executor's one sender bit for every runtime candidate.
   const result = scheduledExecution.result;
   if (result.status !== "ready") {
     throw new Error(`expected a ready context, got ${result.status}`);
   }
   return {
     admitted,
+    occurrence,
     senderIsOwner: resolveScheduledSenderBit(result)?.senderIsOwner,
     settle: () => {
       admission.close();
@@ -203,13 +219,11 @@ async function admitRun(stored: CronStoredJob) {
   };
 }
 
-// The admitted run, with the sender bit widened so a control can pass an explicit owner.
-type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner"> & {
+type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner" | "occurrence"> & {
   senderIsOwner?: boolean;
 };
 
-// The embedded attempt builds its tools from the run's sender bit.
-async function embeddedTools(run: Run) {
+async function embeddedTools(run: Run, readWebContent = false) {
   return await createOpenClawCodingToolsInternalAsync({
     config: CFG,
     agentId: "main",
@@ -219,6 +233,8 @@ async function embeddedTools(run: Run) {
     trigger: "cron",
     jobId: "job-1",
     operationalRunInstance: run.admitted.operationalRunInstance,
+    pluginExecutionAuthority: readAdmittedRunOperatorAuthority(run.admitted),
+    isTurnTainted: () => readWebContent,
     ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
     toolConstructionPlan: {
       includeBaseCodingTools: false,
@@ -230,8 +246,6 @@ async function embeddedTools(run: Run) {
   });
 }
 
-// Codex builds its dynamic tools through the harness host from the same admitted run;
-// the host stays open while the tools are probed.
 async function codexOwnerOnly(run: Run) {
   const host = createAgentHarnessHostCapabilities({
     attempt: {
@@ -264,7 +278,6 @@ async function codexOwnerOnly(run: Run) {
   }
 }
 
-// The CLI grant coerces the run's bit to a boolean; the loopback resolves the tools.
 async function cliTools(run: Run) {
   const scoped = await resolveGatewayScopedTools({
     cfg: CFG,
@@ -279,13 +292,12 @@ async function cliTools(run: Run) {
   return scoped.tools;
 }
 
-// A gated owner-only tool keeps its definition and answers with a turn-authority refusal.
 async function isOwnerGated(tool: AnyAgentTool): Promise<boolean> {
   try {
     const result = await tool.execute("probe", {}, undefined, undefined);
     return (result.details as { gated?: boolean } | undefined)?.gated === true;
-  } catch {
-    return false;
+  } catch (error) {
+    return /owner-level tool/iu.test(String(error));
   }
 }
 
@@ -303,20 +315,19 @@ describe("scheduled owner authority", () => {
   it.each(PRINCIPALS)(
     "$name gets the same owner-only tools on embedded, Codex and CLI runs",
     async (principal) => {
-      seedParent();
-      profile.current = "profileCurrent" in principal ? principal.profileCurrent : true;
-      const run = await admitRun(principal.job);
+      seedScheduledSessions();
+      const run = await admitRun(
+        principal.job(),
+        "scopes" in principal ? principal.scopes : undefined,
+      );
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       const codex = await codexOwnerOnly(run);
       const cli = await callableOwnerOnly(await cliTools(run));
       expect(codex).toEqual(embedded);
-      // The CLI loopback carries the same self-scoped automations grant.
       expect(cli).toEqual(embedded);
-      // No scheduled run carries the explicit owner identity standing intents need.
       expect(embedded).not.toContain("intent");
       if (principal.senderIsOwner === false) {
-        // A non-owner requester keeps only the scoped sessions and automations grants.
         expect(embedded).toEqual([AUTOMATIONS_TOOL_NAME, "sessions"]);
       } else {
         expect(embedded).toEqual(expect.arrayContaining(["gateway", "nodes", "sessions"]));
@@ -325,11 +336,106 @@ describe("scheduled owner authority", () => {
     },
   );
 
+  it.each([
+    ["the owner keeps every tool", undefined, "operator.admin", ["gateway", "nodes", "portal"]],
+    ["someone else's job keeps none", "another-admin", "operator.admin", []],
+    ["a demoted admin keeps none", undefined, "operator.write", []],
+  ] as const)("after reading web content, %s", async (_name, otherProfileId, scope, kept) => {
+    seedScheduledSessions();
+    const run = await admitRun(savedSignInJob(otherProfileId ?? memberProfileId), [scope]);
+    const names = await callableOwnerOnly(await embeddedTools(run, true));
+    expect(names.filter((name) => ["gateway", "nodes", "portal"].includes(name))).toEqual(kept);
+    if (kept.length > 0) {
+      expect(names).toEqual(await callableOwnerOnly(await embeddedTools(run)));
+    }
+    run.settle();
+  });
+
+  it.each([
+    ["embedded", embeddedTools, ["inheritedToolDenylist", "requesterToolDenylist"]],
+    ["CLI", cliTools, ["inheritedToolDenylist"]],
+  ] as const)(
+    "keeps the owner's extra tools from sub-agents of a scheduled %s run",
+    async (_runtime, toolsFor, fields) => {
+      seedScheduledSessions();
+      const run = await admitRun(savedSignInJob(memberProfileId), ["operator.admin"]);
+      const tools = await toolsFor(run);
+      const names = ["computer", "nodes", "portal", "screen", "terminal"];
+      expect(await callableOwnerOnly(tools)).toEqual(expect.arrayContaining(["nodes", "portal"]));
+      spawnSubagentDirect.mockReset();
+      spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });
+      const spawn = tools.find((tool) => tool.name === "sessions_spawn");
+      await spawn?.execute("spawn", { task: "work" }, undefined, undefined);
+      expect(spawnSubagentDirect).toHaveBeenCalledOnce();
+      const child = spawnSubagentDirect.mock.calls[0]?.[1];
+      for (const field of fields) {
+        expect(child[field]).toEqual(expect.arrayContaining(names));
+      }
+      run.settle();
+    },
+  );
+
+  it("does not extend an admin's saved sign-in to a job owned by someone else", async () => {
+    seedScheduledSessions();
+    const run = await admitRun(savedSignInJob("another-admin"), ["operator.admin"]);
+    expect(run.senderIsOwner).toBeUndefined();
+    const embedded = await callableOwnerOnly(await embeddedTools(run));
+    expect(await codexOwnerOnly(run)).toEqual(embedded);
+    for (const name of ["computer", "nodes", "portal", "screen", "terminal"]) {
+      expect(embedded).not.toContain(name);
+    }
+    run.settle();
+  });
+
+  it.each([
+    ["still grants admin", ["operator.admin"], true],
+    ["no longer grants admin", ["operator.write"], false],
+  ] as const)(
+    "checks a proxy sign-in whose identity grant %s",
+    async (_name, identityScopes, extended) => {
+      seedScheduledSessions();
+      const stored = savedSignInJob(memberProfileId, "admin@example.test");
+      const run = await admitRun(stored, ["operator.admin"], {
+        cfg: withIdentityScopes([...identityScopes]),
+      });
+      const embedded = await callableOwnerOnly(await embeddedTools(run));
+      expect(await codexOwnerOnly(run)).toEqual(embedded);
+      expect(embedded).toContain("gateway");
+      expect(embedded.includes("nodes")).toBe(extended);
+      expect(await callableOwnerOnly(await cliTools(run))).toContain("nodes");
+      run.settle();
+    },
+  );
+
+  it.each([
+    ["removed", true],
+    ["added", false],
+  ] as const)(
+    "keeps the admitted configuration's answer when the identity grant is %s mid-run",
+    async (_name, grantedAtStart) => {
+      seedScheduledSessions();
+      const stored = savedSignInJob(memberProfileId, "admin@example.test");
+      const grant = (granted: boolean) =>
+        withIdentityScopes([granted ? "operator.admin" : "operator.write"]);
+      const hasNodes = async (admittedWith: Parameters<typeof admitRun>[2]) => {
+        const run = await admitRun(stored, ["operator.admin"], admittedWith);
+        const names = await callableOwnerOnly(await embeddedTools(run));
+        run.settle();
+        return { nodes: names.includes("nodes"), occurrence: run.occurrence };
+      };
+      const admitted = grant(grantedAtStart);
+      const started = await hasNodes({ cfg: admitted });
+      expect(started.nodes).toBe(grantedAtStart);
+      setRuntimeConfigSnapshot(grant(!grantedAtStart));
+      const continued = { cfg: admitted, occurrence: started.occurrence };
+      expect((await hasNodes(continued)).nodes).toBe(grantedAtStart);
+      expect((await hasNodes({ cfg: grant(!grantedAtStart) })).nodes).toBe(!grantedAtStart);
+    },
+  );
+
   it("offers the intent stand-in only to an explicit owner identity", async () => {
-    seedParent();
+    seedScheduledSessions();
     const run = await admitRun(job({ ...linked, createdActor: PROFILE }));
-    // Control: the same construction with an explicit owner bit offers intent, so its
-    // absence above is the sender bit, not the fixture.
     const explicitOwner = await callableOwnerOnly(
       await embeddedTools({ ...run, senderIsOwner: true }),
     );
@@ -338,7 +444,6 @@ describe("scheduled owner authority", () => {
   });
 
   it("leaves in-session and ingress runs to their existing sender check", () => {
-    // Only these fields decide the sender bit.
     const ready = (facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">) =>
       ({ status: "ready", facts }) as ScheduledExecutionContextResult;
     const authority = { owner: true, basis: "profile-role" } as const;

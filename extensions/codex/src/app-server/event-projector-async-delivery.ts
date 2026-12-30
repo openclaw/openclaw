@@ -1,7 +1,5 @@
-import {
-  embeddedAgentLog,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerEventProjectorOptions } from "./event-projector-options.js";
 import type { CodexThreadItem } from "./protocol.js";
 
@@ -9,13 +7,12 @@ type CodexAsyncDelivery = Parameters<
   NonNullable<CodexAppServerEventProjectorOptions["onAsyncDelivery"]>
 >[0];
 
-/** Owns authorization, exactly-once settlement, and terminal retry for async user messages. */
 export class CodexAsyncDeliveryProjection {
   private readonly settledItemIds = new Set<string>();
   private readonly pendingDeliveries = new Map<string, CodexAsyncDelivery>();
 
   constructor(
-    private readonly params: EmbeddedRunAttemptParams,
+    private readonly params: CodexRunAttemptParams,
     private readonly threadId: string,
     private readonly turnId: string,
     private readonly options: CodexAppServerEventProjectorOptions,

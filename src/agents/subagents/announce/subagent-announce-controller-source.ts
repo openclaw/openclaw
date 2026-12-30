@@ -7,6 +7,7 @@ import {
   reserveSessionControllerSource,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
+import { waitForAgentInputAdmission } from "../../../state/agent-database-preparation-context.js";
 import {
   buildAnnounceIdFromChildRun,
   buildAnnounceIdempotencyKey,
@@ -16,7 +17,6 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { captureRequesterFollowupContinuationCaller } from "../requester-cron-authority.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
 
-/** Reserves one followup source against the durable registry row that owns it. */
 export async function reserveSubagentControllerSource(
   entry: SubagentRunRecord,
   reservationId: string,
@@ -25,32 +25,53 @@ export async function reserveSubagentControllerSource(
   options: {
     replaceInactiveTarget?: boolean;
     requester?: Awaited<ReturnType<typeof loadRequesterSessionEntry>>;
+    signal?: AbortSignal;
+    isOwed?: () => boolean;
+    pendingHolds?: () => Promise<void>[];
   } = {},
 ): Promise<SessionControllerInput | undefined> {
   const requester =
     options.requester ??
     (await loadRequesterSessionEntry(entry.requesterSessionKey, entry.requesterAgentId));
-  if (!requester.entry?.sessionId || !requester.storePath) {
+  const { agentId, canonicalKey, storePath } = requester;
+  if (!agentId || !requester.entry?.sessionId || !storePath) {
     return undefined;
   }
   const target = captureSessionTarget({
-    storeScope: requester.storePath,
+    storeScope: storePath,
     physicalStorePath: requester.physicalStorePath,
-    sessionKey: requester.canonicalKey,
+    sessionKey: canonicalKey,
     aliases: [entry.requesterSessionKey],
-    agentId: requester.agentId,
+    agentId,
     incarnation: requester.entry.sessionId,
   });
-  return withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), () =>
-    reserveSessionControllerSource(requester.canonicalKey, {
+  return withPluginRuntimeGatewayContextResolver(getGatewayContextResolver(entry), async () => {
+    const preparation = waitForAgentInputAdmission(agentId, {
+      cfg: requester.cfg,
+      sessionKey: canonicalKey,
+      storePath,
+      signal: options.signal,
+    });
+    if (preparation) {
+      await preparation;
+      options.signal?.throwIfAborted();
+    }
+    for (let holds = options.pendingHolds?.(); holds?.length; holds = options.pendingHolds?.()) {
+      await Promise.all(holds);
+      options.signal?.throwIfAborted();
+    }
+    if (options.isOwed?.() === false) {
+      return undefined;
+    }
+    return reserveSessionControllerSource(canonicalKey, {
       reservationId,
       protocolRunId,
       replaceInactiveTarget: options.replaceInactiveTarget,
       continuationCaller,
       policy: { mode: "followup" },
       target,
-    }),
-  );
+    });
+  });
 }
 
 export const reserveSubagentCompletionControllerSource = (

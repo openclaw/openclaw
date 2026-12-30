@@ -33,7 +33,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
           const owner = await fixture.dashboardTurn(
             `agent:main:dashboard:direct:fork-core-${randomUUID()}`,
           );
-          // read runs; write stays listed for the cache but returns a refusal; owner exec runs.
           fixture.forkScript.calls = [
             { name: "read", args: { path: "notes.txt" } },
             { name: "write", args: { path: "fork-wrote.txt", content: "x" } },
@@ -48,22 +47,18 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
             fs.access(path.join(fixture.workspaceDir, "fork-wrote.txt")),
           ).rejects.toThrow();
 
-          // Without `through`, the fork reads through the session's latest message.
           fixture.forkScript.calls = [{ name: "ls", args: { path: "." } }];
           await expect(
             fixture.fork(owner, { ...coreTools, through: undefined }),
           ).resolves.toMatchObject(settled);
           expect(fixture.forkToolOutputs()).toEqual([expect.stringContaining("notes.txt")]);
 
-          // A full writer through a session-scoped method gets the same fork.
           fixture.forkScript.calls = [{ name: "exec", args: { command: "echo OWN_EXEC_RAN" } }];
           await expect(fixture.ownFork(owner.sessionKey, coreTools.tools)).resolves.toMatchObject(
             settled,
           );
           expect(fixture.forkToolOutputs()).toEqual([expect.stringContaining("OWN_EXEC_RAN")]);
 
-          // exec follows the caller, not the anchored turn's sender: the admin runs it on a
-          // stranger's turn, as the admin's own next turn in that chat could.
           const stranger = await fixture.channelTurn(
             `agent:main:telegram:direct:fork-core-7-${randomUUID()}`,
             "7",
@@ -78,7 +73,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
             expect.stringContaining("STRANGER_TURN_RAN"),
           ]);
 
-          // An unmatched command under allowlist/on-miss is denied without an approval request.
           await fixture.patchConfig({ tools: { exec: { security: "allowlist", ask: "on-miss" } } });
           fixture.forkScript.calls = [{ name: "exec", args: { command: "touch fork-made.txt" } }];
           await expect
@@ -95,8 +89,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
           ).rejects.toThrow();
           await expect(fixture.client.request("exec.approval.list", {})).resolves.toEqual([]);
 
-          // A manifest claim on a core tool id grants nothing: exec stays under the session's
-          // own profile, and other core-built ids are refused.
           const claim = (tools: string[]) =>
             fixture.client.request<MethodResult>(
               "forkclaim.run",
@@ -107,7 +99,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
               },
               { timeoutMs: 120_000 },
             );
-          // Core builds these, with or without a factory family; neither may be claimed.
           for (const tool of ["write", "skills_read"]) {
             await expect(claim([tool])).resolves.toMatchObject({
               ok: false,
@@ -150,7 +141,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
           expect(fixture.forkToolOutputs()).toEqual([expect.stringContaining("Release notes.")]);
           expect(fixture.proof.settled.at(-1)).toMatchObject({ ok: true, text: "FORK_DONE" });
 
-          // An internal wake as the latest input changes nothing for a caller without exec.
           await appendWake(key, fixture.workspaceDir, {
             kind: "inter_session",
             sourceTool: "subagent_announce",
@@ -188,7 +178,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
               `agent:main:dashboard:direct:fork-wake-${randomUUID()}`,
             );
             await appendWake(owner.sessionKey, fixture.workspaceDir, provenance);
-            // Without `through`, the fork reads through the wake's answer, as `/better` does.
             fixture.forkScript.calls = [{ name: "exec", args: { command: `echo ${name}_WAKE` } }];
             await expect(fixture.fork(owner, { tools, through: undefined })).resolves.toMatchObject(
               settled,
@@ -224,8 +213,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
           await expect(fixture.ownFork(own, ["exec"])).resolves.toMatchObject(settled);
           expect(fixture.forkToolOutputs()).toEqual([expect.stringContaining("SAME_PERSON_RAN")]);
 
-          // Another owner's turn: the session-scoped method admits the same exec the admin
-          // already runs there through a plain operator method.
           const other = await fixture.channelTurn(
             `agent:main:telegram:direct:fork-owner-7-${randomUUID()}`,
             "7",
@@ -247,10 +234,6 @@ describe("plugin forked turns with the session's read, ls and exec", () => {
   );
 });
 
-/**
- * Appends a stored internal wake (a subagent or exec completion) and its answer, as the host
- * records them: never owner-attributed, whoever started the work.
- */
 async function appendWake(
   sessionKey: string,
   workspaceDir: string,
@@ -299,7 +282,6 @@ async function appendWake(
   }
 }
 
-/** A WebChat turn by the signed-in client in a chat it creates; returns the session key. */
 async function webChatTurn(fixture: Fixture) {
   const { key } = await fixture.client.request<{ key: string }>("sessions.create", {
     agentId: "main",

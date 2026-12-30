@@ -1,4 +1,3 @@
-// Xai tests cover x search plugin behavior.
 import { isBillingErrorMessage } from "openclaw/plugin-sdk/test-live";
 import { describe, expect, it } from "vitest";
 import { createXSearchTool } from "./x-search.js";

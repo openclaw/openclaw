@@ -10,8 +10,6 @@ type RelayCommand = "status" | "pair" | "grants" | "revoke";
 
 function createRelayCommandFailure(error: unknown, redactUrl: (text: string) => string): Error {
   const detail = redactUrl(error instanceof Error ? error.message : String(error));
-  // A raw cause can contain Gateway URL credentials. Only the redacted message
-  // and recovery instructions may reach the host CLI renderer.
   return new Error(
     `${detail}\nCheck that the Gateway is running and mcp-relay is enabled with openclaw plugins enable mcp-relay, then retry.`,
   );

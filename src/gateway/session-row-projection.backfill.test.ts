@@ -42,8 +42,6 @@ import {
 } from "./session-row-backfill.test-support.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
-import { createSessionRowProjectionBackfill } from "./session-row-projection-backfill.js";
-import { create, identity, type EntryRow } from "./session-row-projection-record.js";
 import {
   seedRow,
   watchRowFacts,
@@ -57,6 +55,7 @@ import {
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import * as transcriptBackfill from "./session-row-transcript-backfill.js";
 import { applyGatewaySessionRowMode } from "./session-utils-display.js";
+import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -67,11 +66,17 @@ type TranscriptMessage = Parameters<
 const cfg = { agents: { entries: { main: {} } } };
 const display = { includeDerivedTitles: true, includeLastMessage: true };
 
+function withBackfillState(run: () => Promise<void>) {
+  return withOpenClawTestState({ scenario: "minimal" }, () => {
+    setRuntimeConfigSnapshot(cfg);
+    return run();
+  });
+}
+
 it.for(["native", "worker"] as const)(
   "publishes empty and saved history facts from the transcript owner (%s)",
   async (writer, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot(cfg);
+    await withBackfillState(async () => {
       const target = { agentId: "main", sessionKey: "agent:main:empty", sessionId: "empty" };
       const query = { agentId: target.agentId, key: target.sessionKey };
       const entry = { sessionId: target.sessionId, updatedAt: 1 };
@@ -86,7 +91,6 @@ it.for(["native", "worker"] as const)(
       using projection = await createTestProjection({ cfg });
       await projection.ensureMaterialized();
       projection.describe(query);
-      // An empty window is authoritative on the first read, not an optional enrichment.
       expect(projection.snapshot(query).row?.hasMessages).toBe(false);
       foreground();
       await withinTest(empty, signal);
@@ -118,8 +122,7 @@ async function withStreamingProjection(
     release: () => void;
   }) => Promise<void>,
 ) {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const target = { agentId: "main", sessionKey: "agent:main:stream", sessionId: "stream" };
     for (const [name, parent] of [["parent"], ["stream", "parent"], ["child", "stream"]] as const) {
       replaceSessionEntrySync(
@@ -132,10 +135,9 @@ async function withStreamingProjection(
         },
       );
     }
-    // Hold optional backfill at its real foreground gate to count invalidation work separately.
-    using release = holdForeground();
-    using projection = await createTestProjection({ cfg });
     try {
+      using release = holdForeground();
+      using projection = await createTestProjection({ cfg });
       await projection.ensureMaterialized();
       for (const name of ["parent", "stream", "child"]) {
         projection.describe({ agentId: "main", key: `agent:main:${name}` });
@@ -152,8 +154,6 @@ async function withStreamingProjection(
         release,
       });
     } finally {
-      projection.dispose();
-      release();
       vi.useRealTimers();
     }
   });
@@ -180,7 +180,6 @@ it("refreshes streaming previews without rematerializing unchanged rows", async 
     await vi.advanceTimersByTimeAsync(1_000);
     await projection.ensureMaterialized();
     await vi.advanceTimersByTimeAsync(1_000);
-    // The counter only increases: this guards every preceding append and timer checkpoint.
     expect(projection.materializedCount - before).toBe(0);
     expect(reads).toEqual([]);
     expect(projection.snapshot(query, { includeLastMessage: true }).row).toMatchObject({
@@ -194,8 +193,7 @@ it("refreshes streaming previews without rematerializing unchanged rows", async 
 });
 
 it("reuses batch transcript facts across row-owner restarts", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("batch");
     const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
     for (const content of ["First batch", "Second batch"]) {
@@ -218,8 +216,7 @@ it("reuses batch transcript facts across row-owner restarts", async () => {
 it("enriches a pre-assistant preview cache without changing settings or transcript rows", async ({
   signal,
 }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("older-preview-cache", {
       displayName: "Existing session setting",
     });
@@ -276,25 +273,25 @@ it("enriches a pre-assistant preview cache without changing settings or transcri
         ...preview,
       });
     }
-    expect(JSON.parse(readCache() ?? "null")).toMatchObject(preview);
+    expect(JSON.parse(readCache() ?? "null")).not.toHaveProperty("lastAssistantMessage");
     expect(loadSessionEntry(target)).toEqual(entry);
     expect(getUserPreferences("existing-profile")).toEqual(settings);
     expect(readTranscript()).toEqual(transcriptRows);
 
-    const backfill = vi.spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields");
     using reopened = await createTestProjection({ cfg, modelCatalog: [] });
-    await reopened.ensureMaterialized();
-    expect(reopened.snapshot(query, { includeLastMessage: true }).row).toMatchObject(preview);
-    await nextTurn();
-    expect(backfill).not.toHaveBeenCalled();
+    await reopened.prepareSelection({ metadataOnly: false });
+    const listed = await listProjectedSessions({
+      projection: reopened,
+      opts: { includeLastMessage: true },
+    });
+    expect(listed.sessions.find((row) => row.key === target.sessionKey)).toMatchObject(preview);
   });
 });
 
 it.for([false, true])(
-  "backfills an unknown assistant fact once and retains it across user appends (assistant: %s)",
+  "reads an unknown assistant fact with the row and retains it across user appends (assistant: %s)",
   async (hasAssistant, { signal }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot(cfg);
+    await withBackfillState(async () => {
       const { target, query } = seedTranscriptRow("cold-preview");
       await appendTranscript(target, {
         role: hasAssistant ? "assistant" : "user",
@@ -312,7 +309,6 @@ it.for([false, true])(
       projection.describe(query);
       release();
       await withinTest(published, signal);
-      expect(backfill).toHaveBeenCalledTimes(1);
       await appendTranscript(
         target,
         { role: "user", content: "First followup" },
@@ -326,7 +322,7 @@ it.for([false, true])(
         projection.snapshot(query, { includeLastMessage: true }).row?.lastAssistantMessage,
       ).toEqual(hasAssistant ? { text: "Cold message", timestamp: 100 } : undefined);
       await nextTurn();
-      expect(backfill).toHaveBeenCalledTimes(1);
+      expect(backfill).not.toHaveBeenCalled();
     });
   },
 );
@@ -334,8 +330,7 @@ it.for([false, true])(
 it("keeps the latest visible assistant preview across user followups and clears replaced sessions", async ({
   signal,
 }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("assistant-preview");
     await appendTranscript(
       target,
@@ -530,9 +525,10 @@ it.each(["disposal", "replacement"] as const)(
   },
 );
 
-it("shows the first task after a failed title without promoting transcript text to a saved name", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+it("shows the first task after a failed title without promoting transcript text to a saved name", async ({
+  signal,
+}) => {
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("fallback-title");
     await appendTranscript(
       target,
@@ -540,21 +536,31 @@ it("shows the first task after a failed title without promoting transcript text 
       { role: "assistant", content: "Here is the checklist." },
     );
     await upsertSessionEntryCore(target, { titleFallbackReady: true });
-    using projection = await createTestProjection({ cfg });
+    const pending = createTestProjection({ cfg });
+    const published = observeSessionRowBackfill([target.sessionKey], pending, (row) =>
+      row.fallbackTitle === "Compare the release checklist" ? row.key : "",
+    );
+    using projection = await pending;
     await projection.ensureMaterialized();
-    await vi.waitFor(() =>
-      expect(projection.snapshot(query, display).row?.derivedTitle).toBe(
-        "Compare the release checklist",
-      ),
+    projection.describe(query);
+    await withinTest(published, signal);
+    expect(projection.snapshot(query, display).row?.derivedTitle).toBe(
+      "Compare the release checklist",
     );
     expect(loadSessionEntry(target)?.displayName).toBeUndefined();
+    expect(projection.readPreview(query)?.derivedTitle).toBe("Compare the release checklist");
     expect(
       projection.snapshot(query, { includeDerivedTitles: false }).row?.derivedTitle,
     ).toBeUndefined();
+    await upsertSessionEntryCore(target, { displayName: "Saved name" });
+    await projection.ensureMaterialized();
+    expect(projection.readPreview(query)?.derivedTitle).toBe("Saved name");
   });
 });
 
-it("retires a fallback title when session identity is invalidated before metadata arrives", async () => {
+it("retires a fallback title when session identity is invalidated before metadata arrives", async ({
+  signal,
+}) => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ root }) => {
     const storePath = path.join(root, "reset-fallback-title.sqlite");
     const config = { ...cfg, session: { store: storePath } };
@@ -566,18 +572,21 @@ it("retires a fallback title when session identity is invalidated before metadat
       storePath,
     );
     await appendTranscript(target, { role: "user", content: "Review the old release" });
-    using projection = await createTestProjection({ cfg: config });
-    await projection.ensureMaterialized();
-    await vi.waitFor(() =>
-      expect(projection.snapshot(query, display).row?.derivedTitle).toBe("Review the old release"),
+    const pending = createTestProjection({ cfg: config });
+    const oldTitle = observeSessionRowBackfill([target.sessionKey], pending, (row) =>
+      row.fallbackTitle === "Review the old release" ? row.key : "",
     );
+    using projection = await pending;
+    await projection.ensureMaterialized();
+    projection.describe(query);
+    await withinTest(oldTitle, signal);
+    expect(projection.snapshot(query, display).row?.derivedTitle).toBe("Review the old release");
 
     const replacement = { ...target, sessionId: "replacement-fallback" };
     const original = expectDefined(projection.capture(query), "original session row");
     const database = openOpenClawAgentDatabase(
       toDatabaseOptions(resolveSqliteTranscriptReadScope(target)),
     );
-    // Exercise the identity-only publication, not the ordinary full-row update.
     emitSessionIdentityMutation({
       kind: "reset",
       agentId: target.agentId,
@@ -589,6 +598,9 @@ it("retires a fallback title when session identity is invalidated before metadat
     expect(renewed.generation).not.toBe(original.generation);
     expect(renewed.fallbackTitle).toBeUndefined();
 
+    const newTitle = observeSessionRowBackfill([target.sessionKey], projection, (row) =>
+      row.fallbackTitle === "Plan the new release" ? row.key : "",
+    );
     await resetSessionEntryLifecycle({
       agentId: target.agentId,
       storePath,
@@ -599,17 +611,15 @@ it("retires a fallback title when session identity is invalidated before metadat
     await upsertSessionEntryCore(replacement, { titleFallbackReady: true });
     await projection.ensureMaterialized();
     expect(projection.snapshot(query, display).row?.sessionId).toBe(replacement.sessionId);
-    await vi.waitFor(() =>
-      expect(projection.snapshot(query, display).row?.derivedTitle).toBe("Plan the new release"),
-    );
+    await withinTest(newTitle, signal);
+    expect(projection.snapshot(query, display).row?.derivedTitle).toBe("Plan the new release");
   });
 });
 
 it("eventually fills legacy titles and previews without waiting during startup or changing activity", async ({
   signal,
 }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("legacy");
     await appendTranscript(
       target,
@@ -672,8 +682,7 @@ it("eventually fills legacy titles and previews without waiting during startup o
 it.each([false, true])(
   "serves session lists during renewal with modelFactsChanged=%s",
   async (modelFactsChanged) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot(cfg);
+    await withBackfillState(async () => {
       const query = { agentId: "main", key: "agent:main:catalog" };
       seedRow(query.key, {
         sessionId: "catalog",
@@ -707,7 +716,6 @@ it.each([false, true])(
         expect(projection.dirtyRowCount).toBe(0);
         const response = vi.fn();
         const pendingList = list().then(response);
-        // The actual RPC must reply before the deferred catalog is released.
         await vi.waitFor(() => expect(response).toHaveBeenCalledOnce());
         await pendingList;
         expect(response.mock.calls[0]![0].sessions).toMatchObject([
@@ -790,8 +798,7 @@ it("updates one agent's catalog without rematerializing another agent's session"
 });
 
 it("waits for the first catalog before admitting session reads", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const catalog = createDeferredCore<[]>();
     const admitted = vi.fn();
     const startup = createTestProjection({ cfg, getModelCatalog: () => catalog.promise });
@@ -810,8 +817,7 @@ it("waits for the first catalog before admitting session reads", async () => {
 });
 
 it("does not adopt a background catalog after disposal", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const initial: [] = [];
     const current = createDeferredCore<[]>();
     const getModelCatalog = vi
@@ -833,74 +839,10 @@ it("does not adopt a background catalog after disposal", async () => {
   });
 });
 
-it.for(["ready", "readiness failure"])(
-  "continues backfill as the previous batch settles (%s)",
-  async (mode, { signal }) => {
-    const reads = vi
-      .spyOn(transcriptBackfill, "backfillSessionRowTranscriptFields")
-      .mockResolvedValue({});
-    const rows = new Map<string, EntryRow>(
-      ["first", "second"].map((key) => [
-        key,
-        {
-          ...create({
-            key,
-            agentId: "main",
-            storeTarget: { agentId: "main", storePath: "unused" },
-          }),
-          entry: { sessionId: key, updatedAt: 1 },
-        },
-      ]),
-    );
-    const published: string[] = [];
-    const paused = createDeferredCore();
-    const completed = createDeferredCore();
-    let rejectNext = mode === "readiness failure";
-    const backfill = createSessionRowProjectionBackfill({
-      ready: async () => {
-        if (rejectNext) {
-          rejectNext = false;
-          paused.resolve();
-          throw new Error("Row facts temporarily unavailable");
-        }
-      },
-      read: (id) => [...rows.values()].find((row) => identity(row) === id),
-      current: () => true,
-      publish(row) {
-        published.push(row.key);
-        if (row.key === "first") {
-          queueMicrotask(() => backfill.prepare(rows.get("second")!, undefined));
-        } else {
-          completed.resolve();
-        }
-      },
-    });
-    try {
-      backfill.start();
-      backfill.prepare(rows.get("first")!, undefined);
-      if (mode !== "ready") {
-        await withinTest(paused.promise, signal);
-        await nextTurn();
-        const row = rows.get("first")!;
-        row.entry = { ...row.entry, displayName: "Renamed while waiting" };
-        backfill.prepare(row, undefined);
-        await nextTurn();
-        expect(published).toContain("first");
-      }
-      await withinTest(completed.promise, signal);
-      expect(published).toEqual(["first", "second"]);
-      expect(reads).toHaveBeenCalledTimes(2);
-    } finally {
-      backfill.dispose();
-    }
-  },
-);
-
 it("backfills terminal fallback models and clears previews when the newest message cannot fit", async ({
   signal,
 }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot(cfg);
+  await withBackfillState(async () => {
     const { target, query } = seedTranscriptRow("fallback", {
       ...derivePersistedSessionLifecyclePatch({
         event: { runId: "execution", clientRunId: " terminal-run ", ts: 1, data: { phase: "end" } },
@@ -950,5 +892,63 @@ it("backfills terminal fallback models and clears previews when the newest messa
     expect(cleared?.activeModel).toBeUndefined();
     expect(cleared).not.toHaveProperty("lastMessagePreview");
     expect(cleared).not.toHaveProperty("lastAssistantMessage");
+  });
+});
+
+it("adopts a newer catalog publication that arrives during projection renewal", async ({
+  signal,
+}) => {
+  await withBackfillState(async () => {
+    const key = "agent:main:catalog-overlap";
+    seedRow(key, {
+      sessionId: "catalog-overlap",
+      updatedAt: 1,
+      providerOverride: "unit-test",
+      modelOverride: "fixture",
+      visibility: "shared",
+    });
+    const catalog = (contextTokens: number) => [
+      {
+        id: "fixture",
+        name: "Fixture",
+        provider: "unit-test",
+        contextWindow: contextTokens,
+        contextTokens,
+      },
+    ];
+    let published = catalog(8_192);
+    const read = vi.fn(async () => published);
+    const captured = createDeferredCore();
+    const release = createDeferredCore();
+    const publish = (contextTokens: number) => {
+      published = catalog(contextTokens);
+      notifyPreparedModelRuntimePublication({
+        phase: "catalog-published",
+        modelFactsChanged: true,
+      });
+    };
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, getModelCatalog: read });
+    const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+    const client = identifiedClient("owner@example.com");
+    const list = () => listSessions({ context, client, request: {} });
+    expect((await list()).sessions).toMatchObject([{ key, contextTokens: 8_192 }]);
+    read.mockImplementationOnce(async () => {
+      const snapshot = published;
+      captured.resolve();
+      await release.promise;
+      return snapshot;
+    });
+    let materializing: Promise<void> | undefined;
+    try {
+      publish(16_384);
+      materializing = projection.ensureMaterialized();
+      await withinTest(captured.promise, signal);
+      publish(32_768);
+    } finally {
+      release.resolve();
+      await materializing;
+    }
+    expect((await list()).sessions).toMatchObject([{ key, contextTokens: 32_768 }]);
   });
 });

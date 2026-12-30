@@ -137,7 +137,6 @@ function readToolEventPayload(evt: AgentEventPayload): CliToolEventPayload | und
   };
 }
 
-/** CLI result summaries use start-event metadata; full verbosity also carries raw output. */
 export function createCliToolSummaryTracker(params: {
   detailMode?: "explain" | "raw";
   commandDetailsVisible: boolean;
@@ -203,15 +202,9 @@ type RunCliAgentWithLifecycleParams = {
   runParams: RunCliAgentInternalParams;
   startedAt?: number;
   onAgentRunStart?: () => void;
-  /** Scheduled admission must precede lifecycle publication and native preparation. */
+  onCliLaunch?: () => void;
   deferLifecycleStartUntilExecution?: true;
   suppressAssistantBridge?: boolean;
-  /**
-   * Stamped before every delivered CLI progress event (assistant, reasoning,
-   * tool, commentary, fast-mode). Callers wire this to the reply operation's
-   * activity evidence; per-callback stamps at call sites drift and a missed
-   * stamp lets stale-takeover reclaim a healthy run.
-   */
   onActivity?: () => void;
   preserveProgressCallbackStartOrder?: boolean;
   onAssistantText?: (text: string) => Promise<boolean | void>;
@@ -274,9 +267,7 @@ async function runCliAgentWithLifecycleInternal(
         text: summary,
         channelData: { openclawProgressKind: FAST_MODE_AUTO_PROGRESS_KIND },
       });
-    } catch {
-      // Progress hints are best-effort; a channel failure must not fail the agent turn.
-    }
+    } catch {}
   };
   const maybeAnnounceFastModeAutoOff = async () => {
     if (params.runParams.fastMode !== "auto" || fastModeAutoProgressState.offAnnounced) {
@@ -336,7 +327,6 @@ async function runCliAgentWithLifecycleInternal(
   let lastReasoningText: string | undefined;
   let lastProgressTokens: number | undefined;
   const bridges = [
-    // Silent runs still need activity evidence for the stale-takeover window.
     params.onActivity
       ? createAgentEventBridge<Record<string, never>>({
           runId: params.runId,
@@ -467,17 +457,31 @@ async function runCliAgentWithLifecycleInternal(
     }),
   ].filter((bridge): bridge is AgentEventBridge => bridge !== undefined);
   try {
-    // CLI backends own native tool execution, so attribution must settle before launch.
     await params.runParams.awaitSessionDiffBaseline?.();
     const rawResult = await runCliAgent({
       ...params.runParams,
       ...(params.deferLifecycleStartUntilExecution
         ? {
-            onExecutionStarted: async () => {
-              await params.runParams.onExecutionStarted?.();
-              params.runParams.abortSignal?.throwIfAborted();
-              params.runParams.assertCurrent?.();
-              startLifecycle();
+            beforePrompt: async () => {
+              if (params.runParams.beforePrompt) {
+                await params.runParams.beforePrompt();
+              }
+              if (!lifecycleStarted) {
+                params.runParams.abortSignal?.throwIfAborted();
+                params.runParams.assertCurrent?.();
+                startLifecycle();
+              }
+            },
+            onExecutionPhase: (info) => {
+              if (!lifecycleStarted && info.phase === "process_spawned") {
+                params.onCliLaunch?.();
+                startLifecycle();
+              } else if (info.phase === "before_agent_reply") {
+                startLifecycle();
+              }
+              if (lifecycleStarted) {
+                params.runParams.onExecutionPhase?.(info);
+              }
             },
           }
         : {}),

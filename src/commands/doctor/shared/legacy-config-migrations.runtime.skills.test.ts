@@ -13,7 +13,6 @@ function migrate(raw: Record<string, unknown>, { move = true } = {}) {
   return { raw, changes };
 }
 
-/** The shape repairs that canonicalize `skills.workshop` before the final move. */
 const repairShape = (raw: Record<string, unknown>) => migrate(raw, { move: false });
 
 describe("Skill Workshop autonomy config migration", () => {
@@ -139,7 +138,6 @@ describe("Skill Workshop settings move into the plugin config", () => {
   });
 
   it("replaces an entry written while Workshop was built in instead of merging it", () => {
-    // The policy repair earlier in this pass drops the unmarked entry before the move.
     const result = migrate({
       skills: { workshop: { autonomous: { mode: "off" } } },
       plugins: { entries: { "skill-workshop": { enabled: false, config: { stale: true } } } },

@@ -5,7 +5,10 @@ import { setInternalToolTurnCompletion } from "../../../../packages/agent-core/s
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { MessagingToolSourceReplyPayload } from "../../embedded-agent-messaging.types.js";
 import { Agent, type AgentTool } from "../../runtime/index.js";
-import { installToolAuthoredSourceReplyTerminalHook } from "./message-tool-terminal.js";
+import {
+  installSwarmCollectorTerminalHook,
+  installToolAuthoredSourceReplyTerminalHook,
+} from "./message-tool-terminal.js";
 import {
   createTerminalTestModel,
   terminalResponse,
@@ -22,11 +25,9 @@ type ToolPlan = {
   details: unknown;
   isError?: boolean;
   terminate?: boolean;
-  /** Required arguments the call omits, so validation rejects it before execution. */
   rejectBeforeExecution?: boolean;
 };
 
-// Release parallel calls one at a time to exercise batch settlement in either order.
 async function runBatch(params: {
   tools?: ToolPlan[];
   sibling?: ToolPlan;
@@ -129,6 +130,36 @@ function expectFinal(run: Awaited<ReturnType<typeof runBatch>>) {
     expect.objectContaining({ text: "Pedido creado.", toolAuthored: true }),
   ]);
 }
+
+describe("swarm collector turn completion", () => {
+  it.each([
+    ["collector", true, 1],
+    ["ordinary agent", false, 2],
+  ] as const)(
+    "%s ends the turn after a recorded result beside a non-terminal sibling",
+    async (_label, collector, requests) => {
+      const run = await runBatch({
+        tools: [
+          { name: "read", details: { ok: true } },
+          { name: "structured_output", details: { status: "recorded" }, terminate: true },
+        ],
+        configureAgent: collector ? installSwarmCollectorTerminalHook : undefined,
+      });
+      expect(run.requests).toBe(requests);
+    },
+  );
+
+  it("keeps the turn open after a rejected structured_output beside a sibling", async () => {
+    const run = await runBatch({
+      tools: [
+        { name: "read", details: { ok: true } },
+        { name: "structured_output", details: { status: "rejected" } },
+      ],
+      configureAgent: installSwarmCollectorTerminalHook,
+    });
+    expect(run.requests).toBe(2);
+  });
+});
 
 describe("tool-authored source reply turn completion", () => {
   it("keeps reused call IDs distinct across assistant turns and stable across recovery runs", async () => {

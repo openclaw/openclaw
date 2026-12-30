@@ -14,7 +14,6 @@ export const stateApprovalProfileMigration = {
   applied: "Retained trusted approval requester profiles without historical inference (v41)",
 };
 
-/** Exact predecessor DDL; historical requester profiles remain unknown. */
 export function withLegacyApprovalProfile(schema: string): string {
   return schema
     .replace("  requested_by_profile_id TEXT,\n", "")

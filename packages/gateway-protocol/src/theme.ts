@@ -14,7 +14,6 @@ export {
   type ThemeMode,
 } from "./theme-ids.ts";
 
-/** Portable theme data shared by profile preferences, plugins, and the Control UI. */
 export type ThemeColorMode = "light" | "dark";
 
 export const THEME_COLOR_KEYS = [
@@ -70,7 +69,6 @@ export type ThemeArtwork = {
   icons?: Record<string, { url: string }>;
   hats?: Record<string, { url: string }>;
   critters?: Record<string, { url: string; title?: string; crossMs?: number }>;
-  /** Plugin-only canvas artwork per color mode; a missing mode keeps neutral artwork. */
   backgrounds?: Partial<Record<ThemeColorMode, { url: string }>>;
 };
 export type ThemeDescriptor = {
@@ -105,123 +103,8 @@ export type ThemeBranding = {
   artwork?: ThemeArtwork;
 };
 
-const DEFAULT_THEME_CRITTERS: readonly ThemeCritterId[] = [];
-
-export function resolveThemeBranding(
-  source:
-    | Pick<
-        ThemeDescriptor,
-        | "mascot"
-        | "brandName"
-        | "brandIcon"
-        | "workingIndicator"
-        | "lobsterdex"
-        | "communityLinks"
-        | "workingPhrases"
-        | "critters"
-        | "avatarHat"
-        | "artwork"
-      >
-    | undefined,
-): ThemeBranding {
-  const mascot = source?.mascot ?? "claw";
-  return {
-    mascot,
-    brandName: source?.brandName ?? "OpenClaw",
-    brandIcon: source?.brandIcon ?? (mascot === "claw" ? "claw" : "mark"),
-    workingIndicator: source?.workingIndicator ?? (mascot === "claw" ? "claw" : "dots"),
-    lobsterdex: source?.lobsterdex ?? true,
-    communityLinks: source?.communityLinks ?? true,
-    workingPhrases: source?.workingPhrases,
-    critters: source?.critters ?? DEFAULT_THEME_CRITTERS,
-    avatarHat: source?.avatarHat,
-    ...(source?.artwork ? { artwork: source.artwork } : {}),
-  };
-}
-
-export const BUILTIN_THEMES: readonly ThemeDescriptor[] = (
-  [
-    {
-      id: "claw",
-      name: "Claw",
-      description:
-        "Signature coral red and teal on charcoal or pale surfaces, with Instrument Sans throughout. A balanced everyday workspace.",
-    },
-    {
-      id: "knot",
-      name: "Knot",
-      description:
-        "Crimson accents on true black or clean white, with Geist typography. Sharp, minimal, and high contrast.",
-    },
-    {
-      id: "dash",
-      name: "Dash",
-      description:
-        "Toasted caramel on deep cocoa or warm cream, with DM Sans controls and Fraunces serif chat. Warm and bookish.",
-    },
-    {
-      id: "absolutely",
-      name: "Absolutely",
-      description:
-        "Terracotta clay on warm graphite or soft cream, with Space Grotesk controls and Lora serif chat. Quiet editorial character.",
-    },
-    {
-      id: "tide",
-      name: "Tide",
-      description:
-        "Steel cyan on cool slate or pale blue-gray, with IBM Plex Sans throughout. Calm, technical, and understated.",
-    },
-    {
-      id: "beacon",
-      name: "Beacon",
-      description:
-        "High-visibility amber on black or white, bold focus rings, and Atkinson Hyperlegible typography. Designed for maximum readability.",
-    },
-    {
-      id: "phosphor",
-      name: "Phosphor",
-      mascot: "none",
-      brandIcon: "mark",
-      workingIndicator: "dots",
-      lobsterdex: false,
-      description:
-        "Luminous green on green-tinted black or pale green, with JetBrains Mono throughout. A classic green terminal atmosphere.",
-    },
-    {
-      id: "crt",
-      name: "CRT",
-      mascot: "none",
-      brandIcon: "mark",
-      workingIndicator: "dots",
-      lobsterdex: false,
-      description:
-        "White phosphor and amber on tube black, with a light counterpart, JetBrains Mono, and nearly square corners. A retro computer console.",
-    },
-    {
-      id: "manuscript",
-      name: "Manuscript",
-      description:
-        "Lapis blue and gold on aged paper, with a dark reading-room variant and Lora serif throughout. A quiet illuminated manuscript.",
-    },
-    {
-      id: "rose",
-      name: "Rosé",
-      description:
-        "Dried rose and gold on deep plum-gray or soft rose-tinted cream, with DM Sans. Gentle, muted, and warm.",
-    },
-    {
-      id: "miami",
-      name: "Miami",
-      description:
-        "Hot magenta and cyan on violet-black or pale lavender, with Space Grotesk. Bright neon energy and a synthwave character.",
-    },
-  ] satisfies Array<Omit<ThemeDescriptor, "source" | "modes">>
-).map<ThemeDescriptor>((theme) =>
-  Object.assign(theme, {
-    source: "builtin",
-    modes: ["light", "dark"],
-  } satisfies Pick<ThemeDescriptor, "source" | "modes">),
-);
+export { resolveThemeBranding } from "./theme-builtin-branding.js";
+export { BUILTIN_THEMES } from "./theme-builtins.js";
 
 function requireRecord(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -301,7 +184,6 @@ function isFontFamilyList(value: string): boolean {
   if (!FONT_FAMILY_LIST.test(value)) {
     return false;
   }
-  // Quoted names may contain commas or match reserved keywords.
   return value
     .replace(/"[^"]*"|'[^']*'/g, "")
     .split(",")
@@ -353,7 +235,6 @@ function normalizePalette(value: unknown, mode: ThemeColorMode): ThemePalette {
   return result;
 }
 
-/** Rejects executable CSS and incomplete palettes before they reach storage or a stylesheet. */
 export function normalizeThemeDefinition(
   input: unknown,
   options?: {

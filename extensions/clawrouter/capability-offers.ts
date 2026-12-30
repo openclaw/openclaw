@@ -27,10 +27,11 @@ export type ClawRouterCapabilityOffer = {
   responseFormat: string;
   permittedServiceTiers?: string[];
   model?: Record<string, unknown>;
+  hostedToolAdmission?: Record<string, unknown>;
 };
 
-// A declared format only enables routes whose wire contract the consumer implements.
 const UNIFIED_ROUTES: Record<string, string> = {
+  "openai.chat_completions": "/v1/chat/completions",
   "openai.responses": "/v1/responses",
   "openai.embeddings": "/v1/embeddings",
   "openai.images_generations": "/v1/images/generations",
@@ -177,6 +178,7 @@ export function readClawRouterCapabilityOffers(
           ? { permittedServiceTiers: normalizeTrimmedStringList(offer.permittedServiceTiers) }
           : {}),
         ...(model ? { model } : {}),
+        hostedToolAdmission: asOptionalRecord(offer.hostedToolAdmission),
       });
     }
   }
@@ -188,7 +190,6 @@ export async function fetchClawRouterCapabilityOffers(params: {
   timeoutMs: () => number;
   signal?: AbortSignal;
   ssrfPolicy?: SsrFPolicy;
-  /** Require a recent proxy-key observation for consumers without model-scoped grants. */
   requireFreshProxyCatalog?: boolean;
 }): Promise<ClawRouterCapabilityOffer[]> {
   params.signal?.throwIfAborted();

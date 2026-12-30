@@ -131,7 +131,7 @@ describe("Gateway deferred intents", () => {
     expect(showToast).toHaveBeenCalledWith({
       severity: undefined,
       placement: "top-right",
-      message: "Offline changes discarded: 1",
+      message: "OpenClaw discarded unsent changes (1).",
     });
   });
 
@@ -142,12 +142,11 @@ describe("Gateway deferred intents", () => {
       const run = vi.fn(async () => {});
       const discard = vi.fn();
       store.gateway.defer({ key: "label", run, discard });
-      const previous = store.current();
+      const client = store.current();
       const revision = store.gateway.connectionRevision;
 
       store.gateway.connect();
-      const replacement = store.current();
-      expect(replacement).not.toBe(previous);
+      expect(store.current()).toBe(client);
       expect(store.gateway.connectionRevision).toBe(revision);
       expect(store.gateway.snapshot.deferredIntentCount).toBe(1);
       expect(discard).not.toHaveBeenCalled();
@@ -158,7 +157,7 @@ describe("Gateway deferred intents", () => {
       hello();
       await settle();
       if (scope === "account-a") {
-        expect(run).toHaveBeenCalledExactlyOnceWith(replacement);
+        expect(run).toHaveBeenCalledExactlyOnceWith(client);
         expect(discard).not.toHaveBeenCalled();
         expect(showToast).not.toHaveBeenCalled();
       } else {
@@ -167,7 +166,7 @@ describe("Gateway deferred intents", () => {
         expect(showToast).toHaveBeenCalledExactlyOnceWith({
           severity: undefined,
           placement: "top-right",
-          message: "Offline changes discarded: 1",
+          message: "OpenClaw discarded unsent changes (1).",
         });
       }
       expect(store.gateway.snapshot.deferredIntentCount).toBe(0);
@@ -212,7 +211,7 @@ describe("Gateway deferred intents", () => {
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: undefined,
         placement: "top-right",
-        message: "Offline changes discarded: 1",
+        message: "OpenClaw discarded unsent changes (1).",
       });
       expect(store.gateway.snapshot.deferredIntentCount).toBe(0);
       expect(canReloadControlUiDocument()).toBe(true);

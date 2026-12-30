@@ -1,4 +1,3 @@
-// Runs the broad verification graph used by Crabbox/Testbox: check then test.
 import { performance } from "node:perf_hooks";
 import { booleanFlag, parseFlagArgs } from "./lib/arg-utils.mts";
 import { formatMs, printTimingSummary } from "./lib/check-timing-summary.mts";
@@ -9,9 +8,6 @@ const stages = [
   { name: "test", args: ["test"] },
 ] as const;
 
-/**
- * Renders CLI usage for the verification wrapper.
- */
 function usage(): string {
   return [
     "Usage: node --import tsx scripts/verify.mts",
@@ -23,9 +19,6 @@ function usage(): string {
   ].join("\n");
 }
 
-/**
- * Parses verify wrapper CLI args.
- */
 function parseVerifyArgs(argv: string[]): { help: boolean } {
   return parseFlagArgs(
     argv,
@@ -58,9 +51,6 @@ async function runStage(stage: (typeof stages)[number]) {
   };
 }
 
-/**
- * Runs verification stages in order and stops at the first failure.
- */
 async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   let args;
   try {

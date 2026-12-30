@@ -2,6 +2,7 @@ package ai.openclaw.app.wear
 
 import ai.openclaw.app.GatewayWireRequest
 import ai.openclaw.app.GatewayWireTestServer
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.closeNodeRuntimeTestFixture
@@ -11,15 +12,28 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gatewayRegistryEntry
+import ai.openclaw.wear.shared.WearDecodeResult
+import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
+import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRpcMethod
+import ai.openclaw.wear.shared.wearSha256Hex
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -35,6 +49,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -44,6 +59,162 @@ private const val WEAR_SESSIONS_SEARCH = "wear-runtime-proof"
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class NodeRuntimeWearProxyTest {
+  @Test
+  fun selectionFromThePreviousGatewayIsNeverResolvedOnTheFocusedGateway() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val first = NodeRuntimeWearGateway()
+      val second = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-scope-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      listOf(first, second).forEach { gateway ->
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+        prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      }
+      prefs.gatewayRegistry.setActive(first.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      try {
+        runtime.connect(first.endpoint)
+        awaitPhoneSessionsReady(runtime, first.endpoint)
+        val firstStatus = checkNotNull(runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.ProxyStatus)).result).jsonObject
+        val firstRoute = firstStatus.getValue("gatewayRoute").jsonPrimitive.content
+        val lookupCapabilities = firstStatus.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(WearProxyCapability.ScopedSessionSelectionLookup.wireValue in lookupCapabilities)
+        assertFalse(WearProxyCapability.SessionSelectionLookup.wireValue in lookupCapabilities)
+        runtime.switchToGateway(second.endpoint.stableId)
+        awaitPhoneSessionsReady(runtime, second.endpoint)
+        val secondRoute = wearSha256Hex(second.endpoint.stableId)
+        first.wearCalls.clear()
+
+        // The Watch asked about its first-Gateway chat before it learned about the switch.
+        for (expectedRoute in listOf(firstRoute, null)) {
+          second.wearCalls.clear()
+          val stale = runtime.handleWearProxyRequest("watch-1", sessionsRequest("agent:main:wear-first-only", expectedRoute))
+          val staleResult = checkNotNull(stale.result).jsonObject
+          assertEquals(secondRoute, staleResult.getValue("gatewayRoute").jsonPrimitive.content)
+          assertFalse("selectedSessionValid" in staleResult)
+          assertEquals(listOf("sessions.list"), second.wearCalls.map { (method) -> method })
+          assertTrue(first.wearCalls.isEmpty())
+        }
+
+        // The same-Gateway off-page check still reaches the focused Gateway.
+        second.wearCalls.clear()
+        val confirmed = runtime.handleWearProxyRequest("watch-1", sessionsRequest("agent:main:wear-second-deep", secondRoute))
+        assertTrue(confirmed.ok)
+        assertTrue(
+          checkNotNull(confirmed.result)
+            .jsonObject
+            .getValue("selectedSessionValid")
+            .jsonPrimitive.content
+            .toBoolean(),
+        )
+        assertEquals(listOf("sessions.list", "sessions.describe"), second.wearCalls.map { (method) -> method })
+        val lookupParams = second.wearCalls.last().second
+        assertEquals("agent:main:wear-second-deep", lookupParams.getValue("key").jsonPrimitive.content)
+        assertTrue(first.wearCalls.isEmpty())
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        first.close()
+        second.close()
+      }
+    }
+
+  @Test
+  fun phoneAliasUsesItsCapturedOwnerAndSuppressesAnArchive() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val gateway = NodeRuntimeWearGateway(listOf("main", "work"))
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-alias-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+      prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      prefs.gatewayRegistry.setActive(gateway.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      try {
+        runtime.connect(gateway.endpoint)
+        awaitPhoneSessionsReady(runtime, gateway.endpoint)
+        runtime.switchChatSession("wear-alias", "work")
+        val status = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.ProxyStatus))
+        assertEquals(
+          "wear-alias",
+          checkNotNull(status.result)
+            .jsonObject
+            .getValue("activeSessionKey")
+            .jsonPrimitive.content,
+        )
+        val foreign = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.SessionsList))
+        assertTrue(foreign.ok)
+        assertEquals(JsonNull, checkNotNull(foreign.result).jsonObject.getValue("activeSessionKey"))
+        runtime.selectChatAgent("work")
+        runtime.switchChatSession("wear-alias", "work")
+        val canonical = "agent:work:wear-alias"
+        gateway.wearCalls.clear()
+        val active = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.SessionsList))
+        assertTrue(active.ok)
+        assertEquals(
+          canonical,
+          checkNotNull(active.result)
+            .jsonObject
+            .getValue("activeSessionKey")
+            .jsonPrimitive.content,
+        )
+        assertEquals(
+          "work",
+          gateway.wearCalls
+            .last { it.first == "sessions.describe" }
+            .second
+            .getValue("agentId")
+            .jsonPrimitive.content,
+        )
+        gateway.archivedSessionKey = canonical
+        val archived = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.SessionsList))
+        assertTrue(archived.ok)
+        assertEquals(JsonNull, checkNotNull(archived.result).jsonObject.getValue("activeSessionKey"))
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
+      }
+    }
+
+  @Test
+  fun phoneProvisionalFallbackRequiresCurrentAuthorizedHistory() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val gateway = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-provisional-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+      prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      prefs.gatewayRegistry.setActive(gateway.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      try {
+        runtime.connect(gateway.endpoint)
+        awaitPhoneSessionsReady(runtime, gateway.endpoint)
+        for (hidden in listOf(false, true)) {
+          val key = if (hidden) "agent:main:wear-hidden" else "agent:main:wear-new"
+          gateway.missingSessionKey = key
+          val history = CompletableDeferred<Unit>()
+          gateway.historyGate = history
+          gateway.rejectMissingHistory = hidden
+          gateway.missingHistoryRequests.set(0)
+          runtime.switchChatSession(key, "main")
+          withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) {
+            while (gateway.missingHistoryRequests.get() == 0) delay(10)
+          }
+          val pending = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.SessionsList))
+          assertEquals(JsonNull, checkNotNull(pending.result).jsonObject.getValue("activeSessionKey"))
+          history.complete(Unit)
+          withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) {
+            while (runtime.chat.historyLoading.value) delay(10)
+          }
+          val loaded = runtime.handleWearProxyRequest("watch-1", request(WearRpcMethod.SessionsList))
+          val result = checkNotNull(loaded.result).jsonObject
+          assertEquals(if (hidden) JsonNull else JsonPrimitive(key), result.getValue("activeSessionKey"))
+        }
+      } finally {
+        gateway.historyGate?.complete(Unit)
+        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
+      }
+    }
+
   @Test
   fun wearRequestsRecoverOnlyAfterThePhoneOperatorSessionIsReady() =
     runBlocking {
@@ -181,6 +352,96 @@ class NodeRuntimeWearProxyTest {
       }
     }
 
+  @Test
+  @Config(application = NodeApp::class)
+  fun watchSendUsesTheNotifyingGatewayWithoutChangingPhoneFocus() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication() as NodeApp
+      val origin = NodeRuntimeWearGateway()
+      val other = NodeRuntimeWearGateway()
+      val prefs = SecurePrefs(app, app.getSharedPreferences("wear-route-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+      listOf(origin, other).forEach { gateway ->
+        prefs.gatewayRegistry.upsert(gatewayRegistryEntry(gateway.endpoint, existing = null))
+        prefs.saveGatewayCredentials(gateway.endpoint.stableId, token = "synthetic-wear-runtime-token")
+      }
+      prefs.gatewayRegistry.setActive(origin.endpoint.stableId)
+      val runtime = NodeRuntime.forGatewayAuthReset(app, prefs)
+      val capturedEvent = CompletableDeferred<WearMessage.Event>()
+      val bridgeJob = SupervisorJob()
+      val bridge =
+        WearProxyBridge(
+          scope = CoroutineScope(bridgeJob + Dispatchers.Default),
+          sender =
+            WearMessageSender { _, path, bytes ->
+              if (path == WearProtocol.EVENT_PATH) {
+                val event = (WearProtocolCodec.decode(bytes) as WearDecodeResult.Success).message as WearMessage.Event
+                if (event.event == WearEventType.Chat) capturedEvent.complete(event)
+              }
+            },
+          peerResolver = WearPeerResolver { setOf("watch-1") },
+          handleRequest = runtime::handleWearProxyRequest,
+        )
+      val bridgeField = NodeApp::class.java.getDeclaredField("wearProxyBridge\$delegate").apply { isAccessible = true }
+      val previousBridge = bridgeField.get(app)
+      bridgeField.set(app, lazyOf(bridge))
+      try {
+        runtime.connect(origin.endpoint)
+        awaitPhoneSessionsReady(runtime, origin.endpoint)
+        origin.publishNotification()
+        val notification = checkNotNull(withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) { capturedEvent.await() }.payload).jsonObject
+        assertEquals(wearSha256Hex(origin.endpoint.stableId), notification["gatewayRoute"]?.jsonPrimitive?.content)
+        val send =
+          request(WearRpcMethod.ChatSend).copy(
+            params =
+              buildJsonObject {
+                put("sessionKey", "agent:main:main") // Deliberately valid on both Gateways.
+                put("message", "Draft from the first Gateway")
+                put("idempotencyKey", "wear-origin-send")
+                notification["gatewayRoute"]?.let { put("gatewayRoute", it) }
+              },
+          )
+        runtime.switchToGateway(other.endpoint.stableId)
+        awaitPhoneSessionsReady(runtime, other.endpoint)
+        val secondary = ReflectionHelpers.getField<Map<String, Any>>(runtime, "secondaryOperatorSessions")
+        withTimeout(WEAR_GATEWAY_READY_TIMEOUT_MS) {
+          while (secondary[origin.endpoint.stableId]?.let { ReflectionHelpers.getField<GatewaySession>(it, "session").isReady() } != true) delay(10)
+        }
+
+        assertTrue(runtime.handleWearProxyRequest("watch-1", send).ok)
+        assertEquals(emptyList<JsonObject>(), other.wearSends.toList())
+        assertEquals(
+          listOf(
+            buildJsonObject {
+              put("sessionKey", "agent:main:main")
+              put("message", "Draft from the first Gateway")
+              put("idempotencyKey", "wear-origin-send")
+              put("deliver", false)
+            },
+          ),
+          origin.wearSends.toList(),
+        )
+        assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        for (reason in listOf(null, "chat-input-failed")) {
+          origin.wearSendError =
+            ErrorShape("UNAVAILABLE", "Send failed", GatewayErrorDetails(null, false, null, reason = reason))
+          assertEquals(reason ?: "UNAVAILABLE", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+          assertTrue(other.wearSends.isEmpty())
+          assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        }
+        origin.wearSendError = null
+        runtime.setGatewayConnectionEnabled(origin.endpoint.stableId, false)
+        assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+        assertEquals(3, origin.wearSends.size)
+        assertTrue(other.wearSends.isEmpty())
+      } finally {
+        closeNodeRuntimeTestFixture(runtime)
+        bridgeJob.cancelAndJoin()
+        bridgeField.set(app, previousBridge)
+        origin.close()
+        other.close()
+      }
+    }
+
   private suspend fun awaitOperatorReady(
     runtime: NodeRuntime,
     endpoint: GatewayEndpoint,
@@ -237,23 +498,54 @@ class NodeRuntimeWearProxyTest {
       params = buildJsonObject {},
     )
 
-  private fun sessionsRequest(): WearMessage.Request =
+  private fun sessionsRequest(
+    selectedSessionKey: String? = null,
+    gatewayRoute: String? = null,
+  ): WearMessage.Request =
     WearMessage.Request(
       requestId = UUID.randomUUID().toString(),
       method = WearRpcMethod.SessionsList,
-      params = buildJsonObject { put("search", WEAR_SESSIONS_SEARCH) },
+      params =
+        buildJsonObject {
+          put("search", WEAR_SESSIONS_SEARCH)
+          selectedSessionKey?.let { put("selectedSessionKey", it) }
+          gatewayRoute?.let { put("gatewayRoute", it) }
+        },
     )
 }
 
-private class NodeRuntimeWearGateway : AutoCloseable {
+private class NodeRuntimeWearGateway(
+  private val agentIds: List<String> = listOf("main"),
+) : AutoCloseable {
   private val operatorHelloGate = GatewayHelloGate()
   private val nodeHelloGate = GatewayHelloGate()
 
   @Volatile var rejectOperatorProtocol = false
+
+  @Volatile var wearSendError: ErrorShape? = null
+
+  @Volatile var archivedSessionKey: String? = null
+
+  @Volatile var missingSessionKey: String? = null
+
+  @Volatile var historyGate: CompletableDeferred<Unit>? = null
+
+  @Volatile var rejectMissingHistory = false
+
+  val missingHistoryRequests = AtomicInteger()
   val wearSessionsRequests = AtomicInteger()
+  val wearSends = CopyOnWriteArrayList<JsonObject>()
   val wearModelRequest = AtomicReference<JsonObject?>()
   private val server = GatewayWireTestServer(prepareResponse = ::response)
   val endpoint get() = server.endpoint
+  private val operatorRequest = AtomicReference<GatewayWireRequest>()
+
+  fun publishNotification() {
+    check(operatorRequest.get().socket.send("""{"type":"event","event":"chat","payload":{"state":"final","sessionKey":"agent:main:main","runId":"wear-notify","message":{"id":"notification-a","role":"assistant","content":"Reply from A"}}}"""))
+  }
+
+  /** Watch-originated roster calls, identified by the Watch search or a selection lookup. */
+  val wearCalls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
 
   fun holdOperatorHellos() {
     operatorHelloGate.hold()
@@ -280,13 +572,46 @@ private class NodeRuntimeWearGateway : AutoCloseable {
     val params = request.params
     if (method == "connect") {
       val role = checkNotNull(params["role"]?.jsonPrimitive?.content)
+      if (role == "operator") operatorRequest.set(request)
       val gate = if (role == "operator") operatorHelloGate else nodeHelloGate
       if (!gate.capture(request)) sendHello(request, role)
       return {}
     }
+    if (params["key"]?.jsonPrimitive?.content?.contains(":wear-") == true || params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) wearCalls += method to params
     val payload =
       if (method == "agents.list") {
-        """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+        buildJsonObject {
+          put("defaultId", "main")
+          put("mainKey", "main")
+          put("agents", buildJsonArray { agentIds.forEach { add(buildJsonObject { put("id", it) }) } })
+        }.toString()
+      } else if (method == "chat.send") {
+        wearSends += params
+        wearSendError?.let { error -> return { request.reject(error) } }
+        "{}"
+      } else if (method == "sessions.describe") {
+        val key = params.getValue("key").jsonPrimitive.content
+        if (key.contains(":wear-") && key != missingSessionKey) {
+          buildJsonObject {
+            put(
+              "session",
+              buildJsonObject {
+                put("key", key)
+                put("archived", key == archivedSessionKey)
+              },
+            )
+          }.toString()
+        } else {
+          """{"session":null}"""
+        }
+      } else if (method == "chat.history" && params["sessionKey"]?.jsonPrimitive?.content == missingSessionKey) {
+        val gate = historyGate
+        val hidden = rejectMissingHistory
+        missingHistoryRequests.incrementAndGet()
+        return {
+          gate?.await()
+          if (hidden) request.reject(ErrorShape("INVALID_REQUEST", "Session not found")) else request.reply("""{"messages":[]}""")
+        }
       } else if (method == "sessions.list") {
         if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {
           wearSessionsRequests.incrementAndGet()

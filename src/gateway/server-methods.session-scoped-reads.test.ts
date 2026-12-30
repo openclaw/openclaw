@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -188,6 +189,47 @@ describe("narrow session read owners", () => {
     );
   });
 
+  it("treats a member session of a view role with an invitation ceiling as its workspace target", async () => {
+    const cfg = rolePolicyConfig();
+    cfg.gateway!.roles!.definitions.view!.sessions.maxInvitedAccess = "send";
+    await withScopedReader(
+      "view-workspace-reader",
+      async ({ reader, context }) => {
+        const entry = { sessionId: "view-workspace", updatedAt: 1 };
+        await seed(entry);
+        const target = { agentId: "main", canonicalKey: key, entry };
+        const isTarget = async () => {
+          const read = await retainSessionScopedRead(
+            {
+              req: gatewayRequest("workspace", "sessions.files.list", { sessionKey: key }),
+              params: {},
+              client: reader,
+              context,
+              respond: vi.fn(),
+              isWebchatConnect: () => false,
+            },
+            key,
+            "main",
+            { retain: true },
+          );
+          try {
+            return read!.isInvitedWorkspaceTarget(target);
+          } finally {
+            read?.release();
+          }
+        };
+        expect(await isTarget()).toBe(false);
+        await addSessionMember(scope, {
+          identityId: reader.authenticatedUserProfile!.profileId,
+          addedBy: "owner",
+          addedAt: 1,
+        });
+        expect(await isTarget()).toBe(true);
+      },
+      { role: "view", cfg },
+    );
+  });
+
   it("finishes an admitted invited read after membership removal", async () => {
     await withScopedReader(
       "invited-reader",
@@ -203,7 +245,6 @@ describe("narrow session read owners", () => {
         await dispatchRead("sessions.files.get", { client: reader, context, respond });
         expect(io).toHaveBeenCalledOnce();
         expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
-        // The next read is admitted after the removal and refused.
         respond.mockClear();
         await dispatchRead("sessions.files.get", { client: reader, context, respond });
         expect(io).toHaveBeenCalledOnce();
@@ -648,7 +689,6 @@ describe("narrow session read owners", () => {
           expect(response.mock.calls[0]?.[0], JSON.stringify(response.mock.calls)).toBe(visible);
           expect(io).toHaveBeenCalledTimes(visible ? 1 : 0);
         }
-        // Broad nonadmin readers use the same visibility owner; adding narrow write cannot bypass it.
         await seed({
           sessionId: "scoped-read",
           updatedAt: 2,
@@ -693,12 +733,8 @@ describe("narrow session read owners", () => {
             sessions.loadSessionEntry({ agentId: "main", sessionKey: key })?.lifecycleRevision,
           ).toBeUndefined();
         }
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const io = prepareRead(method, async () => {
-          entered.resolve();
-          await release.promise;
-        });
+        const enteredGate = createEnteredGate();
+        const io = prepareRead(method, enteredGate.wait);
         const respond = vi.fn();
         const request = dispatchRead(method, {
           client: reader,
@@ -707,7 +743,7 @@ describe("narrow session read owners", () => {
         });
         const outcome = Promise.allSettled([request]);
         try {
-          await Promise.race([entered.promise, request]);
+          await Promise.race([enteredGate.entered, request]);
           expect(io).toHaveBeenCalledOnce();
           expect(respond).not.toHaveBeenCalled();
           await seed({
@@ -730,7 +766,7 @@ describe("narrow session read owners", () => {
                       : { visibility: "draft" }),
           });
         } finally {
-          release.resolve();
+          enteredGate.release();
           await outcome;
           io.mockRestore();
         }

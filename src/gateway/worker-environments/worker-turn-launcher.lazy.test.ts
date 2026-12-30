@@ -6,7 +6,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { WorkerSessionTurnClaim } from "./placement-store.js";
-import type { executeWorkerTurn } from "./worker-turn-execution.js";
+import type { executeRemoteExecTurn } from "./workspace-result-finalize.js";
 
 let fixture: typeof import("./worker-turn-launcher.test-support.js");
 
@@ -36,13 +36,11 @@ const drain = async () => {
 
 beforeEach(async () => {
   vi.resetModules();
-  // The store, provider and cleanup must share the same module generation.
   fixture = await import("./worker-turn-launcher.test-support.js");
   await fixture.setupWorkerTurnLauncherTest();
 });
 
 afterEach(async () => {
-  vi.doUnmock("./worker-turn-execution.js");
   vi.doUnmock("./workspace-result-finalize.js");
   vi.doUnmock("./placement-sandbox.js");
   vi.restoreAllMocks();
@@ -51,18 +49,16 @@ afterEach(async () => {
 });
 
 it.each([
-  { mode: "worker-turn", scenario: "current" },
-  { mode: "remote-exec", scenario: "current" },
-  { mode: "worker-turn", scenario: "revoked" },
-  { mode: "remote-exec", scenario: "claim-replaced" },
-  { mode: "worker-turn", scenario: "placement-drained" },
-  { mode: "remote-exec", scenario: "loader-failed" },
-  { mode: "worker-turn", scenario: "cancelled" },
-  { mode: "remote-exec", scenario: "cancelled" },
+  "current",
+  "revoked",
+  "claim-replaced",
+  "placement-drained",
+  "loader-failed",
+  "cancelled",
 ] as const)(
-  "retains admission and the exact claim across $mode loading: $scenario",
-  async ({ mode, scenario }) => {
-    await fixture.seedActivePlacement(mode);
+  "retains admission and the exact claim across remote-exec loading: %s",
+  async (scenario) => {
+    await fixture.seedActivePlacement();
     const claimTurn = vi.spyOn(fixture.placements, "claimTurn");
     const loadStarted = createDeferredCore();
     const releaseLoad = createDeferredCore();
@@ -71,17 +67,16 @@ it.each([
     const { createAgentRunRestartAbortError } = await import("../../agents/run-termination.js");
     const restart = createAgentRunRestartAbortError();
     let revoked = false;
-    const execute = vi.fn(async (params: Parameters<typeof executeWorkerTurn>[0]) => {
+    const execute = vi.fn(async (params: Parameters<typeof executeRemoteExecTurn>[0]) => {
       const sql = observeMainThreadSql();
       try {
-        params.assertRunCurrent();
-        params.assertRunCurrent();
+        params.assertRunCurrent?.();
+        params.assertRunCurrent?.();
         sql.expectIdle();
       } finally {
         sql.restore();
       }
       params.onHandoff();
-      params.onTerminal?.();
       await fixture.placements.releaseTurn(params.turnClaim);
       return result();
     });
@@ -91,15 +86,10 @@ it.each([
       if (scenario === "loader-failed") {
         throw failure;
       }
-      return mode === "remote-exec"
-        ? { executeRemoteExecTurn: execute }
-        : { executeWorkerTurn: execute };
+      return { executeRemoteExecTurn: execute };
     });
-    const unselected = vi.fn(() => {
-      throw new Error("unselected execution loaded");
-    });
-    vi.doMock("./worker-turn-execution.js", mode === "worker-turn" ? load : unselected);
-    vi.doMock("./workspace-result-finalize.js", mode === "remote-exec" ? load : unselected);
+    // mock-isolation: Hold the execution import to observe claim retention while it loads.
+    vi.doMock("./workspace-result-finalize.js", load);
     const environments = fixture.unusedEnvironments();
     const provider = createProvider(environments);
     const onAdmitted = vi.fn();
@@ -120,15 +110,14 @@ it.each([
     const settled = run.catch(() => {});
     try {
       await awaitGateBeforeSettlement(loadStarted.promise, settled, "execution never loaded");
-      expectCalls(0, execute);
-      expectCalls(mode === "worker-turn" ? 1 : 0, onAdmitted);
+      expectCalls(0, execute, onAdmitted);
       const placement = fixture.placements.get(fixture.SESSION_ID);
       assert(placement?.state === "active", "expected retained active placement");
       const claimed = claimTurn.mock.results[0];
       assert(claimed?.type === "return", "expected retained admission claim");
       const retained = await claimed.value;
       expect(retained.owner).toEqual({
-        kind: mode === "remote-exec" ? "local" : "worker",
+        kind: "local",
         environmentId: placement.environmentId,
         ownerEpoch: placement.activeOwnerEpoch,
       });
@@ -155,9 +144,6 @@ it.each([
         await expect(run).resolves.toEqual(result());
         expectCalls(1, onAdmitted, execute);
         expect(execute.mock.calls[0]?.[0].turnClaim).toEqual(retained);
-        if (mode === "worker-turn") {
-          expect(execute.mock.calls[0]?.[0].assertRunCurrent).toThrow();
-        }
       } else {
         if (scenario === "cancelled") {
           await expect(run).rejects.toBe(restart);
@@ -168,8 +154,7 @@ it.each([
         } else {
           await expect(run).rejects.toThrow("placement changed while loading turn execution");
         }
-        expectCalls(mode === "worker-turn" ? 1 : 0, onAdmitted);
-        expectCalls(0, execute);
+        expectCalls(0, onAdmitted, execute);
       }
       expectCalls(0, runLocal, environments.startTunnel, environments.destroy);
       expect(fixture.placements.get(fixture.SESSION_ID)?.turnClaim?.claimId).toBe(
@@ -193,22 +178,21 @@ it("keeps required-profile execution current during workspace result publication
   };
   let checkedPendingPublication = false;
   // mock-isolation: drive the launcher guard without starting real worker execution.
-  vi.doMock("./worker-turn-execution.js", () => ({
-    executeWorkerTurn: async (params: Parameters<typeof executeWorkerTurn>[0]) => {
+  vi.doMock("./workspace-result-finalize.js", () => ({
+    executeRemoteExecTurn: async (params: Parameters<typeof executeRemoteExecTurn>[0]) => {
       setRuntimeConfigSnapshot(config);
       using stage = vi.spyOn(publicationOwner, "stagePlacementWorkspaceResultWorkerPublication");
       stage.mockImplementationOnce((...args) => {
         const publication = stageResult(...args);
         try {
-          // Exercise the launcher's effect guard while the real writer awaits its commit.
-          params.assertRunCurrent();
+          params.assertRunCurrent?.();
           setRuntimeConfigSnapshot({
             ...config,
             cloudWorkers: { requiredProfile: "another-profile" },
           });
           expect(params.assertRunCurrent).toThrow("required worker profile policy");
           setRuntimeConfigSnapshot(config);
-          params.assertRunCurrent();
+          params.assertRunCurrent?.();
           checkedPendingPublication = true;
           return publication;
         } catch (error) {
@@ -218,7 +202,6 @@ it("keeps required-profile execution current during workspace result publication
       });
       params.onHandoff();
       await fixture.placements.markWorkspaceResultPending(params.turnClaim);
-      params.onTerminal();
       await fixture.placements.acceptWorkspaceResult(params.turnClaim);
       await fixture.placements.completeWorkspaceResultAndReleaseTurn(params.turnClaim);
       return result();
@@ -241,8 +224,6 @@ it("does not load worker execution for a local turn", async () => {
   const load = () => {
     throw new Error("worker execution loaded for local turn");
   };
-  // mock-isolation: Fail on import to prove local turns do not load worker execution.
-  vi.doMock("./worker-turn-execution.js", load);
   // mock-isolation: Fail on import to prove local turns do not load worker finalization.
   vi.doMock("./workspace-result-finalize.js", load);
   const request = fixture.workerTurnRequest("run-local-lazy");
@@ -252,7 +233,7 @@ it("does not load worker execution for a local turn", async () => {
 });
 
 it("loads the sandbox only for eligible placement requests", async () => {
-  await fixture.seedActivePlacement("remote-exec");
+  await fixture.seedActivePlacement();
   const failure = new Error("selected load reached");
   const load = vi.fn(() => {
     throw failure;
@@ -270,17 +251,16 @@ it("loads the sandbox only for eligible placement requests", async () => {
 it.each(["current", "revoked"] as const)(
   "rechecks the remote-exec placement after sandbox loading: %s",
   async (scenario) => {
-    await fixture.seedActivePlacement("remote-exec");
+    await fixture.seedActivePlacement();
     const loadStarted = createDeferredCore();
     const releaseLoad = createDeferredCore();
-    const createSandbox =
-      vi.fn<typeof import("./placement-sandbox.js").createRemoteExecPlacementSandbox>();
+    const createSandbox = vi.fn<typeof import("./placement-sandbox.js").createPlacementSandbox>();
     vi.doMock("./placement-sandbox.js", async (importOriginal) => {
       loadStarted.resolve();
       await releaseLoad.promise;
       const actual = await importOriginal<typeof import("./placement-sandbox.js")>();
-      createSandbox.mockImplementation(actual.createRemoteExecPlacementSandbox);
-      return { ...actual, createRemoteExecPlacementSandbox: createSandbox };
+      createSandbox.mockImplementation(actual.createPlacementSandbox);
+      return { ...actual, createPlacementSandbox: createSandbox };
     });
     const environment = {
       ...fixture.attachedEnvironment(),

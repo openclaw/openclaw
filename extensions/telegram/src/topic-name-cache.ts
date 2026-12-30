@@ -15,6 +15,7 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 type TopicEntry = {
   name: string;
+  nameIsImplicit?: boolean;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -155,8 +156,11 @@ export async function updateTopicName(
   const iconCustomEmojiId = patch.iconCustomEmojiId ?? existing?.iconCustomEmojiId;
   const closed = patch.closed ?? existing?.closed;
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
+  const nameIsImplicit =
+    patch.name === undefined ? existing?.nameIsImplicit : (patch.nameIsImplicit ?? false);
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
+    ...(nameIsImplicit !== undefined ? { nameIsImplicit } : {}),
     updatedAt: nextUpdatedAt(scope),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
@@ -172,6 +176,16 @@ export async function updateTopicName(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+}
+
+export async function peekTopicName(
+  chatId: number | string,
+  threadId: number | string,
+  scope?: string,
+): Promise<Readonly<Pick<TopicEntry, "name" | "nameIsImplicit">> | undefined> {
+  const state = getTopicStoreState(scope);
+  await hydrateTopicStoreState(state);
+  return state.store.get(cacheKey(chatId, threadId));
 }
 
 export async function getTopicName(
@@ -193,12 +207,14 @@ export async function getTopicName(
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Pick<TopicEntry, "name" | "creatorUserId" | "iconColor" | "iconCustomEmojiId">,
+  creation: Pick<
+    TopicEntry,
+    "name" | "nameIsImplicit" | "creatorUserId" | "iconColor" | "iconCustomEmojiId"
+  >,
   scope?: string,
 ): Promise<void> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  // A late creation service message must not undo a subsequent rename or close.
   const patch = state.store.has(cacheKey(chatId, threadId))
     ? { creatorUserId: creation.creatorUserId }
     : { ...creation, closed: false };

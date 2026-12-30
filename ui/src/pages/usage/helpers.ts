@@ -1,6 +1,16 @@
-import type { SessionLogEntry, UsageFilterState } from "./usage-state-types.ts";
+import type { SessionLogEntry, UsageFilterState, UsageSessionEntry } from "./usage-state-types.ts";
 
 export const DEFAULT_USAGE_SESSION_SORT = { sort: "cost", sortDirection: "desc" } as const;
+
+export function usageSessionName(session: UsageSessionEntry | undefined): string | undefined {
+  const name = session?.label?.trim();
+  return name && name !== session?.key && name === usageSessionKeyLabel(name) ? name : undefined;
+}
+
+export function usageSessionKeyLabel(key: string): string {
+  const token = key.startsWith("agent:") ? key.indexOf("?token=") : -1;
+  return token < 0 ? key : key.slice(0, token);
+}
 
 export function formatIsoDate(date: Date, timeZone: "local" | "utc" = "local"): string {
   const year = timeZone === "utc" ? date.getUTCFullYear() : date.getFullYear();
@@ -10,16 +20,20 @@ export function formatIsoDate(date: Date, timeZone: "local" | "utc" = "local"): 
 }
 
 export function createDefaultUsageDateRange(date = new Date()) {
-  const start = new Date(date);
-  start.setDate(start.getDate() - 29);
-  return { startDate: formatIsoDate(start), endDate: formatIsoDate(date) };
+  return usageCalendarRange(date, 30, "local");
+}
+
+export function usageCalendarRange(date: Date, days: number, timeZone: "local" | "utc") {
+  const endDate = formatIsoDate(date, timeZone);
+  const start = new Date(endDate + "T00:00:00Z");
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  return { startDate: formatIsoDate(start, "utc"), endDate };
 }
 
 function dateBoundaryMs(date: string, timeZone: "local" | "utc", dayOffset: 0 | 1): number {
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7)) - 1;
   const day = Number(date.slice(8, 10)) + dayOffset;
-  // Build the target date directly; advancing a normalized skipped midnight can retain 01:00.
   return timeZone === "utc" ? Date.UTC(year, month, day) : new Date(year, month, day).getTime();
 }
 
@@ -45,7 +59,7 @@ export function toggleUsageRangeSelection<T>(
   value: T,
   orderedValues: T[],
   shiftKey: boolean,
-  mode: "toggle" | "append" | "replace",
+  mode: "toggle" | "replace",
 ): T[] {
   if (shiftKey && selected.length > 0) {
     for (const lastSelected of selected.slice(-1)) {
@@ -64,7 +78,7 @@ export function toggleUsageRangeSelection<T>(
   if (selected.includes(value)) {
     return selected.filter((entry) => entry !== value);
   }
-  return mode === "append" ? [...selected, value] : [value];
+  return [value];
 }
 
 export function parseSessionLog(log: SessionLogEntry) {

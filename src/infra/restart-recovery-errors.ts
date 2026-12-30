@@ -1,4 +1,3 @@
-/** Codeless so surfaces that append error codes keep the existing user-facing text. */
 export class GatewayDispatchUnavailableError extends Error {
   constructor(
     method: string,

@@ -1,4 +1,3 @@
-// Command-attempt fixtures preserve execution handoffs without starting external runtimes.
 import { vi } from "vitest";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import { getAgentAttemptExecutionMocks } from "./agent-command-state.test-mocks.js";

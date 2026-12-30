@@ -102,6 +102,35 @@ it("reads GC owner facts without parsing unrelated session payloads", () => {
   );
 });
 
+it("keeps ordinary GC independent of a legacy completion timestamp in the same batch", () => {
+  const { scope, database, update, write } = ownerFixture();
+  const sibling = { sessionId: "sibling", updatedAt: 100, status: "done" as const };
+  const siblingKey = "agent:main:sibling";
+  const terminal = { ...sibling, endedAt: 150, lastActivityAt: 170, sessionStartedAt: 80 };
+  replaceSessionEntrySync({ ...scope, sessionKey: siblingKey }, terminal);
+  const legacy = { sessionId: "owner", updatedAt: 100, status: "done" };
+  write(() => {
+    update("entry_json", JSON.stringify({ ...legacy, endedAt: "2020-01-01T00:00:00Z" }));
+    update("entry_valid", 1);
+  });
+  const read = (projection: "worktree" | "worktree-terminal", ...sessionKeys: string[]) =>
+    readExactSessionEntriesWithLifecycle({
+      kind: "session-exact-entries",
+      database: { agentId: database.agentId, path: database.path },
+      env: scope.env,
+      projection,
+      sessionKeys,
+    }).entries;
+
+  expect(read("worktree", scope.sessionKey, siblingKey).map(({ entry }) => entry)).toEqual(
+    expect.arrayContaining([legacy, sibling]),
+  );
+  expect(read("worktree-terminal", siblingKey)).toEqual([
+    { sessionKey: siblingKey, entry: terminal },
+  ]);
+  expect(() => read("worktree-terminal", scope.sessionKey)).toThrow("requires repair");
+});
+
 const ownerJson = JSON.stringify({ sessionId: "owner", updatedAt: 1 });
 it.each([
   ["unsettled row", ownerJson, undefined],

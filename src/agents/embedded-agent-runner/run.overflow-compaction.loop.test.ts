@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.shared.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { resolveWorkerToolAuthority } from "../../gateway/worker-environments/worker-tool-authority.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { EmbeddedRunAttemptParamsV2 } from "../../plugin-sdk/agent-harness-runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -15,9 +15,10 @@ import {
 } from "../admitted-run-context.js";
 import { buildExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
-import type { ExecSessionDefaults } from "../exec-defaults.js";
 import { createAgentHarnessHostCapabilities } from "../harness/host-capability.js";
+import { hasAgentHarnessThinkingLevel } from "../harness/types.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
+import { clearProviderPromptState } from "./provider-prompt-state.js";
 import {
   createEmbeddedRunReplayState,
   type EmbeddedRunReplayState,
@@ -59,7 +60,6 @@ vi.mock("../model-auth.js", async () => ({
     .createRuntimeProviderAuthLookup,
   applyAuthHeaderOverride: vi.fn((model: unknown) => model),
   applyLocalNoAuthHeaderOverride: vi.fn((model: unknown) => model),
-  // Catalog construction also probes media providers; this fixture has no credentials.
   getCustomProviderApiKey: vi.fn(() => undefined),
   resolveEnvApiKey: vi.fn(() => undefined),
 }));
@@ -95,6 +95,7 @@ vi.mock("../subagents/registry/subagent-registry.js", () => ({
   settleRequesterAfterSessionSpawns: mocks.settleRequesterAfterSessionSpawns,
 }));
 
+const runId = "run-1";
 let admittedRunContext: AdmittedRunContext;
 
 function makeDispatchInput(
@@ -108,7 +109,7 @@ function makeDispatchInput(
     sessionFile: "agent:main:session-1",
     workspaceDir,
     prompt: "hello",
-    runId: "run-1",
+    runId,
     timeoutMs: 30_000,
     config: {},
     disableTrajectory: true,
@@ -134,7 +135,9 @@ function makeDispatchInput(
       api: "openai-responses",
       contextWindow: 200_000,
     },
+    attemptedThinking: new Set<ThinkLevel>(),
     thinkLevel: "off",
+    thinking: { kind: "resolved", level: "off" },
     apiKeyInfo: null,
     runtimeAuthState: null,
     activePreparedAuthPlan: {
@@ -200,19 +203,6 @@ function makeDispatchInput(
   } as unknown as Parameters<typeof dispatch>[0];
 }
 
-async function dispatchExecSession(execSession: ExecSessionDefaults) {
-  const input = makeDispatchInput();
-  input.preparedRuntime.snapshot().pluginHarnessOwnsTransport = false;
-  input.runInput.runParams.execSession = execSession;
-  input.runInput.runParams.toolsAllow = ["exec", "process"];
-  if (execSession.sandbox === "required") {
-    input.runInput.runParams.config = { agents: { defaults: { sandbox: { mode: "all" } } } };
-  }
-
-  const { dispatchedAttempt } = await dispatch(input);
-  return dispatchedAttempt;
-}
-
 function capCase(
   contextTokens: number | undefined,
   expectedBudget: number | undefined,
@@ -242,11 +232,12 @@ describe("embedded run retry dispatch", () => {
     setRuntimeConfigSnapshot({});
     mocks.runAttempt.mockReset().mockResolvedValue({ terminal: { kind: "ok" } });
     mocks.settleRequesterAfterSessionSpawns.mockReset();
-    admission = prepareSystemAgentRunAdmission({}, "run-1", "main", "dispatch-test");
+    admission = prepareSystemAgentRunAdmission({}, runId, "main", "dispatch-test");
     admittedRunContext = await admission.admit("plugin-harness", "dispatch-test");
   });
   afterEach(() => {
     admission.close();
+    clearProviderPromptState(runId);
     clearRuntimeConfigSnapshot();
   });
 
@@ -287,45 +278,6 @@ describe("embedded run retry dispatch", () => {
       expect(extractApprovalOutput(prepared.transcriptPrompt ?? "")).toMatch(/^t/);
       expect(replace).toHaveBeenCalledExactlyOnceWith(prepared.transcriptPrompt);
       expect(recorder.message?.content).toBe(prepared.transcriptPrompt);
-    },
-  );
-
-  it.each([
-    {
-      session: { execHost: "node", execNode: "session-node", execCwd: "/remote/default" },
-      expected: {
-        mode: "full",
-        host: "node",
-        security: "full",
-        ask: "off",
-        node: "session-node",
-        safeBins: [],
-      },
-    },
-    {
-      session: { sandbox: "required" },
-      expected: { mode: "deny", host: "sandbox", security: "deny", ask: "off", safeBins: [] },
-    },
-  ] satisfies Array<{
-    session: ExecSessionDefaults;
-    expected: Awaited<ReturnType<typeof resolveWorkerToolAuthority>>["exec"];
-  }>)(
-    "resolves a projected $expected.host session's execution authority",
-    async ({ session, expected }) => {
-      const result = await dispatchExecSession(session);
-
-      const authority = await resolveWorkerToolAuthority({
-        modelRef: { provider: "openai", model: "gpt-5.6-luna" },
-        turn: {
-          ...result.preparedAttempt,
-          model: result.preparedAttempt.model.id,
-          fastMode: false,
-        },
-        placement: { agentId: "main", sessionKey: "agent:main:session-1" },
-        assertCurrent: () => {},
-      });
-
-      expect(authority.exec).toEqual(expected);
     },
   );
 
@@ -463,6 +415,10 @@ describe("embedded run retry dispatch", () => {
       );
       const { dispatchedAttempt } = await dispatch(input);
       const attempt = dispatchedAttempt.preparedAttempt;
+      if (!hasAgentHarnessThinkingLevel(attempt)) {
+        throw new Error("The host-prepared snapshot requires a resolved thinking level");
+      }
+      expect(attempt.thinkLevel).toBe("off");
       const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
       try {
         const { threadStartParams, threadResumeParams } =
@@ -494,7 +450,7 @@ describe("embedded run retry dispatch", () => {
     for (const continuation of [false, true]) {
       if (continuation) {
         admission.close();
-        admission = prepareSystemAgentRunAdmission({}, "run-1", "main", "dispatch-test");
+        admission = prepareSystemAgentRunAdmission({}, runId, "main", "dispatch-test");
         admittedRunContext = await admission.admit("plugin-harness", "dispatch-test");
       }
       bindGatewayContextResolver(admittedRunContext, () => gateway);

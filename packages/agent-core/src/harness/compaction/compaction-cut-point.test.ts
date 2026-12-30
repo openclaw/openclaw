@@ -5,6 +5,7 @@ import {
   collectCompactionCutEntryFact,
   findCutPointFromFacts,
   getMessageFromEntryForCompaction,
+  selectUnseenImageEntries,
 } from "./compaction-cut-point.js";
 import { estimateTokens, findCutPoint } from "./compaction.js";
 import { createMessageEntry as messageEntry } from "./compaction.test-support.js";
@@ -148,6 +149,49 @@ describe("findCutPoint", () => {
     ).toBe(complete ? 4 : entries.length);
   });
 
+  it("retains the last complete tool exchange across a retry when it fits", () => {
+    const entries = [
+      userText("Find the booking reference.", 1),
+      callingAssistant("read", "call-1"),
+      toolResult("booking record ".repeat(80), { timestamp: 3 }),
+      assistant("", { stopReason: "error", timestamp: 4 }),
+      userText("Continue the interrupted task.", 5),
+    ].map(messageEntry);
+    const cut = (maxTokens: number) =>
+      findCutPoint(entries, 0, entries.length, 100, {
+        budget: { maxTokens, reserveTokens: 0, estimateTokens },
+      }).firstKeptEntryIndex;
+    expect(cut(500)).toBe(1);
+    expect(cut(100)).toBe(3);
+    expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(3);
+  });
+
+  it("does not promote an interrupted batch with a missing result", () => {
+    const entries = [
+      userText("Read both reports.", 1),
+      assistant([toolCall("read", {}, "call-1"), toolCall("read", {}, "call-2")], {
+        stopReason: "toolUse",
+      }),
+      toolResult("first report ".repeat(80), { timestamp: 3 }),
+      assistant("", { stopReason: "error", timestamp: 4 }),
+      userText("Continue.", 5),
+    ].map(messageEntry);
+    const budget = { maxTokens: 500, reserveTokens: 0, estimateTokens };
+    expect(findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex).toBe(3);
+  });
+
+  it("does not retain an exchange just because an unmatched result landed inside it", () => {
+    const entries = [
+      userText("Read the report.", 1),
+      callingAssistant("read", "call-1"),
+      toolResult("unmatched ".repeat(80), { toolCallId: "other", timestamp: 3 }),
+      toolResult("done", { timestamp: 4 }),
+      assistantText("Done.", 5),
+    ].map(messageEntry);
+    const budget = { maxTokens: 500, reserveTokens: 0, estimateTokens };
+    expect(findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex).toBe(4);
+  });
+
   it("keeps an older call when a pending user message arrives before its result", () => {
     const messages = asynchronousMessages();
     messages.splice(3, 0, userText("Please preserve this pending request.", 3));
@@ -198,6 +242,24 @@ describe("findCutPoint", () => {
     expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(1);
   });
 
+  it("moves the cutoff only for a complete group of overlapping calls", () => {
+    const cut = (...results: AgentMessage[]) => {
+      const entries = [
+        userText("Read both reports.", 1),
+        callingAssistant("bash", "call-1"),
+        callingAssistant("read", "call-2"),
+        ...results,
+        assistantText("Done.", 6),
+      ].map(messageEntry);
+      const budget = { maxTokens: 1_000, reserveTokens: 0, estimateTokens };
+      return findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex;
+    };
+    const first = toolResultText("report ".repeat(100), 4);
+    const second = toolResult("details ".repeat(100), { toolCallId: "call-2", timestamp: 5 });
+    expect.soft(cut(first, second)).toBe(1);
+    expect.soft(cut(first)).toBe(4);
+  });
+
   it("preserves the pending suffix before a foreground budget exists", () => {
     const pending = messageEntry(userText("first admitted input", 3), 2);
     const entries = [
@@ -212,6 +274,92 @@ describe("findCutPoint", () => {
         requestBoundary: { entryId: pending.id, preserve: true },
       }),
     ).toEqual({ firstKeptEntryIndex: 2, turnStartIndex: -1, isSplitTurn: false });
+  });
+
+  it.each([
+    { maxBytes: 600, maxEvents: 6, firstKeptEntryIndex: 1 },
+    { maxBytes: 599, maxEvents: 6, firstKeptEntryIndex: 2 },
+    { maxBytes: 600, maxEvents: 5, firstKeptEntryIndex: 2 },
+    { maxBytes: 100, maxEvents: 6, firstKeptEntryIndex: 6 },
+  ])(
+    "retains adjacent state within $maxBytes bytes and $maxEvents events",
+    ({ maxBytes, maxEvents, firstKeptEntryIndex }) => {
+      const states = [
+        { type: "model_change", provider: "test-provider", modelId: "retained-model" },
+        { type: "thinking_level_change", thinkingLevel: "high" },
+        { type: "custom", customType: "plugin-state", data: { enabled: true } },
+        { type: "session_info", name: "Retained session" },
+        { type: "label", targetId: "entry-6", label: "Retained label" },
+      ] as const;
+      const entries: SessionTreeEntry[] = [
+        messageEntry(userText("Earlier work", 1), 0),
+        ...states.map((state, index) =>
+          Object.assign(
+            {
+              id: `entry-${index + 1}`,
+              parentId: `entry-${index}`,
+              timestamp: new Date(2).toISOString(),
+            },
+            state,
+          ),
+        ),
+        messageEntry(userText("Continue here", 3), 6),
+      ];
+      expect(
+        findCutPoint(entries, 0, entries.length, 1, {
+          storedHistory: {
+            maxBytes,
+            maxEvents,
+            entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+            emptyTailEntryId: "checkpoint",
+          },
+        }),
+      ).toMatchObject({ firstKeptEntryIndex, isSplitTurn: false });
+    },
+  );
+
+  const image = [{ type: "image" as const, data: "AAAA", mimeType: "image/jpeg" }];
+  it.each([
+    { name: "keeps unseen images", content: image, kept: 1 },
+    { name: "keeps unseen images at the stored size limit", content: image, stored: 150, kept: 1 },
+    { name: "drops images over the token limit", content: image, maxTokens: 100, kept: 3 },
+    { name: "drops a text result", content: "page text", kept: 3 },
+  ])("$name before a later user message", (testCase) => {
+    const { content, maxTokens, stored, kept } = testCase;
+    const entries = [
+      userText("Read the page", 1),
+      assistant([toolCall("read", {}, "call-1")], { stopReason: "toolUse" }),
+      toolResult(content),
+      userText("Focus on the table", 4),
+    ].map(messageEntry);
+    const cut = findCutPoint(entries, 0, entries.length, 1, {
+      ...(stored
+        ? {
+            storedHistory: {
+              maxBytes: stored,
+              maxEvents: 10,
+              entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+              emptyTailEntryId: "checkpoint",
+            },
+          }
+        : {}),
+      ...(maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : {}),
+    });
+    expect(cut.firstKeptEntryIndex).toBe(kept);
+  });
+
+  it("keeps an older call whose result arrived beside unseen images", () => {
+    const call = (id: string) => assistant([toolCall("read", {}, id)], { stopReason: "toolUse" });
+    const entries = [
+      userText("Read both pages", 1),
+      call("slow"),
+      call("page"),
+      toolResult(image, { toolCallId: "page" }),
+      toolResult("late text", { toolCallId: "slow" }),
+      userText("Focus on the table", 4),
+    ].map(messageEntry);
+    expect(findCutPoint(entries, 0, entries.length, 1).firstKeptEntryIndex).toBe(1);
+    expect(selectUnseenImageEntries(entries)).toEqual(entries.slice(1));
   });
 
   it("trims the prefix instead of keeping the whole transcript", () => {
@@ -243,8 +391,6 @@ describe("findCutPoint", () => {
 });
 
 describe("findCutPoint with metadata before the selected message", () => {
-  // Gateway runs write these entries: a model snapshot inside a turn, and the bootstrap
-  // marker after each completed run, right before the next user message.
   const metadata = (index: number, customType: string): SessionTreeEntry => ({
     type: "custom",
     customType,

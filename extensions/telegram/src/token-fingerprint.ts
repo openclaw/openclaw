@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 
-// Detect token rotation without storing the secret: BotFather /revoke changes
-// the token while preserving its bot user ID.
 export function fingerprintTelegramBotToken(token: string): string {
   return createHash("sha256").update(token).digest("hex").slice(0, 16);
 }

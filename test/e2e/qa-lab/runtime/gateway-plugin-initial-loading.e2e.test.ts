@@ -12,7 +12,7 @@ import {
 } from "../../../../src/gateway/test-helpers.e2e.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../../src/plugins/capability-artifact.js";
 import { resolvePluginCapabilityConsent } from "../../../../src/plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../../src/plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../../src/plugins/declared-surface-hash.js";
 import * as generationWorker from "../../../../src/plugins/plugin-generation-worker.js";
 import { seedInstalledPluginIndex } from "../../../../src/plugins/test-helpers/installed-plugin-index.js";
 import { withEnvAsync } from "../../../../src/test-utils/env.js";
@@ -33,7 +33,6 @@ import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 import { resetGatewayState } from "./gateway-startup-routing.test-support.js";
 
-// Gateway, loader, worker, agent and tool are real; only model HTTP is synthetic.
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(resetGatewayState);
 afterEach(() => {

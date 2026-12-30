@@ -43,7 +43,6 @@ export async function loadUsageRouteData(
     return pending;
   }
   try {
-    // The route captures its owner before import(); never retarget a retired request.
     const current = gateway.snapshot;
     if (
       !options.shouldRun() ||

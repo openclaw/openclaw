@@ -6,13 +6,11 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerSystemsEnglish);
 
-/** Config authority needed to turn Host Desktop on; hosts without it only point to an administrator. */
 export type HostDesktopRuntimeConfig = Pick<
   RuntimeConfigCapability,
   "canPatch" | "ensureLoaded" | "patch"
 > & { state: Pick<RuntimeConfigCapability["state"], "lastError"> };
 
-/** Title and hint i18n keys for the Gateway host's Desktop setup state. */
 export function hostDesktopSetupCopy(
   state: string | undefined,
   mac: boolean,
@@ -37,7 +35,6 @@ export function hostDesktopSetupCopy(
   };
 }
 
-/** Resolves null when applied, an error message when not, and undefined when superseded. */
 export async function enableHostDesktop(
   runtimeConfig: HostDesktopRuntimeConfig,
   note: string,
@@ -68,7 +65,6 @@ export type DesktopHostSetup = {
   onCheckAgain: () => void;
 };
 
-/** Owns the Gateway host's Host Desktop setup offer for one automatic panel. */
 export function createDesktopHostSetupOwner(
   host: { readonly runtimeConfig: HostDesktopRuntimeConfig | null },
   notify: () => void,
@@ -77,7 +73,6 @@ export function createDesktopHostSetupOwner(
   let environment: EnvironmentSummary | null = null;
   let busy = false;
   let error: string | null = null;
-  // Leaving the target or connecting supersedes an enable; inventory refreshes do not.
   let generation = 0;
 
   async function enable(): Promise<void> {
@@ -102,7 +97,6 @@ export function createDesktopHostSetupOwner(
     error = typeof failure === "string" ? failure : null;
     notify();
     if (failure === null) {
-      // Retest so the Gateway desktop connects now that the host reports it.
       recheck();
     }
   }

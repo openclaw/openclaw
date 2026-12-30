@@ -1,5 +1,4 @@
-// Source-delivery plans decide whether final output is visible through the
-// message tool, direct fallback delivery, both, or neither.
+import { isProgressSend } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
@@ -37,7 +36,6 @@ function deliveryTargetsMatch(channel: string, targetTo: string, deliveryTo: str
     targetKind === deliveryKind &&
     ["channel", "conversation", "group", "user"].includes(targetKind)
   ) {
-    // Provider-owned ID comparison can bypass generic target normalization.
     const targetId = targetPrefixed?.[2]?.trim();
     const deliveryId = deliveryPrefixed?.[2]?.trim();
     const comparison = getChannelPlugin(channel)?.messaging?.targetIdComparison;
@@ -54,7 +52,6 @@ function deliveryTargetsMatch(channel: string, targetTo: string, deliveryTo: str
   );
 }
 
-/** Compares a message-tool target with the required source delivery target. */
 export function sourceDeliveryTargetsMatch(
   target: SourceDeliveryMessageToolTarget,
   delivery: SourceDeliveryTarget,
@@ -75,7 +72,6 @@ export function sourceDeliveryTargetsMatch(
   const inheritsThread = target.threadImplicit === true && target.threadSuppressed !== true;
   const sameConversation = deliveryRoutesShareConversation({
     channel,
-    // Both sides describe sends: an explicit thread is where the message goes.
     left: {
       to: target.to.trim(),
       threadId: explicitTargetThreadId ?? (inheritsThread ? deliveryThreadId : undefined),
@@ -98,7 +94,6 @@ export function sourceDeliveryTargetsMatch(
   return deliveryThreadId === explicitTargetThreadId;
 }
 
-/** Evaluates whether observed message-tool sends satisfy the source delivery plan. */
 export function resolveSourceDeliveryOutcome(
   plan: SourceDeliveryPlan,
   params: {
@@ -108,8 +103,6 @@ export function resolveSourceDeliveryOutcome(
 ): SourceDeliveryOutcome {
   const didSendViaMessageTool = params.didSendViaMessageTool === true;
   let sentTargets = params.messageToolSentTargets ?? [];
-  // Cron completion accounting needs concrete target evidence. Legacy
-  // message-tool-owned flows may still use the plan target as the implicit send.
   if (
     sentTargets.length === 0 &&
     didSendViaMessageTool &&
@@ -136,11 +129,14 @@ export function resolveSourceDeliveryOutcome(
   const hasVerifiedMessageToolDelivery = visibleDeliveries.some(
     (delivery) => didSendViaMessageTool && delivery.verifiedTarget,
   );
+  const hasVerifiedReport = visibleDeliveries.some(
+    (delivery) =>
+      didSendViaMessageTool && delivery.verifiedTarget && !isProgressSend(delivery.target),
+  );
   return {
     visibleDeliveries,
     verifiedMessageToolDelivery: hasVerifiedMessageToolDelivery,
-    satisfiesSourceDelivery:
-      plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedMessageToolDelivery,
+    satisfiesSourceDelivery: plan.fallback.skipWhenMessageToolSentToTarget && hasVerifiedReport,
     unverifiedMessageToolDelivery:
       didSendViaMessageTool && sentTargets.length > 0 && !hasVerifiedMessageToolDelivery,
   };

@@ -284,10 +284,12 @@ function createLoopbackClient(options: ConstructorParameters<typeof MatrixClient
 }
 
 function mockEncryptedRoom() {
-  matrixJsClient.getRoom.mockReturnValue({
-    hasEncryptionStateEvent: () => true,
-    getMyMembership: () => "join",
-  });
+  matrixJsClient.getRoom.mockReturnValue(
+    Object.assign(new EventEmitter(), {
+      hasEncryptionStateEvent: () => true,
+      getMyMembership: () => "join",
+    }),
+  );
   matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
 }
 
@@ -318,8 +320,6 @@ function getClientEmitter(client: MatrixClient) {
 async function stopStartedClients(): Promise<void> {
   const clients = [...startedClients];
   startedClients.clear();
-  // Retire the client owner before mocks or state disappear; its periodic
-  // persistence must not run against the next test's runtime or deleted home.
   await Promise.all(clients.map((client) => client.stopWithoutPersist()));
 }
 
@@ -801,7 +801,6 @@ describe("MatrixClient request hardening", () => {
         expect((await readStoredRecoveryKey(recoveryKeyPath))?.keyId).toBe("SSSSKEY");
         if (networkFailurePending) {
           networkFailurePending = false;
-          // Persistence and the first request stay real; only SDK backoff is virtual.
           vi.useFakeTimers({
             toFake: ["setTimeout", "clearTimeout"],
             shouldClearNativeTimers: true,
@@ -861,7 +860,6 @@ describe("MatrixClient request hardening", () => {
         if (revokeAuthority) {
           await Promise.allSettled([firstRequest.value]);
           await setImmediate();
-          // A settled authority rejection must not leave the SDK waiting in network backoff.
           expect(outcome?.status).toBe("rejected");
           await expect(pending).rejects.toThrow(authorityError.message);
           await expect(pending).rejects.toMatchObject({ name: "AbortError" });
@@ -1366,11 +1364,11 @@ describe("MatrixClient request hardening", () => {
     };
     const originalVersion = manifest.version;
     const syncStop = matrixJsClient.classicSyncStop;
-    manifest.version = "44.0.1";
+    manifest.version = "45.4.1";
     try {
       const client = createSdkClient();
       await expect(client.quiesceSync()).rejects.toThrow(
-        "Matrix sync quiesce requires matrix-js-sdk 44.0.0; found 44.0.1",
+        "Matrix sync quiesce requires matrix-js-sdk 45.4.0; found 45.4.1",
       );
       expect(syncStop).not.toHaveBeenCalled();
       expect(matrixJsClient.stopClient).not.toHaveBeenCalled();
@@ -1404,7 +1402,6 @@ describe("MatrixClient event bridge", () => {
     matrixJsClient.emit("event", encrypted);
     expect(messageEvents).toHaveLength(0);
     encrypted.emit("decrypted", decrypted);
-    // Simulate a second normal event emission from the SDK after decryption.
     matrixJsClient.emit("event", decrypted);
     expect(messageEvents).toEqual([{ roomId: ROOM, type: "m.room.message" }]);
   });
@@ -2410,4 +2407,3 @@ describe("MatrixClient crypto bootstrapping", () => {
     expect(emitMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

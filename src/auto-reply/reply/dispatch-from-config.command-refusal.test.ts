@@ -1,15 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import * as configSnapshot from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import * as plugins from "../../plugins/runtime.js";
 import {
   getSessionControllerOperation,
@@ -18,6 +16,8 @@ import {
 import * as channels from "../../test-utils/channel-plugins.js";
 import * as testState from "../../test-utils/openclaw-test-state.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
+import { bindRequesterProfile } from "../requester-profile.js";
+import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
 import type * as CommandsStatus from "./commands-status.js";
 import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
@@ -103,7 +103,6 @@ async function persistConfig(allowMember = false) {
   configSnapshot.setRuntimeConfigSnapshot(cfg);
 }
 
-// Ingress has admitted the member; command authorization is the boundary under test.
 async function send(
   sender: string,
   body: string,
@@ -111,6 +110,7 @@ async function send(
   options: {
     replyOptions?: DispatchFromConfigParams["replyOptions"];
     onDelivery?: (payload: ReplyPayload) => void;
+    bindRequester?: (ctx: MsgContext) => void;
   } = {},
 ) {
   const texts: Array<ReplyPayload["text"]> = [];
@@ -120,32 +120,34 @@ async function send(
       options.onDelivery?.(payload);
     },
   });
+  const ctx: DispatchFromConfigParams["ctx"] = {
+    Provider: channel,
+    Surface: channel,
+    OriginatingChannel: channel,
+    OriginatingTo: `${channel}:room`,
+    From: `${channel}:group:room`,
+    To: `${channel}:room`,
+    ChatType: "group",
+    SessionKey: native ? `agent:main:${channel}:slash:${sender}` : targetKey,
+    ...(native ? { CommandTargetSessionKey: targetKey } : {}),
+    SenderId: sender,
+    MessageSid: `${sender}-${body}`,
+    Body: body,
+    RawBody: body,
+    CommandBody: body,
+    BotUsername: "bot",
+    CommandSource: native ? "native" : "text",
+    CommandAuthorized: true,
+    InboundAccessAuthorized: true,
+    InboundEventKind: "user_request",
+    InputProvenance: { kind: "external_user", sourceChannel: channel },
+  };
+  options.bindRequester?.(ctx);
   const result = await withReplyDispatcher({
     dispatcher,
     run: () =>
       dispatchReplyFromConfig({
-        ctx: {
-          Provider: channel,
-          Surface: channel,
-          OriginatingChannel: channel,
-          OriginatingTo: `${channel}:room`,
-          From: `${channel}:group:room`,
-          To: `${channel}:room`,
-          ChatType: "group",
-          SessionKey: native ? `agent:main:${channel}:slash:${sender}` : targetKey,
-          ...(native ? { CommandTargetSessionKey: targetKey } : {}),
-          SenderId: sender,
-          MessageSid: `${sender}-${body}`,
-          Body: body,
-          RawBody: body,
-          CommandBody: body,
-          BotUsername: "bot",
-          CommandSource: native ? "native" : "text",
-          CommandAuthorized: true,
-          InboundAccessAuthorized: true,
-          InboundEventKind: "user_request",
-          InputProvenance: { kind: "external_user", sourceChannel: channel },
-        },
+        ctx,
         cfg,
         dispatcher,
         replyOptions: options.replyOptions,
@@ -235,6 +237,27 @@ it("runs commands without a model and refuses only the agent turn", async () => 
 });
 
 it.each([false, true])(
+  "refuses a linked sender whose role denies them before any model run (send denied=%s)",
+  async (sendDenied) => {
+    if (sendDenied) {
+      cfg.session = { sendPolicy: { default: "deny" } };
+      await persistConfig();
+    }
+    const { texts } = await send("member", "hello there", false, {
+      bindRequester: (ctx) =>
+        bindRequesterProfile(ctx, {
+          id: "member-profile",
+          displayName: null,
+          operatorAuthority: { state: "denied", refusal: "role-denies" },
+          isCurrent: () => true,
+        }),
+    });
+    expect(texts).toEqual(sendDenied ? [] : [operatorRefusalText("role-denies")]);
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
   "restores an authorized archived native source before /new (send denied=%s)",
   async (sendDenied) => {
     if (sendDenied) {
@@ -298,8 +321,10 @@ it.for(["queue", "reject"] as const)(
     });
     const incumbent = send("owner", "Keep working on Alice's task", false);
     try {
-      const operation = await withinTest(
-        awaitGateBeforeSettlement(run.entered.promise, incumbent, "Incumbent never started"),
+      const operation = await waitForGate(
+        run.entered.promise,
+        incumbent,
+        "Incumbent never started",
         signal,
       );
       const { texts, result } = await withinTest(
@@ -362,12 +387,10 @@ it.for([false, true])(
       },
     });
     try {
-      const [operation] = await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([run.entered.promise, started.promise]),
-          dispatch,
-          "Followup never started",
-        ),
+      const [operation] = await waitForGate(
+        Promise.all([run.entered.promise, started.promise]),
+        dispatch,
+        "Followup never started",
         signal,
       );
       if (cancelled) {

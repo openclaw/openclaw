@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -220,8 +220,11 @@ cleanup_started_emulator() {
   if [[ -n "${ADB_BIN:-}" && -n "${ADB_SERIAL:-}" ]]; then
     if "$ADB_BIN" -s "$ADB_SERIAL" emu kill >/dev/null 2>&1; then
       stopped=1
-      local deadline=$((SECONDS + 30))
-      while (( SECONDS < deadline )); do
+      local deadline=$(( $(date +%s) + 30 ))
+      if [[ -n "$SNOOZE_PROOF" ]]; then
+        printf 'emulator_stop_deadline=%s\n' "$deadline" >> "$ARTIFACT_DIR/process-status.txt"
+      fi
+      while (( $(date +%s) < deadline )); do
         if ! "$ADB_BIN" devices | awk 'NR > 1 && $2 == "device" { print $1 }' | grep -Fxq "$ADB_SERIAL"; then
           break
         fi
@@ -284,8 +287,6 @@ cleanup() {
   cleanup_started_emulator
   return "$status"
 }
-
-trap cleanup EXIT
 
 diagnostic_phase() {
   if [[ "$DIAGNOSTICS_STARTED" == "1" ]]; then
@@ -471,10 +472,10 @@ stabilize_device_for_screenshots() {
     echo "Could not determine emulator timezone." >&2
     return 1
   fi
-  # Arm cleanup before the first mutation; restoring an unchanged snapshot is safe.
+
   TIMEZONE_OVERRIDDEN=1
-  # Seeded chat timestamps use the device timezone, so disable detection before
-  # pinning UTC to avoid inheriting the runner's locale.
+
+
   "$adb" -s "$serial" shell cmd time_zone_detector set_auto_detection_enabled false >/dev/null
   "$adb" -s "$serial" shell cmd alarm set-timezone UTC >/dev/null
   "$adb" -s "$serial" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
@@ -611,7 +612,7 @@ latest_debug_apk() {
 scene_ready_text() {
   if [[ "$FORM_FACTOR" == "wear" ]]; then
     case "$1" in
-      # Chat follows the latest reply, so the session title can be outside the viewport.
+
       chat) printf '%s\n' "Ready after the final store checks." ;;
       voice) printf '%s\n' "Dictate" ;;
       controls) printf '%s\n' "Gateway connected" ;;
@@ -624,14 +625,14 @@ scene_ready_text() {
   fi
   case "$1" in
     home) printf '%s\n' "Overview" ;;
-    # Chat restores at the latest reply's diagram; its prose can be offscreen.
-    # Only the successfully rendered image exposes this content description,
-    # not the source text or a loading/error card.
+
+
+
     chat) printf '%s\n' 'content-desc="Mermaid diagram"' ;;
     settings) printf '%s\n' "Device name and identity" ;;
     voice-wake) printf '%s\n' "Wake listener" ;;
-    # Connected fixtures can push Add Gateway below the composed viewport, so
-    # wait for the gateway detail's always-visible subtitle instead.
+
+
     gateway) printf '%s\n' "Connection between this phone and OpenClaw." ;;
     *)
       echo "Unknown Android screenshot scene: $1" >&2
@@ -652,8 +653,8 @@ wait_for_scene_ready() {
   marker="$(scene_ready_text "$scene")"
   while (( SECONDS < deadline )); do
     if "$adb" -s "$serial" exec-out uiautomator dump /dev/tty >"$dump_path" 2>/dev/null; then
-      # A newly created Wear AVD may cover the resumed app with its charging
-      # overlay after stay-awake is enabled. Dismiss it or first-run capture stalls.
+
+
       if [[ "$FORM_FACTOR" == "wear" ]] && grep -Fq 'com.google.android.wearable.sysui:id/charging_container' "$dump_path"; then
         "$adb" -s "$serial" shell input keyevent 4 >/dev/null 2>&1 || true
         sleep 0.5
@@ -752,6 +753,16 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
+if [[ -n "$SNOOZE_PROOF" ]]; then
+  SNOOZE_DRIVER="$ANDROID_DIR/scripts/capture-session-snooze.mjs"
+  if ! command -v node >/dev/null; then
+    echo "Android snooze proof requires Node.js on PATH. Install a supported Node.js version before going offline, then rerun this command." >&2
+    exit 1
+  fi
+  node "$SNOOZE_DRIVER" --check
+fi
+
+trap cleanup EXIT
 rm -rf "$ARTIFACT_DIR"
 mkdir -p "$ARTIFACT_DIR/screenshots" "$ARTIFACT_DIR/ui-dumps" "$ARTIFACT_DIR/activity-start"
 ADB_BIN="$(adb_bin)"
@@ -766,7 +777,7 @@ if [[ -n "$SNOOZE_PROOF" && -n "$("$ADB_BIN" devices | awk 'NR > 1 && NF { print
   exit 1
 fi
 
-# Keep compilation off the emulator's boot and rendering CPU budget.
+
 if [[ "$SKIP_BUILD" != "1" ]]; then
   diagnostic_phase before-build
   (
@@ -812,7 +823,7 @@ if [[ "${ANDROID_SCREENSHOT_DIAGNOSTICS:-0}" != "1" ]]; then
 fi
 
 if [[ -n "$SNOOZE_PROOF" ]]; then
-  python3 "$ANDROID_DIR/scripts/capture-session-snooze.py" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
+  node "$SNOOZE_DRIVER" "$ADB_BIN" "$ADB_SERIAL" "$SNOOZE_PROOF" "$ARTIFACT_DIR"
   exit 0
 fi
 

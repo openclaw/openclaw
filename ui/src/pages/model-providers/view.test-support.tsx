@@ -23,6 +23,7 @@ export function card(overrides: Partial<ModelProviderCard> = {}): ModelProviderC
     configApiKeys: [],
     modelCount: 1,
     availableModelCount: 1,
+    unknownModelCount: 0,
     apiKey: { source: "env", envVar: "OPENAI_API_KEY" },
     ...overrides,
   };
@@ -48,6 +49,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     thinkingOverridden: true,
     fastMode: false,
     fastModeOverridden: true,
+    aiAlreadyFound: false,
     catalogDiscovering: false,
     catalogDiscoveryError: null,
     configBusy: false,
@@ -78,6 +80,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onProbe: () => undefined,
     onRequestLogout: () => undefined,
     onProfileOrderChange: () => undefined,
+    onClearConfigOrder: () => undefined,
     onRenameProfile: async () => true,
     onAddProviderToggle: () => undefined,
     onAddProviderKeyChange: () => undefined,
@@ -124,7 +127,6 @@ export function text(element: Element | null): string {
   return element?.textContent?.replace(/\s+/gu, " ").trim() ?? "";
 }
 
-/** Opens the folded defaults (fallback, utility and decision models). */
 export function openMoreSettings(container: Element): void {
   container
     .querySelector<HTMLButtonElement>('[data-models-more-settings][aria-expanded="false"]')

@@ -1,6 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
+import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { isRecord } from "../../utils.js";
 import { isStringOption } from "../../utils/string-readers.js";
 
@@ -71,8 +74,6 @@ const CRON_RECOVERABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...CRON_FLAT_SCHEDULE_KEYS,
 ]);
 
-// Only object-valued CronJobSchema fields accept dotted paths; scalar names
-// such as "nightly.report" must not become nested objects.
 const CRON_NESTABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "activeHours",
   "delivery",
@@ -86,7 +87,6 @@ const CRON_NESTABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "trigger",
 ]);
 
-/** Path segments that would reach Object.prototype when assigned while nesting. */
 const CRON_UNSAFE_KEY_SEGMENTS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
@@ -122,9 +122,6 @@ function moveDefinedField(
 }
 
 function repairConcatenatedCronToolKeys(value: Record<string, unknown>): void {
-  // Some small/local tool-call parsers can return valid JSON with adjacent cron
-  // key names merged. Recover only the observed schema-specific pairs before
-  // strict gateway validation sees the malformed property names.
   if (!isRecord(value.payload) && isRecord(value.namePayload)) {
     value.payload = { ...value.namePayload };
   }
@@ -148,7 +145,6 @@ function repairConcatenatedCronToolKeys(value: Record<string, unknown>): void {
 
 function setScheduleAtMs(schedule: Record<string, unknown>, value: unknown): void {
   const atMs = typeof value === "number" ? value : Number(value);
-  // Invalid/out-of-range timestamps stay raw so cron gateway validation reports the user error.
   schedule.at = Number.isFinite(atMs) ? (timestampMsToIsoString(Math.floor(atMs)) ?? value) : value;
   if (!isCronScheduleKind(schedule.kind)) {
     schedule.kind = "at";
@@ -205,7 +201,6 @@ function canonicalizeCronToolSchedule(value: Record<string, unknown>): void {
     ["every", "everyMs", ["everyMs", "every"]],
     ["cron", "expr", ["cron", "expr"]],
   ] as const) {
-    // Consume only the first alias; conflicting fields remain for Gateway validation.
     const moved = sources.some((source) => moveDefinedField(value, schedule, source, target));
     if (moved && !isCronScheduleKind(schedule.kind)) {
       schedule.kind = kind;
@@ -245,6 +240,26 @@ function canonicalizeCronToolSchedule(value: Record<string, unknown>): void {
     }
   }
 
+  if (schedule.kind === "at" && schedule.tz !== undefined && typeof schedule.at === "string") {
+    const at = schedule.at.trim();
+    if (isOffsetlessIsoDateTime(at)) {
+      const zone = resolveReportedTimeZone(schedule.tz);
+      if (!zone) {
+        throw new Error("For a local reminder, supply a named time zone such as America/New_York.");
+      }
+      const parsed = parseOffsetlessIsoDateTimeInTimeZone(at, zone, "reject");
+      if (!parsed.ok) {
+        throw new Error(
+          parsed.reason === "ambiguous-datetime"
+            ? "That local time occurs twice. Ask which occurrence to use, then supply its explicit offset."
+            : "That local date and time does not exist in this time zone. Ask for another time.",
+        );
+      }
+      schedule.at = parsed.iso;
+      delete schedule.tz;
+    }
+  }
+
   if (isRecord(value.schedule) || Object.keys(schedule).length > 0) {
     value.schedule = schedule;
   }
@@ -266,7 +281,6 @@ function canonicalizeCronToolPayload(value: Record<string, unknown>): void {
     if (isNonEmptyString(payload.script)) {
       payload.kind = "script";
     } else {
-      // Timeout alone inherits the stored kind; text+timeout is an agent prompt shorthand.
       const hasAgentTurnSignal =
         isNonEmptyString(payload.message) ||
         isNonEmptyString(payload.model) ||
@@ -291,7 +305,6 @@ function canonicalizeCronToolPayload(value: Record<string, unknown>): void {
   }
 }
 
-// Repair only recognized padded keys; keep canonical/padded conflicts for Gateway rejection.
 function repairPaddedCronKeys(value: Record<string, unknown>): void {
   for (const key of Object.keys(value)) {
     const trimmed = key.trim();
@@ -302,7 +315,6 @@ function repairPaddedCronKeys(value: Record<string, unknown>): void {
   }
 }
 
-// Strip only paired quotes around the whole dotted key, before splitting it.
 function stripCronKeyQuotes(segment: string): string {
   if (segment.length >= 2) {
     const first = segment[0];
@@ -313,7 +325,6 @@ function stripCronKeyQuotes(segment: string): string {
   return segment;
 }
 
-// Recover dotted fields without overwriting canonical objects or hiding conflicts.
 function nestDottedCronKey(
   value: Record<string, unknown>,
   key: string,
@@ -344,8 +355,6 @@ function nestDottedCronKey(
       if (!isRecord(child)) {
         return "conflict";
       }
-      // Drop keys shadowed by explicit canonical objects. Newly recovered
-      // objects still accept sibling dotted fields from this pass.
       if (canonicalRoots.has(root)) {
         return "recovered";
       }
@@ -363,7 +372,6 @@ function nestDottedCronKey(
   return "recovered";
 }
 
-/** Converts model-friendly cron tool shorthands into the nested gateway job/patch shape. */
 function canonicalizeCronToolObject(value: Record<string, unknown>): Record<string, unknown> {
   const unwrapped = isRecord(value.data) ? value.data : isRecord(value.job) ? value.job : value;
   const next = { ...unwrapped };
@@ -374,8 +382,6 @@ function canonicalizeCronToolObject(value: Record<string, unknown>): Record<stri
   return next;
 }
 
-// cron.add accepts these nulls, and a null sessionKey intentionally suppresses
-// default creator-session binding on create.
 const CRON_CREATE_NULLABLE_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set(["agentId", "sessionKey"]);
 
 function deleteNullFields(record: Record<string, unknown>, keep?: ReadonlySet<string>): void {
@@ -388,18 +394,11 @@ function deleteNullFields(record: Record<string, unknown>, keep?: ReadonlySet<st
   }
 }
 
-/**
- * Drops null-valued fields from a create job in place. The model-facing job
- * schema is shared with update, where null means "clear this field"; on create
- * there is nothing to clear, and the strict gateway cron.add contract rejects
- * the nulls its update patch accepts.
- */
 export function stripCronCreateNullClears(value: Record<string, unknown>): Record<string, unknown> {
   deleteNullFields(value, CRON_CREATE_NULLABLE_TOP_LEVEL_KEYS);
   return value;
 }
 
-/** Detects recovered update patches that contain no meaningful cron fields after normalization. */
 export function isEmptyRecoveredCronPatch(value: unknown): boolean {
   if (!isRecord(value)) {
     return true;
@@ -414,7 +413,6 @@ export function isEmptyRecoveredCronPatch(value: unknown): boolean {
   );
 }
 
-/** Recovers cron job or patch fields that a model flattened beside the action arguments. */
 function recoverCronObjectFromFlatParams(params: Record<string, unknown>): {
   found: boolean;
   value: Record<string, unknown>;
@@ -425,8 +423,6 @@ function recoverCronObjectFromFlatParams(params: Record<string, unknown>): {
       value[key] = params[key];
     }
   }
-  // Dotted keys run as a second pass so a canonical sibling always wins,
-  // whatever the key order the model happened to emit.
   const canonicalRoots = new Set(Object.keys(value));
   for (const key of Object.keys(params)) {
     if (CRON_RECOVERABLE_OBJECT_KEYS.has(key) || params[key] === undefined) {
@@ -434,15 +430,12 @@ function recoverCronObjectFromFlatParams(params: Record<string, unknown>): {
     }
     const outcome = nestDottedCronKey(value, key, params[key], canonicalRoots);
     if (outcome === "conflict") {
-      // Ambiguous input: preserve the literal key so strict gateway validation
-      // rejects the conflict instead of one value silently winning.
       value[key] = params[key];
     }
   }
   return { found: Object.keys(value).length > 0, value: canonicalizeCronToolObject(value) };
 }
 
-/** Checks whether a recovered flat object has enough schedule/payload signal to create a job. */
 function hasCronCreateSignal(value: Record<string, unknown>): boolean {
   return (
     value.schedule !== undefined ||
@@ -472,14 +465,12 @@ export function prepareCronToolArguments(args: unknown): unknown {
   }
   const prepared = { ...args };
   readCronToolJob(prepared, args.action);
-  // Execution must still recognize a recovered update and reject empty patches.
   prepared.job = undefined;
   return prepared;
 }
 
 export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
   let recovered = false;
-  // Models sometimes flatten job fields beside action; create requires a schedule/payload signal.
   if (!isRecord(params.job) || Object.keys(params.job).length === 0) {
     const synthetic = recoverCronObjectFromFlatParams(params);
     if (synthetic.found && (action === "update" || hasCronCreateSignal(synthetic.value))) {

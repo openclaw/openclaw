@@ -163,6 +163,72 @@ describe("maybeRepairGatewayServiceConfig", () => {
     savedEnv.restore();
   });
 
+  it("uses authored launcher diagnostics when loaded inspection succeeds", async () => {
+    mockProcessPlatform("win32");
+    const authored = {
+      ...createGatewayCommand(),
+      environment: { NODE_OPTIONS: "--max-old-space-size=4096" },
+    };
+    const loaded = {
+      programArguments: [
+        authored.programArguments[0],
+        "--max-old-space-size=1024",
+        ...authored.programArguments.slice(1),
+      ],
+    };
+    mocks.readCommand.mockImplementation(async (_env, options) =>
+      options?.requireLoaded ? loaded : authored,
+    );
+    mocks.buildGatewayInstallPlan.mockResolvedValue(createGatewayInstallPlanFixture());
+    mocks.auditGatewayServiceConfig.mockResolvedValue({ ok: true, issues: [] });
+    await runRepair();
+    expectNoteContaining("service NODE_OPTIONS: --max-old-space-size=4096", "Gateway heap");
+    expectNoNoteContaining("--max-old-space-size=1024", "Gateway heap");
+    expectNoServiceWrite("writeConfig", "stage", "install");
+  });
+
+  it("reports Windows task diagnostics without authorizing repair after failed loaded inspection", async () => {
+    mockProcessPlatform("win32");
+    const command = {
+      ...createGatewayCommand(),
+      environment: { NODE_OPTIONS: "--max-old-space-size=4096" },
+    };
+    mocks.readCommand.mockImplementation(async (_env, options) => {
+      if (options?.requireLoaded) {
+        throw new Error("private-native-inspection-detail");
+      }
+      return command;
+    });
+    const diagnostic = "Scheduled Task Actions.Exec contains an unrecognized setting.";
+    mocks.auditGatewayServiceConfig.mockImplementation(async ({ command: inspected }) => ({
+      ok: true,
+      issues: [],
+      ...(inspected
+        ? {
+            definitionDrift: [
+              {
+                kind: "unknown-edit",
+                key: "Actions.Exec",
+                reason: "Duplicate native definition field.",
+                message: diagnostic,
+              },
+            ],
+          }
+        : {}),
+    }));
+    const prompter = makeDoctorPrompts();
+    prompter.shouldForce = true;
+    await runRepair(undefined, {}, prompter);
+    expectNoteContaining(diagnostic, "Gateway service definition");
+    expectNoteContaining("cannot be safely inspected", "Gateway service config");
+    expect(mocks.note.mock.calls.flat().join(" ")).not.toContain(
+      "private-native-inspection-detail",
+    );
+    expect(mocks.buildGatewayInstallPlan).not.toHaveBeenCalled();
+    expectNoServiceWrite("writeConfig", "stage", "install");
+    expectNoteContaining("service NODE_OPTIONS: --max-old-space-size=4096", "Gateway heap");
+  });
+
   it("reports a host-only timeout without offering service repair", async () => {
     const command = createGatewayCommand("/opt/openclaw/dist/index.js");
     mocks.readCommand.mockResolvedValue(command);
@@ -180,6 +246,35 @@ describe("maybeRepairGatewayServiceConfig", () => {
     expect(prompter.confirmRuntimeRepair).not.toHaveBeenCalled();
     expect(mocks.install).not.toHaveBeenCalled();
   });
+  it("does not offer to rewrite a legacy unit for controllers its user manager lacks", async () => {
+    await withTempDir("doctor-legacy-unit-", async (root) => {
+      await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
+      const command = createGatewayCommand(path.join(root, "dist/index.js"));
+      mocks.readCommand.mockResolvedValue(command);
+      mocks.readRuntime.mockResolvedValue({ status: "running" });
+      mocks.buildGatewayInstallPlan.mockResolvedValue(command);
+      mocks.auditGatewayServiceConfig.mockResolvedValue({
+        ...createRecommendedServiceAudit("systemd-exec-delegation", "User manager lacks io", {
+          repair: "host",
+        }),
+        definitionDrift: [
+          {
+            kind: "outdated",
+            key: "Service.Delegate",
+            current: null,
+            expected: "yes",
+            message: "Missing Delegate=yes",
+          },
+        ],
+      });
+      const prompter = makeDoctorPrompts();
+      await runRepair(undefined, {}, prompter);
+      expectNoteContaining("User manager lacks io", "Gateway service config");
+      expect(prompter.confirmRuntimeRepair).not.toHaveBeenCalled();
+      expect(mocks.install).not.toHaveBeenCalled();
+    });
+  });
+
   it("reports pending runtime pin migration without rewriting the service", async () => {
     const command = createGatewayCommand("/opt/openclaw/dist/index.js");
     mocks.readCommand.mockResolvedValue(command);

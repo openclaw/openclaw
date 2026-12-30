@@ -12,7 +12,6 @@ import {
   sessionFileWorkspaceMatches,
 } from "./session-file-read-authority.js";
 import { prepareSessionFileReadPath } from "./session-file-read.js";
-import { rejectDeviceFolderFiles } from "./session-files-errors.js";
 import {
   loadSessionFiles,
   requireSessionFilesAgentId,
@@ -21,14 +20,16 @@ import {
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
-import { getSessionWorkspaceFile, searchWorkspaceEntries } from "./workspace-files.js";
-import { openWorkspaceRoot } from "./workspace-fs.js";
+import {
+  createWorkspaceFileSearchBudget,
+  getSessionWorkspaceFile,
+  searchWorkspaceFileNames,
+} from "./workspace-files.js";
 
 type SessionFileStatStatus = SessionsFilesStatResult["files"][number]["status"];
 type SessionFileStatReference = SessionsFilesStatParams["files"][number];
 type LoadedSessionFileRoot = Parameters<Parameters<typeof withSessionFileRoot>[2]>[0];
 
-/** Mirrors prepareSessionFileWorkspace: only a carried-over prior workspace makes a message's root differ. */
 function mayResolveHistoricalWorkspace(entry: LoadedSessionFileRoot["entry"]) {
   return Boolean(
     entry?.sessionId &&
@@ -37,10 +38,6 @@ function mayResolveHistoricalWorkspace(entry: LoadedSessionFileRoot["entry"]) {
   );
 }
 
-/**
- * Answers whether `sessions.files.get` would open each reference, using the same session root,
- * sandbox mapping, and host-read authority, but stopping at a metadata stat.
- */
 export async function handleSessionFilesStat(
   options: GatewayRequestHandlerOptions & { params: SessionsFilesStatParams },
 ): Promise<void> {
@@ -62,8 +59,8 @@ export async function handleSessionFilesStat(
       sessionFileWorkspaceMatches(previous, current),
   });
   const statuses = params.files.map((): SessionFileStatStatus => "unknown");
+  const searchBudget = createWorkspaceFileSearchBudget();
 
-  /** Stats one workspace's references; returns message-scoped references it must not answer. */
   const statWorkspace = (messageEntryId: string | undefined, indices: number[]) =>
     withSessionFileRoot(
       {
@@ -77,9 +74,6 @@ export async function handleSessionFilesStat(
       context.getRuntimeConfig(),
       async (source, assertSourceCurrent, readEntry) => {
         const deferred = new Map<string, number[]>();
-        if (rejectDeviceFolderFiles(source.entry, respond)) {
-          return null;
-        }
         const hostRead = createSessionFileReadAuthority(options, {
           ...source,
           agentId,
@@ -99,8 +93,9 @@ export async function handleSessionFilesStat(
         let repository: Awaited<ReturnType<typeof loadSessionFiles>>["repository"];
         try {
           assertCurrent();
-          // Touched files change candidate resolution when the session cwd is not the root, or
-          // when re-resolving a workspace path would reinterpret "@", "~" or "file:" syntax.
+          if (source.entry?.deviceFolder) {
+            return deferred;
+          }
           const syntaxSensitive = (path: string) => /[@~]|file:/u.test(path);
           const touchedFiles =
             Boolean(
@@ -119,7 +114,6 @@ export async function handleSessionFilesStat(
           repository = loaded.repository;
           assertCurrent();
           const statPath = async (path: string): Promise<SessionFileStatStatus> => {
-            // Repository and remote workspace files live elsewhere; only a full read can answer.
             if (repository || (source.root && getAgentWorkspaceAccess(source.root))) {
               return "unknown";
             }
@@ -161,58 +155,42 @@ export async function handleSessionFilesStat(
               deferred.set(reference.messageEntryId, group);
               continue;
             }
-            let status = answered.get(reference.path);
-            if (!status) {
-              status = await statPath(reference.path);
-              answered.set(reference.path, status);
+            if (!answered.has(reference.path)) {
+              answered.set(reference.path, await statPath(reference.path));
             }
-            statuses[index] = status;
           }
-          // Mirrors the Control UI's bare-name reader fallback: one complete, unique match opens.
           const bareMisses = [...answered]
             .filter(([path, status]) => status === "missing" && /^[^\\/]+$/u.test(path))
             .map(([path]) => path);
-          // The reader searches the current workspace even for a historical message, so a
-          // historical miss cannot be answered from either root alone.
           if (source.fileWorkspace?.historical) {
-            for (const index of indices) {
-              if (statuses[index] === "missing" && bareMisses.includes(params.files[index]!.path)) {
-                statuses[index] = "unknown";
-              }
+            for (const name of bareMisses) {
+              answered.set(name, "unknown");
             }
           } else if (loaded.root && bareMisses.length > 0) {
-            // The same Files searches the reader runs, over one walk; a complete search with
-            // exactly one same-name file is the match the reader would open.
-            const searches = bareMisses.flatMap((name) => {
-              const search = normalizeOptionalString(name);
-              return search ? [{ name, search }] : [];
-            });
-            const workspaceRoot = await openWorkspaceRoot(loaded.readRoot ?? loaded.root);
-            const results = await searchWorkspaceEntries(
-              workspaceRoot ?? loaded.root,
-              searches.map(({ search }) => search),
-              undefined,
-              assertCurrent,
-            );
-            const found = new Map<string, string>();
-            for (const [index, { name }] of searches.entries()) {
-              const { entries, truncated } = results[index]!;
-              const matches = truncated
-                ? []
-                : entries.filter((entry) => entry.kind === "file" && entry.name === name);
-              if (matches.length === 1) {
-                found.set(name, matches[0]!.path);
-              }
-            }
-            const opened = new Set<string>();
-            const undecided = new Set<string>();
-            for (const [name, match] of found) {
-              // Without the touched files, such a match could resolve differently than the reader.
-              if (!touchedFiles && syntaxSensitive(match)) {
-                undecided.add(name);
+            const names = new Set(bareMisses.filter((name) => normalizeOptionalString(name)));
+            const rootDir = loaded.readRoot ?? loaded.root;
+            const matches =
+              names.size > 0 && !getAgentWorkspaceAccess(rootDir)
+                ? await searchWorkspaceFileNames({
+                    rootDir,
+                    names,
+                    budget: searchBudget,
+                    assertCurrent,
+                  })
+                : undefined;
+            for (const name of names) {
+              if (!matches) {
+                answered.set(name, "unknown");
                 continue;
               }
-              // The reader then opens the match by its full path, under the same admission.
+              const match = matches.get(name);
+              if (!match) {
+                continue;
+              }
+              if (!touchedFiles && syntaxSensitive(match)) {
+                answered.set(name, "unknown");
+                continue;
+              }
               const { file } = await getSessionWorkspaceFile({
                 ...loaded,
                 path: resolvePath(loaded.root, match),
@@ -222,21 +200,19 @@ export async function handleSessionFilesStat(
                 authorizeHostRead: hostRead.authorizeHostRead,
               });
               if (file && !file.missing) {
-                opened.add(name);
-              }
-            }
-            for (const index of indices) {
-              const reference = params.files[index]!.path;
-              if (statuses[index] === "missing" && opened.has(reference)) {
-                statuses[index] = "file";
-              } else if (statuses[index] === "missing" && undecided.has(reference)) {
-                statuses[index] = "unknown";
+                answered.set(name, "file");
               }
             }
           }
           assertCurrent();
           if (hostRead.hasHostRead()) {
             await hostRead.withCurrent(assertSourceCurrent);
+          }
+          for (const index of indices) {
+            const reference = params.files[index]!;
+            if (!splitByMessage || !reference.messageEntryId) {
+              statuses[index] = answered.get(reference.path) ?? "unknown";
+            }
           }
           return deferred;
         } finally {
@@ -255,7 +231,6 @@ export async function handleSessionFilesStat(
       return;
     }
     for (const [messageEntryId, indices] of deferred) {
-      // A message that left the conversation is refused like a read; its links stay "unknown".
       await statWorkspace(messageEntryId, indices).catch((error: unknown) => {
         if (!(error instanceof SessionMutationAuthorizationChangedError)) {
           throw error;

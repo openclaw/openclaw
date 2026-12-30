@@ -17,7 +17,6 @@ import {
 } from "./session-native-binding.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
-// Load the plugin graph during collection; each fixture still owns its storage and runtime.
 const { attachNativeBindingDeletionClient: attachClient } =
   await loadBundledPluginFacade<NativeBindingClientTestApi>({
     pluginId: "codex",
@@ -50,7 +49,6 @@ function createCutFixture(fixture: Fixture) {
   probe.admission(admission, (request, grant, admit) => {
     const facts = native.publication(request);
     if (facts?.kind === "native-binding-ready") {
-      // Ready-grant hooks run after renewal has quiesced, not at admission.
       admit(request, () => {
         observe(request, facts);
         const granted = grant();
@@ -185,8 +183,6 @@ it.each([
       const cut = fixture.cut(mode, entryId);
       try {
         await awaitGateBeforeSettlement(arrived.promise, cut, "C3 did not reach receipt delivery");
-        // C3's transaction has committed, so the stored row already holds the new
-        // incarnation: the session id is kept and the lifecycle revision rotated.
         const cutEntry = fixture.readEntry();
         expect(cutEntry?.sessionId).toBe(fixture.scope.sessionId);
         expect(cutEntry?.lifecycleRevision).not.toBe(before?.lifecycleRevision);

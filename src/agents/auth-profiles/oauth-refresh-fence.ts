@@ -18,7 +18,6 @@ import {
 import { isSafeOAuthOwnerRefreshResult, isSafeOAuthPostClaimSettlement } from "./oauth-shared.js";
 import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
-/** Full structural equality for compare-and-swap of persisted OAuth credentials. */
 export function isExactOAuthCredential(
   current: AuthProfileCredential | undefined,
   expected: OAuthCredential,
@@ -61,10 +60,6 @@ function createOAuthRefreshTimeoutError(label: string, timeoutMs: number): Error
   return new Error(`OAuth refresh call "${label}" exceeded hard timeout (${timeoutMs}ms)`);
 }
 
-/**
- * Observe one durable refresh claim without retaining a process-local owner.
- * Reads happen between bounded sleeps, so no store lock spans the wait.
- */
 export async function observeOAuthRefreshFenceSettlement<TSnapshot, TResult>(params: {
   label: string;
   timeoutMs: number;
@@ -91,12 +86,10 @@ export async function observeOAuthRefreshFenceSettlement<TSnapshot, TResult>(par
     if (remainingMs <= 0) {
       throw createOAuthRefreshTimeoutError(params.label, params.timeoutMs);
     }
-    // Preserve a positive fractional remainder so polling yields until the deadline.
     await sleepWithAbort(Math.min(25, Math.ceil(remainingMs)), params.signal);
   }
 }
 
-/** Normalize provider-default serialized OAuth data into an owned profile credential. */
 export function normalizeOAuthRefreshCredential(
   credential:
     | {
@@ -138,18 +131,12 @@ type SerializedOAuthRefreshParams<TData> = {
     data: TData,
   ) => Promise<SerializedOAuthRefreshResult | null>;
   resolve: (credential: OAuthCredential) => Promise<SerializedOAuthRefreshResult | null>;
-  /** Publish only after the caller validates the snapshot against its current owner. */
   commit: (data: TData) => void | Promise<void>;
 };
 
-/**
- * Run the durable fence protocol for provider-keyed serialized stores.
- * Backend locks cover only exact-CAS reads and writes; provider callbacks run outside them.
- */
 export function refreshSerializedOAuthCredential<TData>(
   params: SerializedOAuthRefreshParams<TData>,
 ): Promise<SerializedOAuthRefreshResult | null> {
-  // Claim preparation can outlive a catalog observer before there is a settlement to retain.
   return trackAsyncWork(() => runSerializedOAuthRefresh(params));
 }
 
@@ -232,7 +219,6 @@ async function runSerializedOAuthRefresh<TData>(
         };
       }
       const fence = createOAuthRefreshFence({ profileId: params.profileId, credential });
-      // Acquire before returning a write: cancellation closes native admission atomically.
       releaseNativeSection = retainCurrentWorkerNativeSection();
       const nextData = params.writeCredential(data, fence);
       return {
@@ -356,14 +342,12 @@ async function runSerializedOAuthRefresh<TData>(
     void settlement.then(finish, finish);
     return await observeOAuthRefreshSettlement(params.label, params.timeoutMs, settlement);
   } finally {
-    // A failed claim or publication still owns cleanup until it has rolled back or fenced.
     if (!settlement) {
       releaseNativeSection?.();
     }
   }
 }
 
-/** Observe a refresh owner without canceling its durable settlement after timeout. */
 export async function observeOAuthRefreshSettlement<T>(
   label: string,
   timeoutMs: number,
@@ -393,7 +377,6 @@ async function observeOAuthRefreshSettlementBeforeDeadline<T>(
           throw createOAuthRefreshTimeoutError(label, timeoutMs);
         }
       }),
-    // performance.now() is fractional; rounding down can expire before the deadline.
     Math.max(0, Math.ceil(deadline - performance.now())),
     () => {
       throw createOAuthRefreshTimeoutError(label, timeoutMs);

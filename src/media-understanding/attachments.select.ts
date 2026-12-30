@@ -28,7 +28,6 @@ function orderAttachments(
   return attachments;
 }
 
-/** Selects attachments for a media-understanding capability under configured ordering limits. */
 export function selectAttachments(params: {
   capability: MediaUnderstandingCapability;
   attachments: MediaAttachment[];
@@ -48,8 +47,6 @@ export function selectAttachments(params: {
       : [],
   );
   const matches = attachments.filter((item) => {
-    // Reuse the preflight selection budget, including dropped/failed indexes,
-    // without treating those attachments as successfully transcribed.
     if (
       capability === "audio" &&
       (item.alreadyTranscribed || decidedAudioIndexes.has(item.index))

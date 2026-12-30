@@ -107,7 +107,6 @@ it.each([
     const realpath = fs.realpath.bind(fs);
     vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
       if (typeof args[0] === "string" && path.basename(args[0]).startsWith("upload-")) {
-        // Staged-manifest verification happens after the reader consumes EOF.
         reached.resolve();
         await release.promise;
         if (cancellation === "discard-and-fail") {
@@ -227,7 +226,6 @@ it.each([
     release.resolve();
     server.closeAllConnections();
     await request;
-    // A failed connection never starts a handler.
     await handler;
     await cleanup?.catch(() => undefined);
     await closeServer(server);
@@ -364,7 +362,6 @@ it.each([
             if (reached || relativePath !== fresh || !stageBoundary) {
               return;
             }
-            // Native copying may fill the stage before this mutation fence observes it.
             const stageExists = fsSync
               .readdirSync(path.join(workspaceDir, directory))
               .some((name) => name.startsWith(".fs-safe-"));
@@ -401,7 +398,6 @@ it.each([
         manifestRef: prepared.snapshot.manifestRef,
         attachments: true,
       },
-      // At blob admission only the Gateway stream receives cancellation.
       signal: boundary === "blob-admitted" ? undefined : controller.signal,
     }).then(
       () => "completed",
@@ -555,9 +551,7 @@ it("a permanent store revocation fences an in-flight blob response end to end", 
         }
         bytes += value.byteLength;
       }
-    } catch {
-      // The fenced response is destroyed mid-body; the client read may reject.
-    }
+    } catch {}
     expect(bytes).toBeLessThan(payload.byteLength);
     expect(service.isAuthorizationCurrent(authorization)).toBe(false);
     expect(service.authorize({ route, token })).toBeUndefined();

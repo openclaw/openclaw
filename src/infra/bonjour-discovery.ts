@@ -62,7 +62,6 @@ export function resolveGatewayDiscoveryEndpoint(
 type GatewayBonjourDiscoverOpts = {
   timeoutMs?: number;
   wideAreaDomain?: string | null;
-  /** Optional monotonic deadline shared with the calling check. */
   deadlineMs?: number;
   signal?: AbortSignal;
 };
@@ -98,7 +97,6 @@ function decodeDnsSdEscapes(value: string): string {
 }
 
 function parseDigSrv(stdout: string): { host: string; port: number } | null {
-  // dig +short SRV: "0 0 18790 host.domain."
   const line = stdout
     .split("\n")
     .map((l) => l.trim())
@@ -306,9 +304,7 @@ async function discoverWideAreaViaTailnetDns(
       if (ips.length > 0) {
         break;
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
   if (ips.length === 0) {
     return [];
@@ -317,7 +313,6 @@ async function discoverWideAreaViaTailnetDns(
     return [];
   }
 
-  // Keep scans bounded: this is a fallback and should not block long.
   ips = ips.slice(0, 40);
 
   const probeName = `${GATEWAY_SERVICE_TYPE}.${domain.replace(/\.$/, "")}`;
@@ -343,9 +338,7 @@ async function discoverWideAreaViaTailnetDns(
         nameserver = ip;
         ptrs = lines;
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   });
 
   if (!nameserver || ptrs.length === 0) {
@@ -394,7 +387,6 @@ async function discoverWideAreaViaTailnetDns(
       ["dig", "+short", "+time=1", "+tries=1", nameserverArg, ptrName, "TXT"],
       { timeoutMs: Math.max(1, Math.min(350, txtBudget)), signal: opts.signal },
     ).catch(() => null);
-    // Each dig +short TXT line contains one or more quoted strings.
     const txtTokens = (txt?.stdout ?? "")
       .split("\n")
       .flatMap((line) =>
@@ -489,7 +481,6 @@ async function discoverViaAvahi(
 ): Promise<GatewayBonjourBeacon[]> {
   const args = ["avahi-browse", "-rt", GATEWAY_SERVICE_TYPE];
   if (domain && domain !== "local.") {
-    // avahi-browse wants a plain domain (no trailing dot)
     args.push("-d", domain.replace(/\.$/, ""));
   }
   const budget = remainingDiscoveryMs(timeoutMs, opts);

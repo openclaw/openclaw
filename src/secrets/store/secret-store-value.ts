@@ -11,7 +11,6 @@ export function assertSecretStoreValueLength(value: string, kind: SecretStoreKin
       `Secret store value exceeds ${SECRET_STORE_VALUE_MAX_BYTES} UTF-8 bytes.`,
     );
   }
-  // Empty env values are valid; an empty protected credential only fails downstream.
   if (kind === "secret" && value.length === 0) {
     throw new SecretStoreValidationError(
       "SECRET_STORE_VALUE_EMPTY",

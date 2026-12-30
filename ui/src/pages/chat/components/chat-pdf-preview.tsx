@@ -13,27 +13,19 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
+import {
+  DOCUMENT_PREVIEW_MAX_BYTES,
+  DOCUMENT_PREVIEW_TIMEOUT_MS,
+  readDocumentPreviewBytes,
+} from "./chat-document-preview.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import { createPdfPreviewWorker } from "./chat-pdf-worker.ts";
-import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 import type { FilePreviewSource } from "./chat-sidebar-content-types.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
-const PDF_PREVIEW_TIMEOUT_MS = 10_000;
-// Chromium uses view/navpanes; Firefox uses zoom/pagemode. Keep the native toolbar.
 const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
-/** Owns the bounded, browser-native PDF surface for same-origin attachments. */
 export function ChatPdfPreview(props: {
   src: string;
   sourceIdentity: string;
@@ -42,8 +34,6 @@ export function ChatPdfPreview(props: {
   sizeBytes?: number;
   file?: FilePreviewSource;
 }) {
-  // Renewed tickets and download callbacks revalidate bytes without retiring the reader.
-  // Only attachment identity, size, or source availability changes retire it.
   const source = createMemo(
     () =>
       [
@@ -85,46 +75,30 @@ export function ChatPdfPreview(props: {
     if (!input[3]) {
       return <AttachmentPreviewSkeleton />;
     }
-    if (sizeBytes !== undefined && sizeBytes > PDF_PREVIEW_MAX_BYTES) {
+    if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
       return unavailable();
     }
+    // A media-resource notification republishes the attachment model as a new
+    // object even when its source values are unchanged. Key the byte read on
+    // those values so churn does not re-download a `no-store` document; a
+    // renewed ticket or file grant still reads the new bytes.
+    const readSrc = createMemo(() => props.src);
+    const readFile = createMemo(() => props.file);
+
     const result = createMemo<{ ok: true; bytes: ArrayBuffer } | { ok: false; cause: unknown }>(
       async () => {
-        const src = props.src;
-        const file = props.file;
+        const src = readSrc();
+        const file = readFile();
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
-        // This cleanup belongs to the tracked read, so replacement aborts transport immediately.
+        const timeout = setTimeout(() => controller.abort(), DOCUMENT_PREVIEW_TIMEOUT_MS);
         onCleanup(() => {
           controller.abort();
           clearTimeout(timeout);
         });
         try {
-          // File previews retain their identity, not an expiring download grant.
-          const original = file ? await file.download(controller.signal) : null;
-          controller.signal.throwIfAborted();
-          if (file && !original) {
-            throw new Error("PDF file unavailable");
-          }
-          const response =
-            original && "blob" in original
-              ? new Response(original.blob)
-              : await fetch(original?.url ?? src, {
-                  credentials: "same-origin",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-          if (!response.ok) {
-            await response.body?.cancel().catch(() => undefined);
-            throw new Error("PDF attachment unavailable");
-          }
-          const bytes = await readResponseBytesWithinLimit(response, PDF_PREVIEW_MAX_BYTES);
-          if (!bytes) {
-            throw new Error("PDF attachment exceeds preview limit");
-          }
+          const bytes = await readDocumentPreviewBytes(file ?? src, controller.signal);
           return { ok: true, bytes };
         } catch (cause) {
-          // Commit failure so a later ticket cannot revive the previously successful reader.
           return { ok: false, cause };
         } finally {
           clearTimeout(timeout);
@@ -151,7 +125,6 @@ export function ChatPdfPreview(props: {
       }
       return null;
     };
-    // The reader survives changed bytes; only its settled Blob URL changes lifetime.
     const renderFrame = (value: Accessor<ArrayBuffer>) => {
       const [url, setUrl] = createSignal<string>();
       const [reader, setReader] = createSignal<ReturnType<typeof createPdfPreviewWorker>>();

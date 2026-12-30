@@ -16,6 +16,7 @@ import {
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { SWARM_CODE_MODE_IDEMPOTENCY_KEY } from "./subagents/swarm/swarm-code-mode.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import {
   applyToolSearchCatalog as applyCatalog,
   clearToolSearchCatalog,
@@ -24,6 +25,7 @@ import {
   restrictToolSearchCatalog as restrictCatalog,
 } from "./tool-search.js";
 import { createAgentsWaitTool } from "./tools/agents-wait-tool.js";
+import { wrapToolWithGatewayCallerIdentity } from "./tools/gateway-caller-context.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
@@ -53,7 +55,7 @@ function deniedCopy<T extends ReturnType<typeof reader>>(tool: T, message: strin
 function collect(tool: ReturnType<typeof spawnTool>, id: string) {
   return tool.execute(id, { task: "inspect", collect: true });
 }
-function catalogFixture(wait = reader(), toolExecutionAllow?: string[]) {
+function catalogFixture(wait: ReturnType<typeof reader>, toolExecutionAllow?: string[]) {
   const catalogConfig = {
     ...config,
     tools: { toolSearch: { enabled: true, mode: "tools" as const } },
@@ -76,8 +78,6 @@ function catalogFixture(wait = reader(), toolExecutionAllow?: string[]) {
   };
   return { tool, params, catalogRef, apply, wait };
 }
-// An offered reader keeps the collector definition (prompt-cache stability); execution
-// denial of the reader is enforced by the spawn guard, not by hiding the fields.
 function expectCollection(tool: { parameters: unknown; description: unknown }, offered: boolean) {
   const assertion = <T>(value: T) => (offered ? expect(value) : expect(value).not);
   for (const field of ["collect", "outputSchema", "groupId"]) {
@@ -115,6 +115,34 @@ it("retains denial and schema fallback without an availability callback", () => 
   expect(isAgentToolExecutionAvailable(tool)).toBe(false);
   expect(isAgentToolExecutionAvailable(copyMetadata(tool, { ...tool }))).toBe(false);
   expect(resolveAgentToolExecutionSchema(tool, schema)).toBe(schema);
+});
+
+it("retains pure executor provenance only through schema and explicit context wrappers", async () => {
+  const source = createStubTool("pure_gate");
+  const tool = gateAgentToolExecution(source, "not authorized");
+  const schemaCopy = copyMetadata(tool, { ...tool, description: "Projected definition." });
+  const caller = wrapToolWithGatewayCallerIdentity(schemaCopy, {
+    agentId: "main",
+    sessionKey: "agent:main:pure-gate",
+  });
+  const abort = wrapToolWithAbortSignal(caller, new AbortController().signal);
+  for (const copy of [tool, { ...tool }, schemaCopy, caller, abort]) {
+    expect(readToolExecutionRefusal(copy.execute)).toEqual({
+      kind: "gated",
+      reason: "not authorized",
+      pureGate: true,
+    });
+    expect(readToolExecutionRefusal(await copy.execute("pure-gate", {}))).toEqual({
+      kind: "gated",
+      reason: "not authorized",
+    });
+  }
+  const replacement = copyMetadata(tool, {
+    ...tool,
+    execute: async () => ({ content: [], details: {} }),
+  });
+  expect(isAgentToolExecutionAvailable(replacement)).toBe(false);
+  expect(readToolExecutionRefusal(replacement.execute)).toBeUndefined();
 });
 
 beforeEach(() => {
@@ -276,7 +304,6 @@ describe("collector tool availability", () => {
         restrictCatalog({ catalogRef, allowedToolNames });
       }
 
-      // Exercise the real spawn guard before schema assertions can hide an admitted child.
       await expectCollectionDenied(tool, "collect-after-revocation");
       expect(
         firstEntries.find((item) => item.name === "sessions_spawn")?.parameters,

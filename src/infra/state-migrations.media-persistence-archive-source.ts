@@ -41,7 +41,6 @@ function readTranscriptArchiveMigration(filePath: string) {
   return { source, compressed, transformed: transformMediaArchiveContent(content, filePath) };
 }
 
-/** Read-only: whether `migrateTranscriptArchive` would rewrite this archive file. */
 export function transcriptArchiveNeedsMigration(filePath: string): boolean {
   return readTranscriptArchiveMigration(filePath).transformed.changed;
 }
@@ -70,7 +69,6 @@ function migrateTranscriptArchive(filePath: string): boolean {
   return true;
 }
 
-/** Rewrite Media* fields in the non-canonical archive files beside each migrated database. */
 export async function migrateLegacyTranscriptArchiveFiles(params: {
   env: NodeJS.ProcessEnv;
   directories: Iterable<string>;

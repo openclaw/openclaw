@@ -128,7 +128,6 @@ it("uses its owner's tools instead of a stale automatic tool snapshot", () => {
   job.scheduledToolPolicy = { version: 1, mode: "trusted" };
   expect(resolveCronRunToolsAllow(job)).toEqual(["read"]);
 
-  // Older builds saved this snapshot without `message`; the run gets `*`.
   Object.assign(job.payload, { toolsAllowIsDefault: true });
   expect(resolveCronRunToolsAllow(job)).toEqual(["*"]);
 });
@@ -160,3 +159,20 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps a stale approval as it is when the automation is only paused", () => {
+  const stale = createTestCronOperatorSource("agent:main:owner");
+  const previousJob: CronStoredJob = {
+    ...toolJob(["read"]),
+    payload: { kind: "agentTurn", message: "work", toolsAllow: ["read"] },
+    enabled: true,
+    operatorSource: stale,
+  };
+  const paused: CronStoredJob = { ...previousJob, enabled: false };
+  reconcileCronOperatorSource({ job: paused, previousJob, defaultAgentId: "main" });
+  expect(paused.operatorSource).toEqual(stale);
+
+  const resumed: CronStoredJob = { ...paused, enabled: true };
+  reconcileCronOperatorSource({ job: resumed, previousJob: paused, defaultAgentId: "main" });
+  expect(resumed.operatorSource).toBeUndefined();
+});

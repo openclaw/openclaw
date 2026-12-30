@@ -7,7 +7,6 @@ const PERMANENT_PAGE_REFUSALS = new Set([
   "Cannot attach to this target.",
 ]);
 
-/** Exact Chromium page restrictions, not attachment conflicts or transient failures. */
 export function classifyPageRefusal(error: unknown, url: string): PageRefusal | undefined {
   return error instanceof Error && PERMANENT_PAGE_REFUSALS.has(error.message)
     ? { url, reason: error.message }

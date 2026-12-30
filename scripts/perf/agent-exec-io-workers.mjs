@@ -1,5 +1,3 @@
-// Benchmark-only native COMMIT timing. Shared histograms survive worker retirement.
-// Worker preload propagation follows worker-retained-heap-preload.ts; no production factory changes.
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { createHistogram, performance } from "node:perf_hooks";
@@ -27,7 +25,6 @@ if (!shared) {
 if (isMainThread) {
   setEnvironmentData(key, shared);
 }
-// gate: measuring, in-flight calls, failures, loaded preloads, constructed workers, eval workers.
 const { gate, histogram } = shared;
 const channel = new BroadcastChannel(shared.channel);
 channel.unref();
@@ -62,7 +59,6 @@ if (isMainThread) {
   };
   let reportedMeasuredCommit = false;
   announce(identity);
-  // sqlite-store workers load their actual database owner after the physical thread starts.
   registerHooks({
     load(url, context, nextLoad) {
       const result = nextLoad(url, context);
@@ -76,7 +72,6 @@ if (isMainThread) {
       return result;
     },
   });
-  // Captured native functions require an explicit database receiver at invocation.
   /** @type {{ exec: (this: DatabaseSync, sql: string) => void }} */
   const nativePrototype = DatabaseSync.prototype;
   const original = nativePrototype.exec;
@@ -85,7 +80,6 @@ if (isMainThread) {
       return original.call(this, sql);
     }
     Atomics.add(gate, 1, 1);
-    // A stop between admission and entry must not create a new measured call.
     if (Atomics.load(gate, 0) !== 1) {
       Atomics.sub(gate, 1, 1);
       return original.call(this, sql);
@@ -107,7 +101,6 @@ if (isMainThread) {
   };
 }
 
-// Explicit execArgv=[] otherwise drops the Gateway's instrumentation in built workers.
 const NativeWorker = workerThreads.Worker;
 workerThreads.Worker = class extends NativeWorker {
   constructor(filename, options = {}) {
@@ -120,7 +113,6 @@ workerThreads.Worker = class extends NativeWorker {
     });
     Atomics.add(gate, 4, 1);
     if (options.eval) {
-      // Node does not run --import preloads for CommonJS eval workers.
       Atomics.add(gate, 5, 1);
     }
   }
@@ -139,12 +131,10 @@ export async function stopWorkerCommitMeasurement() {
   Atomics.store(gate, 0, 2);
   const endedAtEpochMs = Date.now();
   const inFlightAtStop = Atomics.load(gate, 1);
-  // Keep complete pauses for calls admitted within the window, including its final boundary.
   const deadline = Date.now() + 45_000;
   while (Atomics.load(gate, 1) > 0 && Date.now() < deadline) {
     await delay(10);
   }
-  // Deliver queued startup/backend identities before sealing coverage.
   await delay(0);
   return {
     scope:

@@ -13,12 +13,18 @@ struct DashboardPageScreen: View {
     var queryItems: [URLQueryItem] = []
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var onClose: (() -> Void)?
-    var onRouteChange: ((SettingsRoute?) -> Void)?
+    var onRootVisibilityChange: ((Bool) -> Void)?
     var onApprovalNotificationsRoute: ((String?) -> Void)?
 
     var body: some View {
         NavigationStack(path: self.$navigationPath) {
             self.root
+                .background {
+                    // One stable view: the root itself changes identity when the Dashboard connects.
+                    Color.clear
+                        .onAppear { self.onRootVisibilityChange?(true) }
+                        .onDisappear { self.onRootVisibilityChange?(false) }
+                }
                 .toolbar {
                     if let onClose {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -36,9 +42,6 @@ struct DashboardPageScreen: View {
                         registersNavigationDestinations: false,
                         onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
                 }
-        }
-        .onChange(of: self.navigationPath) { _, path in
-            self.onRouteChange?(path.last)
         }
     }
 
@@ -72,7 +75,9 @@ struct DashboardPageScreen: View {
                     }
                 }
         } else {
+            // Without a Dashboard (offline, or no admin scope), the page opens the native Connection screen.
             SettingsProTab(
+                directRoute: .gateway,
                 registersNavigationDestinations: false,
                 headerSidebarAction: self.headerSidebarAction,
                 onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)

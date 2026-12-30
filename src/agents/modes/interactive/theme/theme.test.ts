@@ -4,7 +4,7 @@ import { setCapabilityOverrides } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../../test/helpers/temp-dir.js";
 import darkTheme from "./dark.json" with { type: "json" };
-import { loadThemeFromPath } from "./theme.js";
+import { getLanguageFromPath, loadThemeFromPath } from "./theme.js";
 
 afterEach(() => setCapabilityOverrides({}));
 
@@ -96,5 +96,17 @@ describe("loadThemeFromPath", () => {
     theme.getBgAnsi = () => "\x1b[41m";
     expect(theme.fg("accent", "text")).toBe("\x1b[38;5;123mtext\x1b[39m");
     expect(theme.bg("selectedBg", "text")).toBe("\x1b[48;5;123mtext\x1b[49m");
+  });
+});
+
+describe("getLanguageFromPath", () => {
+  it.each([
+    ["/workspace/app.ts", "typescript"],
+    ["/workspace/report.md", "markdown"],
+    ["/workspace/notes.constructor", undefined],
+    ["/workspace/notes.CONSTRUCTOR", undefined],
+    ["/workspace/Makefile", undefined],
+  ] as const)("maps %s to %s", (filePath, expected) => {
+    expect(getLanguageFromPath(filePath)).toBe(expected);
   });
 });

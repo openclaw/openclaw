@@ -1,8 +1,10 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveChannelApprovalAdapter } from "../../channels/plugins/index.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -120,6 +122,69 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
   vi.restoreAllMocks();
 });
+
+it.each([
+  { channelId: "discord", sender: "user:111", recipient: "user:222", tokenKey: "token" },
+  { channelId: "telegram", sender: "111", recipient: "222", tokenKey: "botToken" },
+])(
+  "routes a qualified owner on a sibling $channelId account without rebinding approvals",
+  async ({ channelId, sender, recipient, tokenKey }) => {
+    const facade = await loadBundledPluginFacade<Record<string, ChannelPlugin>>({
+      pluginId: channelId,
+      artifactBasename: "api.js",
+    });
+    const plugin = facade[`${channelId}Plugin`];
+    if (!plugin) {
+      throw new Error(`Missing ${channelId} public channel plugin`);
+    }
+    const cfg: OpenClawConfig = {
+      commands: {
+        ownerAllowFrom: [
+          `account:${plugin.id}:primary:${sender}`,
+          `account:${plugin.id}:secondary:${recipient}`,
+        ],
+      },
+      channels: {
+        [plugin.id]: {
+          accounts: {
+            primary: { [tokenKey]: "123:fixture-primary", execApprovals: { enabled: false } },
+            secondary: { [tokenKey]: "456:fixture-secondary", execApprovals: { enabled: true } },
+          },
+        },
+      },
+    };
+    registerApprovalChannelPlugins([plugin]);
+    const commandParams = buildCommandParams(cfg);
+    commandParams.ctx.AccountId = "primary";
+    commandParams.command.channel = plugin.id;
+    commandParams.command.channelId = plugin.id;
+    const request = {
+      ...routeRequest,
+      approvalKind: "exec" as const,
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 60_000,
+      request: {
+        command: routeRequest.command,
+        turnSourceChannel: plugin.id,
+        turnSourceAccountId: "primary",
+        turnSourceTo: "group-origin",
+      },
+    };
+    const native = resolveChannelApprovalAdapter(plugin)?.nativeAsync;
+    expect(
+      await native?.resolveApproverDmTargets?.({
+        cfg,
+        accountId: "secondary",
+        approvalKind: "exec",
+        request,
+      }),
+    ).toEqual([]);
+    expect(await resolvePrivateCommandRouteTargets({ commandParams, ...routeRequest })).toEqual([
+      { channel: plugin.id, accountId: "secondary", to: recipient, threadId: undefined },
+    ]);
+    expect(request.request.turnSourceAccountId).toBe("primary");
+  },
+);
 
 it("preserves command identity and bounds private route expiry with an overflowing clock", async () => {
   const createdAtMs = MAX_DATE_TIMESTAMP_MS;
@@ -249,7 +314,6 @@ describe("resolvePrivateCommandRouteTargets", () => {
     const targets = await resolvePrivateCommandRouteTargets({
       commandParams: buildCommandParams({
         commands: { ownerAllowFrom: ["tg:849985193"] },
-        channels: { telegram: { botToken: "test-token" } },
       }),
       ...routeRequest,
     });

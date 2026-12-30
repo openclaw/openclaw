@@ -1,6 +1,6 @@
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxPayloadMatchesOwner } from "../../lib/chat/outbox-store-scope.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -32,7 +32,6 @@ function clearPending(releaseAttachments: boolean): void {
   pending = null;
 }
 
-/** Transfer the created session's rejected turn and optional consent-gated retry to its pane. */
 export function prepareInitialTurnHandoff(
   sessionKey: string,
   item: ChatQueueItem,

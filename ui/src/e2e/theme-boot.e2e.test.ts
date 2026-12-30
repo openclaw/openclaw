@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -50,7 +51,6 @@ declare global {
   }
 }
 
-// Observe the real document and retain transient frames that a settled DOM assertion misses.
 const themeFrameObserver = `
 window.themeBootFrames = [];
 function sampleThemeFrame() {
@@ -76,7 +76,6 @@ async function assertThemeFrames(
   const { frames, stable, surfaces } = await page.evaluate(() => {
     const root = document.documentElement;
     const style = getComputedStyle(root);
-    // Serialize canvas tokens through the browser to compare computed colors.
     const sample = document.createElement("span");
     sample.style.display = "none";
     document.body.append(sample);
@@ -135,11 +134,13 @@ async function checkStartup({
   mode,
   saved,
   width,
+  custom = false,
 }: {
   system: "light" | "dark";
   mode: "light" | "dark" | "system";
   saved: boolean;
   width: number;
+  custom?: boolean;
 }) {
   let releaseAppScripts = () => {};
   await suite.withPage(
@@ -169,36 +170,42 @@ async function checkStartup({
       if (saved) {
         const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
         const prefs = { theme, themeMode: mode };
-        await page.addInitScript(
-          (entries) => {
-            if (sessionStorage.getItem("theme-boot-seeded")) {
-              return;
-            }
-            sessionStorage.setItem("theme-boot-seeded", "1");
-            for (const [key, value] of entries) {
-              localStorage.setItem(key, value);
-            }
-          },
+        const local = custom
+          ? { theme: "custom", customTheme: createImportedCustomThemeFixture() }
+          : {};
+        const scope = `${gatewayUrl}:profile:${profileId}`;
+        const records: Array<[string, string]> = [
           [
-            [
-              `openclaw.control.settings.v1:${gatewayUrl}`,
-              JSON.stringify({ gatewayUrl, ...prefs }),
-            ],
-            [
-              `openclaw.control.serverPrefs.v1:${gatewayUrl}:profile:${profileId}`,
-              JSON.stringify(prefs),
-            ],
-          ] satisfies Array<[string, string]>,
-        );
+            `openclaw.control.settings.v1:${gatewayUrl}`,
+            JSON.stringify({ gatewayUrl, ...prefs, ...local }),
+          ],
+          [`openclaw.control.serverPrefs.v1:${scope}`, JSON.stringify(prefs)],
+        ];
+        if (custom) {
+          records.push([
+            `openclaw.control.serverPrefs.retained-local.v1:${scope}`,
+            JSON.stringify({ theme: { state: "confirmed", value: "custom" } }),
+          ]);
+        }
+        await page.addInitScript((entries) => {
+          if (sessionStorage.getItem("theme-boot-seeded")) {
+            return;
+          }
+          sessionStorage.setItem("theme-boot-seeded", "1");
+          for (const [key, value] of entries) {
+            localStorage.setItem(key, value);
+          }
+        }, records);
       }
       await page.addInitScript({ content: themeFrameObserver });
-      const expectedAppearance = appearance(theme, resolvedMode);
+      const expectedAppearance = appearance(custom ? "custom" : theme, resolvedMode);
       let appScriptsReady = Promise.resolve();
       const appAssets = new URL("assets/", suite.server.baseUrl);
       await page.route(
         (url) =>
           url.origin === appAssets.origin &&
           url.pathname.startsWith(appAssets.pathname) &&
+          !url.pathname.includes("/theme-boot-") &&
           url.pathname.endsWith(".js"),
         async (route) => {
           if (route.request().resourceType() === "script") {
@@ -216,7 +223,6 @@ async function checkStartup({
         } else {
           await page.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
         }
-        // Observe pre-module paint before app boot can repair it.
         await page.waitForFunction(() => window.themeBootFrames.length >= 2);
         releaseAppScripts();
         if (saved) {
@@ -259,6 +265,49 @@ async function checkStartup({
 }
 
 suite.define(() => {
+  it("paints a saved import before the app loads and on reload", async () => {
+    await checkStartup({ system: "light", mode: "system", saved: true, width: 1280, custom: true });
+  });
+
+  it("follows system appearance while a saved catalog theme is offline", async () => {
+    await suite.withPage({ colorScheme: "dark" }, async ({ page }) => {
+      const theme = "user/indigo";
+      const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
+      const prefs = { theme, themeMode: "system" };
+      const gateway = await installMockGateway(page, {
+        awaitInitialRoster: false,
+        deferredMethods: ["themes.list"],
+        methodResponses: { "config.get": configResponse({ ui: { prefs } }, "indigo") },
+      });
+      await page.addInitScript(
+        (settings) => {
+          const key = `openclaw.control.settings.v1:${settings.gatewayUrl}`;
+          localStorage.setItem(key, JSON.stringify(settings));
+          localStorage.setItem(
+            key + ":palette",
+            JSON.stringify({
+              theme: settings.theme,
+              dark: { bg: "#261247", text: "white" },
+              light: { bg: "#d3bef0", text: "black" },
+            }),
+          );
+        },
+        { gatewayUrl, ...prefs },
+      );
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await gateway.waitForRequest("themes.list");
+      const claw = page.locator('button[data-theme-id="claw"]');
+      expect(await claw.getAttribute("aria-pressed")).toBe("false");
+      await gateway.setOnline(false);
+      const background = () =>
+        page.locator("html").evaluate((root) => getComputedStyle(root).backgroundColor);
+      expect(await background()).toBe("rgb(38, 18, 71)");
+      await page.emulateMedia({ colorScheme: "light" });
+      await twoFrames(page);
+      expect(await background()).toBe("rgb(211, 190, 240)");
+    });
+  });
+
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(
       { colorScheme: "light", viewport: { width: 1280, height: 900 } },
@@ -372,7 +421,6 @@ suite.define(() => {
             { width: 900, height: 450 },
           ]) {
             await page.setViewportSize(viewport);
-            // Discard frames from the intentional palette switch.
             await page.evaluate(() => {
               window.themeBootFrames = [];
             });
@@ -416,7 +464,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         await ready(page);
-        // With no seeded mirror, Rosé proves this tab has applied the resolved profile.
         await page.waitForFunction(
           () =>
             document.documentElement.dataset.theme === "rose" &&
@@ -451,11 +498,9 @@ suite.define(() => {
             "users.prefs.get": profileResponse,
           },
         });
-        // Keep the observed tab foreground so background rAF throttling cannot hide a flash.
         await page.bringToFront();
         await pendingPage.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
         await pendingGateway.waitForRequest("users.prefs.get");
-        // This native event must come from the sibling's nonappearance reconciliation.
         await page.waitForFunction(() => window.themeSiblingStorageObserved, undefined, {
           polling: 25,
         });

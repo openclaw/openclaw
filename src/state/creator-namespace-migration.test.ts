@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   ensureOpenClawAgentDatabaseSchema,
@@ -59,7 +60,6 @@ describe("creator namespace upgrades", () => {
         },
       );
       const databasePath = openOpenClawAgentDatabase(options).path;
-      // Retire automatic maintenance before constructing the historical snapshot.
       closeOpenClawAgentDatabasesForTest();
       const db = openNodeSqliteDatabase(databasePath);
       const backupPath = state.path("before.sqlite");
@@ -72,7 +72,8 @@ describe("creator namespace upgrades", () => {
           `UPDATE session_nodes SET entry_json = json_set(entry_json, '$.createdBy', json('{"id":"old-id","label":"Legacy label"}')) WHERE session_key = 'agent:main:legacy'`,
         );
         db.exec(`UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.createdActor.source');
-        PRAGMA user_version = 18; UPDATE schema_meta SET schema_version = 18;`);
+        PRAGMA user_version = 18;`);
+        persistAgentSchemaMetadata(db, "main", 18);
         await backup(db, backupPath);
         expect(migrate).toThrow(/maintenance/);
         const execute = db.exec.bind(db);

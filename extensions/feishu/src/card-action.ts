@@ -1,4 +1,9 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import {
+  buildPluginBindingResolvedText,
+  parsePluginBindingApprovalCustomId,
+  resolvePluginConversationBindingApproval,
+} from "openclaw/plugin-sdk/conversation-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   asDateTimestampMs,
@@ -71,7 +76,7 @@ export async function handleFeishuCardAction(params: {
   const log = runtime?.log ?? console.log;
   const chatId = event.context.chat_id?.trim();
   const callbackTarget = chatId ? `chat:${chatId}` : `user:${event.operator.open_id}`;
-  let commandDispatched = false;
+  let effectStarted = false;
   const sendNotice = (text: string) =>
     sendMessageFeishu({ cfg, to: callbackTarget, text, accountId });
   async function resolveCardActionChatType(
@@ -110,9 +115,7 @@ export async function handleFeishuCardAction(params: {
           return resolvedChatType;
         }
       }
-    } catch {
-      // Unknown classification must not select DM policy for a possible group.
-    }
+    } catch {}
     log(`feishu[${account.accountId}]: card action chat type unavailable; action refused`);
     await sendNotice(
       "⚠️ Could not verify this chat's conversation type, so this action was not run. Try clicking again later.",
@@ -131,8 +134,6 @@ export async function handleFeishuCardAction(params: {
     }
     function buildSyntheticMessageEvent(knownChatType: "p2p" | "group"): FeishuMessageEvent {
       const replyTargetMessageId = event.context.open_message_id ?? event.open_message_id;
-      // card-action-c-* IDs are temporary callback tokens, not valid Feishu message IDs.
-      // Using them as reply targets causes "Invalid ids" errors from the streaming reply API.
       const isTemporaryCardActionId = replyTargetMessageId?.startsWith("card-action-c-");
       const validReplyTargetId =
         replyTargetMessageId && !isTemporaryCardActionId ? replyTargetMessageId : undefined;
@@ -168,7 +169,7 @@ export async function handleFeishuCardAction(params: {
         },
       };
     }
-    commandDispatched = true;
+    effectStarted = true;
     await handleFeishuMessage({
       trackTask,
       cfg,
@@ -274,6 +275,19 @@ export async function handleFeishuCardAction(params: {
           await sendInvalidInteractionNotice("malformed");
           return;
         }
+        const bindingApproval =
+          envelope.a === "feishu.payload.button"
+            ? parsePluginBindingApprovalCustomId(command)
+            : null;
+        if (bindingApproval) {
+          const resolved = await resolvePluginConversationBindingApproval({
+            ...bindingApproval,
+            senderId: event.operator.open_id,
+          });
+          effectStarted = true;
+          await sendNotice(buildPluginBindingResolvedText(resolved));
+          return;
+        }
         await dispatchSyntheticCommand(agentControlText(command) ?? command, envelope.c?.t);
         return;
       }
@@ -284,8 +298,7 @@ export async function handleFeishuCardAction(params: {
 
     await dispatchSyntheticCommand(decoded.text);
   } catch (error) {
-    // Message handling owns post-dispatch failures; direct sends can safely retry.
-    if (claim.kind === "claimed" && !commandDispatched) {
+    if (claim.kind === "claimed" && !effectStarted) {
       claim.handle.release({ error });
     }
     throw error;

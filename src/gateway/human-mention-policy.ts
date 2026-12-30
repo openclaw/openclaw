@@ -1,6 +1,10 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   MAX_HUMAN_MENTIONS,
   MAX_MENTIONABLE_USERS,
@@ -21,12 +25,17 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { foldSearchCase } from "../shared/search-case.js";
 import { readUserProfileVersion } from "../state/user-profile-events.js";
+import {
+  projectUserProfileDisplay,
+  readResidentUserProfileRevision,
+} from "../state/user-profile-list.js";
 import { readUserProfileDirectory } from "../state/user-profile-reads.js";
 import {
   resolveCurrentUserProfileDisplay,
   type CurrentUserProfileDisplay,
 } from "./current-user-profile-display.js";
 import { prepareHumanMentionInvitation } from "./human-mention-invitation.js";
+import { readNotificationPage } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.contracts.js";
 import type { MentionCommittedInput } from "./mention-inbox.types.js";
 import {
@@ -40,6 +49,7 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
 import { isSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { readSessionMemberFacts } from "./session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import {
@@ -82,7 +92,6 @@ type PreparedMentionContext = {
   release: () => void;
 };
 
-/** UI labels are text, never identity or an email-address fallback. */
 export function humanMentionDisplayLabel(label: string | undefined, profileId: string): string {
   const text = label
     ?.replace(/[\p{Cc}\p{Cf}]/gu, " ")
@@ -92,6 +101,7 @@ export function humanMentionDisplayLabel(label: string | undefined, profileId: s
 }
 
 export function createHumanMentionPolicy(params: {
+  databasePath: string;
   getRuntimeConfig: () => OpenClawConfig;
   getClients: () => Iterable<GatewayClient>;
   readSessionTarget: (sessionKey: string, agentId?: string) => MentionSharingTarget | null;
@@ -99,9 +109,19 @@ export function createHumanMentionPolicy(params: {
   let active = true;
   let profileVersion = -1;
   const displays = new Map<string, CurrentUserProfileDisplay>();
+  const readResidentProfile = (id: string) =>
+    readResidentUserProfileRevision(id, params.databasePath);
+  const readDisplay = (id: string) => {
+    const profile = readResidentProfile(id);
+    return profile && projectUserProfileDisplay(profile);
+  };
   let directory: { profiles: { id: string; logins: string[] }[]; truncated: boolean } | undefined;
   let eligibleDirectory:
-    | { key: string; users: (MentionableUser & { logins: string[] })[]; truncated: boolean }
+    | {
+        key: string;
+        users: (MentionableUser & { logins: readonly string[] })[];
+        truncated: boolean;
+      }
     | undefined;
 
   function synchronizeProfileVersion(): void {
@@ -124,7 +144,9 @@ export function createHumanMentionPolicy(params: {
       return;
     }
     const version = profileVersion;
-    const prepared = await readUserProfileDirectory(MAX_DIRECTORY_PROFILES);
+    const prepared = await readUserProfileDirectory(MAX_DIRECTORY_PROFILES, {
+      path: params.databasePath,
+    });
     if (active && version === readUserProfileVersion()) {
       directory = prepared;
     }
@@ -134,8 +156,7 @@ export function createHumanMentionPolicy(params: {
     synchronizeProfileVersion();
     let profile = displays.get(profileId);
     if (!profile) {
-      profile = resolveCurrentUserProfileDisplay(profileId);
-      // Catalog hydration does not advance the profile revision; retry unresolved reads.
+      profile = resolveCurrentUserProfileDisplay(profileId, readDisplay);
       if (profile.kind === "resolved") {
         pruneMapToMaxSize(displays, MAX_DIRECTORY_PROFILES - 1);
         displays.set(profileId, profile);
@@ -186,16 +207,17 @@ export function createHumanMentionPolicy(params: {
     const admin =
       client.connect.scopes?.includes(ADMIN_SCOPE) &&
       (!policy || policy.scopes.includes(ADMIN_SCOPE));
-    // Keep connection authority even when its linked profile has broader local access.
     readerClient.connect.scopes = admin ? [ADMIN_SCOPE] : [SESSION_READ_SCOPE];
-    // The reader lives for one synchronous projection, never across an await.
     const { entryFilter } = prepareSessionSharing({ cfg, client: readerClient });
     return ok({
       profile,
       rolePolicy: policy,
       canRead: (target) =>
-        entryFilter?.(target.sessionKey, target.entry, target.membership?.has(profile.profileId)) ??
-        true,
+        entryFilter?.(
+          target.sessionKey,
+          target.entry,
+          readSessionMemberFacts(profile.profileId, target).present,
+        ) ?? true,
       canInvite: (target) =>
         admin || isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
     });
@@ -206,9 +228,8 @@ export function createHumanMentionPolicy(params: {
     target: MentionTarget,
     cfg: OpenClawConfig,
     canInvite = false,
-  ): MentionProfile | undefined {
+  ): (MentionProfile & { inviteCeiling?: SessionMemberPermissionLevel }) | undefined {
     const profile = readProfile(profileId);
-    // Administrator read access does not make incognito sessions eligible for mentions.
     if (!profile || target.entry.incognito === true || isIncognitoSessionKey(target.sessionKey)) {
       return undefined;
     }
@@ -220,24 +241,25 @@ export function createHumanMentionPolicy(params: {
     if (scopes.includes(ADMIN_SCOPE)) {
       return profile;
     }
+    const visibility = resolveSessionVisibility(target.entry);
     const access = resolveSessionMemberAccess({
       policy,
       scopes,
       creator: isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
       admin: false,
-      member: {
-        present: target.membership?.has(profile.profileId) ?? false,
-        access: target.memberAccess?.[profile.profileId],
-      },
-      visibility: resolveSessionVisibility(target.entry),
+      member: readSessionMemberFacts(profile.profileId, target),
+      visibility,
       incognito: target.entry.incognito,
     });
-    return access.canRead ||
-      (canInvite &&
-        policy?.sessions.others === "invited" &&
-        resolveSessionVisibility(target.entry) !== "draft")
-      ? profile
-      : undefined;
+    if (
+      !access.canRead &&
+      !(canInvite && policy?.sessions.others === "invited" && visibility !== "draft")
+    ) {
+      return undefined;
+    }
+    const inviteCeiling =
+      canInvite && access.role === "viewer" && policy?.sessions.maxInvitedAccess;
+    return inviteCeiling ? { ...profile, inviteCeiling } : profile;
   }
 
   function resolveContext(
@@ -480,8 +502,6 @@ export function createHumanMentionPolicy(params: {
       if (!sender || !requesterId || readProfile(requesterId)?.profileId !== sender.profileId) {
         return new Set();
       }
-      // Recovery retains the authenticated sender, not the original socket.
-      // Delivery uses current connections without borrowing invitation authority.
       const cfg = params.getRuntimeConfig();
       return new Set(
         [...params.getClients()].flatMap((connected) => {
@@ -520,23 +540,32 @@ export function createHumanMentionPolicy(params: {
         return context;
       }
       const { target, profile, canInvite } = context.value;
-      if (!directory) {
-        throw new Error("The mention directory has not been prepared.");
-      }
-      // Keystrokes reuse one bounded eligible roster; identity/session/role changes replace it.
       const key = JSON.stringify([
         profileVersion,
+        input.profileId,
         target,
         canInvite,
         target.membership && [...target.membership].toSorted(),
         cfg.gateway?.roles,
       ]);
       if (eligibleDirectory?.key !== key) {
-        const users = directory.profiles.flatMap(({ id, logins }) => {
+        const source = input.profileId
+          ? {
+              profiles: [
+                {
+                  id: input.profileId,
+                  logins: readResidentProfile(input.profileId)?.githubLogins ?? [],
+                },
+              ],
+              truncated: false,
+            }
+          : directory;
+        if (!source) {
+          throw new Error("The mention directory has not been prepared.");
+        }
+        const users = source.profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
-          const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
-          const ceiling =
-            policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined;
+          const ceiling = candidate?.inviteCeiling;
           const levels = ["read", "suggest", "send"] as const;
           return candidate
             ? [
@@ -549,14 +578,15 @@ export function createHumanMentionPolicy(params: {
                   avatarUrl: candidate.avatarUrl,
                   logins,
                   online: false,
-                  ...(canInvite && ceiling
+                  invitePending: candidate.invitePending,
+                  ...(ceiling
                     ? { inviteAccessOptions: levels.slice(0, levels.indexOf(ceiling) + 1) }
                     : {}),
                 },
               ]
             : [];
         });
-        eligibleDirectory = { key, users, truncated: directory.truncated };
+        eligibleDirectory = { key, users, truncated: source.truncated };
       }
       const query = foldSearchCase(input.query?.trim().toLocaleLowerCase() ?? "");
       const users = eligibleDirectory.users.filter(
@@ -584,16 +614,33 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
-      const projected = users.map((candidate) => ({
-        profileId: candidate.profileId,
-        displayName:
-          (names.get(candidate.displayName) ?? 0) > 1
-            ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
-            : candidate.displayName,
-        avatarUrl: candidate.avatarUrl,
-        online: online.has(candidate.profileId),
-        inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
-      }));
+      const showsInvitePending = hasGatewayClientCap(
+        client?.connect?.caps,
+        GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+      );
+      const projected = users.map((candidate) => {
+        const user: {
+          profileId: string;
+          displayName: string;
+          avatarUrl: typeof candidate.avatarUrl;
+          online: boolean;
+          invitePending?: true;
+          inviteAccessOptions: typeof candidate.inviteAccessOptions;
+        } = {
+          profileId: candidate.profileId,
+          displayName:
+            (names.get(candidate.displayName) ?? 0) > 1
+              ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
+              : candidate.displayName,
+          avatarUrl: candidate.avatarUrl,
+          online: online.has(candidate.profileId),
+          inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
+        };
+        if (showsInvitePending && candidate.invitePending) {
+          user.invitePending = true;
+        }
+        return user;
+      });
       const ranking = prepared?.readRanking?.();
       const speakers = new Map<string, number>();
       for (const record of ranking?.participants ?? []) {
@@ -602,7 +649,6 @@ export function createHumanMentionPolicy(params: {
           record.contributionCount > 0 &&
           record.lastPromptedAt !== null
         ) {
-          // Profile merges retain historical contribution IDs; combine their latest sent times.
           const profileId = readProfile(record.identity.id)?.profileId;
           if (profileId) {
             speakers.set(
@@ -612,8 +658,6 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
-      // Rank before truncation: a current-chat speaker must not be lost to global names.
-      // Silent members follow speakers; presence and names remain the stable fallback.
       projected.sort(
         (left, right) =>
           Number(speakers.has(right.profileId)) - Number(speakers.has(left.profileId)) ||
@@ -644,9 +688,10 @@ export function createHumanMentionPolicy(params: {
         return context;
       }
       const { target, profile, canInvite } = context.value;
+      const page = readNotificationPage(input);
       const recipients = new Set<string>();
       for (const id of profileIds) {
-        const candidate = recipientProfile(id, target, cfg, canInvite);
+        const candidate = recipientProfile(id, target, cfg, canInvite && !page);
         if (
           !candidate ||
           candidate.profileId === profile.profileId ||
@@ -655,7 +700,9 @@ export function createHumanMentionPolicy(params: {
           return err(
             errorShape(
               ErrorCodes.INVALID_REQUEST,
-              "One or more mentioned people are unavailable. Select the recipients again.",
+              page
+                ? "Select someone who can already read this conversation."
+                : "One or more mentioned people are unavailable. Select the recipients again.",
             ),
           );
         }

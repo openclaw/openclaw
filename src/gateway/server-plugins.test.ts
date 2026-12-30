@@ -924,6 +924,31 @@ describe("loadGatewayPlugins", () => {
   );
 
   test.each([
+    { method: "sessions.list", params: {}, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "session_status" }, completionOwner: "caller" },
+    { method: "tools.invoke", params: { name: "sessions_send" }, completionOwner: "invalid" },
+  ])(
+    "rejects completion ownership misuse before dispatch: $method $params $completionOwner",
+    async ({ method, params, completionOwner }) => {
+      const runtime = await loadPluginRuntimeForTest(
+        addLoadedPlugin(createRegistry([]), { id: "google-meet" }),
+        createTestContext("plugin-completion-invalid"),
+      );
+      await expect(
+        gatewayRequestScopeModule.withPluginRuntimePluginScope(
+          { pluginId: "google-meet", pluginOrigin: "bundled" },
+          () =>
+            runtime.gateway.request(method, params, {
+              // @ts-expect-error JavaScript plugins can bypass the public literal type.
+              completionOwner,
+            }),
+        ),
+      ).rejects.toThrow('completionOwner must be "caller" on a tools.invoke sessions_send request');
+      expect(handleGatewayRequest).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
     { pluginId: "community-plugin", reason: /Plugin "community-plugin" is neither\./ },
     { pluginId: undefined, reason: /This call carries no plugin identity\./ },
   ])("explains the Gateway refusal for plugin identity $pluginId", async ({ pluginId, reason }) => {
@@ -1894,4 +1919,3 @@ describe("loadGatewayPlugins", () => {
     await expect(runtime.waitForRun({ runId: "plugin-run-wait" })).resolves.toEqual(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

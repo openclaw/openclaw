@@ -358,6 +358,40 @@ it("persists an execution identity for a done-only async length response", async
   expect(result.at(-1)).toMatchObject(fixtures.expectedToolResult("lookup", false));
 });
 
+it("settles the fragment without publishing a delta when its start aborts the run", async () => {
+  const response = createAssistantMessageEventStream();
+  const lookup = call("lookup");
+  const text = { type: "text" as const, text: "answer" };
+  const agent = new Agent({
+    initialState: { model, tools: [tool("lookup", async () => ({ content: [], details: {} }))] },
+    streamFn: () => response,
+  });
+  const events: AgentEvent[] = [];
+  let starts = 0;
+  agent.subscribe((event) => {
+    events.push(event);
+    if (event.type === "message_start" && event.message.role === "assistant") {
+      starts += 1;
+      if (starts === 2) {
+        agent.abort();
+      }
+    }
+  });
+  const run = agent.prompt("look up");
+  cleanup(run, [response]);
+  startCalls(response, [lookup]);
+  response.push(textDelta(1, text.text, assistant([lookup, text])));
+  fixtures.finishMessageStream(response, assistant([lookup, text], "aborted"), "aborted");
+  await run;
+  expect(starts).toBe(2);
+  expect(events.some(isTextDelta)).toBe(false);
+  expect(assistants(agent.state.messages).at(-1)).toMatchObject({
+    content: [text],
+    stopReason: "aborted",
+  });
+  expect(agent.state.streamingMessage).toBeUndefined();
+});
+
 it("persists async calls before admission and keeps the live answer visible through tool completion", async () => {
   const gate = createDeferred();
   const lookupStarted = createDeferred();
@@ -418,7 +452,6 @@ it("persists async calls before admission and keeps the live answer visible thro
   await wait(textUpdated.promise);
   expect(agent.state.streamingMessage).toMatchObject({ role: "assistant", content: [text] });
   pushCall(response, ordinary, 2, assistant([source, text, ordinary]));
-  // Let the queued ordinary call reach the scheduler before checking it stayed deferred.
   await setImmediate();
   expect(ordinaryExecute).not.toHaveBeenCalled();
   expect(events.find(isTextDelta)).toMatchObject({
@@ -486,7 +519,6 @@ it.each(["aborted", "output-limit"] as const)(
       gate.resolve();
     }
     await wait(waitForMessage((m) => m.role === "assistant" && m.stopReason === stopReason));
-    // Give finalization a turn to expose a missing persistence await while the gate is held.
     await setImmediate();
     expect(events.at(-1)?.type).not.toBe("agent_end");
     gate.resolve();
@@ -532,8 +564,6 @@ it.each([
     const claimYield = vi.fn(
       createRequesterYieldCallback({
         requesterAgentId: "diagnostic",
-        // This loop fixture owns a runtime completion; native child admission
-        // is covered at the requester boundary, not inferred from a fake key.
         claimYieldCompletion: () => true,
       }),
     );
@@ -565,7 +595,6 @@ it.each([
     const { persisted, run, waitForMessage } = runFixture({
       tools: [lookup, yieldTool],
       config: {
-        // Mirror the production session hook that classifies structured tool errors.
         afterToolCall: async ({ result }) => ({ isError: isToolResultError(result) }),
       },
       signal: controller.signal,
@@ -739,7 +768,6 @@ describe("repetition stop at the stream owner", () => {
       const response = await fixtures.captureToolLoop({
         prompt: fixtures.user(),
         tools: [],
-        // Every event is queued before the loop reads one: each snapshot already holds all chunks.
         streamFn: () => {
           const message = fixtures.makeAssistantMessage(content);
           return fixtures.reply(message, [
@@ -772,7 +800,6 @@ describe("repetition stop at the stream owner", () => {
   it("quarantines a same-length rewrite that a delta event carries", async () => {
     const head = variedRows.slice(0, 20_000);
     const tail = variedRows.slice(20_000, loop.length);
-    // The provider rewrites earlier text into a loop; only the length matches an append.
     const rewritten = fixtures.makeAssistantMessage([{ type: "thinking", thinking: loop }]);
     const { run, events } = fixtures.captureToolLoop({
       prompt: fixtures.user(),

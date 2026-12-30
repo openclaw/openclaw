@@ -7,7 +7,6 @@ import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { onOperatorRolePolicyChanged } from "../operator-role-policy.js";
 import type { AuthorityRefusal } from "./authority-result.js";
 
-/** A role grant the authority refuses after the owner's statement verified. */
 class MemberRoleRefusal extends Error {
   constructor(
     readonly code: "role_undefined" | "sandbox_unavailable",
@@ -24,7 +23,6 @@ export function refuseMemberRole(error: unknown): AuthorityRefusal {
   throw error;
 }
 
-/** The role a MembershipChange moves an existing member to, if it is a role change. */
 function changedMemberRole(input: unknown): string | undefined {
   const change = parseStatement(input, "MembershipChange");
   return change.ok && change.statement.body.target.op === "set_role"
@@ -32,7 +30,6 @@ function changedMemberRole(input: unknown): string | undefined {
     : undefined;
 }
 
-/** Validate the target role once when the queued owner-signed change starts. */
 export function assertMemberRoleDefined(input: unknown) {
   const change = parseStatement(input, "MembershipChange");
   const target =
@@ -52,18 +49,11 @@ export function assertMemberRoleDefined(input: unknown) {
   return target;
 }
 
-/** The role an InviteCap grants when redeemed. */
 function invitedMemberRole(cap: unknown): string | undefined {
   const parsed = parseStatement(cap, "InviteCap");
   return parsed.ok ? parsed.statement.body.role : undefined;
 }
 
-/**
- * Refuses granting a role that requires a sandbox while that sandbox cannot start, so the
- * owner sets up sandboxing before inviting or moving anyone to the role. Runs on the write
- * queue after the statement verified, so grants keep their order and forged statements
- * never reach the engine; the probes are time-bounded.
- */
 export async function assertSandboxGrantReady(grant: unknown): Promise<void> {
   const role = changedMemberRole(grant) ?? invitedMemberRole(grant);
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
@@ -81,8 +71,6 @@ export async function assertSandboxGrantReady(grant: unknown): Promise<void> {
   }
 }
 
-// A member whose role changed reconnects, so their Gateway connections pick up the
-// new role's scope ceiling instead of keeping the one granted at connect.
 export function roleChangeDisconnects(
   before: AuthorityState,
   after: AuthorityState,
@@ -94,7 +82,6 @@ export function roleChangeDisconnects(
   return peerKeys.length > 0 ? [{ type: "disconnect", peer_keys: peerKeys }] : [];
 }
 
-/** Refresh the display label and Discovery mirror when the profile authority changes. */
 export function publishMemberProfileRoleChanges(params: {
   enabled: () => boolean;
   changed: () => void;

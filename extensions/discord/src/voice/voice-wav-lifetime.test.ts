@@ -16,7 +16,6 @@ vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => {
   return {
     ...actual,
     resolvePreferredOpenClawTmpDir: () => workspace.rootDir,
-    // The receive owner must observe leave before its awaited WAV write returns.
     tempWorkspace: async (options: Parameters<typeof actual.tempWorkspace>[0]) => {
       workspace.beforeCreate?.();
       const temporary = await actual.tempWorkspace(options);

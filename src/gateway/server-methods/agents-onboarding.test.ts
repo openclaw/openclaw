@@ -166,7 +166,7 @@ it("prepares Template chat without a canned assistant greeting or model run", as
   });
 });
 
-it("asks for one of four roles in plain text without tools", async () => {
+it("dispatches the four-role onboarding question without tools", async () => {
   const release = vi.fn();
   const work = new AsyncWorkScope();
   const options = invocation(cfg, "pt-BR");
@@ -186,13 +186,16 @@ it("asks for one of four roles in plain text without tools", async () => {
 
   const [request, , internalOptions] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toContain("pt-BR");
-  expect(request.params.message).toContain("Ask the user in plain text");
-  expect(request.params.message).toContain("introduction has already been saved");
-  expect(request.params.message).not.toContain("Ask User");
-  expect(request.params.message).not.toContain("JSON");
+  expect(request.params.message).toContain("Ask only about the role in this opening turn");
+  expect(request.params.message).toContain("After the user replies, ask one open-ended follow-up");
+  expect(request.params.message).toContain("Continue with this existing agent");
+  for (const role of ["Chief of staff", "Researcher", "Writer", "Reviewer"]) {
+    expect(request.params.message).toContain(role);
+  }
   expect(request.params).toMatchObject({
     sessionKey: "agent:bot-stable:home",
     agentId: "bot-stable",
+    idempotencyKey: "agents.create:bot-stable:onboarding-question",
     deliver: false,
     suppressCommandInterpretation: true,
     systemInputProvenance: {
@@ -200,11 +203,6 @@ it("asks for one of four roles in plain text without tools", async () => {
       sourceTool: "agents_create_onboarding",
     },
   });
-  expect(request.params.message).toContain("What role would you like me to take on?");
-  expect(request.params.message).toMatch(/do not offer a team/i);
-  expect(request.params.message).toContain("Ask only about the role in this opening turn");
-  expect(request.params.message).toContain("do not ask for their goal");
-  expect(request.params.message).toContain("one open-ended follow-up");
   expect(internalOptions).toMatchObject({
     transcript: { display: false },
     toolsAllow: [],
@@ -213,7 +211,7 @@ it("asks for one of four roles in plain text without tools", async () => {
   expect(waitForAgentJob).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
 });
-it("starts one normal Template personality greeting without the four-role question or tools", async () => {
+it("waits for a fresh tool-free greeting on each import of the same Template agent", async () => {
   const release = vi.fn();
   const options = invocation();
   options.sessionMutationAuthorization = {
@@ -225,21 +223,31 @@ it("starts one normal Template personality greeting without the four-role questi
   await startAgentOnboardingConversation(options, "scout", "agent:scout:home", "template");
   expect(sendInternalChat).toHaveBeenCalledOnce();
   const [request, , internal] = sendInternalChat.mock.calls[0]!;
-  expect(request.params.message).toContain("SOUL personality");
-  expect(request.params.message).toContain("installer owns all remaining declared setup");
-  expect(request.params.message).not.toContain("What role would you like me to take on?");
+  expect(request.params.message).toContain("SOUL");
+  expect(request.params.message).toContain("Use the role provided by the Template");
+  expect(request.params.message).toContain("Leave the remaining setup to the shared installer");
+  expect(request.params.message).not.toMatch(/setup is continuing|pending|integrations|schedules/i);
   expect(request.params.message).not.toContain("Chief of staff");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
     sourceTool: "agents_create_onboarding",
   });
-  expect(internal).toMatchObject({ transcript: { display: false }, toolsAllow: [] });
+  expect(internal).toMatchObject({
+    transcript: { display: false },
+    toolsAllow: [],
+    deferWorkspaceBootstrap: true,
+  });
   expect(waitForAgentJob).toHaveBeenCalledWith({
-    runId: "agents.create:scout:template-greeting",
+    runId: request.params.idempotencyKey,
     source: "chat",
     timeoutMs: 120_000,
   });
   expect(release).toHaveBeenCalledOnce();
+
+  await startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template");
+  expect(sendInternalChat.mock.calls[1]![0].params.idempotencyKey).not.toBe(
+    request.params.idempotencyKey,
+  );
 });
 
 it("runs a chat-based Template opening hidden, under the agent's own tool policy", async () => {
@@ -255,7 +263,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
   );
   const [request] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toBe("Fixture setup prompt");
-  // Inherit the selected model's policy: a nonreasoning model cannot accept explicit low effort.
   expect(request.params).not.toHaveProperty("thinking");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
@@ -268,7 +275,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
     timeoutMs: 172_860_000,
   });
   const internal = sendInternalChat.mock.calls[0]![2];
-  // No runtime allowlist: an empty one would remove automations, plugins and message.
   expect(internal).toEqual({
     transcript: { display: false },
     deferWorkspaceBootstrap: true,
@@ -327,8 +333,18 @@ it("reconciles an exact unpublished session when preparation throws after commit
   });
 });
 
+it("lets a reviewed import continue when the admitted greeting is still pending", async () => {
+  sendInternalChat.mockReset().mockImplementation(async (request: GatewayRequestHandlerOptions) => {
+    request.respond(true, { status: "started" });
+  });
+  waitForAgentJob.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const open = (prompt?: string) =>
+    startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template", prompt);
+  await expect(open()).resolves.toBe("greeting-pending");
+  await expect(open("Run setup")).rejects.toThrow(/Template opening/);
+});
+
 it.each([
-  null,
   { status: "error", error: "Fixture provider failed" },
   { status: "ok", terminalReply: { disposition: "silent" } },
 ])("does not report the Template opening ready without visible output: %j", async (terminal) => {

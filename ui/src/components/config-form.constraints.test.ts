@@ -102,8 +102,6 @@ describe("config form schema constraints", () => {
         (3n * step) / 32n,
       ]);
       for (const offset of offsets) {
-        // Binary doubles have this spacing above the power of two and half below it.
-        // This oracle does not parse the decimal text whose rounding we are checking.
         const exact = offset % (offset < 0n ? step / 2n : step) === 0n;
         for (const sign of [-1n, 1n]) {
           const value = (sign * (base + offset)).toString();

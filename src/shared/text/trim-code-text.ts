@@ -1,6 +1,5 @@
 import { findCodeRegions } from "./code-ranges.js";
 
-/** Trim surrounding padding without removing Markdown block indentation. */
 export function trimTextPreservingCode(
   text: string,
   mode: "start" | "both" = "both",
@@ -29,15 +28,12 @@ export function trimTextPreservingCode(
   return trimmed;
 }
 
-/** Recombine non-streamed text without destroying Markdown's meaningful indentation. */
 export function combineNonStreamingReplyParts(parts: readonly string[]): string {
   let combined = "";
   for (const part of parts) {
     if (!part.trim()) {
       continue;
     }
-    // Outbound media normalization trims a chunk's trailing newline, so an
-    // indented following chunk still needs its original single-line boundary.
     const separator =
       !combined || /[\r\n]$/.test(combined) || /^[\r\n]/.test(part)
         ? ""

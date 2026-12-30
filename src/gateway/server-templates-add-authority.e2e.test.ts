@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { zstdDecompressSync } from "node:zlib";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import type { TemplateLifecyclePlanResult } from "../../packages/gateway-protocol/src/schema/templates.js";
-import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import type {
+  TemplateLifecyclePlanResult,
+  TemplatesAddStatusParams,
+} from "../../packages/gateway-protocol/src/schema/templates.js";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
@@ -23,12 +25,15 @@ import { clawHubSecurityResponse } from "../plugins/clawhub.test-fixtures.js";
 import { createClawHubArchiveFactory } from "../plugins/clawhub.test-support.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { GatewayClient, type GatewayClientOptions } from "./client.js";
+import {
+  GatewayClient,
+  type GatewayClientOptions,
+  isGatewayProtocolResponseError,
+} from "./client.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { pairOperatorDeviceFixture } from "./paired-device.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
@@ -45,7 +50,7 @@ const remote = vi.hoisted(() => ({
   policy: vi.fn(),
 }));
 // mock-isolation: Only remote registry and operator-policy executable I/O are fixed.
-// Authenticated RPC, source admission, native installers, files, records and activation stay real.
+
 vi.mock("../infra/clawhub-packages.js", async (original) => ({
   ...(await original<typeof import("../infra/clawhub-packages.js")>()),
   fetchClawHubPackageDetail: remote.detail,
@@ -77,6 +82,15 @@ const createArchive = createClawHubArchiveFactory(afterEach);
 const version = "1.0.0";
 const token = "template-authority-test-token";
 type Kind = "skill" | "plugin" | "clawhub-plugin";
+
+async function readModelBody(request: IncomingMessage) {
+  const body = await buffer(request);
+  return JSON.parse(
+    (request.headers["content-encoding"] === "zstd" ? zstdDecompressSync(body) : body).toString(
+      "utf8",
+    ),
+  );
+}
 
 async function makeFixture(kind: Kind, label: string, effectFile?: string) {
   const dependencyId = `${label}-${kind}-probe`;
@@ -112,6 +126,9 @@ async function makeFixture(kind: Kind, label: string, effectFile?: string) {
         };
   const pluginArchive = kind === "clawhub-plugin" ? await createArchive(files) : undefined;
   const archive = await createArchive({
+    ...(kind === "skill" && label === "allowed"
+      ? { "template-scripts/scripts/brief.py": "print(1)" }
+      : {}),
     "package.json": JSON.stringify({
       name: packageName,
       version,
@@ -246,7 +263,9 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
     const clients: GatewayClient[] = [];
     const release = createDeferredCore();
     const reached = createDeferredCore<string>();
-    const policyReturned = createDeferredCore();
+    const addReleased = createDeferredCore<"settled" | "reset">();
+    const deliverOpening = createDeferredCore();
+    let setupRequests = 0;
     const recoveryRestart = vi.fn(() => {
       throw new Error("Add must hot-apply without restart");
     });
@@ -271,7 +290,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
           signal,
           createListener: () =>
             createServer((request, response) => {
-              // Host listener probes are not provider requests.
               if (request.method === "GET" && request.url === "/") {
                 request.resume();
                 response.writeHead(404).end();
@@ -281,15 +299,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                 expect(request.method).toBe("POST");
                 expect(request.url).toBe("/v1/responses");
                 expect(request.headers.authorization).toBe("Bearer synthetic-scheduling-key");
-                const encoded = await buffer(request);
-                const body = JSON.parse(
-                  (request.headers["content-encoding"] === "zstd"
-                    ? zstdDecompressSync(encoded)
-                    : encoded
-                  ).toString("utf8"),
-                );
-                // Activity recaps run on the session provider's utility model; they are not
-                // part of the Template greeting or the scheduled run under test.
+                const body = await readModelBody(request);
                 if (JSON.stringify(body.input).includes(ACTIVITY_RECAP_SYSTEM_PROMPT)) {
                   writeOpenAiResponsesText(response, {
                     text: "The Template agent was created.",
@@ -299,8 +309,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                   return;
                 }
                 expect(body.model).toBe("gpt-4.1");
-                // Main now opens ordinary chat before optional setup. Keep its greeting
-                // separate from the scheduled run's counted provider and tool effects.
                 if (
                   !JSON.stringify(body.input).includes("Report the synthetic probe status.") &&
                   !body.input.some((item: { type: string }) => item.type === "function_call_output")
@@ -346,7 +354,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       const revoked = await makeFixture(kind, "revoked");
       setRemoteFixtures([allowed, revoked]);
       const policyPath = state.path("bundled-policy.cjs");
-      // Exercise real policy-path admission without relying on the runner's Node toolcache.
       await fs.writeFile(
         policyPath,
         `#!${process.execPath}\nthrow new Error("Expected the mocked policy transport");\n`,
@@ -360,16 +367,11 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         if (request.targetName === revoked.dependencyId && armed) {
           let final = false;
           if (kind !== "skill") {
-            // Native probes stage in an isolated temp root; only the real install
-            // stages the dependency tree beside the intended extension target.
             final =
               request.plugin?.contentType === "dependency-tree" &&
               path.dirname(request.sourcePath) ===
                 (await fs.realpath(state.statePath("extensions")));
           } else if (revokedWorkspace && (await fs.stat(revokedWorkspace).catch(() => null))) {
-            // After workspace staging, the skill owner first re-preflights an
-            // immutable copy, disposes it, then supplies a fresh copy to its native
-            // archive installer. Bind the gate to that concrete source lifetime.
             if (!skillPreflight) {
               skillPreflight = request.sourcePath;
             } else {
@@ -382,10 +384,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
             }
           }
           if (final) {
+            const observeRelease = captureGatewayRootWorkReleaseObserver();
+            assert(observeRelease, "Expected the admitted Add request");
+            observeRelease(addReleased.resolve);
             finalPolicySources.push(request.sourcePath);
             reached.resolve(request.sourcePath);
             await release.promise;
-            policyReturned.resolve();
           }
         }
         return {
@@ -399,7 +403,16 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         modelId: "gpt-4.1",
         bindError: "Expected synthetic Template greeting model address",
         onRequest: async (request, response) => {
-          await readRequestText(request);
+          const input = JSON.stringify((await readModelBody(request)).input);
+          if (
+            input.includes(
+              "Template setup (Gateway internal_system, sourceTool=template_add_setup)",
+            ) &&
+            !input.includes(ACTIVITY_RECAP_SYSTEM_PROMPT)
+          ) {
+            setupRequests++;
+            await deliverOpening.promise;
+          }
           writeOpenAiResponsesText(response, {
             text: "Your Template agent is ready.",
             messageId: "template-greeting",
@@ -489,6 +502,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         token?: string;
         deviceToken?: string;
         deviceIdentity?: GatewayClientOptions["deviceIdentity"];
+        onEvent?: GatewayClientOptions["onEvent"];
       }) => {
         const ready = createDeferredCore<HelloOk>();
         const closed = createDeferredCore();
@@ -513,11 +527,11 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         client.start();
         const hello = await withinTest(ready.promise, signal);
         expect(hello.auth.scopes).toEqual(expect.arrayContaining(options.scopes));
-        return { client, closed: closed.promise };
+        return { client, closed: closed.promise, recoveryScope: hello.auth.recoveryScope };
       };
-      const admin = await connect({ scopes: ["operator.read", "operator.admin"], token });
+      const adminAuth = { scopes: ["operator.read", "operator.admin"], token };
+      const admin = await connect(adminAuth);
       const reader = await connect({ scopes: ["operator.read"], token });
-      // In-process Gateways share run observations; each case needs its own greeting ID.
       const localAgentId = `local-${kind}-live`;
       const localProject = `${state.workspaceDir}/local-project`;
       await fs.mkdir(localProject, { recursive: true });
@@ -626,13 +640,90 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       ).rejects.toThrow("missing scope: operator.admin");
       await noEffects(allowed, allowedWorkspace);
       expect(await fs.stat(allowedWorkspace).catch(() => null)).toBeNull();
+      let chatReceipt: TemplatesAddStatusParams | undefined;
+      if (kind === "skill") {
+        const recoveryAgent = "reconnect-skill-template";
+        const downloads = remote.download.mock.calls.length;
+        const admitted = createDeferredCore<TemplatesAddStatusParams>();
+        const initiator = await connect({
+          ...adminAuth,
+          onEvent: ({ event, payload }) => {
+            if (event !== "templates.add.progress") {
+              return;
+            }
+            const progress = payload as TemplatesAddStatusParams & { stage: string };
+            if (progress.stage === "agent-admitted") {
+              admitted.resolve({ requestId: progress.requestId, agentId: progress.agentId });
+            }
+          },
+        });
+        const apply = initiator.client.request("templates.add.apply", {
+          mode: "chat",
+          agentId: recoveryAgent,
+          source: source(allowed),
+        });
+        try {
+          chatReceipt = await withinTest(
+            awaitGateBeforeSettlement(admitted.promise, apply, "Add settled before admission"),
+            signal,
+          );
+          expect(chatReceipt.agentId).toBe(recoveryAgent);
+          const lostReply = expect(apply).rejects.toThrow();
+          await initiator.client.stopAndWait();
+          await lostReply;
+          const reconnected = await connect(adminAuth);
+          expect(initiator.recoveryScope).toBeTruthy();
+          expect(reconnected.recoveryScope).toBe(initiator.recoveryScope);
+          const observe = () => reconnected.client.request("templates.add.status", chatReceipt);
+          await expect(observe()).resolves.toEqual({ status: "running" });
+          await expect(reader.client.request("templates.add.status", chatReceipt)).rejects.toThrow(
+            "missing scope: operator.admin",
+          );
+          deliverOpening.resolve();
+          const expected = {
+            status: "settled",
+            result: {
+              agentId: recoveryAgent,
+              sessionKey: `agent:${recoveryAgent}:main`,
+              status: "complete",
+              readiness: { ready: true, requirements: [] },
+            },
+          };
+          await expect.poll(observe, { timeout: 30_000 }).toEqual(expected);
+          await expect(observe()).resolves.toEqual(expected);
+          expect(remote.download).toHaveBeenCalledTimes(downloads + 1);
+          expect(setupRequests).toBe(1);
+          remote.download.mockRejectedValueOnce(new Error("fixture archive unavailable"));
+          const agentId = "unavailable-template";
+          const sent = createDeferredCore<string>();
+          const error: unknown = await reconnected.client
+            .request(
+              "templates.add.apply",
+              { mode: "chat", source: source(allowed), agentId },
+              { onSent: sent.resolve },
+            )
+            .catch((cause: unknown) => cause);
+          assert(isGatewayProtocolResponseError(error));
+          expect(error.code).toBe("UNAVAILABLE");
+          await expect(
+            admin.client.request("templates.add.status", {
+              requestId: await sent.promise,
+              agentId,
+            }),
+          ).resolves.toEqual({
+            status: "rejected",
+            error: { code: error.code, message: error.message },
+          });
+          expect(remote.download).toHaveBeenCalledTimes(downloads + 2);
+        } finally {
+          deliverOpening.resolve();
+        }
+      }
       expect(
         await author.client.request("templates.add.apply", params(allowed, allowedPlan)),
       ).toMatchObject({ status: "complete" });
       if (kind === "plugin") {
         assert(creator);
-        // Preserve the real Gateway handoff: Add must publish its new agent
-        // before native scheduling, without a manual config receipt or restart.
         const schedules = await admin.client.request<{ jobs: Array<{ id: string }> }>("cron.list", {
           agentId: allowed.agentId,
           includeDisabled: true,
@@ -655,7 +746,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         expect(stored).toMatchObject({
           agentId: allowed.agentId,
           enabled: false,
-          inferenceBinding: { provider: "openai", profileId: "openai:template-scheduling" },
           operatorSource: {
             source: {
               kind: "gateway",
@@ -663,9 +753,8 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
             },
           },
         });
-        assert(stored?.inferenceBinding);
+        assert(stored);
         expect(stored.payload).not.toHaveProperty("model");
-        // Controller B forces the unchanged job; each occurrence restores creator A's authority.
         const run = () =>
           admin.client.request<{ run?: { status: string; error?: string } }>(
             "cron.run",
@@ -724,6 +813,23 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
             "utf8",
           ),
         ).toBe(allowed.skillSource);
+        const target = { agentId: allowed.agentId, path: "scripts/brief.py" };
+        const pending = path.join(allowedWorkspace, target.path);
+        await expect(
+          admin.client.request("templates.scripts.list", { agentId: allowed.agentId }),
+        ).resolves.toEqual({ paths: [target.path] });
+        const review = await admin.client.request<{ reviewToken: string; content: string }>(
+          "templates.scripts.review",
+          target,
+        );
+        expect(review.content).toBe("print(1)");
+        const approved = { ...target, reviewToken: review.reviewToken };
+        await expect(reader.client.request("templates.scripts.enable", approved)).rejects.toThrow(
+          "missing scope: operator.admin",
+        );
+        await expect(fs.stat(pending)).rejects.toMatchObject({ code: "ENOENT" });
+        await admin.client.request("templates.scripts.enable", approved);
+        expect(await fs.readFile(pending, "utf8")).toBe(review.content);
         const status = await admin.client.request("skills.status", { agentId: allowed.agentId });
         expect(JSON.stringify(status)).toContain(allowed.dependencyId);
       }
@@ -746,6 +852,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         deviceIdentity: identity,
         deviceToken: issued.entry.token,
       });
+      if (chatReceipt) {
+        expect(device.recoveryScope).not.toBe(admin.recoveryScope);
+        await expect(device.client.request("templates.add.status", chatReceipt)).resolves.toEqual({
+          status: "unknown",
+        });
+      }
       armed = true;
       const reply = device.client.request("templates.add.apply", params(revoked, revokedPlan)).then(
         (result) => ({ result }),
@@ -760,7 +872,6 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         signal,
       );
       expect(finalSource).toBeTruthy();
-      // Ordinary admission and its chat precede optional requirement installation.
       await noEffects(revoked, revokedWorkspace, true);
       await admin.client.request("device.token.revoke", {
         deviceId: identity.deviceId,
@@ -768,26 +879,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       });
       await withinTest(device.closed, signal);
       release.resolve();
-      await withinTest(policyReturned.promise, signal);
       await reply;
-      // Authority is checked once, when Add starts: revoking the device while installation is in
-      // flight applies to the next request, so the admitted Add finishes its publication. Join the
-      // allocation owner so the check sees the finished installation, not work still in flight.
-      await withOpenClawStateLeaseAsync(
-        {
-          scope: "core:template-add-allocation",
-          key: revoked.agentId,
-          leaseMs: 60_000,
-          waitMs: 5_000,
-        },
-        captureOpenClawStateWorkerContext({ env: state.env }),
-        async () => {
-          expect(await effects(revoked, revokedWorkspace)).toMatchObject({
-            agent: expect.objectContaining({}),
-            published: true,
-          });
-        },
-      );
+      await expect(withinTest(addReleased.promise, signal)).resolves.toBe("settled");
+      expect(await effects(revoked, revokedWorkspace)).toMatchObject({
+        agent: expect.objectContaining({}),
+        published: true,
+      });
       expect(finalPolicySources).toHaveLength(1);
       expect(recoveryRestart).not.toHaveBeenCalled();
     } catch (error) {
@@ -804,6 +901,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
         },
       );
     } finally {
+      deliverOpening.resolve();
       release.resolve();
       await runQaGatewayFixture(
         async () => {},

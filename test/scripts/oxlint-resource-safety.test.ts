@@ -19,14 +19,11 @@ it("the canonical CI scripts selection rejects unsafe test and root-script inven
     path.join(root, "test/safe.ts"),
     'import fs from "node:fs"; fs.readdirSync("root", { recursive: false });',
   );
-  // No source paths are passed to the selector: this is the same --only=scripts
-  // selection used by CI when hosted jobs own all core and extension stripes.
   const shards = filterOxlintShards(
     createOxlintShards({ cwd: root, env: {}, splitCore: false }),
     new Set(["scripts"]),
   );
   const selected = shards.find((shard) => shard.name === "scripts:resource-safety");
-  expect(selected, "CI must own the resource-safety lane").toBeDefined();
   if (!selected) {
     throw new Error("missing resource-safety lane");
   }

@@ -18,6 +18,7 @@ import { resetCommandQueueStateForTest } from "../../process/command-queue.test-
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { observeSettlement } from "../promise-settlement.test-support.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -349,21 +350,17 @@ describe("runContextEngineMaintenance", () => {
       const f = backgroundSession("session-queued-abort");
       const { sessionKey } = f;
       const lane = `context-engine-turn-maintenance:${sessionKey}`;
-      const releaseLane = createDeferred();
-      const laneStarted = createDeferred();
-      const laneBlocker = enqueueCommandInLane(lane, async () => {
-        laneStarted.resolve();
-        await releaseLane.promise;
-      });
+      const laneGate = createEnteredGate();
+      const laneBlocker = enqueueCommandInLane(lane, laneGate.wait);
       const maintain = vi.fn(async () => unchanged);
       const engine = ownedEngine("queued", maintain);
 
       try {
-        await laneStarted.promise;
+        await laneGate.entered;
         await f.run(engine, { disposeDeferredContextEngineAfterMaintenance: true });
 
         trigger();
-        releaseLane.resolve();
+        laneGate.release();
         await laneBlocker;
         await f.pending[0];
         await waitForSessionMaintenance(sessionKey);
@@ -371,7 +368,7 @@ describe("runContextEngineMaintenance", () => {
         expectCalls(1, engine["dispose"]);
         expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 0, queuedCount: 0 });
       } finally {
-        releaseLane.resolve();
+        laneGate.release();
         await Promise.allSettled([laneBlocker, ...f.pending]);
       }
     });

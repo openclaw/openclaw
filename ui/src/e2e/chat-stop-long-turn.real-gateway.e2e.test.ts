@@ -13,6 +13,7 @@ import {
   createBackgroundWorkInstance,
   observeBackgroundWorkRpc,
 } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway } from "./chat-real-gateway.test-support.ts";
 import {
@@ -22,16 +23,15 @@ import {
 
 const sessionKey = "agent:main:stop-long-turn";
 const prompt = "Walk through every fixture step, then wait for my instruction.";
-// Two transcript rows per step put the opening prompt outside the 80-row history tail.
 const toolSteps = 42;
 
-function execCall(step: number) {
+function execCall(step: number, command: string) {
   const item = {
     type: "function_call",
     id: `fc_step_${step}`,
     call_id: `call_step_${step}`,
     name: "exec",
-    arguments: JSON.stringify({ command: `echo fixture-step-${step}`, host: "gateway" }),
+    arguments: JSON.stringify({ command, host: "gateway", awaitResults: step === 0 }),
   };
   return [
     { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
@@ -60,8 +60,8 @@ function execCall(step: number) {
   ];
 }
 
-/** Only the model is scripted: each step runs a real exec, then the last request stays pending. */
 async function startLongTurnProvider() {
+  const firstRow = createDeferred();
   const pending = createDeferred();
   const failure = createDeferred<never>();
   void failure.promise.catch(() => {});
@@ -71,17 +71,25 @@ async function startLongTurnProvider() {
     createListener: () =>
       createServer((request, response) => {
         void (async () => {
+          if (request.method === "GET" && request.url === "/first-step") {
+            await firstRow.promise;
+            response.end("fixture-step-0");
+            return;
+          }
           if (request.method !== "POST" || request.url !== "/v1/responses") {
             request.resume();
             response.writeHead(404).end();
             return;
           }
-          // The script depends only on request order.
           request.resume();
           await once(request, "end");
           const step = requests++;
           if (step < toolSteps) {
-            writeOpenAiResponsesSse(response, execCall(step));
+            const command =
+              step === 0
+                ? `node -e "fetch('http://127.0.0.1:${port}/first-step').then(r=>r.text()).then(console.log)"`
+                : `echo fixture-step-${step}`;
+            writeOpenAiResponsesSse(response, execCall(step, command));
             return;
           }
           response.writeHead(200, { "content-type": "text/event-stream" });
@@ -93,11 +101,14 @@ async function startLongTurnProvider() {
         });
       }),
   });
+  const port: number = reserved.claim.port;
   return {
-    port: reserved.claim.port,
+    port,
+    firstRow,
     wait: (signal: AbortSignal) =>
       withinTest(Promise.race([pending.promise, failure.promise]), signal),
     async stop() {
+      firstRow.resolve();
       await runQaGatewayFixture(
         async () => {
           reserved.listener.closeAllConnections();
@@ -117,20 +128,12 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startLongTurnProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.stop(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.stop()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -154,13 +157,24 @@ suite.define(() => {
             const { pane, composer, send, stop } = chatControls(page);
             await composer.waitFor();
             await assertServedUi(page, suite.server.baseUrl);
+            await page.route(
+              /[/]chat-(?:message-activity-(?:view|operation)|tool-(?:cards|card-row)[.]solid)-[^/]+[.]js$/,
+              async (route) => {
+                await provider.firstRow.promise;
+                await route.continue();
+              },
+            );
             await composer.fill(prompt);
             await send.click();
+            try {
+              await pane.getByRole("button", { name: /Running node -e/ }).waitFor();
+            } finally {
+              provider.firstRow.resolve();
+            }
             await provider.wait(signal);
             const opening = pane.getByText(prompt, { exact: true });
             await opening.waitFor();
 
-            // Any earlier-history boundary after Stop means the pane dropped rows it held.
             await page.evaluate(() => {
               const seen = { boundary: false };
               Object.assign(window, { stopLongTurnHistory: seen });
@@ -171,12 +185,11 @@ suite.define(() => {
             const beforeStop = wire.completed.length;
             await stop.click();
             const stopped = await wire.waitFor(
-              (rpc) => rpc.request.method === "chat.abort",
+              (rpc) => rpc.request.method === "sessions.abort",
               beforeStop,
             );
             expect(stopped.response.ok).toBe(true);
             await stop.waitFor({ state: "hidden" });
-            // Stop resets the delta cursor; the full tail no longer reaches the prompt.
             const tail = await wire.waitFor(
               (rpc) =>
                 rpc.request.method === "chat.history" &&
@@ -184,7 +197,6 @@ suite.define(() => {
               beforeStop,
             );
             expect(JSON.stringify(tail.response.payload)).not.toContain(prompt);
-            // One older read fills the gap to the start this pane already showed.
             await wire.waitFor(
               (rpc) =>
                 rpc.request.method === "chat.history" &&
@@ -199,7 +211,6 @@ suite.define(() => {
             );
 
             await opening.waitFor();
-            // The filled gap merges once; the prompt never renders twice.
             expect(await opening.count()).toBe(1);
             expect(
               await page.evaluate(

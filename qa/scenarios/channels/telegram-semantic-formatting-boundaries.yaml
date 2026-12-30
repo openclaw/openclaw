@@ -50,7 +50,7 @@ flow:
         - resetTransport: true
         - set: delivery
           value:
-            expr: "transport.buildAgentDelivery({ target: 'group' })"
+            expr: "transport.buildAgentDelivery({ target: 'group:main' })"
         - call: randomUUID
           saveAs: runId
         - set: proofs

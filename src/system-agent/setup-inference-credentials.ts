@@ -7,6 +7,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
@@ -20,12 +21,15 @@ import {
   resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
+import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
 import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
+import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
+  FREE_SETUP_CHOICE_KEY,
   findSetupCredentialChoice,
   supportsSetupManualSecret,
   supportsSetupTextInference,
@@ -54,7 +58,6 @@ import {
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
 
-// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
 async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
   return surface === "gateway"
     ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
@@ -85,6 +88,7 @@ export function selectSetupCredential(
 }
 
 export async function isSetupCredentialReplacement(params: {
+  agentId?: string;
   provider: string;
   baseConfig: OpenClawConfig;
   agentDir: string;
@@ -107,7 +111,7 @@ export async function isSetupCredentialReplacement(params: {
     parseInferenceRef(
       resolveAgentEffectiveModelPrimary(
         params.baseConfig,
-        resolveAmbientOwnerAgentId(params.baseConfig),
+        params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig),
       ) ?? "",
     ).provider === provider
   );
@@ -116,8 +120,10 @@ export async function isSetupCredentialReplacement(params: {
 export async function saveSetupCredential(
   params: SaveSetupCredentialParams,
 ): Promise<{ profile: ProviderAuthResult["profiles"][number]; config: OpenClawConfig }> {
+  const agentId = params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig);
   const replacement = await isSetupCredentialReplacement({
     ...params,
+    agentId,
     provider: params.profile.credential.provider,
   });
   const candidate = {
@@ -131,9 +137,11 @@ export async function saveSetupCredential(
   });
   const retryConfig = projectSetupInferenceConfig({
     base: {},
-    prepared,
+    prepared: params.sourceConfig
+      ? projectSetupConfigChanges(params.sourceConfig, params.baseConfig, prepared)
+      : prepared,
     modelRef: params.modelRef,
-    agentId: resolveAmbientOwnerAgentId(params.baseConfig),
+    agentId,
     profileId: candidate.profileId,
     credential: candidate.credential,
     pluginId: params.pluginId,
@@ -206,7 +214,10 @@ async function stagePreparedCandidate(
       params.choice?.providerId ??
       parseInferenceRef(params.result.defaultModel ?? "").provider,
     defaultModel: params.result.defaultModel,
-    modelRef: params.modelRef ?? ctx.params.modelRef,
+    // A free sign-in only ever selects the model its provider returned, whatever the caller asked.
+    modelRef: params.choice?.onboardingFree
+      ? params.result.defaultModel
+      : (params.modelRef ?? ctx.params.modelRef),
   });
   if (typeof resolvedModel !== "string") {
     return resolvedModel;
@@ -220,6 +231,26 @@ async function stagePreparedCandidate(
   if (params.result.profiles.length > 0 && !profile) {
     return {
       error: `${params.provider?.label ?? ref.provider} did not return credentials for "${modelRef}".`,
+    };
+  }
+  if (params.choice?.onboardingFree && params.credentialState === "new") {
+    if (profile?.credential.type !== "api_key") {
+      // Only API keys carry the entry that keeps a later setup on the free model.
+      return { error: `${params.choice.choiceLabel} must return an API key to start free.` };
+    }
+    const { choiceLabel, methodId } = params.choice;
+    const starterModel = params.provider?.auth.find(({ id }) => id === methodId)?.starterModel;
+    if (!starterModel || normalizeAgentModelRefForConfig(starterModel) !== resolvedModel) {
+      // A later setup checks the saved account with the starter model.
+      return { error: `${choiceLabel} must declare ${resolvedModel} as its starter model.` };
+    }
+    const { metadata } = profile.credential;
+    profile = {
+      ...profile,
+      credential: {
+        ...profile.credential,
+        metadata: { ...metadata, [FREE_SETUP_CHOICE_KEY]: params.choice.choiceId },
+      },
     };
   }
   const pluginId = params.pluginId ?? params.choice?.pluginId ?? params.provider?.pluginId;
@@ -239,7 +270,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")
@@ -263,9 +293,11 @@ async function stagePreparedCandidate(
   }
   if (profile && params.credentialState === "new") {
     const saved = await saveSetupCredential({
+      agentId: ctx.routeAgentId,
       profile,
       config: preparedConfig,
-      baseConfig: ctx.cfg,
+      baseConfig: ctx.snapshot.runtimeConfig ?? ctx.snapshot.config,
+      sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId,
       authChoice: params.choice?.choiceId,
@@ -281,6 +313,7 @@ async function stagePreparedCandidate(
       },
     });
     ctx.effects.credentialsSaved = true;
+    ctx.params.onCredentialSaved?.();
     profile = saved.profile;
     preparedConfig = saved.config;
   }
@@ -290,10 +323,12 @@ async function stagePreparedCandidate(
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,
+    agentDir: ctx.agentDir,
     profileId: profile?.profileId,
     credential: profile?.credential,
     pluginId,
     agentRuntimeId,
+    keepProviderKey: params.choice?.onboardingFree,
   });
   return {
     modelRef,
@@ -345,10 +380,21 @@ export async function stageSavedAuthCandidate(
       };
     }
     const modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    const requested = ctx.params.modelRef?.trim();
+    if (
+      choice?.onboardingFree &&
+      modelRef &&
+      requested &&
+      normalizeAgentModelRefForConfig(requested) !== normalizeAgentModelRefForConfig(modelRef)
+    ) {
+      return {
+        error: `This free sign-in only checks ${modelRef}. To use another model, finish setup, then run openclaw models set.`,
+      };
+    }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
-          mergeSavedSetupInferenceConfig(ctx.cfg, JSON.parse(saved.configJson)),
+          mergeSavedSetupInferenceConfig(ctx.snapshot.sourceConfig, JSON.parse(saved.configJson)),
         )
       : undefined;
     if (storedConfig && !storedConfig.ok) {
@@ -357,8 +403,21 @@ export async function stageSavedAuthCandidate(
           "The saved connection settings are no longer valid. Choose the provider settings again.",
       };
     }
+    const pluginId = choice?.pluginId;
+    const entries = storedConfig?.config.plugins?.entries;
+    if (
+      pluginId &&
+      loaded &&
+      entries?.[pluginId]?.enabled === true &&
+      loaded.config.plugins?.entries?.[pluginId]?.enabled === undefined
+    ) {
+      delete entries[pluginId].enabled;
+      if (Object.keys(entries[pluginId]).length === 0) {
+        delete entries[pluginId];
+      }
+    }
     const config = applyProviderPluginAuthMethodResultConfig({
-      config: storedConfig?.ok ? storedConfig.config : (loaded?.config ?? ctx.cfg),
+      config: storedConfig?.config ?? loaded?.config ?? ctx.cfg,
       result: { profiles: [{ profileId, credential }] },
     });
     if (saved?.apiKeyHeader && credential.type === "api_key") {
@@ -415,13 +474,19 @@ export async function stageProviderAutoCandidate(
       if (!guidedSetup || !modelRef) {
         return { error: "The detected provider model is missing. Run detection again." };
       }
-      const prepared = await guidedSetup.prepare({
-        config: loaded.config,
-        env: process.env,
-        workspaceDir: ctx.workspace,
-        modelRef,
-        ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
-      });
+      let prepared: ProviderAuthResult | null;
+      try {
+        prepared = await guidedSetup.prepare({
+          config: loaded.config,
+          env: process.env,
+          workspaceDir: ctx.workspace,
+          modelRef,
+          ...(ctx.params.signal ? { signal: ctx.params.signal } : {}),
+        });
+      } catch (error) {
+        throwIfSetupInferenceCancelled(ctx.params);
+        return { error: formatErrorMessage(error) };
+      }
       if (!prepared || normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== modelRef) {
         return {
           error: `${choice.choiceLabel} could not prepare the detected model. Run detection again.`,
@@ -511,6 +576,12 @@ export async function stageProviderAuthCandidate(
           (!choice.appGuidedAuth && choice.appGuidedDiscovery !== true))
       ? { pluginId: choice.pluginId, label: choice.groupLabel ?? choice.choiceLabel }
       : undefined;
+  if (choice?.onboardingFree && params.selectModel === false) {
+    return {
+      error:
+        "This free sign-in must select its free model. Open Models in the Control UI, or run openclaw onboard, and start free there.",
+    };
+  }
   const roleError = validateSetupModelTarget(
     choice?.modelTarget ?? installEntry?.modelTarget,
     params.modelTarget,
@@ -613,6 +684,7 @@ export async function stageProviderAuthCandidate(
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
             isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
             nodes: await loadGatewayProviderAuthNodes(params.surface),
+            browserAuthorization: params.browserAuthorization,
             ...(!interactive
               ? {
                   secretInputMode: "plaintext" as const,
@@ -689,8 +761,15 @@ export async function stageProviderAuthCandidate(
           pendingPluginInstalls: config.plugins?.installs,
         });
       } catch (error) {
+        if (error instanceof WizardCancelledError || error instanceof WizardNavigationError) {
+          throw error;
+        }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
+        }
+        if (params.browserAuthorization && readProviderAuthFailure(error)) {
+          // The browser offers the right next step from the recorded reason.
+          throw error;
         }
         return {
           error: `${loaded.provider.label} could not prepare this ${interactive ? "login" : "credential"} for app-guided setup: ${formatErrorMessage(error)}`,

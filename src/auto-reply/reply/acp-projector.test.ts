@@ -216,6 +216,21 @@ describe("createAcpReplyProjector", () => {
     );
   });
 
+  it("hides agent compaction updates unless their tag is enabled", async () => {
+    const hidden = createStreamHarness("live");
+    await emitStatus(hidden.projector, "compaction in_progress", "compaction_update");
+    await emitStatus(hidden.projector, "compaction summary", "compaction_summary_chunk");
+    await hidden.projector.flush();
+    expect(hidden.deliveries).toStrictEqual([]);
+
+    const shown = createStreamHarness("live", { tagVisibility: { compaction_update: true } });
+    await emitStatus(shown.projector, "compaction in_progress", "compaction_update");
+    await emitStatus(shown.projector, "compaction summary", "compaction_summary_chunk");
+    expect(shown.deliveries).toEqual([
+      { kind: "tool", text: prefixSystemMessage("compaction in_progress") },
+    ]);
+  });
+
   it("dedupes lifecycle updates without dropping the terminal update", async () => {
     const title = "List files";
     const { deliveries, projector } = createStreamHarness("live", {
@@ -272,5 +287,31 @@ describe("createAcpReplyProjector", () => {
         expect(deliveries.some((delivery) => delivery.kind === "tool")).toBe(false);
       }
     }
+  });
+
+  it.each([
+    {
+      deliveryMode: "live" as const,
+      expected: [
+        { kind: "block", text: "Alpha. Beta. " },
+        { kind: "block", text: "Beta.\n\n" },
+        { kind: "block", text: "Working done." },
+      ],
+    },
+    {
+      deliveryMode: "final_only" as const,
+      expected: [{ kind: "final", text: "Alpha. Beta. Alpha. Beta. Beta.\n\nWorking done." }],
+    },
+  ])("delivers unchanged blocks in $deliveryMode mode", async ({ deliveryMode, expected }) => {
+    const { deliveries, projector } = createStreamHarness(deliveryMode);
+
+    for (const text of ["Alpha. Beta. ", "Alpha. Beta. ", "Beta.\n\n", "Working"]) {
+      await emitText(projector, text);
+    }
+    await emitTool(projector);
+    await emitText(projector, " done.");
+    await projector.flush();
+
+    expect(deliveries).toEqual(expected);
   });
 });

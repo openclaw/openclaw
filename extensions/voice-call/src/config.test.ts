@@ -439,7 +439,6 @@ describe("normalizeVoiceCallConfig", () => {
     });
     expect(first.realtime.instructions).toContain("openclaw_agent_consult");
     expect(first.realtime.instructions).toContain("openclaw_end_call");
-    expect(first.realtime.instructions).toContain("speak any final words first");
     first.realtime.fastContext.sources.push("memory");
     first.realtime.agentContext.files.push("CUSTOM.md");
     first.webhookSecurity.allowedHosts.push("synthetic.example");

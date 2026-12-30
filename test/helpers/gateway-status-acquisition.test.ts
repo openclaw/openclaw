@@ -52,7 +52,6 @@ async function withStatusPeer(
           secondClient.resolve();
         }
         this.stopAndWait = (stopOptions) => {
-          // Hold the real stop's completion, not its socket, to expose an unjoined owner.
           const operation = (async () => {
             if (entry === clients[0]) {
               firstStop.resolve();
@@ -124,7 +123,6 @@ async function withStatusPeer(
     instance.state.applyEnv();
     const { loadDeviceAuthToken } = await import("../../src/infra/device-auth-store.js");
     const { loadOrCreateDeviceIdentity } = await import("../../src/infra/device-identity.js");
-    // Complete real auth worker startup before measuring hello and polling lifetimes.
     await loadDeviceAuthToken({
       deviceId: loadOrCreateDeviceIdentity().deviceId,
       role: "operator",
@@ -139,7 +137,6 @@ async function withStatusPeer(
     });
   } finally {
     releaseStop.resolve();
-    // Drain even clients the broken helper never adopted; bypass only the observer.
     await Promise.all(clients.map((entry) => entry.stop()));
     await Promise.allSettled(stopping);
     await closeMinimalGatewayServer(wss);
@@ -179,7 +176,6 @@ it.each([
       });
       try {
         if (clock) {
-          // Advance only the polling clock, after real replies; native socket timers stay live.
           const premature = Promise.race([fixture.firstStop.promise, result]);
           for (const [elapsed, reply] of [
             [0, fixture.statusReplies[0]],
@@ -230,7 +226,6 @@ it.each([
           expect(fixture.clients.every((entry) => entry.stopJoined)).toBe(true);
         }
       } finally {
-        // Finish an admitted poll even when a boundary assertion fails, then restore wall time.
         clock?.mockReturnValue(startedAt + 30_000);
         fixture.releaseStop.resolve();
         try {

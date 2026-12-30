@@ -107,7 +107,6 @@ function readSessionStoreTargetSnapshot<T>(
           }
         : { available: false, reason: result.reason };
     } catch (error) {
-      // An unreadable candidate cannot prove absence for cleanup or placement.
       snapshot = {
         available: false,
         reason: "read-failed",
@@ -203,7 +202,6 @@ function resolveFixedSessionStoreTargetsReadOnly(
   }
 }
 
-/** Resolves every plausible store while preserving read availability and ownership. */
 export function resolveExistingAgentSessionStoreTargetsReadOnlyResult(
   cfg: OpenClawConfig,
   agentId: string,
@@ -242,7 +240,6 @@ export function resolveExistingAgentSessionStoreTargetsReadOnlyResult(
       registeredDatabases: params.registeredDatabases,
       readCandidates: params.readCandidates,
     });
-    // Per-agent paths establish the namespace; opening consumes the admitted schema facts.
     const snapshot = readSessionStoreTargetSnapshot(
       {
         databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),
@@ -253,8 +250,6 @@ export function resolveExistingAgentSessionStoreTargetsReadOnlyResult(
       () => undefined,
     );
     if (!snapshot.available) {
-      // A missing configured store can have readable siblings during migration.
-      // Present but unreadable stores must not let partial visibility prove absence.
       if (snapshot.reason === "database-missing") {
         continue;
       }

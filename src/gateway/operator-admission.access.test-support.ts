@@ -76,7 +76,11 @@ export function preparePluginAccessGrant(fixture: AdmissionFixture, c: Admission
       return currentGrant();
     },
   };
-  if (!["plugin-authorize-denied", "plugin-authorize-allowed"].includes(c.scenario)) {
+  if (
+    !["plugin-authorize-denied", "plugin-authorize-allowed", "plugin-authorize-replaced"].includes(
+      c.scenario,
+    )
+  ) {
     policy.resume = (input) => {
       expect(input.requiredByRole).toBe(false);
       expect(input.grantId).toBe(savedGrantId);
@@ -108,19 +112,20 @@ export function preparePluginAccessGrant(fixture: AdmissionFixture, c: Admission
 export function revokePluginAccessGrant(c: AdmissionCase): void {
   const owner = pluginGrantOwner(c);
   switch (c.scenario) {
+    case "plugin-authorize-allowed":
+      return;
     case "plugin-owner-unavailable":
       owner.remove();
       return;
     case "plugin-authorize-denied":
       owner.denied = true;
       return;
-    case "plugin-authorize-allowed":
+    case "plugin-authorize-replaced":
     case "plugin-resume-mismatch":
       owner.currentGrantId = randomUUID();
       expect(owner.currentGrantId).not.toBe(owner.savedGrantId);
       return;
     default:
-      // Revoke the held authority after start, not merely its ability to resume.
       owner.ended = true;
       if (c.scenario === "after-start") {
         owner.revocation.abort(new GatewayOperatorAccessDeniedError("grant-revoked"));

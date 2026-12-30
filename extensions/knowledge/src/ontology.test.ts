@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
+import { cp, link, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
@@ -7,7 +7,7 @@ import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { inspectOntology } from "./inspection.js";
 import { parseOntology, resolveOntology, expandTypes, inferType } from "./ontology.js";
-import { sampleVaultRoot } from "./plugin-files.js";
+import { pluginFilesLocation, sampleVaultRoot, usePluginFilesLocation } from "./plugin-files.js";
 import { useTestTempDirs, defaultOrder } from "./test-support.js";
 import { SampleVault, digest } from "./vault.js";
 
@@ -119,7 +119,7 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
   expect(report.definitions.find((d) => d.name === "advises")!.toTypes).toStrictEqual(["project"]);
   expect(JSON.parse(custom!.effective).behaviors.extractable).toBe(false);
   expect((await vault.list({ type: "person" })).total).toBe(2);
-  expect((await vault.list({ type: "researcher" })).total).toBe(2); // symmetric, not subtyping
+  expect((await vault.list({ type: "researcher" })).total).toBe(2);
   expect((await vault.list({ type: "organization" })).records[0]!.type).toBe("company");
   expect((await vault.list({ type: "advises" })).total).toBe(1);
   expect(await hashes(root)).toStrictEqual(before);
@@ -140,7 +140,7 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
     (await vault.scan()).issues.some(
       (i) => i.path === "relationships/advises.md" && i.code === "endpoint-type",
     ),
-  ).toBeTruthy(); // aliases don't loosen validation
+  ).toBeTruthy();
   await writeFile(
     path.join(root, "notes/misfiled.md"),
     record.replace("sample_researcher_one", "sample_researcher_two"),
@@ -374,6 +374,31 @@ it("path inference never overwrites explicit type or original metadata", async (
   r = await vault.detail("sample_person_alex");
   expect(r.record!.type).toBe("note");
   expect(r.issues.some((i) => i.code === "filing")).toBeTruthy();
+});
+
+it("loads the bundled vocabulary from a hardlinked package file", async () => {
+  const { vault } = await fixture();
+  const root = tempDirs.make("knowledge-package-");
+  const previous = pluginFilesLocation();
+  await mkdir(path.join(root, "ontologies"));
+  await sourceWrite(root, "store-entry", manifest("installed"));
+  const bundled = path.join(root, "ontologies/knowledge-default.yaml");
+  await link(path.join(root, "store-entry"), bundled);
+  try {
+    usePluginFilesLocation({ ...previous, root });
+    expect((await vault.scan()).ontology?.name).toBe("installed");
+    await rm(bundled);
+    await symlink(path.join(root, "store-entry"), bundled);
+    const scan = await vault.scan();
+    expect(scan.ontology).toBeNull();
+    expect(scan.issues).toContainEqual({
+      path: "bundled:knowledge-default.yaml",
+      code: "invalid-ontology",
+      message: expect.stringContaining("symlink"),
+    });
+  } finally {
+    usePluginFilesLocation(previous);
+  }
 });
 
 it("unsafe or directory active ontology cannot silently fall back; legacy schemas are explicitly rejected", async () => {

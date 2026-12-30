@@ -26,7 +26,6 @@ import {
 } from "./command/session.js";
 import type { AgentRunSessionTarget } from "./run-session-target.types.js";
 
-/** Canonical SQLite target resolved from the storage-neutral run identity. */
 type ResolvedAgentRunSessionTarget = SessionTranscriptRuntimeTarget;
 
 class AgentRunSessionTargetResolutionError extends Error {
@@ -109,6 +108,7 @@ export async function resolveAgentRunSessionTarget(
     recognizedCompatibilitySessionKey ??
     (params.missingSessionKey === "create" ? plainCompatibilitySessionKey : undefined);
   const activeMarker = hasCompleteTypedTarget ? undefined : legacyMarker;
+  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
   const markerSource =
     activeMarker && !detached
       ? captureSessionActorStorageOwner(activeMarker, { assertCurrent() {}, authorize() {} })
@@ -120,6 +120,9 @@ export async function resolveAgentRunSessionTarget(
         : await readSessionEntrySummariesInWorker({
             agentId: activeMarker.agentId,
             storePath: activeMarker.storePath,
+            sessionId: activeMarker.sessionId,
+            sessionKeys: candidateMarkerKey ? [candidateMarkerKey] : undefined,
+            fields: [],
           })
       : [];
   const markerMatches = activeMarker
@@ -215,7 +218,6 @@ export async function resolveAgentRunSessionTarget(
   const sessionKey = preliminarySessionKey ?? storedSessionKey ?? createdSessionKey;
   const suppliedKeyAgentId = parseAgentSessionKey(suppliedSessionKey)?.agentId;
   const targetKeyAgentId = parseAgentSessionKey(targetSessionKey)?.agentId;
-  const candidateMarkerKey = targetSessionKey ?? suppliedSessionKey;
   const candidateMarkerEntry = candidateMarkerKey
     ? markerEntries.find(({ sessionKey: candidateKey }) => candidateKey === candidateMarkerKey)
         ?.entry
@@ -261,7 +263,6 @@ export async function resolveAgentRunSessionTarget(
     storePath,
     ...(sessionTarget?.threadId !== undefined ? { threadId: sessionTarget.threadId } : {}),
   };
-  // Detached runs own their identity in memory; persisted rows cannot select it.
   if (detached) {
     return {
       ...scope,
@@ -275,7 +276,6 @@ export async function resolveAgentRunSessionTarget(
   return target;
 }
 
-/** Applies identity fields from the explicit target before legacy backfills run. */
 export function applyAgentRunSessionTargetIdentity<
   T extends {
     agentId?: string;

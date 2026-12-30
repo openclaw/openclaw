@@ -227,8 +227,6 @@ type PreparedSmsAttachmentAttempt = {
   platformDispatchStarted: boolean;
 };
 
-// Core passes the same context object through lifecycle preparation and send.
-// Object identity keeps hosted bearer URLs scoped to exactly one MMS attempt.
 const preparedSmsAttachmentAttempts = new WeakMap<object, Promise<PreparedSmsAttachmentAttempt>>();
 
 function resolveSmsAttachmentAttemptToken(
@@ -316,8 +314,6 @@ const smsMessageAdapter = defineChannelMessageAdapter({
           return;
         }
         const attemptToken = resolveSmsAttachmentAttemptToken(ctx.attemptToken);
-        // The durable marker precedes Twilio's final credential fence. A typed
-        // rejection still proves the HTTP boundary was never crossed.
         if (
           !attemptToken ||
           (attemptToken.platformDispatchStarted &&
@@ -368,7 +364,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         "SMS requires accountSid, authToken, and fromNumber or messagingServiceSid.",
       describeAccount: (account) => ({
         accountId: account.accountId,
-        name: account.fromNumber || account.messagingServiceSid || "SMS",
+        name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
         configured: isSmsAccountConfigured(account),
         enabled: account.enabled,
       }),
@@ -426,7 +422,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         const configured = isSmsAccountConfigured(account);
         return {
           accountId: account.accountId,
-          name: account.fromNumber || account.messagingServiceSid || "SMS",
+          name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
           enabled: account.enabled,
           configured,
           extra: {

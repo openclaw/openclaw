@@ -18,7 +18,6 @@ export function splitNullBuffer(input: Uint8Array): Buffer[] {
   return fields;
 }
 
-/** Emits only nonempty batches using the existing soft count/byte thresholds. */
 export function* gitPathspecBatches(paths: readonly string[]): Generator<string[]> {
   let offset = 0;
   while (offset < paths.length) {
@@ -91,13 +90,11 @@ export function parseGitIndexPaths(output: Uint8Array): GitIndexPath[] {
       path: entry.subarray(separator + 1),
       mode: entry.subarray(2, 8).toString("ascii"),
       skipWorktree: tag.toUpperCase() === "S",
-      // ls-files -v lowercases the tag for assume-unchanged entries.
       assumeUnchanged: tag !== tag.toUpperCase(),
     };
   });
 }
 
-/** Read-only batches retain the first observed decision/error in original path order. */
 export async function containsGitMarker(
   checkoutRoot: string,
   paths: Iterable<Buffer>,

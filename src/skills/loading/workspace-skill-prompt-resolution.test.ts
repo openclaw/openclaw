@@ -144,7 +144,7 @@ describe("resolveSkillsPrompt", () => {
       if (reason === "legacy-skill-identity") {
         snapshot.skills = snapshot.skills.map(({ name }) => ({ name }));
       } else {
-        snapshot.prompt += "\n<available_skills></available_skills>";
+        snapshot.prompt += "\n<available_skills>\n</available_skills>";
       }
       const loadEntries = vi.fn(() => entries);
       markUnavailable("cold-skill");

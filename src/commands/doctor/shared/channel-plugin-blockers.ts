@@ -25,13 +25,9 @@ import { normalizeLowercaseStringSet } from "../../../shared/normalized-string-s
 const CHANNEL_PLUGIN_BLOCKERS_CHECK_ID = "core/doctor/channel-plugin-blockers";
 
 type ChannelPluginBlockerHit = {
-  /** Normalized configured channel id whose backing plugin is unavailable. */
   channelId: string;
-  /** Plugin id that would provide the configured channel. */
   pluginId: string;
-  /** Another owner can still serve this channel despite this owner-specific blocker. */
   channelAvailable?: boolean;
-  /** Effective activation reason preventing the plugin from loading. */
   reason:
     | "disabled in config"
     | "blocked by denylist"
@@ -47,7 +43,6 @@ type ScanConfiguredChannelPluginBlockerOptions = {
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 };
 
-/** Find configured channel ids whose backing plugins cannot activate. */
 export function scanConfiguredChannelPluginBlockers(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -78,8 +73,6 @@ export function scanConfiguredChannelPluginBlockers(
     ambientEnvTriggers: options.ambientEnvTriggers,
     manifestRecords,
   });
-  // A package env match identifies one owner. Do not widen the same ambient env signal to
-  // sibling owners that cannot consume that credential.
   const policyChannelIds = policyEntries
     .filter(
       (entry) =>
@@ -321,14 +314,12 @@ function formatChannelPluginBlocker(hit: ChannelPluginBlockerHit): string {
   return `channels.${sanitizeForLog(hit.channelId)}: channel is configured, but ${formatReason(hit)} Fix plugin enablement before relying on setup guidance for this channel.`;
 }
 
-/** Format doctor warnings for configured channels blocked by plugin activation state. */
 export function collectConfiguredChannelPluginBlockerWarnings(
   hits: ChannelPluginBlockerHit[],
 ): string[] {
   return hits.map((hit) => `- ${formatChannelPluginBlocker(hit)}`);
 }
 
-/** Convert a configured channel plugin blocker into a structured Doctor finding. */
 export function channelPluginBlockerHitToHealthFinding(
   hit: ChannelPluginBlockerHit,
 ): HealthFinding {
@@ -343,7 +334,6 @@ export function channelPluginBlockerHitToHealthFinding(
   };
 }
 
-/** Return true when a setup warning targets a channel already explained by plugin blockers. */
 export function isWarningBlockedByChannelPlugin(
   warning: string,
   hits: ChannelPluginBlockerHit[],

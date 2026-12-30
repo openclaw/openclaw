@@ -222,18 +222,16 @@ extension OpenClawChatComposer {
         !hasDraftToSend && !hasBlockingRunActivity && !isLocalVoiceCaptureActive
     }
 
-    /// Keep the Talk control reachable beside Stop or Send. While Talk is live it ends the call
+    /// On desktop, keep the Talk control reachable beside Stop or Send. While Talk is live it ends the call
     /// without canceling an accepted run or clearing a draft. While a run continues after End
     /// Talk it starts Talk again in the same chat; Stop alone owns the run. Local capture
     /// still wins the microphone, and a typed draft keeps Send as the only neighbour.
     nonisolated static func showsSeparateActiveTalkControl(
         isTalkEnabled: Bool,
-        usesPhonePrimaryControl: Bool = false,
         hasDraftToSend: Bool,
         hasBlockingRunActivity: Bool,
         isLocalVoiceCaptureActive: Bool) -> Bool
     {
-        if isTalkEnabled, usesPhonePrimaryControl { return false }
         if self.showsCompactTalkControl(
             hasDraftToSend: hasDraftToSend,
             hasBlockingRunActivity: hasBlockingRunActivity,

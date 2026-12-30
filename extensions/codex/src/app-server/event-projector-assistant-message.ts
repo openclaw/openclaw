@@ -36,7 +36,6 @@ export type CodexAsyncAssistantMessage = AssistantMessage & {
   openclawAsyncDelivery: { itemId: string; questions?: CodexAsyncQuestion[] };
 };
 
-/** Apply final failure enrichment before transcript hooks consume this turn's rows. */
 export function applyCodexAssistantTerminalOutcome(
   message: AgentMessage | undefined,
   aborted: boolean,
@@ -48,7 +47,6 @@ export function applyCodexAssistantTerminalOutcome(
   const providerRefusal = message.diagnostics?.some(
     (diagnostic) => diagnostic.type === "provider_refusal",
   );
-  // Preserve the projector's refusal unless a stronger local failure supersedes it.
   if (providerRefusal && !aborted && !promptError) {
     return;
   }
@@ -74,7 +72,6 @@ export function createAssistantMessage(
   );
 }
 
-/** Creates a Codex assistant row when a bounded call already owns attribution. */
 export function createAttributedCodexAssistantMessage(
   attribution: CodexAssistantAttribution,
   text: string,
@@ -104,8 +101,6 @@ export function createAssistantCommentaryMessage(
     openclawStreamFallback: { replacementText: string; source: "segment"; itemId: string };
   } = {
     ...createNonterminalAssistantMessage(params, [{ type: "text", text }], timestamp),
-    // Keep this unphased: gateway history hides commentary-phase assistant rows.
-    // The keyed fallback persists Control UI narration without channel delivery.
     openclawStreamFallback: {
       replacementText: text,
       source: "segment",
@@ -140,7 +135,6 @@ export function createAssistantReasoningMessage(
   text: string,
   timestamp: number,
 ): AssistantMessage {
-  // Shared history and visibility controls need reasoning, not final-answer text.
   return createNonterminalAssistantMessage(
     params,
     [{ type: "thinking", thinking: text }],

@@ -1,4 +1,3 @@
-// Register process and coordinator mocks before the boundary imports their owners.
 // oxfmt-ignore
 import { useManagedServiceHandoffLifecycleFixture } from "./update-managed-service-handoff-fixture.test-support.js";
 import { expect, it } from "vitest";
@@ -6,6 +5,29 @@ import { expect, it } from "vitest";
 const { runManagedServiceManagerBoundary: runBoundary } =
   useManagedServiceHandoffLifecycleFixture(true);
 const itUnix = it.runIf(process.platform !== "win32");
+
+itUnix.each(["http-only", "missing-read-scope"] as const)(
+  "does not call an interrupted update recovered without an authenticated health RPC (%s)",
+  async (gatewayHealth) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate: "after",
+      gatewayHealth,
+      helperExitCode: 1,
+    });
+    expect(result.state, result.log).toMatchObject({
+      postCoreRepaired: true,
+      healthProbed: true,
+      expectedVersion: "2.0.0",
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: "failed",
+      phase: "finished",
+      verification: { settled: false },
+    });
+  },
+);
 
 itUnix("uses the verified installed writer when post-core repair migrates then fails", async () => {
   const result = await runBoundary("systemd", {
@@ -71,6 +93,7 @@ itUnix.each([
     expect(result.run, result.log).toMatchObject({
       status: forward ? "succeeded" : "rolled-back",
       phase: "finished",
+      verification: { settled: true, runningVersion: forward ? "2.0.0" : "1.0.0" },
     });
     expect(result.publication).toEqual({
       installedVersion: forward ? "2.0.0" : "1.0.0",
@@ -89,8 +112,59 @@ itUnix.each([
   },
 );
 
+itUnix.each(["killed", "exits"] as const)(
+  "recovers after SIGKILL when the candidate worker held the child lease (%s)",
+  async (candidateWorker) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate: "after",
+      candidateWorker,
+      helperExitCode: 0,
+    });
+    expect(result.log).not.toContain("lease binding was lost");
+    expect(result.state, result.log).toMatchObject({
+      restored: true,
+      healthProbed: true,
+      expectedVersion: "2.0.0",
+      postCoreRepaired: true,
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: "succeeded",
+      phase: "finished",
+      verification: { settled: true, runningVersion: "2.0.0" },
+    });
+  },
+);
+
+itUnix.each([
+  { interruptedUpdate: "after", forward: true },
+  { interruptedUpdate: "prepared", forward: false },
+] as const)(
+  "recovers a finalizer stopped at its deadline at $interruptedUpdate publication",
+  async ({ interruptedUpdate, forward }) => {
+    const result = await runBoundary("systemd", {
+      ledger: true,
+      controlDisconnect: "transferred",
+      interruptedUpdate,
+      finalizerTimeout: true,
+      helperExitCode: forward ? 0 : 1,
+    });
+    expect(result.log).toContain("update command exited code=1 signal=null");
+    expect(result.state, result.log).toMatchObject({
+      restored: true,
+      healthProbed: true,
+      expectedVersion: forward ? "2.0.0" : "1.0.0",
+    });
+    expect(result.run, result.log).toMatchObject({
+      status: forward ? "succeeded" : "rolled-back",
+      phase: "finished",
+      verification: { settled: true, runningVersion: forward ? "2.0.0" : "1.0.0" },
+    });
+  },
+);
+
 itUnix("recovers past an earlier false mark that post-core repair verifies", async () => {
-  // Only the earlier run is marked; the interrupted run's repair records its receipt.
   const result = await runBoundary("systemd", {
     ledger: true,
     controlDisconnect: "transferred",

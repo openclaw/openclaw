@@ -1,7 +1,7 @@
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
-export function floatToPcm16(samples: Float32Array): Uint8Array {
+export function floatToPcm16(samples: Float32Array): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(samples.length * 2);
   const view = new DataView(bytes.buffer);
   for (let i = 0; i < samples.length; i += 1) {
@@ -60,16 +60,15 @@ export class RealtimeTalkPcmInputPump {
     media: MediaStream,
     context: AudioContext,
     onSamples: (samples: Float32Array) => void,
+    bufferSize = 4096,
   ): void {
     this.stop();
     this.source = context.createMediaStreamSource(media);
-    this.processor = context.createScriptProcessor(4096, 1, 1);
+    this.processor = context.createScriptProcessor(bufferSize, 1, 1);
     this.sink = context.createGain();
     this.sink.gain.value = 0;
     this.processor.onaudioprocess = (event) => onSamples(event.inputBuffer.getChannelData(0));
     this.source.connect(this.processor);
-    // Keep the processor in the rendered graph without turning capture into a
-    // local microphone monitor that can feed speakers back into barge-in.
     this.processor.connect(this.sink);
     this.sink.connect(context.destination);
   }
@@ -115,21 +114,17 @@ export class RealtimeTalkMediaStreamMeter {
       analyser.smoothingTimeConstant = 0;
       source.connect(analyser);
       this.releaseVisibility = listen(document, "visibilitychange", () => {
-        // Shared contexts also capture audio. Only the decorative context may pause.
         const meterContext = this.context;
         if (this.ownsContext && meterContext) {
           void (document.hidden ? meterContext.suspend() : meterContext.resume()).catch(() => {});
         }
         this.updateSampling();
       });
-      // Session setup can finish after the user switches away from its tab.
       if (document.hidden && this.ownsContext) {
         void context.suspend().catch(() => {});
       }
       this.updateSampling();
     } catch {
-      // Metering is feedback only; capture must still work if Web Audio analysis
-      // is unavailable in an otherwise functional WebRTC browser.
       this.stop();
     }
   }
@@ -163,12 +158,10 @@ export class RealtimeTalkMediaStreamMeter {
       globalThis.clearInterval(this.timer);
       this.timer = null;
     }
-    // Metering is decorative. Capture and playback continue while the tab is hidden.
     if (!this.analyser || document.hidden) {
       return;
     }
     this.timer = globalThis.setInterval(() => this.publishCurrentLevel(), 100);
-    // A level callback can synchronously stop the transport; own its timer first.
     this.publishCurrentLevel();
   }
 
@@ -208,7 +201,6 @@ const REALTIME_TALK_PCM_OUTPUT_MAX_SOURCES = 4_096;
 
 type RealtimeTalkPcmOutputQueuePlayResult = "queued" | "ignored" | "overflow";
 
-// Owns Web Audio sources and their completion callbacks; stop retires sources before ending them.
 export class RealtimeTalkPcmOutputQueue {
   private context: AudioContext | null = null;
   private sampleRateHz = 0;
@@ -231,13 +223,24 @@ export class RealtimeTalkPcmOutputQueue {
     return this.sources.size > 0;
   }
 
+  get playbackBoundary(): number {
+    return this.playhead;
+  }
+
   get playbackDelayMs(): number {
+    return this.remainingDelayMs(this.playhead);
+  }
+
+  remainingDelayMs(boundary: number): number {
     return this.context
-      ? Math.max(0, Math.ceil((this.playhead - this.context.currentTime) * 1000))
+      ? Math.max(
+          0,
+          Math.ceil((Math.min(this.playhead, boundary) - this.context.currentTime) * 1000),
+        )
       : 0;
   }
 
-  play(base64: string): RealtimeTalkPcmOutputQueuePlayResult {
+  play(base64: string, outputAudioTargetMs?: number): RealtimeTalkPcmOutputQueuePlayResult {
     const outputContext = this.context;
     const outputSampleRateHz = this.sampleRateHz;
     if (!outputContext) {
@@ -251,7 +254,10 @@ export class RealtimeTalkPcmOutputQueue {
     if (
       this.sources.size >= REALTIME_TALK_PCM_OUTPUT_MAX_SOURCES ||
       remainingSeconds <= 0 ||
-      sampleCount / outputSampleRateHz > remainingSeconds
+      sampleCount / outputSampleRateHz >
+        (outputAudioTargetMs === undefined
+          ? remainingSeconds
+          : REALTIME_TALK_PCM_OUTPUT_MAX_QUEUED_SECONDS)
     ) {
       return "overflow";
     }
@@ -264,9 +270,28 @@ export class RealtimeTalkPcmOutputQueue {
         samples[i] = view.getInt16(i * 2, true) / 0x8000;
       }
     } catch {
-      // Malformed base64 in a relayed frame must not throw back into the
-      // realtime event path; drop it like any other ignorable frame.
       return "ignored";
+    }
+    if (
+      outputAudioTargetMs !== undefined &&
+      (queuedSeconds + samples.length / outputSampleRateHz) * 1000 > outputAudioTargetMs
+    ) {
+      // Shorten only whole silent frames. A voiced burst can exceed the target until
+      // playback catches up. Clipping it would drop words or cut off an interruption.
+      const frameSamples = Math.max(1, Math.round(outputSampleRateHz / 100));
+      const budget = Math.floor((outputAudioTargetMs / 1000 - queuedSeconds) * outputSampleRateHz);
+      let kept = 0;
+      for (let i = 0; i < samples.length; i += frameSamples) {
+        const end = Math.min(i + frameSamples, samples.length);
+        if (kept + end - i > budget && samples.subarray(i, end).every((value) => value === 0)) {
+          continue;
+        }
+        if (kept !== i) {
+          samples.copyWithin(kept, i, end);
+        }
+        kept += end - i;
+      }
+      samples = samples.subarray(0, kept);
     }
     if (samples.length === 0) {
       return "ignored";
@@ -293,8 +318,6 @@ export class RealtimeTalkPcmOutputQueue {
   }
 
   stop(): void {
-    // Release ownership first so synchronous or late `ended` events from stopped
-    // sources cannot affect audio queued by a replacement playback turn.
     const sources = [...this.sources];
     this.sourceListeners?.abort();
     this.sourceListeners = null;

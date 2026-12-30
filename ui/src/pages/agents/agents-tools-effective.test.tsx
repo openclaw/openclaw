@@ -1,11 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { flush, resolve } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import type { ToolsEffectiveResult } from "../../api/types.ts";
+import type { GatewaySessionRow, ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { githubIdentityViewFixture } from "../../features/github-connections/github-identity.test-support.ts";
 import type { AgentsPanel } from "../../lib/agents/panels.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -49,6 +47,7 @@ async function mountEffective(
   read: () => Promise<ToolsEffectiveResult>,
   panel: AgentsPanel = "tools",
   scopes: string[] = ["operator.admin"],
+  describeSession?: () => Promise<{ session: GatewaySessionRow | null }>,
 ) {
   const request = vi.fn(async (method: string) => {
     if (method === "agents.list") {
@@ -63,12 +62,18 @@ async function mountEffective(
     if (method === "tools.catalog") {
       return createReadToolCatalog();
     }
+    if (method === "sessions.describe" && describeSession) {
+      return describeSession();
+    }
     throw new Error(`Unexpected gateway method: ${method}`);
   });
   const client = createTestGatewayClient(request);
   const currentGateway = gateway(snapshot(client));
   currentGateway.snapshot.hello = gatewayHelloForMethods(
-    currentGateway.snapshot.hello?.features?.methods ?? [],
+    [
+      ...(currentGateway.snapshot.hello?.features?.methods ?? []),
+      ...(describeSession ? ["sessions.describe"] : []),
+    ],
     scopes,
   );
   const listeners = new Set<() => void>();
@@ -96,12 +101,12 @@ async function mountEffective(
     panel: next,
   });
   const page = createAgentsPage(context, route(panel));
-  const identity = githubIdentityViewFixture();
+  const params = createBaseParams();
   const mounted = mountSolid(() => (
     <AgentTools
-      {...createBaseParams()}
+      {...params}
       {...page.read().tools}
-      githubIdentity={identity}
+      githubIdentity={params.githubIdentity}
       readData={page.read().readData}
       agentId={page.read().selectedAgentId ?? "main"}
     />
@@ -128,10 +133,8 @@ async function mountEffective(
       emitGatewayEvent(currentGateway, { type: "event", event, payload });
     },
     async settleEffective() {
-      flush();
-      const result = await resolve(() => page.read().tools.readEffective());
-      flush();
-      return result;
+      await waitForSolid(() => expect(page.read().tools.effectiveTools.pending).toBe(false));
+      return page.read().tools.effectiveTools.result;
     },
   };
 }
@@ -140,6 +143,77 @@ const preview = (container: HTMLElement) =>
   container.querySelector(".agent-tools-runtime-chip")?.textContent;
 
 describe("Agents effective-tools read", () => {
+  it("names the current session with one exact read and never reuses another session's name", async () => {
+    const old = deferred<{ session: GatewaySessionRow }>();
+    const key = "agent:main:dashboard:workshop";
+    const row: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      sessionId: "workshop",
+      updatedAt: 1,
+      label: "Workshop planning",
+    };
+    const describeSession = vi
+      .fn<() => Promise<{ session: GatewaySessionRow | null }>>()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue({ session: row });
+    const view = await mountEffective(
+      async () => effective("Read"),
+      "files",
+      ["operator.admin"],
+      describeSession,
+    );
+    expect(describeSession).not.toHaveBeenCalled();
+    view.setPanel("tools");
+    await waitForSolid(() => expect(describeSession).toHaveBeenCalledTimes(1));
+    view.currentGateway.snapshot.sessionKey = key;
+    emitGatewaySnapshot(view.currentGateway, view.currentGateway.snapshot);
+    await waitForSolid(() =>
+      expect(view.container.textContent).toContain("Session: Workshop planning"),
+    );
+    old.resolve({ session: { ...row, key: "agent:main:main", label: "Old thread" } });
+    view.publishSessions();
+    view.emit("chat.metadata.changed", { authChanged: true });
+    await view.settleEffective();
+    expect(view.container.textContent).not.toContain("Old thread");
+    expect(describeSession).toHaveBeenCalledTimes(2);
+    expect(view.request).toHaveBeenCalledWith("sessions.describe", { key, agentId: "main" });
+    view.emit("sessions.changed", {
+      sessionKey: key,
+      agentId: "main",
+      reason: "patch",
+      catalogChanged: true,
+      label: "Workshop planning",
+      displayName: null,
+    });
+    view.emit("sessions.changed", {
+      sessionKey: "agent:main:dashboard:unrelated",
+      agentId: "main",
+      reason: "chat.title",
+    });
+    expect(describeSession).toHaveBeenCalledTimes(2);
+    describeSession.mockResolvedValueOnce({ session: { ...row, label: "Workshop agenda" } });
+    view.emit("sessions.changed", { sessionKey: key, agentId: "main", reason: "chat.title" });
+    await waitForSolid(() =>
+      expect(view.container.textContent).toContain("Session: Workshop agenda"),
+    );
+    expect(describeSession).toHaveBeenCalledTimes(3);
+    describeSession.mockResolvedValueOnce({ session: { ...row, label: "Manual title" } });
+    view.emit("sessions.changed", {
+      sessionKey: key,
+      agentId: "main",
+      reason: "patch",
+      label: "Manual title",
+      displayName: null,
+    });
+    await waitForSolid(() => expect(view.container.textContent).toContain("Session: Manual title"));
+    describeSession.mockResolvedValueOnce({ session: null });
+    view.emit("sessions.changed", { reason: "sharing" });
+    await waitForSolid(() => expect(view.container.textContent).toContain("Session key: " + key));
+    expect(view.container.textContent).not.toContain("Manual title");
+    expect(describeSession).toHaveBeenCalledTimes(5);
+  });
+
   it.each([{ scopes: [] }, { scopes: ["operator.sessions.read"] }])(
     "honors the active read grant $scopes",
     async ({ scopes }) => {
@@ -165,7 +239,7 @@ describe("Agents effective-tools read", () => {
     expect(
       descriptions.some((text) => /permissions\. \d+\/\d+ enabled(?:$|\s)/.test(text ?? "")),
     ).toBe(true);
-    expect(descriptions.some((text) => /Session: \S/.test(text ?? ""))).toBe(true);
+    expect(descriptions.some((text) => /Session key: \S/.test(text ?? ""))).toBe(true);
   });
 
   it("loads only on demand, joins pending receipts, and retains the accepted result across panel visits", async () => {
@@ -298,7 +372,7 @@ describe("Agents effective-tools read", () => {
       await waitForSolid(() => expect(view.container.textContent).toContain("Unavailable"));
       expect(preview(view.container)).toBeUndefined();
       expect(view.container.textContent).not.toContain("No tools in this preview.");
-      expect(view.page.read().tools.effectivePreview).toBeNull();
+      expect(view.page.read().tools.effectiveTools.result).toBeNull();
     },
   );
 
@@ -318,7 +392,7 @@ describe("Agents effective-tools read", () => {
       hello: gatewayHelloForMethods([], []),
     });
     await waitForSolid(() => expect(preview(view.container)).toBeUndefined());
-    expect(view.page.read().tools.effectivePreview).toBeNull();
+    expect(view.page.read().tools.effectiveTools.result).toBeNull();
     next.resolve(effective("Revoked preview"));
     await view.settleEffective();
     expect(preview(view.container)).toBeUndefined();
@@ -434,10 +508,22 @@ describe("Agents effective-tools read", () => {
     await waitForSolid(() => expect(preview(view.container)).toContain("Current model preview"));
   });
 
-  it("ignores unrelated session publications while refreshing its session, owner and local model changes", async () => {
+  async function mountInventory() {
     let revision = 1;
     const view = await mountEffective(async () => effective(`Inventory ${revision++}`));
     await view.settleEffective();
+    return {
+      ...view,
+      async expectInventory(number: number) {
+        expect(await view.settleEffective()).toMatchObject({
+          groups: [{ tools: [{ label: `Inventory ${number}` }] }],
+        });
+      },
+    };
+  }
+
+  it("ignores unrelated session publications while refreshing its session, owner and local model changes", async () => {
+    const view = await mountInventory();
     expect(view.calls()).toHaveLength(1);
     for (const payload of [
       { sessionKey: "agent:main:other", agentId: "main", reason: "patch" },
@@ -459,15 +545,11 @@ describe("Agents effective-tools read", () => {
         toolOverrides: { webSearch: false },
       },
     });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 2" }] }],
-    });
+    await view.expectInventory(2);
     expect(view.calls()).toHaveLength(2);
     view.modelOverrides.main = "openai/gpt-5-mini";
     view.publishSessions();
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 3" }] }],
-    });
+    await view.expectInventory(3);
     expect(view.calls()).toHaveLength(3);
     view.emit("sessions.changed", {
       sessionKey: "agent:main:child",
@@ -475,21 +557,15 @@ describe("Agents effective-tools read", () => {
       reason: "patch",
       ancestorSessions: [{ key: "agent:main:main", agentId: "main" }],
     });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 4" }] }],
-    });
+    await view.expectInventory(4);
     expect(view.calls()).toHaveLength(4);
     view.emit("sessions.changed", { reason: "profile-identity" });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 5" }] }],
-    });
+    await view.expectInventory(5);
     expect(view.calls()).toHaveLength(5);
   });
 
   it("refreshes for scoped catalog replacements without reading picker observations", async () => {
-    let revision = 1;
-    const view = await mountEffective(async () => effective(`Inventory ${revision++}`));
-    await view.settleEffective();
+    const view = await mountInventory();
     view.emit("chat.metadata.changed", {
       agentId: "other",
       modelCatalogChanged: true,
@@ -506,9 +582,7 @@ describe("Agents effective-tools read", () => {
       modelCatalogChanged: true,
       authChanged: true,
     });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 2" }] }],
-    });
+    await view.expectInventory(2);
     for (let index = 0; index < 60; index += 1) {
       view.emit("chat.metadata.changed", {
         agentId: "main",
@@ -533,9 +607,7 @@ describe("Agents effective-tools read", () => {
       authChanged: true,
       commandsChanged: false,
     });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 3" }] }],
-    });
+    await view.expectInventory(3);
     expect(view.calls()).toHaveLength(3);
     view.emit("chat.metadata.changed", {
       agentId: "main",
@@ -543,25 +615,19 @@ describe("Agents effective-tools read", () => {
       authChanged: false,
       commandsChanged: false,
     });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 4" }] }],
-    });
+    await view.expectInventory(4);
     view.emit("chat.metadata.changed", { agentId: "main", modelCatalogChanged: true });
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 5" }] }],
-    });
+    await view.expectInventory(5);
     expect(view.calls()).toHaveLength(5);
   });
 
   it("defers hidden inventory invalidations and catches up once when visible", async () => {
-    let revision = 1;
     let visibility: DocumentVisibilityState = "visible";
     const visible = vi
       .spyOn(document, "visibilityState", "get")
       .mockImplementation(() => visibility);
     onTestFinished(() => visible.mockRestore());
-    const view = await mountEffective(async () => effective(`Inventory ${revision++}`));
-    await view.settleEffective();
+    const view = await mountInventory();
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
     for (let index = 0; index < 60; index += 1) {
@@ -574,9 +640,7 @@ describe("Agents effective-tools read", () => {
     expect(view.calls()).toHaveLength(1);
     visibility = "visible";
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(await view.settleEffective()).toMatchObject({
-      groups: [{ tools: [{ label: "Inventory 2" }] }],
-    });
+    await view.expectInventory(2);
     expect(view.calls()).toHaveLength(2);
     window.dispatchEvent(new Event("focus"));
     await view.settleEffective();

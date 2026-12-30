@@ -123,7 +123,6 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
     }
     for (const [index, entry] of allow.entries()) {
       const wildcard = typeof entry === "string" ? parseModelPolicyWildcardRef(entry) : null;
-      // Only whole-provider wildcards name a legacy Codex provider.
       if (!wildcard || wildcard.key !== `${wildcard.provider}/*`) {
         continue;
       }
@@ -137,6 +136,12 @@ function collectLegacyModelPolicyWildcardPaths(raw: unknown): Map<string, string
     }
   });
   return pathsByProvider;
+}
+
+function isExplicitNativeCodexCatalog(providerId: string, provider: unknown): boolean {
+  return (
+    normalizeProviderId(providerId) === "codex" && getRecord(provider)?.nativeCodexRouting === true
+  );
 }
 
 export function hasAutoFixableLegacyOpenAICodexProvider(
@@ -154,7 +159,10 @@ export function hasAutoFixableLegacyOpenAICodexProvider(
     if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (wildcardPaths.has(normalizeProviderId(providerId))) {
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
     if (!canonicalEntry) {
@@ -177,7 +185,6 @@ export type BlockedLegacyOpenAICodexProviderPlan = {
   warning?: string;
 };
 
-/** Compute the provider-merge blockers once so every doctor state repair shares the decision. */
 export function collectBlockedLegacyOpenAICodexProviderPlan(
   raw: unknown,
 ): BlockedLegacyOpenAICodexProviderPlan {
@@ -186,7 +193,19 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   const canonicalEntry = providers ? getCanonicalOpenAIProviderEntry(providers) : undefined;
   const blockedModelIdentities = new Set<LegacyCodexModelIdentity>();
   const warningLines: string[] = [];
+  const nativeCodexCatalog = Object.entries(providers ?? {}).some(([providerId, provider]) =>
+    isExplicitNativeCodexCatalog(providerId, provider),
+  );
+  if (nativeCodexCatalog) {
+    const identity = legacyCodexProviderIdentityKey("codex");
+    if (identity) {
+      blockedModelIdentities.add(identity);
+    }
+  }
   for (const [providerId, paths] of collectLegacyModelPolicyWildcardPaths(raw)) {
+    if (nativeCodexCatalog && providerId === "codex") {
+      continue;
+    }
     const identity = legacyCodexProviderIdentityKey(providerId);
     if (identity) {
       blockedModelIdentities.add(identity);
@@ -200,7 +219,11 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
   }
   for (const [providerId, providerValue] of Object.entries(providers)) {
     const provider = getRecord(providerValue);
-    if (!provider || !isLegacyCodexProviderId(providerId)) {
+    if (
+      !provider ||
+      !isLegacyCodexProviderId(providerId) ||
+      isExplicitNativeCodexCatalog(providerId, provider)
+    ) {
       continue;
     }
     const { modelCollisions, mergeBlockers } = inspectLegacyOpenAIProviderMerge(
@@ -221,10 +244,6 @@ export function collectBlockedLegacyOpenAICodexProviderPlan(
         : `- models.providers.${providerId} cannot be merged automatically into models.providers.${canonicalEntry.key} because provider-level defaults cannot be represented safely on merged models: ${mergeBlockers.join(", ")}.`,
     );
   }
-  // Intentionally fail closed: retained legacy refs are NOT executable until
-  // reconciled (the live codex provider is gone, and a hidden resolver/auth
-  // shim is forbidden by policy). Only hand-authored models.providers.codex
-  // definitions can reach this state; the warning names the exact repair.
   return buildBlockedLegacyOpenAICodexProviderPlan(blockedModelIdentities, warningLines);
 }
 
@@ -264,8 +283,6 @@ function resolveMovedCodexModelRuntime(params: {
   }
   const providerRuntime = getRecord(params.legacyProvider.agentRuntime);
   const providerRuntimeId = normalizeOptionalAgentRuntimeId(providerRuntime?.id);
-  // Converting provider-level auto must keep its sibling policy fields
-  // (e.g. fallback: "none"), matching the model-level branch above.
   return providerRuntimeId && providerRuntimeId !== "auto"
     ? (providerRuntime ?? undefined)
     : { ...providerRuntime, id: "codex" };
@@ -428,7 +445,10 @@ export function migrateLegacyOpenAICodexProvider(
     if (!provider || !isLegacyCodexProviderId(providerId)) {
       continue;
     }
-    if (wildcardPaths.has(normalizeProviderId(providerId))) {
+    if (
+      isExplicitNativeCodexCatalog(providerId, provider) ||
+      wildcardPaths.has(normalizeProviderId(providerId))
+    ) {
       continue;
     }
     if (!hasCanonicalOpenAIProvider(providers)) {
@@ -440,10 +460,6 @@ export function migrateLegacyOpenAICodexProvider(
         `Moved models.providers.${providerId} → models.providers.${OPENAI_PROVIDER_ID}.`,
       );
     } else {
-      // Canonical openai provider already exists. Merge non-conflicting model
-      // entries from the legacy provider so disjoint models (e.g. a chat model
-      // on the Codex OAuth path alongside an embeddings-only openai provider)
-      // are preserved instead of silently dropped. (#90047)
       const canonicalEntry = getCanonicalOpenAIProviderEntry(providers);
       const canonicalKey = canonicalEntry?.key ?? OPENAI_PROVIDER_ID;
       const canonical = canonicalEntry?.value ?? {};
@@ -458,9 +474,6 @@ export function migrateLegacyOpenAICodexProvider(
       if (modelCollisions.length > 0 || mergeBlockers.length > 0) {
         continue;
       }
-      // Stamp model-scoped legacy provider defaults onto each merged model so it
-      // keeps the Codex endpoint and runtime metadata instead of inheriting the
-      // canonical provider's OpenAI platform defaults.
       const stamped = modelsToMerge.map((m) =>
         buildMergedLegacyOpenAIModel(m, provider, providerId),
       );

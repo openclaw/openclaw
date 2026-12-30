@@ -13,7 +13,6 @@ import { ensureAgentDeletionJournalPhaseSchema } from "./openclaw-state-db-schem
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-/** Deletion authority requires its admitted journal; unavailable rows must never grant cleanup. */
 export function readAgentDeletionJournalAuthorityInDatabase(
   database: EngineConnection,
   agentId: string,

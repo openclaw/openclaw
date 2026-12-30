@@ -7,6 +7,7 @@ import {
   readGitObjectStorageDependencies,
   readGitWorktreeAdministrations,
   type GitObjectStorageDependencies,
+  type GitWorktreeAdministration,
 } from "../../infra/git-root.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -18,8 +19,9 @@ import type {
   WorktreeEvictionReason,
 } from "./git-worktree-operations.js";
 import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } from "./git.js";
+import { WorktreeSourceInspectionTimeoutError } from "./repository-errors.js";
+import { WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS } from "./source-inspection-failures.js";
 
-// Both object IDs are immutable; new branch/default commits invalidate their entry.
 const classifications = new Map<string, WorktreeEvictionReason>();
 const upstreamPatchIds = new Map<string, string>();
 const oversizedRanges = new Map<string, Set<string>>();
@@ -30,7 +32,6 @@ function gitOptions(root: string, storage = readGitMetadataDirectories(root)) {
     throw new Error(`Git metadata is unavailable for ${root}`);
   }
   return {
-    // Native commands and filesystem inspection must target the same recorded repository.
     env: {
       GIT_DIR: storage.gitDir,
       GIT_COMMON_DIR: storage.commonDir,
@@ -45,17 +46,24 @@ function gitOptions(root: string, storage = readGitMetadataDirectories(root)) {
   };
 }
 
-function dependencyInspectionBudget() {
-  const started = performance.now();
+function dependencyInspectionBudget(operation: "source" | "purge") {
+  const budgetMs = operation === "source" ? WORKTREE_SOURCE_INSPECTION_TIMEOUT_MS : 5_000;
+  const deadline = performance.now() + budgetMs;
   return () => {
-    if (performance.now() - started >= 5_000) {
-      throw new Error("Worktree dependency inspection exceeded its 5-second budget; retry cleanup");
+    if (performance.now() < deadline) {
+      return;
     }
+    if (operation === "source") {
+      throw new WorktreeSourceInspectionTimeoutError();
+    }
+    throw new Error("Worktree dependency inspection exceeded its 5-second budget; retry cleanup");
   };
 }
 
-function checkoutKey(checkout: string) {
-  const resolved = safeRealpathSync(checkout) ?? path.resolve(checkout);
+function checkoutKey(checkout: string, verifiedRoots?: ReadonlySet<string>) {
+  const resolved = verifiedRoots?.has(checkout)
+    ? checkout
+    : (safeRealpathSync(checkout) ?? path.resolve(checkout));
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
@@ -71,7 +79,7 @@ function administrationInventory(commonDir: string, assertBudget: () => void) {
 export function readWorktreeSourceDependencies(
   input: GitWorktreeOperations["worktree.eviction-source"]["input"],
 ): GitWorktreeOperations["worktree.eviction-source"]["output"] {
-  const assertBudget = dependencyInspectionBudget();
+  const assertBudget = dependencyInspectionBudget("source");
   const sourceStorage = readGitMetadataDirectories(input.sourceRoot, assertBudget);
   let complete = sourceStorage !== undefined;
   const requiredPaths = new Set([
@@ -96,7 +104,8 @@ export function readWorktreeSourceDependencies(
   const ownedPaths: Array<{ id: string; path: string }> = [];
   for (const record of input.records) {
     assertBudget();
-    ownedPaths.push(record, { id: record.id, path: checkoutKey(record.path) });
+    const checkout = checkoutKey(record.path);
+    ownedPaths.push(record, { id: record.id, path: checkout });
     if (!repositories.has(record.repoRoot)) {
       repositories.set(record.repoRoot, readGitMetadataDirectories(record.repoRoot, assertBudget));
     }
@@ -104,9 +113,8 @@ export function readWorktreeSourceDependencies(
     if (storage && !inventories.has(storage.commonDir)) {
       inventories.set(storage.commonDir, administrationInventory(storage.commonDir, assertBudget));
     }
-    // Unknown victim metadata cannot authorize native removal; purge rechecks that boundary.
     const administrations = storage ? inventories.get(storage.commonDir) : undefined;
-    for (const entry of administrations?.byCheckout.get(checkoutKey(record.path)) ?? []) {
+    for (const entry of administrations?.byCheckout.get(checkout) ?? []) {
       ownedPaths.push(
         { id: record.id, path: entry.adminPath },
         { id: record.id, path: entry.physicalAdminPath },
@@ -126,6 +134,7 @@ export function readWorktreeSourceDependencies(
 
 export async function prepareWorktreeEvictionRepositories(
   repoRoots: string[],
+  includeHeads = true,
 ): Promise<GitWorktreeOperations["worktree.eviction-repositories"]["output"]> {
   const repositories: GitWorktreeOperations["worktree.eviction-repositories"]["output"] = [];
   for (const repoRoot of repoRoots) {
@@ -134,18 +143,19 @@ export async function prepareWorktreeEvictionRepositories(
       commonDir: readGitMetadataDirectories(repoRoot)?.commonDir,
       heads: {},
     };
-    try {
-      repository.defaultHead = await defaultBranchHead(repoRoot);
-      if (repository.defaultHead) {
-        // Native inventory resolves symbolic and reftable HEADs once per repository.
-        for (const checkout of await listGitWorktrees(repoRoot, gitOptions(repoRoot))) {
-          if (checkout.head && !/^0+$/u.test(checkout.head)) {
-            repository.heads[path.resolve(checkout.path)] = checkout.head;
+    if (includeHeads) {
+      try {
+        repository.defaultHead = await defaultBranchHead(repoRoot);
+        if (repository.defaultHead) {
+          for (const checkout of await listGitWorktrees(repoRoot, gitOptions(repoRoot))) {
+            if (checkout.head && !/^0+$/u.test(checkout.head)) {
+              repository.heads[path.resolve(checkout.path)] = checkout.head;
+            }
           }
         }
+      } catch {
+        await requestGitWorkerEffect({ type: "worktree.assert-current", input: {} });
       }
-    } catch {
-      await requestGitWorkerEffect({ type: "worktree.assert-current", input: {} });
     }
     repositories.push(repository);
   }
@@ -166,8 +176,6 @@ async function defaultBranchHead(repoRoot: string): Promise<string | undefined> 
     ["config", "--get", "remote.origin.url"],
     gitOptions(repoRoot),
   );
-  // An unavailable remote default cannot turn an arbitrary local branch into
-  // proof of landing. Local-only repositories use their primary checkout HEAD.
   return remote.code === 1
     ? await requireGit(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"], gitOptions(repoRoot))
     : undefined;
@@ -204,7 +212,6 @@ async function hasUpstreamPatches(
   );
   const commits = history ? history.split("\n") : [];
   if (commits.length > UPSTREAM_PATCH_ID_LIMIT) {
-    // Keep the existing range reuse when a single range would churn the commit cache.
     const output = await historyPatchIds(repoRoot, ["--no-merges", range], options);
     const ids = new Set(output.match(/^\S+/gmu));
     oversizedRanges.set(rangeKey, ids);
@@ -224,7 +231,6 @@ async function hasUpstreamPatches(
         return [commit, id] as const;
       }),
     );
-    // Cache empty commits too. Insert older misses first so pruning favors recent history.
     for (const commit of missing) {
       upstreamPatchIds.set(key(commit), ids.get(commit) ?? "");
     }
@@ -257,8 +263,6 @@ async function classifyBranch(
     if (cherry.trim() && !cherry.split("\n").some((line) => line.startsWith("+"))) {
       reason = "squashed";
     } else {
-      // git cherry compares individual commits; a multi-commit squash needs the
-      // complete branch delta compared with each landed default-branch patch.
       const input = await requireGitBuffer(repoRoot, ["diff", ...patchFlags, base, head], options);
       const patchIds = (
         await requireGit(repoRoot, ["patch-id", "--stable"], { ...options, input })
@@ -313,8 +317,6 @@ export async function classifyWorktreeEvictions(
         }
       }
     } catch {
-      // Unreadable, moved and missing Git state still participate in age eviction.
-      // A cancelled host refuses this effect instead of silently losing authority.
       await requestGitWorkerEffect({ type: "worktree.assert-current", input: {} });
     }
     candidates.push({ id: record.id, reason });
@@ -322,7 +324,6 @@ export async function classifyWorktreeEvictions(
   return candidates;
 }
 
-/** The host holds the registry removal claim and joins this write without cancellation. */
 export async function purgeWorktreeCheckout(
   record: GitWorktreeOperations["worktree.eviction-purge"]["input"]["record"],
   live: GitWorktreeOperations["worktree.eviction-purge"]["input"]["live"],
@@ -341,31 +342,31 @@ export async function purgeWorktreeCheckout(
     ? await listGitWorktrees(source, gitOptions(source, sourceStorage)).catch(() => [])
     : [];
   const primary = registrations[0]?.path;
-  const assertBudget = dependencyInspectionBudget();
-  let deletionStorage = readGitMetadataDirectories(source, assertBudget);
-  const readAdministration = (storage: typeof deletionStorage) => {
+  const assertBudget = dependencyInspectionBudget("purge");
+  const readAdministration = (
+    storage: ReturnType<typeof readGitMetadataDirectories>,
+    verifiedRoots: ReadonlySet<string>,
+    verifiedDirectories: ReadonlySet<string>,
+  ) => {
     if (!storage) {
       return undefined;
     }
-    const inventory = administrationInventory(storage.commonDir, assertBudget);
-    const matches = inventory.byCheckout.get(checkoutKey(checkout)) ?? [];
+    const inventory = readGitWorktreeAdministrations(
+      storage.commonDir,
+      assertBudget,
+      verifiedDirectories,
+    );
+    const target = checkoutKey(checkout);
+    const matches = inventory.entries.filter((entry) => {
+      assertBudget();
+      return checkoutKey(entry.checkoutPath, verifiedRoots) === target;
+    });
     if (!inventory.complete || matches.length > 1) {
       throw new Error("Managed worktree administration is unavailable or ambiguous; retry cleanup");
     }
     return matches[0];
   };
-  const administration = readAdministration(deletionStorage);
-  const registered = administration !== undefined;
   const targets = [{ path: checkout, physicalPath: physicalCheckout, stat, physicalStat: stat }];
-  if (administration) {
-    const adminStat = fsSync.lstatSync(administration.adminPath, { bigint: true });
-    targets.push({
-      path: administration.adminPath,
-      physicalPath: administration.physicalAdminPath,
-      stat: adminStat,
-      physicalStat: fsSync.statSync(administration.adminPath, { bigint: true }),
-    });
-  }
   const assertTargetsCurrent = () => {
     for (const target of targets) {
       const current = fsSync.lstatSync(target.path, { bigint: true, throwIfNoEntry: false });
@@ -397,10 +398,11 @@ export async function purgeWorktreeCheckout(
   };
   const fenced = new Set<string>();
   let admitted = false;
+  let initialCensus = true;
+  let administration: GitWorktreeAdministration | undefined;
+  let deletionStorage: ReturnType<typeof readGitMetadataDirectories>;
   for (;;) {
     await yieldTurn();
-    // A fresh worker census follows every snapshot/fence await; no cached absence
-    // authorizes deletion, and a slow volume defers before any destructive action.
     assertTargetsCurrent();
     const objects = new Map<string, GitObjectStorageDependencies>();
     const objectDependencies = (storage: ReturnType<typeof readGitMetadataDirectories>) => {
@@ -425,15 +427,40 @@ export async function purgeWorktreeCheckout(
     for (const root of roots) {
       const storage = readGitMetadataDirectories(root, assertBudget);
       repositories.set(root, {
-        physicalRoot: safeRealpathSync(root) ?? root,
+        physicalRoot: storage?.physicalRoot ?? safeRealpathSync(root) ?? root,
         storage,
         objects: objectDependencies(storage),
       });
       assertBudget();
     }
     const currentSource = repositories.get(source)!;
-    const currentAdministration = readAdministration(currentSource.storage);
-    if (
+    const verifiedRoots = new Set<string>();
+    const verifiedDirectories = new Set<string>();
+    const checkouts = others.map((candidate) => {
+      const storage = readGitMetadataDirectories(candidate.path, assertBudget);
+      if (storage) {
+        verifiedRoots.add(storage.physicalRoot);
+        verifiedDirectories.add(storage.gitDir);
+      }
+      return { candidate, storage };
+    });
+    const currentAdministration = readAdministration(
+      currentSource.storage,
+      verifiedRoots,
+      verifiedDirectories,
+    );
+    if (initialCensus) {
+      initialCensus = false;
+      administration = currentAdministration;
+      if (administration) {
+        targets.push({
+          path: administration.adminPath,
+          physicalPath: administration.physicalAdminPath,
+          stat: fsSync.lstatSync(administration.adminPath, { bigint: true }),
+          physicalStat: fsSync.statSync(administration.adminPath, { bigint: true }),
+        });
+      }
+    } else if (
       currentAdministration?.adminPath !== administration?.adminPath ||
       currentAdministration?.physicalAdminPath !== administration?.physicalAdminPath
     ) {
@@ -451,7 +478,6 @@ export async function purgeWorktreeCheckout(
       throw new Error("Managed worktree eviction cannot remove the primary repository");
     }
     const checkoutStorage = readGitMetadataDirectories(checkout, assertBudget);
-    // A standalone repository replacing the victim is still ordinary purgeable data.
     const checkoutCommonDir =
       checkoutStorage && path.relative(checkoutStorage.gitDir, checkoutStorage.commonDir) !== ""
         ? checkoutStorage.commonDir
@@ -475,10 +501,9 @@ export async function purgeWorktreeCheckout(
       );
     }
     const unresolved: string[] = [];
-    for (const candidate of others) {
+    for (const { candidate, storage } of checkouts) {
       const repository = repositories.get(candidate.repoRoot)!;
-      const physicalPath = safeRealpathSync(candidate.path);
-      const storage = readGitMetadataDirectories(candidate.path, assertBudget);
+      const physicalPath = storage?.physicalRoot ?? safeRealpathSync(candidate.path);
       const checkoutDependencies = objectDependencies(storage);
       if (
         [
@@ -525,17 +550,13 @@ export async function purgeWorktreeCheckout(
       fenced.add(id);
     }
   }
-  if (registered) {
-    // Two force flags deliberately override stale/foreign Git locks. The registry
-    // removal claim, not a branch name or Git lock file, owns run exclusion.
+  if (administration) {
     await requireGit(source, ["worktree", "remove", "--force", "--force", "--", checkout], {
       ...gitOptions(source, deletionStorage),
       killProcessTree: true,
       waitForExit: true,
     });
   } else if (stat) {
-    // Git registration may already be missing. Delete only the host's claimed
-    // checkout path; never prune shared metadata or delete a possibly moved branch.
     fsSync.rmSync(checkout, { recursive: true, force: true });
   }
 }

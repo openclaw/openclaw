@@ -9,7 +9,10 @@ import {
 } from "../../daemon/service.test-helpers.js";
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
-import { pkgQueryResult } from "../../infra/update-freebsd-pkg-ownership.test-support.js";
+import {
+  pkgOwnerQuery,
+  pkgQueryResult,
+} from "../../infra/update-freebsd-pkg-ownership.test-support.js";
 import * as updateGlobal from "../../infra/update-global.js";
 import * as updateRunner from "../../infra/update-runner-git-release.js";
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
@@ -33,7 +36,7 @@ const refuseMutation = async () => {
 const mockOwnership = (root = "") =>
   vi
     .spyOn(exec, "runCommandBuffered")
-    .mockResolvedValue(pkgQueryResult(root && `${root}/package.json\n`));
+    .mockImplementation(pkgOwnerQuery(root ? [path.join(root, "package.json")] : []));
 function mockInvokingRoot(root: string) {
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
   vi.spyOn(service, "resolveGatewayService").mockReturnValue(createMockGatewayService());
@@ -91,17 +94,15 @@ describe("FreeBSD pkg update admission", () => {
         const command = vi
           .spyOn(exec, "runCommandWithTimeout")
           .mockResolvedValue(createCommandResult({ stdout: `${path.dirname(root)}\n` }));
-        vi.spyOn(exec, "runCommandBuffered").mockResolvedValue(
-          pkgQueryResult(
-            ownership === "owned" ? `${root}/package.json\n` : "",
-            ownership === "missing"
-              ? {
+        vi.spyOn(exec, "runCommandBuffered").mockImplementation(
+          ownership === "missing"
+            ? async () =>
+                pkgQueryResult("", {
                   code: null,
                   termination: "error",
                   error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }),
-                }
-              : {},
-          ),
+                })
+            : pkgOwnerQuery(ownership === "owned" ? [path.join(root, "package.json")] : []),
         );
         const onWarning = vi.fn();
         const admission = shared.resolveGlobalManager({
@@ -141,8 +142,8 @@ describe("FreeBSD pkg update admission", () => {
   it("rechecks the selected Git root after its mutation preparation finishes", async () => {
     await withPackageRoots(async (_base, root) => {
       let claimed = false;
-      vi.spyOn(exec, "runCommandBuffered").mockImplementation(async () =>
-        pkgQueryResult(claimed ? `${root}/package.json\n` : ""),
+      vi.spyOn(exec, "runCommandBuffered").mockImplementation(async (argv) =>
+        pkgOwnerQuery(claimed ? [path.join(root, "package.json")] : [])(argv),
       );
       const publish = vi.fn();
       vi.spyOn(updateRunner, "updateGitRelease").mockImplementation(async ({ opts }) => {

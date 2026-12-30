@@ -20,7 +20,21 @@ type SlackFailurePolicyParams = {
   statusThreadTs?: string;
 };
 
-/** One outage policy for immediate replies and later origin-routed queue drains. */
+export function isSlackTurnExplicitlyAddressed(
+  context: Pick<MsgContext, "ExplicitlyMentionedBot" | "MentionSource" | "CommandTurn">,
+): boolean {
+  return (
+    context.ExplicitlyMentionedBot === true ||
+    context.MentionSource === "explicit_bot" ||
+    context.MentionSource === "subteam" ||
+    context.MentionSource === "mention_pattern" ||
+    context.MentionSource === "command_bypass" ||
+    (context.CommandTurn?.kind !== undefined &&
+      context.CommandTurn.kind !== "normal" &&
+      context.CommandTurn.authorized)
+  );
+}
+
 export function createSlackFailureNoticePolicy(
   params: SlackFailurePolicyParams,
   hasVisibleReply: () => boolean,
@@ -57,15 +71,7 @@ export function createSlackFailureNoticePolicy(
       return payload;
     }
 
-    const explicitlyAddressed =
-      context.ExplicitlyMentionedBot === true ||
-      context.MentionSource === "explicit_bot" ||
-      context.MentionSource === "subteam" ||
-      context.MentionSource === "mention_pattern" ||
-      context.MentionSource === "command_bypass" ||
-      (context.CommandTurn?.kind !== undefined &&
-        context.CommandTurn.kind !== "normal" &&
-        context.CommandTurn.authorized);
+    const explicitlyAddressed = isSlackTurnExplicitlyAddressed(context);
     const noticeThreadTs =
       failureNoticeThreadTs ?? (explicitlyAddressed ? statusThreadTs : undefined);
 
@@ -134,7 +140,6 @@ export function createSlackQueuedFailureNoticePolicy(
   let policy = createSlackFailureNoticePolicy(params, () => visibleReplySent);
   return {
     begin() {
-      // A retry owns fresh run state; the shared thread outage cache survives it.
       visibleReplySent = false;
       policy = createSlackFailureNoticePolicy(params, () => visibleReplySent);
       const release = beginSessionRun();

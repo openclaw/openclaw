@@ -44,7 +44,6 @@ import {
   SETUP_PROOF_REMOTE,
 } from "./test-support/setup-repository-integration/api.js";
 
-// Reuses existing container E2E opt-in inputs; never pulls images or allocates paid capacity.
 const enabled = process.platform === "linux" && process.env.OPENCLAW_DOCKER_NODE_WORKER_E2E === "1";
 const image = process.env.OPENCLAW_DOCKER_NODE_WORKER_IMAGE;
 const PASSWORD = "synthetic-setup-local-password";
@@ -434,8 +433,6 @@ for (const mode of modes) {
               expect(facts.project.preparation.runSetupScript === false).toBe(!allowed);
               source = "project";
             }
-            // Dispatch has completed real managed-node preparation and the setup effect.
-            // Model-turn launch is a separate contract covered by the initial-launch wire suite.
             evidence = {
               mode,
               scenario,

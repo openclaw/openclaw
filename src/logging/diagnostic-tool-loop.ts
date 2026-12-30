@@ -1,4 +1,3 @@
-/** Tool-loop diagnostic logging and trusted tool.loop event emission. */
 import type { ToolRepeatVerdict } from "../../packages/agent-core/src/tool-repeat-guard.js";
 import {
   areDiagnosticsEnabledForProcess,
@@ -49,7 +48,6 @@ function logToolLoopAction(
   markActivity();
 }
 
-/** One `tool.loop` record per repeat-guard note (warn) or stop (block). */
 export function toolRepeatDiagnostics({
   sessionKey,
   sessionId,

@@ -21,7 +21,6 @@ function hasPersistentNode(): boolean {
       if (!fs.statSync(executable).isFile()) {
         continue;
       }
-      // `bun --bun` supplies a temporary Node alias, not a future CLI runtime.
       if (
         /^bun-node-(?:[0-9a-f]+|[0-9]+-(?:[0-9a-f]+|debug)(?:-[0-9a-f]{16})?)$/u.test(
           path.basename(path.dirname(executable)),
@@ -31,14 +30,11 @@ function hasPersistentNode(): boolean {
         continue;
       }
       return true;
-    } catch {
-      // PATH lookup skips absent or nonexecutable candidates without spawning them.
-    }
+    } catch {}
   }
   return false;
 }
 
-/** Read-only: why this Bun installation's launcher is out of scope, or its global owner. */
 function resolveBunCliLauncherOwner(params: {
   root: string | null;
   prompter: Pick<DoctorPrompter, "repairMode">;
@@ -65,7 +61,6 @@ function resolveBunCliLauncherOwner(params: {
   return { root: params.root, owner } as const;
 }
 
-/** Read-only: the launcher this installation would publish and its current state. */
 function inspectOwnedBunCliLauncher(params: {
   root: string;
   owner: NonNullable<ReturnType<typeof resolveBunGlobalInstallOwner>>;
@@ -83,7 +78,6 @@ function inspectOwnedBunCliLauncher(params: {
   return { launcher, inspection: inspectBunCliLauncher(launcher) };
 }
 
-/** Read-only: whether {@link noteBunCliLauncherIssues} would rewrite the launcher. */
 export function checkBunCliLauncherPending(params: {
   root: string | null;
   prompter: Pick<DoctorPrompter, "repairMode">;

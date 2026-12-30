@@ -1,6 +1,5 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-/** Original policy, configuration and person/grant inputs captured by the access owner. */
 export type OperatorAccessDecision = Readonly<{
   policy: object;
   config: object;
@@ -12,7 +11,6 @@ const decisions = resolveGlobalSingleton(
   (): { current?: { decision: OperatorAccessDecision; scope: unknown; call: unknown }[] } => ({}),
 );
 
-/** Nested lineage shares one synchronous effect check, never a later call or await. */
 export function scopeOperatorAccessDecisions<T>(check: (input: T) => void): (input: T) => void {
   return (input) => {
     if (decisions.current) {
@@ -27,7 +25,6 @@ export function scopeOperatorAccessDecisions<T>(check: (input: T) => void): (inp
   };
 }
 
-/** The caller still checks every captured source's native signal and person identity. */
 export function assertOperatorAccessDecision(
   decision: OperatorAccessDecision | undefined,
   assertCurrent: () => void,

@@ -80,7 +80,6 @@ export function shouldRetryCacheProbeText(params: {
   const responseTextLower = normalizeLowercaseStringOrEmpty(params.text);
   const suffixLower = normalizeLowercaseStringOrEmpty(params.suffix);
   const markerLower = `cache-ok ${suffixLower}`;
-  // Live providers sometimes return near-miss text on the first attempt.
   return !responseTextLower.includes(markerLower) && params.attempt <= LIVE_CACHE_RESPONSE_RETRIES;
 }
 
@@ -99,7 +98,6 @@ export function shouldAcceptEmptyCacheProbe(params: {
   if (params.text.trim().length > 0) {
     return false;
   }
-  // Empty text is acceptable only when provider usage proves the cache lane ran.
   return (
     (params.usage.input ?? 0) > 0 ||
     (params.usage.cacheRead ?? 0) > 0 ||
@@ -137,7 +135,6 @@ export function assertAgainstBaseline(params: {
 }): void {
   const floor = resolveBaselineFloor(params.provider, params.lane);
   const recordRegression = (message: string) => {
-    // OpenAI cache floors are currently watch-only; Anthropic misses fail.
     if (floor?.warnOnly) {
       params.warnings.push(message);
     } else {

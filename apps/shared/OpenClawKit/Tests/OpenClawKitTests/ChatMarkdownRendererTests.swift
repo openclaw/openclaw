@@ -3,6 +3,98 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatMarkdownRendererTests {
+    @Test(arguments: [
+        "Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous",
+        "Audio transcript (machine-generated, untrusted)",
+    ]) @MainActor
+    func `shows audio transcripts in text and leaves code alone`(label: String) throws {
+        for transcript in ["Hello", "你好世界", "Hello world"] {
+            let line = "[\(label)]: \"\(transcript)\""
+            let note = ChatMarkdownProse(markdown: line, isComplete: true, preparesReveal: false)
+            #expect(String(note.attributed.characters) == line)
+
+            for before in [
+                "[Guide][1]\n\n[1]: https://example.com",
+                "[Guide][1]\n\n[1]: https://example.com \"Title\"\n[2]: https://example.org",
+                "[Guide][1]\n\n[1]:\nhttps://example.com\n  \"Guide title\"",
+                "# Heading",
+                "---",
+            ] {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "\(before)\n\(line)",
+                    isComplete: true,
+                    preparesReveal: false)
+                let shown = snapshot.blocks.contains {
+                    guard case let .prose(prose) = $0 else { return false }
+                    return String(prose.attributed.characters).hasSuffix(line)
+                }
+                #expect(shown, "\(before)")
+                if before.hasPrefix("[Guide]"), case let .prose(prose) = try #require(snapshot.blocks.first) {
+                    let link = prose.attributed.runs.first { $0.link != nil }
+                    #expect(link?.link == URL(string: "https://example.com"))
+                }
+            }
+
+            for label in ["docs", "\ndocs\n"] where transcript != "Hello world" {
+                let snapshot = ChatMarkdownRenderSnapshot(
+                    text: "[docs]\n\n\(line)\n[\(label)]: https://example.com",
+                    isComplete: true,
+                    preparesReveal: false)
+                guard case let .prose(above) = try #require(snapshot.blocks.first) else {
+                    Issue.record("Expected prose")
+                    return
+                }
+                #expect(String(above.attributed.characters) == "docs\n\n\(line)")
+                #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+            }
+
+            let caption = ChatMarkdownRenderSnapshot(
+                text: "Caption\n\(line)\n[Status]: ready",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(status) = try #require(caption.blocks.first) else {
+                Issue.record("Expected prose")
+                return
+            }
+            #expect(String(status.attributed.characters) == "Caption\n\(line)\n[Status]: ready")
+
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(prose) = try #require(snapshot.blocks.first),
+                  case let .code(code) = try #require(snapshot.blocks.last)
+            else {
+                Issue.record("Expected prose and code")
+                return
+            }
+            let text = String(prose.attributed.characters)
+            #expect(text.hasPrefix("\(line)\n\n\(line)\n\nUse \(line)\n\n"))
+            #expect(!text.contains("\\"))
+            #expect(code.code == line)
+
+            let reference = ChatMarkdownProse(
+                markdown: "[Guide][1]\n\n[1]: https://example.com\n\n```\n\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            #expect(String(reference.attributed.characters).hasSuffix("\n\(line)\n"))
+        }
+    }
+
+    @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
+        let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
+        #expect(mixed.supportsDrawnReveal)
+        #expect(mixed.tail.compactMap(\.wordRange) == chatStreamingWordRanges(in: mixed.revealInput.text))
+
+        // A link in the already revealed prefix still needs its interaction and style.
+        let linked = ChatMarkdownProse(
+            markdown: "[Guide](https://example.com) " + String(repeating: "more ", count: 25) + "end",
+            isComplete: false,
+            preparesReveal: true)
+        #expect(!linked.supportsDrawnReveal)
+    }
+
     @Test @MainActor func `retained preparation follows completion and late reference definitions`() throws {
         let preparation = ChatMarkdownPreparation()
         let fence = "```swift\nlet value = 1"
@@ -111,9 +203,9 @@ struct ChatMarkdownRendererTests {
             }
             #expect(list.items.count == 2)
         } else {
-            #expect(prose.plainText.hasPrefix(intro))
+            #expect(prose.revealInput.text.hasPrefix(intro))
             #expect((String(prose.prefix.characters) + prose.tail.map { String($0.attributed.characters) }.joined())
-                == prose.plainText)
+                == prose.revealInput.text)
         }
     }
 
@@ -183,7 +275,7 @@ struct ChatMarkdownRendererTests {
         #expect(earlier.attributed[bold].inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
         let docs = try #require(earlier.attributed.range(of: "docs"))
         #expect(earlier.attributed[docs].link == URL(string: "https://example.com"))
-        #expect(earlier.plainText.isEmpty)
+        #expect(earlier.revealInput.text.isEmpty)
         #expect(earlier.prefix.characters.isEmpty)
         #expect(earlier.tail.isEmpty)
         #expect(earlier.inlineContent == nil)
@@ -194,13 +286,13 @@ struct ChatMarkdownRendererTests {
         #expect(String(latest.attributed.characters) == "Latest words")
         let words = try #require(latest.attributed.range(of: "words"))
         #expect(latest.attributed[words].inlinePresentationIntent?.contains(.emphasized) == true)
-        #expect(latest.plainText == "Latest words")
+        #expect(latest.revealInput.text == "Latest words")
         #expect(latest.prefix.characters.isEmpty)
         #expect(latest.tail.map { String($0.attributed.characters) }.joined() == "Latest words")
         #expect(latest.tail.compactMap(\.wordRange) == [0..<6, 7..<12])
         #expect(level == 1)
         #expect(String(heading.attributed.characters) == "End")
-        #expect(heading.plainText.isEmpty)
+        #expect(heading.revealInput.text.isEmpty)
         #expect(heading.tail.isEmpty)
     }
 
@@ -224,9 +316,8 @@ struct ChatMarkdownRendererTests {
                 return
             }
             #expect(String(prose.attributed.characters) == text)
-            #expect(prose.plainText == text)
+            #expect(prose.revealInput.text == text)
             #expect(prose.inlineContent == nil)
-            #expect(prose.inlineMathLatex.isEmpty)
             #expect(prose.tail.map { String($0.attributed.characters) }.joined() == text)
         }
     }
@@ -256,21 +347,34 @@ struct ChatMarkdownRendererTests {
         }
 
         #expect(String(disclosure.summary.attributed.characters) == "More detail")
-        #expect(disclosure.blocks.count == 2)
-
-        guard case let .prose(prose) = disclosure.blocks[0] else {
+        guard case let .prose(prose) = disclosure.blocks.first else {
             Issue.record("expected renderable disclosure prose")
             return
         }
         let proseText = String(prose.attributed.characters)
         #expect(proseText.contains("I'm here to help with questions, projects, and practical tasks."))
-        #expect(proseText.contains("Clear answers"))
-        #expect(proseText.contains("Thoughtful assistance"))
-        #expect(prose.plainText.isEmpty)
+        #expect(prose.revealInput.text.isEmpty)
         #expect(prose.prefix.characters.isEmpty)
         #expect(prose.tail.isEmpty)
 
-        guard case let .code(code) = disclosure.blocks[1] else {
+        #if os(iOS)
+        try #require(disclosure.blocks.count == 3)
+        guard case let .list(list) = disclosure.blocks[1] else {
+            Issue.record("expected rendered disclosure list")
+            return
+        }
+        #expect(list.kind == .unordered)
+        #expect(list.items.map(\.content) == [
+            [.markdown("Clear answers")],
+            [.markdown("Thoughtful assistance")],
+        ])
+        #else
+        #expect(disclosure.blocks.count == 2)
+        #expect(proseText.contains("Clear answers"))
+        #expect(proseText.contains("Thoughtful assistance"))
+        #endif
+
+        guard case let .code(code) = disclosure.blocks.last else {
             Issue.record("expected rendered disclosure code block")
             return
         }

@@ -10,8 +10,6 @@ import { createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Roster headers have a fixed 44px track and a 2px gap. The shared sidebar
- * scroll owner retains the offset; the roster only limits mounted row content. */
 export function createSidebarRosterWindow<T extends { id: string }>(
   cards: () => readonly T[],
   activeId: () => string | undefined,
@@ -20,7 +18,6 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   let list: HTMLDivElement;
   const [focusedId, setFocusedId] = createSignal<string>();
   const [itemsInView, setItemsInView] = createSignal<VirtualItem[]>([]);
-  // Standalone renderer consumers without the shared sidebar have no viewport.
   if (!scroll) {
     return {
       bind: (element: HTMLDivElement) => (list = element),
@@ -87,8 +84,6 @@ export function createSidebarRosterWindow<T extends { id: string }>(
   return {
     bind: (element: HTMLDivElement) => (list = element),
     cards: () => cards().filter((card) => items().has(card.id)),
-    // Reserve the complete fixed-height list before mount, including when the
-    // parent restores its scroll position during the first reactive settle.
     height: () => `${cards().length * 46}px`,
     position: (id: string) => {
       const item = items().get(id);

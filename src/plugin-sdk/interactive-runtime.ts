@@ -63,9 +63,7 @@ export {
   normalizeLegacyInteractiveReply,
   presentationToInteractiveControlsReply,
   presentationToInteractiveReply,
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationFallbackText,
-  renderMessagePresentationTableFallbackText,
   resolveMessagePresentationActionValue,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationControlValue,
@@ -74,4 +72,8 @@ export {
   reduceLegacyInteractiveReply,
   resolveLegacyInteractiveTextFallback,
 } from "../interactive/payload.js";
+export {
+  renderMessagePresentationChartFallbackText,
+  renderMessagePresentationTableFallbackText,
+} from "../interactive/presentation-data-fallback.js";
 export { renderPresentationForDelivery } from "../channels/plugins/outbound/presentation-delivery.js";

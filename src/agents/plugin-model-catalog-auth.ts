@@ -36,7 +36,6 @@ export function pluginModelCatalogCredentialValues(
   return values.filter((value): value is string => value !== undefined && value.length > 0);
 }
 
-/** Retain credentials acquired during discovery, even if logout removes them before it settles. */
 export async function withPluginModelCatalogAuthObservations<T>(
   snapshot: PluginModelCatalogAuthSnapshot,
   run: () => Promise<T>,
@@ -71,7 +70,6 @@ export async function withPluginModelCatalogAuthObservations<T>(
   return result;
 }
 
-/** Capture only existing canonical owners; catalog-only credentials retain their recovery policy. */
 export async function capturePluginModelCatalogAuth(
   agentDir: string,
   env: NodeJS.ProcessEnv,

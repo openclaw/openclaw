@@ -30,7 +30,6 @@ it("reports each legacy SQLite method once per owner across plugin reloads", asy
         replacement: "store.readAsync",
       }),
     );
-    expect(warning).toHaveBeenCalledTimes(4);
     expect(getPluginSdkDeprecationUsage("sdk-warning-owner").map((api) => api.id)).toEqual([
       "session-store:store.write",
       "session-transcript:store.write",

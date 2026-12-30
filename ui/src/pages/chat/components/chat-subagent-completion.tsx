@@ -14,7 +14,6 @@ export function ChatSubagentCompletion(props: {
   elapsed?: number;
   onOpenSession?: (key: string) => void;
 }) {
-  // A batch can settle with mixed outcomes; each outcome reads as its own sentence.
   return (
     <For each={groupSubagentCompletions(props.completions)} keyed={(group) => group.key}>
       {(group, index) => (
@@ -66,7 +65,7 @@ function CompletionSentence(props: {
           <span class="chat-tool-row__verb" style={{ "white-space": "pre" }}>
             {sentence()[0]}
           </span>
-          <span class="chat-tool-row__title chat-tool-row__subagent-name" title={names()}>
+          <span class="chat-tool-row__title chat-tool-row__subagent-name">
             <For each={parts()} keyed={(part) => part.type + part.value}>
               {(part) => (
                 <Show when={part().type === "element"} fallback={part().value}>
@@ -79,15 +78,21 @@ function CompletionSentence(props: {
                     <Show
                       when={props.onOpenSession}
                       fallback={
-                        <SubagentName
-                          name={props.completions[Number(part().value)]?.label ?? ""}
-                          sessionKey={props.completions[Number(part().value)]?.sessionKey}
-                        />
+                        <span
+                          class="chat-tool-msg-summary__label"
+                          title={props.completions[Number(part().value)]?.label}
+                        >
+                          <SubagentName
+                            name={props.completions[Number(part().value)]?.label ?? ""}
+                            sessionKey={props.completions[Number(part().value)]?.sessionKey}
+                          />
+                        </span>
                       }
                     >
                       <button
                         type="button"
                         class="chat-tool-row__subagent-link"
+                        title={props.completions[Number(part().value)]?.label}
                         onClick={() => {
                           const entry = props.completions[Number(part().value)];
                           if (entry) {

@@ -3,7 +3,6 @@ import { canResolveParticipationExecApproval } from "./exec-approval-participati
 import { canReviewOperatorApproval } from "./operator-approval-authorization.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** Subscription admission is not a grant: each replay/event checks its live approval binding. */
 export function canSubscribeOperatorApprovals(client: GatewayClient | null): boolean {
   return Boolean(
     client &&
@@ -17,7 +16,6 @@ export function canSubscribeOperatorApprovals(client: GatewayClient | null): boo
   );
 }
 
-/** Only an exact process-local manager binding can add creator delivery authority. */
 export function participationExecApprovalRecipient(
   manager: Pick<ExecApprovalManager<unknown>, "getLiveSnapshot"> | undefined,
   id: string,

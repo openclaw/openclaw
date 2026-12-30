@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import { Type } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
 import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
@@ -51,7 +52,10 @@ import {
   buildMediaGenerateToolExecutionResult,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -212,10 +216,6 @@ const ImageGenerateToolSchema = Type.Object({
 
 const parseImageOption = createEnumOptionParser(ToolInputError);
 
-/**
- * Re-encodes provider images that exceed the media store cap so a paid generation is kept.
- * Fails only when no encoding fits, naming the generated image, its size and the cap.
- */
 async function fitGeneratedImagesToMaxBytes<
   T extends { buffer: Buffer; mimeType: string; fileName?: string },
 >(images: readonly T[], maxBytes: number): Promise<{ images: T[]; messages: string[] }> {
@@ -341,7 +341,9 @@ export function createImageGenerateTool(
     label: "Image Generation",
     name: "image_generate",
     description:
-      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/models/readiness/auth; status active task. Opt in with deliveryMode="review" to hold candidates privately; inspect using available image/file tools, then action=deliver + taskId. action=review lists held candidates; action=supersede + taskId suppresses only that task without cancelling accepted generation.',
+      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/readiness/auth; status active task. ' +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      ' Opt in with deliveryMode="review" to hold candidates privately; inspect using available image/file tools, then action=deliver + taskId. action=review lists held candidates; action=supersede + taskId suppresses only that task without cancelling accepted generation.',
     parameters: ImageGenerateToolSchema,
     execute: createMediaGenerateExecute({
       customAction: (args, signal) => {
@@ -367,6 +369,7 @@ export function createImageGenerateTool(
       status: createImageGenerateStatusActionResult,
       generate: (params, signal) => {
         const model = readToolStringParam(params, "model");
+        const operatorAuthority = readOperatorToolRunAuthority();
         const deliveryMode = readToolStringParam(params, "deliveryMode");
         if (deliveryMode !== undefined && deliveryMode !== "review") {
           throw new ToolInputError('deliveryMode must be "review" when provided.');
@@ -482,6 +485,7 @@ export function createImageGenerateTool(
               workspaceDir: options?.workspaceDir,
               cwd: options?.cwd,
               fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
               sandbox: sandboxConfig,
               ssrfPolicy: remoteMediaSsrfPolicy,
               signal,
@@ -589,6 +593,7 @@ export function createImageGenerateTool(
                   const result = await generateImage(
                     {
                       cfg: effectiveCfg,
+                      agentId: options?.requesterAgentId,
                       prompt,
                       agentDir: options?.agentDir,
                       modelOverride: model,
@@ -606,7 +611,10 @@ export function createImageGenerateTool(
                       providerOptions,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                     },
-                    createCapabilityProviderRuntimeDeps(imageGenerationProviders),
+                    createCapabilityProviderRuntimeDeps(
+                      imageGenerationProviders,
+                      operatorAuthority,
+                    ),
                   );
                   imageGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,

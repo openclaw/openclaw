@@ -9,6 +9,9 @@ import {
   wsInstances,
 } from "../../api/gateway-socket.test-support.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
+import { createGatewayCredentials } from "../../app/gateway-store.credentials.ts";
+import { createApplicationGateway } from "../../app/gateway-store.ts";
+import { loadSettings } from "../../app/settings.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -18,6 +21,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetThreadPresentation } from "./components/chat-thread-interactions.ts";
 
 beforeEach(() => {
@@ -43,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("keeps the initial transcript and buffered streaming final exactly once in the real pane", async () => {
+it("keeps the buffered final once and pipelines the cursor on token reconnect", async () => {
   const key = "agent:main:current";
   const runId = "boot-stream-run";
   const row = {
@@ -55,20 +59,18 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     activeRunIds: [runId],
     status: "running" as const,
   };
+  const cursor = "saved-cursor";
   const history: ChatHistoryResult = {
-    messages: [
-      {
-        role: "user",
-        content: "Initial question",
-        __openclaw: { id: "boot-question", seq: 1 },
-      },
-    ],
+    messages: [untimedMessage("user", "Initial question", { id: "boot-question", seq: 1 })],
     sessionId: row.sessionId,
     sessionInfo: row,
+    deltaCursor: cursor,
     inFlightRun: { runId, text: "", startedAt: 1 },
   };
+  const hello = sessionMutationGatewayHello();
   const request = makeRequestMock({
-    connect: sessionMutationGatewayHello(),
+    connect: { ...hello, auth: { ...hello.auth, method: "token", recoveryScope: "account" } },
+    "users.self": { profile: { id: "account", emails: [] } },
     "agents.list": makeBootRoster(),
     "sessions.list": sessionsResult([row], 1),
     "sessions.describe": { session: row },
@@ -87,7 +89,6 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     "sessions.branches.list": { branches: [] },
     "question.list": { questions: [] },
     "session.suggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
   });
   const {
     sessionKey: _key,
@@ -135,26 +136,24 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
       ...payload,
       state: "final",
       seq: 3,
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: "Buffered answer." }],
-        __openclaw: { id: "boot-answer", runId },
-      },
+      message: untimedMessage("assistant", [{ type: "text", text: "Buffered answer." }], {
+        id: "boot-answer",
+        runId,
+      }),
     },
   });
 
   const { pane, emitGatewayEvent } = createTestChatPane({ client: early.client });
-  onTestFinished(() => early.client.stop());
   pane.sessionKey = key;
-  // The shared fixture starts connected; a newly mounted production pane has no claimed client.
   pane.connectedClient = null;
-  expect(
-    early.adopt({
-      ...options,
-      onEvent: (event) => emitGatewayEvent(event.event, event.payload),
-    }),
-  ).toBe(early.client);
-  // Run the production pane lifecycle, including its Gateway event listeners and history owner.
+  const { url: gatewayUrl, token } = options;
+  const settings = { ...loadSettings(), gatewayUrl, token, sessionKey: key };
+  const earlyGateway = { transport: early, credentials: createGatewayCredentials(true) };
+  const gateway = createApplicationGateway(settings, "", "", { earlyGateway });
+  onTestFinished(() => gateway.stop());
+  onTestFinished(gateway.subscribeEvents((event) => emitGatewayEvent(event.event, event.payload)));
+  gateway.start();
+  expect(gateway.snapshot.client).toBe(early.client);
   getPaneTestRuntime(pane).start();
   await vi.advanceTimersByTimeAsync(0);
   await vi.dynamicImportSettled();
@@ -175,4 +174,26 @@ it("keeps the initial transcript and buffered streaming final exactly once in th
     ),
   ).toHaveLength(1);
   expect(wsInstances).toHaveLength(1);
+  expect(pane.state.chatHistoryCursor?.cursor).toBe("saved-cursor");
+  onTestFinished(gateway.subscribe((snapshot) => pane.applyGatewaySnapshot(snapshot)));
+  socket.emitClose(1006, "disconnected");
+  await vi.advanceTimersByTimeAsync(2_000);
+  for (const replace of [false, true]) {
+    if (replace) {
+      expect(Object.keys(localStorage)).not.toContainEqual(expect.stringMatching(/bootRecord/));
+      gateway.connect({ sessionKey: key });
+    }
+    expect(gateway.snapshot.client === early.client).toBe(!replace);
+    expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account");
+    expect(wsInstances).toHaveLength(replace ? 3 : 2);
+    const retry = getLatestWebSocket();
+    retry.emitOpen();
+    const capabilities = ["chat-cursor-subscribe-pipeline-v1"];
+    retry.emitConnectChallenge({ nonce: "retry", ts: Date.now(), capabilities });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retry.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { method: "connect", params: { auth: { token: options.token } } },
+      { method: "sessions.messages.subscribe", params: { key, initialHistory: { cursor } } },
+    ]);
+  }
 });

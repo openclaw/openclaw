@@ -1,2 +1,0 @@
-# The live fixture sets up a parent-owned Codex child and checks both native thread history and Gateway chat history after refusal.
-98

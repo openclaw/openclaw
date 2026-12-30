@@ -80,7 +80,6 @@ export function authorizeConfigWriteShared<TChannelId extends string>(params: {
     return { allowed: false, reason: "ambiguous-target" };
   }
   const target = params.target;
-  // Check the origin first so denial reporting preserves the initiating boundary.
   const scopes: Array<
     readonly ["origin" | "target", ConfigWriteScopeLike<TChannelId> | undefined]
   > = [

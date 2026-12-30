@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openAIModel } from "../chat-thread-fixtures.test-support.ts";
+import { nativeMessage, openAIModel } from "../chat-thread-fixtures.test-support.ts";
 import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
+import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadFixture } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
@@ -146,8 +147,9 @@ it("keeps consecutive plain replies tied to their own timing facts", async () =>
   ];
   const props = propsFor("second", messages);
   props.selectedSession = session("second", 20_000);
-  const { container, rerender } = mount(props);
-  await flushDeferredRowPrune();
+  const { container, transcript, rerender } = mount(props);
+  // Initial placement starts at the last row and can yield before mounting earlier replies.
+  await expect.poll(() => transcript.isPositionSettled).toBe(true);
   const durations = () =>
     [...container.querySelectorAll(".msg-meta__duration")].map((node) => node.textContent);
   expect(durations()).toEqual(["Worked for 8s", "Worked for 5s"]);
@@ -203,7 +205,6 @@ it("keeps persisted elapsed time across lifecycle changes and history reconstruc
   props.transcriptMetadata = projectChatTranscriptMetadata(liveSession);
   props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
   const { container, text, rerender } = mount(props);
-  // A fresh pane reconstructs elapsed time from the persisted endpoints.
   await flushDeferredRowPrune();
   const duration = () => text(".chat-activity-group__label");
   const expectDuration = (expected: string) => {
@@ -220,7 +221,6 @@ it("keeps persisted elapsed time across lifecycle changes and history reconstruc
   expectDuration("Worked");
   props.messages = messages;
   props.selectedSession.lastRunId = "unrelated-run";
-  // An advancing session row cannot erase timing already recorded for this answer.
   expectDuration("Worked for 27m 35s");
   expect(container.querySelector(".chat-work-group")).not.toBeNull();
   props.selectedSession.lastRunId = runId;
@@ -243,7 +243,6 @@ it.each([false, true])(
     const messages = [
       prompt("first", 1_000),
       work("first", 2_000),
-      // The earlier run's reply was written after its creation timestamp.
       ...(steer ? [] : [{ ...reply("first", 3_000), __openclaw: { recordTimestampMs: 9_000 } }]),
       prompt("second", 4_000, steer ? "first" : undefined),
       work(runId, 5_000),
@@ -266,17 +265,13 @@ it.each([false, true])(
 it("keeps progress after accepted steers and before queued input", async () => {
   vi.spyOn(Date, "now").mockReturnValue(31_000);
   const runId = "active-run";
-  const sequencedPrompt = (id: string, seq: number, target?: string) => ({
-    role: "user",
-    content: id,
-    timestamp: seq * 1_000,
-    __openclaw: {
+  const sequencedPrompt = (id: string, seq: number, target?: string) =>
+    nativeMessage("user", id, seq * 1_000, {
       id,
       seq,
       idempotencyKey: `${id}:user`,
       ...(target ? { steerTargetRunId: target } : {}),
-    },
-  });
+    });
   const props = propsFor(runId, [
     sequencedPrompt(runId, 1),
     sequencedPrompt("earlier-steer", 2, runId),
@@ -297,12 +292,7 @@ it("keeps progress after accepted steers and before queued input", async () => {
       runId: "future-run",
       state: "queued",
       acceptedAt: 6_000,
-      message: {
-        role: "user",
-        content: "Next queued task",
-        timestamp: 6_000,
-        __openclaw: { id: "pending:future-input" },
-      },
+      message: nativeMessage("user", "Next queued task", 6_000, { id: "pending:future-input" }),
     },
   ];
   const { container, transcript } = mount(props, false);
@@ -316,8 +306,8 @@ it("keeps progress after accepted steers and before queued input", async () => {
   expect(container.querySelectorAll(".chat-working-indicator")).toHaveLength(1);
   expect(progress.textContent).toContain("5.6k output tokens");
   expect(progress.querySelector("openclaw-elapsed-time")?.textContent).toBe("30s");
-  // Active activity retains its disclosure even with a later input queued.
-  // Let the presentation gate settle, then inspect the recorded operation.
+  await settleToolBridges(container);
+  await vi.waitFor(() => expect(container.querySelector(".chat-activity-group")).not.toBeNull());
   vi.mocked(Date.now).mockReturnValue(31_250);
   await vi.waitFor(() => {
     const activity = container.querySelector<HTMLElement>(".chat-activity-group")!;

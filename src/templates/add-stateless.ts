@@ -10,11 +10,14 @@ import { readConfigFileSnapshotForWrite, transformConfigFileWithRetry } from "..
 import { applyConfigOverrides } from "../config/runtime-overrides.js";
 import { copyRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
+import { reviveAgentDatabasesAfterConfigCommit } from "../gateway/server-reload-agent-databases.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { defaultRuntime } from "../runtime.js";
 import type { TemplateInstallOutcome } from "../shared/template-install-notice.js";
+import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { resolveUserPath } from "../utils.js";
 import { addTemplateAgentToConfig } from "./add-agent-config.js";
@@ -54,6 +57,7 @@ import {
   installTemplatePackages,
   rollbackStatelessTemplatePackages,
 } from "./packages.js";
+import { rememberTemplateScripts } from "./script-review.js";
 import { measureTemplateAddStage } from "./timings.js";
 import { TEMPLATE_OUTPUT_STABILITY, type TemplateAddPlan } from "./types.js";
 import { createTemplateWorkspaceFiles, type PersistedTemplateWorkspaceFile } from "./workspace.js";
@@ -78,11 +82,28 @@ function assertWorkspacePathUnchanged(workspace: string): void {
 async function commitConfig(
   transform: Parameters<ConfigCommit>[0],
   options: StatelessTemplateAddOptions,
-  allowedAgentRosterRemovals?: readonly string[],
+  change: {
+    allowedAgentRosterRemovals?: readonly string[];
+    returningAgent?: { agentId: string; operationId: string };
+  } = {},
 ): Promise<void> {
-  if (options.commitConfig) {
+  let returning = change.returningAgent;
+  const beforeCommit = async () => {
+    await options.configWriteOptions?.beforeCommit?.();
     await options.prepareEffect?.();
     options.assertCurrent?.();
+    if (returning) {
+      if (!(await claimCompletedAgentDeletion(returning.agentId, returning.operationId))) {
+        throw new TemplateAddMutationError(
+          "agent_deletion_changed",
+          `Agent ${JSON.stringify(returning.agentId)} deletion changed during Add.`,
+        );
+      }
+      returning = undefined;
+    }
+  };
+  if (options.commitConfig) {
+    await beforeCommit();
     await options.commitConfig(transform);
     return;
   }
@@ -90,11 +111,8 @@ async function commitConfig(
     afterWrite: { mode: "auto" },
     writeOptions: copyRuntimeConfigWriteApplication(options.configWriteOptions, {
       assertCurrent: options.assertCurrent,
-      ...(allowedAgentRosterRemovals ? { allowedAgentRosterRemovals } : {}),
-      beforeCommit: async () => {
-        await options.configWriteOptions?.beforeCommit?.();
-        await options.prepareEffect?.();
-      },
+      allowedAgentRosterRemovals: change.allowedAgentRosterRemovals,
+      beforeCommit,
     }),
     transform: (config, context) => ({
       nextConfig: transform(config, context.snapshot.runtimeConfig),
@@ -271,7 +289,7 @@ export async function applyTemplateAddPlanStateless(
               return pruneAgentConfig(config, plan.agent.finalId).config;
             },
             options,
-            [plan.agent.finalId],
+            { allowedAgentRosterRemovals: [plan.agent.finalId] },
           );
         }
         configCommitted = false;
@@ -304,7 +322,6 @@ export async function applyTemplateAddPlanStateless(
         await rm(workspace, { recursive: true, force: false });
         workspaceCreated = false;
         if (bootstrapSeededAt) {
-          // A retry must not mistake this rolled-back seed for a consumed bootstrap.
           await rollbackWorkspaceBootstrapSeedForAdd(workspace, bootstrapSeededAt, options);
         }
       } catch (error) {
@@ -314,8 +331,6 @@ export async function applyTemplateAddPlanStateless(
     return errors;
   };
   const fail = async (error: unknown, code: string): Promise<StatelessTemplateAddResult> => {
-    // Exposure is a one-way custody transfer, not a reason to delete a usable agent.
-    // Keep its workspace, chat, requirements and actual routine outcomes on later failure.
     if (retained) {
       if (!configCommitted && rollbackWorkspaceFiles) {
         try {
@@ -329,8 +344,6 @@ export async function applyTemplateAddPlanStateless(
         }
       }
       if (!configCommitted && options.admittedAgent?.discardOnFailure) {
-        // The workspace is about to be removed with its admission; a later agent
-        // at this path must seed its own bootstrap.
         await releaseBootstrapDeferral?.();
         throw error;
       }
@@ -406,7 +419,7 @@ export async function applyTemplateAddPlanStateless(
       if (options.onAgentConfigured) {
         initialSourceIntegrity = await configuredSourceIntegrity(plan);
       }
-      const preparing = options.admittedAgent?.preparing;
+      let preparing = options.admittedAgent?.preparing;
       if (preparing) {
         if (
           preparing.planDigest !== checkpointPlanDigest ||
@@ -415,7 +428,11 @@ export async function applyTemplateAddPlanStateless(
           throw new Error("The interrupted Template plan or source changed");
         }
       } else if (options.onAgentConfiguring) {
-        const intent = await prepareTemplateInitializationIntent(plan);
+        const previous = options.admittedAgent?.previousAdditions;
+        const intent = await prepareTemplateInitializationIntent(plan, previous);
+        if (previous) {
+          preparing = intent;
+        }
         await options.onAgentConfiguring(intent);
         await options.admittedAgent?.assertCurrent();
       }
@@ -447,28 +464,26 @@ export async function applyTemplateAddPlanStateless(
           `Agent ${JSON.stringify(plan.agent.finalId)} deletion cleanup is still pending.`,
         );
       }
-      if (deletion?.cleanupCompleted && !options.admittedAgent) {
-        await options.prepareEffect?.();
-        assertForwardCurrent();
-        if (!(await claimCompletedAgentDeletion(plan.agent.finalId, deletion.operationId))) {
-          throw new TemplateAddMutationError(
-            "agent_deletion_changed",
-            `Agent ${JSON.stringify(plan.agent.finalId)} deletion changed during Add.`,
-          );
+      const prepareAgentSession = options.prepareAgentSession;
+      if (prepareAgentSession && !options.admittedAgent) {
+        if (deletion) {
+          await options.prepareEffect?.();
+          assertForwardCurrent();
         }
-      }
-      if (options.prepareAgentSession && !options.admittedAgent) {
         const config = options.getCurrentConfig?.() ?? options.config;
         if (!config) {
           throw new Error("Current config is unavailable for ordinary session preparation");
         }
-        rollbackAgentSession = await options.prepareAgentSession(
-          addTemplateAgentToConfig(config, plan, workspace),
-        );
+        const nextConfig = addTemplateAgentToConfig(config, plan, workspace);
+        const withCreationClaim = (run: () => Promise<void>) =>
+          deletion ? runWithAgentCreationClaim({ agentId: plan.agent.finalId }, run) : run();
+        await withCreationClaim(async () => {
+          const rollbackSession = await prepareAgentSession(nextConfig);
+          rollbackAgentSession = () => withCreationClaim(rollbackSession);
+        });
         assertForwardCurrent();
       }
-      configCommitAttempted = true;
-      await commitConfig((sourceConfig, runtimeConfig) => {
+      const transform: Parameters<ConfigCommit>[0] = (sourceConfig, runtimeConfig) => {
         let config = sourceConfig;
         options.assertCurrent?.();
         options.assertForwardCurrent?.();
@@ -493,9 +508,18 @@ export async function applyTemplateAddPlanStateless(
           );
         }
         return addTemplateAgentToConfig(config, plan, workspace);
-      }, options);
+      };
+      const returningAgent = options.admittedAgent ? undefined : deletion;
+      configCommitAttempted = true;
+      await commitConfig(transform, options, { returningAgent });
       configCommitted = true;
       workspaceExposed = true;
+      if (returningAgent) {
+        await reviveAgentDatabasesAfterConfigCommit(
+          [plan.agent.finalId],
+          (options.runtime ?? defaultRuntime).error,
+        );
+      }
     }
   } catch (error) {
     if (
@@ -515,8 +539,6 @@ export async function applyTemplateAddPlanStateless(
         const agent = listAgentEntries(current).find(
           (entry) => normalizeAgentId(entry.id) === normalizeAgentId(plan.agent.finalId),
         );
-        // A refused write leaves the original admitted agent in place. It is
-        // not a configured checkpoint, so only this attempt's instructions roll back.
         const admissionUnchanged =
           options.admittedAgent &&
           isDeepStrictEqual(
@@ -549,8 +571,6 @@ export async function applyTemplateAddPlanStateless(
         sourceIntegrity: initialSourceIntegrity!,
       };
       await assertConfigured(configuredCheckpoint);
-      // The canonical pending session now owns this configured incarnation, even
-      // if persistence acknowledgement is lost. Only its owner may reconcile it.
       retained = true;
       rollbackAgentSession = undefined;
       await options.onAgentConfigured(configuredCheckpoint);
@@ -600,6 +620,17 @@ export async function applyTemplateAddPlanStateless(
     if (plan.actions.some((action) => action.kind === "package")) {
       packages = await installTemplatePackages(plan, stageOptions("after-agent-commit"));
     }
+    if (plan.template.scripts?.length) {
+      await rememberTemplateScripts(
+        plan.agent.finalId,
+        plan.agent.workspace,
+        {
+          integrity: plan.template.integrity,
+          files: plan.template.scripts,
+        },
+        () => assertForwardCurrent("after-agent-commit"),
+      );
+    }
     await installTemplateMcpServersStateless(plan, {
       ...stageOptions("after-agent-commit"),
       refs: mcpServers,
@@ -628,7 +659,6 @@ export async function applyTemplateAddPlanStateless(
     if (error instanceof TemplateCronInstallError) {
       cronJobs = error.cronJobs;
       if (error.code === "cron_scratch_import_incomplete") {
-        // A scratch conflict or lost write acknowledgement may contain user edits.
         return await receipts.settle(
           result("partial", {
             code: error.code,

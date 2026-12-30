@@ -51,6 +51,7 @@ export function composerFixture(
   initialMentions: readonly HumanMention[] = [],
   submitDisabledReason?: string,
   inviteAccessAvailable = false,
+  inviteNew = false,
 ) {
   vi.useFakeTimers();
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -131,6 +132,7 @@ export function composerFixture(
               client,
               ownerKey,
               inviteAccessAvailable,
+              inviteNew,
               members,
               params: { sessionKey: "agent:main:chat" },
             },

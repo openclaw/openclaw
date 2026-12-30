@@ -1,6 +1,6 @@
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
-import { resolveDaemonRuntimePinStorePath } from "../../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../../daemon/runtime-pin-paths.js";
 import { resolveClientCredentialStorePath } from "../../infra/client-credential-paths.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import type { StateDatabaseDiscovery } from "../../infra/update-candidate-paths.js";

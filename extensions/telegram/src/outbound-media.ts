@@ -2,10 +2,10 @@ import { InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { isGifMedia, kindFromMime, runFfprobe } from "openclaw/plugin-sdk/media-runtime";
+import { isGifMedia, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import type { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveTelegramPlainCaption, splitTelegramCaption } from "./caption.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
@@ -29,35 +29,6 @@ const MEDIA_SEND_METHODS = {
 const DEFAULT_MEDIA_EXTENSIONS = { image: ".jpg", video: ".mp4", audio: ".ogg", file: ".bin" };
 
 type TelegramOutboundMediaKind = keyof typeof MEDIA_SEND_METHODS;
-
-async function probeAudioDurationMs(buffer: Buffer): Promise<number | undefined> {
-  try {
-    return await withTempWorkspace(
-      { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "telegram-audio-" },
-      async (workspace) => {
-        const file = await workspace.write("audio", buffer);
-        const duration = Number(
-          await runFfprobe([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            "ogg,mp3,mov",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=nw=1:nk=1",
-            file,
-          ]),
-        );
-        return Number.isFinite(duration) && duration > 0 ? duration * 1000 : undefined;
-      },
-    );
-  } catch {
-    return undefined;
-  }
-}
 
 export type TelegramOutboundMediaSender = {
   label: TelegramOutboundMediaKind;
@@ -86,7 +57,6 @@ export function prepareTelegramOutboundMedia(params: {
   }
   const isVideoNote = deliveryKind === "video" && params.asVideoNote === true;
   const basename = kind === "image" || kind === "video" || kind === "audio" ? kind : "file";
-  // Telegram receives only the multipart filename; retain the detected MIME extension.
   const fileName =
     params.media.fileName ||
     (isGif
@@ -149,15 +119,17 @@ export function resolveTelegramOutboundMediaSenders(params: {
       label,
       operation,
       send: async (effectiveParams) => {
-        // Telegram shows 0:00 for some voice/audio uploads unless duration is explicit.
         const durationMs =
           label === "voice" || label === "audio"
-            ? await (audioDurationMsPromise ??= probeAudioDurationMs(params.media.buffer))
+            ? await (audioDurationMsPromise ??= readMediaDurationMs(
+                params.media.buffer,
+                params.media,
+              ))
             : undefined;
         return await method.call(params.api, params.chatId, params.plan.file, {
           ...effectiveParams,
           ...(durationMs ? { duration: Math.max(1, Math.round(durationMs / 1000)) } : {}),
-          ...(label === "document" && params.forceDocument
+          ...(label === "document" && (params.forceDocument || params.plan.kind === "audio")
             ? { disable_content_type_detection: true }
             : {}),
         });
@@ -225,8 +197,6 @@ export async function sendTelegramCaptionedMediaWithFallback<T>(params: {
       if (usingPlainCaption || !isTelegramHtmlParseError(err) || !params.plainCaption) {
         throw err;
       }
-      // Captions share the text-send contract: retain visible content after an
-      // HTML parse failure without disturbing the topic, quote, or keyboard.
       logVerbose(
         `telegram ${params.operation} caption HTML rejected; retrying as plain caption: ${formatErrorMessage(
           err,

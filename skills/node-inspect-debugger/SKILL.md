@@ -29,7 +29,7 @@ Debugger REPL
 
 OpenClaw tips
 
-- Prefer `127.0.0.1` inspector binds. Do not expose `--inspect=0.0.0.0` unless the network is isolated.
+- Bind the inspector to `127.0.0.1`; it grants control of the process to clients that can reach it.
 - For Vitest, debug one file with one worker. Avoid worker pools while stepping.
 - For TS source breakpoints, use `--enable-source-maps` when useful; `node inspect` can still show emitted paths.
 - For child processes, `NODE_OPTIONS=--inspect-brk` can propagate the inspector, but each child needs its own port.

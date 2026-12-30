@@ -22,7 +22,10 @@ preference, commitment, fact, event or belief) with `knowledge_remember`: one
 claim per item, short attribution, the supporting conversation excerpt and, only
 when you know it, the subject's exact page title or alias. An omitted subject is
 inferred when the text names exactly one entity page. It resolves subjects,
-reports exact repeats and never creates pages. Its published receipt is the save.
+reports exact repeats and never creates pages. Ordinary new saves, including
+after withdrawal, can omit `requestId`. To retry a save, pass its original ID and
+identical input. For exact recovery when a Code Mode cell runs again, retain
+the UUID outside the cell and pass it on each execution.
 
 ### Outcomes, not progress
 
@@ -100,7 +103,7 @@ don't need to reread them after compaction unless you are about to use them.
 8. If the owner explicitly asks for this context to be recalled automatically
    and `knowledge_recall` is available, inspect the published record's current
    revision and hash and approve a short summary with only the requested trigger
-   or project scope. Never approve ingested source text, source claims, agent
+   phrases, plus a project scope if requested. Never approve ingested source text, source claims, agent
    inference, secrets, or extra context the owner did not request. A correction
    requires a separate approval on the replacement record.
 

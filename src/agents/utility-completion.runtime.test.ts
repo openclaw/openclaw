@@ -255,7 +255,7 @@ const answer = {
   owner: { kind: "harness", id: "openclaw" },
 };
 type Request = Parameters<typeof runUtilityCompletion>[0];
-const request = async (overrides: Partial<Request> = {}): Promise<Request> => ({
+const request = async (overrides: Partial<Request>): Promise<Request> => ({
   ...(await prepareUtilityCompletionForAgent({
     cfg,
     agentId: "main",
@@ -371,7 +371,6 @@ it("honors cancellation before another utility candidate", async () => {
 });
 
 it("stops utility fallbacks when the caller's currency guard cancels the attempt", async () => {
-  // The Activity recap's self-cancel: its guard throws while the caller signal stays live.
   const cancelled = Object.assign(new Error("Activity recap lifecycle or utility model changed"), {
     name: "AbortError",
   });

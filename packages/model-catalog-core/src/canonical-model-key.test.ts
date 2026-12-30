@@ -30,8 +30,8 @@ describe("canonicalModelKey", () => {
 });
 
 describe("canonicalModelFamily", () => {
-  it.each([["solar-pro4", "solar-pro", [4]]])("splits %s into %s %j", (key, name, version) => {
-    expect(canonicalModelFamily(key)).toEqual({ name, version });
+  it("splits solar-pro4 into solar-pro [4]", () => {
+    expect(canonicalModelFamily("solar-pro4")).toEqual({ name: "solar-pro", version: [4] });
   });
 });
 

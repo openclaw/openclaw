@@ -34,7 +34,6 @@ const retention = z.discriminatedUnion("state", [
   }),
 ]);
 
-/** Operational data for Recovery's store, not a sidecar or deletion authority. */
 export const PackageTransactionDescriptorSchema = z
   .strictObject({
     version: z.literal(1),
@@ -60,8 +59,6 @@ export const PackageTransactionDescriptorSchema = z
         }),
       )
       .max(64),
-    // Missing launchers observed when a prior activation intent was reconciled
-    // as interrupted. Clear only after verified restoration, not on a retry.
     interruptedLaunchers: z.array(launcherName).max(64),
     retention: retention.nullable(),
   })

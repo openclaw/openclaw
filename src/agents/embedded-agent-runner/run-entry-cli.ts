@@ -28,7 +28,6 @@ type CliCandidateSettlement = Pick<
   "result" | "expectedSession" | "sessionStore"
 > & { preserveBinding?: boolean };
 
-/** Acquire native continuity after placement admission and settle it before releasing the turn. */
 export function withAdmittedCliCandidate(
   params: {
     claim: LocalTurnPlacementClaim & { agentId: string };
@@ -50,6 +49,7 @@ export function withAdmittedCliCandidate(
     persistStoppedFirstSession: (
       settlement: Omit<CliCandidateSettlement, "result" | "preserveBinding"> & {
         binding: CliSessionBinding;
+        replacesInvalidatedSessionId?: string;
       },
     ) => Promise<void>;
   }) => Promise<EmbeddedAgentRunResult>,
@@ -58,7 +58,6 @@ export function withAdmittedCliCandidate(
     params.claim,
     async (assertSettlementCurrent) => {
       const target = params.sessionTarget;
-      // Queued placement may outlive a reset; read the row only after acquiring the turn.
       const sessionEntry = target
         ? params.readMode === "writable"
           ? await readSessionEntryInWorker(
@@ -75,7 +74,6 @@ export function withAdmittedCliCandidate(
       ) {
         throw createAgentRunSupersededAbortError();
       }
-      // History preparation publishes its writer into this candidate's working row.
       const workingEntry = sessionEntry ? { ...sessionEntry } : undefined;
       let contextEntry = workingEntry;
       const runResult = await run({
@@ -88,7 +86,7 @@ export function withAdmittedCliCandidate(
                     agentId: target.agentId,
                     sessionKey: target.sessionKey,
                     reason: "metadata",
-                    scope: "session-entry",
+                    scope: "runtime",
                   }),
                 )
             : undefined,
@@ -113,13 +111,19 @@ export function withAdmittedCliCandidate(
             abortSignal: params.admission?.abortSignal,
           });
         },
-        persistStoppedFirstSession: ({ binding, expectedSession, sessionStore }) =>
+        persistStoppedFirstSession: ({
+          binding,
+          replacesInvalidatedSessionId,
+          expectedSession,
+          sessionStore,
+        }) =>
           persistStoppedFirstCliSessionInStore({
             agentId: params.claim.agentId,
             provider: params.provider,
             sessionKey: target?.sessionKey,
             storePath: target?.storePath,
             binding,
+            replacesInvalidatedSessionId,
             expectedSession,
             sessionStore,
             assertSettlementCurrent,
@@ -128,7 +132,6 @@ export function withAdmittedCliCandidate(
       if (target && contextEntry) {
         params.onCompactionAccounting?.({
           kind: "durable",
-          // Native compactions the CLI completed during this turn; its transcript stays native.
           count: runResult.meta.agentMeta?.compactionCount ?? 0,
           target: {
             ...target,

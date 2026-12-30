@@ -208,7 +208,6 @@ it("keeps session-only viewers passive and shows only their own conversation's c
   await host.updateComplete;
   expect(summary(host, row)).toEqual({ numbers: [7], state: "open" });
   expect(host.indicators.count(row.key)).toBe(1);
-  // Another checkout row keeps its catalog summary hidden: no own read confirmed it.
   expect(summary(host, other, other.pullRequest)).toBeUndefined();
 
   harness.publish(row.key, { status: "unavailable", discardPrevious: true });
@@ -467,6 +466,73 @@ it("retains sidebar snapshots while only the viewed checkout drives subscription
   await host.updateComplete;
   expect(host.textContent?.trim()).toBe("");
   expect(harness.request).not.toHaveBeenCalled();
+});
+
+it("keeps rows flipping at the edge of the sidebar watched and ages them out on the next new row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  const a = sessionRow("agent:main:a", "wt-a");
+  const b = sessionRow("agent:main:b", "wt-b");
+  const c = sessionRow("agent:main:c", "wt-c");
+  const d = sessionRow("agent:main:d", "wt-d");
+  const e = sessionRow("agent:main:e", "wt-e");
+  let rows = [a, b];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
+  await settle(host);
+  expectSubscription(harness, [a.key, b.key]);
+
+  await show([a, c]);
+  expectSubscription(harness, [a.key, c.key, b.key]);
+  harness.publish(b.key, { pullRequests: [{ number: 7, state: "open" }] });
+  harness.request.mockClear();
+
+  await show([a, b]);
+  await show([a, c]);
+  await show([a, b]);
+  expect(harness.request).not.toHaveBeenCalled();
+  expect(host.querySelector(`[data-session-key="${b.key}"]`)?.textContent).toBe("7");
+
+  await show([a, d]);
+  expectSubscription(harness, [a.key, d.key, b.key, c.key]);
+
+  await show([a, e]);
+  expectSubscription(harness, [a.key, e.key, d.key]);
+});
+
+it("keeps a returning row's badge when the watch limit drops a lingering row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  const foregroundKeys = Array.from(
+    { length: CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS - 2 },
+    (_, index) => `agent:main:0-foreground-${index}`,
+  );
+  const foregroundOwner = {};
+  const store = sessionPullRequestsForGateway(harness.gateway);
+  store.watch(foregroundOwner, foregroundKeys, { foreground: true });
+  onTestFinished(() => store.unwatch(foregroundOwner));
+  const a = sessionRow("agent:main:a", "wt-a");
+  const y = sessionRow("agent:main:y", "wt-y");
+  const z = sessionRow("agent:main:z", "wt-z");
+  let rows = [y, z];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
+  await settle(host);
+  harness.publish(z.key, { pullRequests: [{ number: 7, state: "open" }] });
+  await show([y]);
+
+  await show([z, a]);
+
+  expectSubscription(harness, [a.key, z.key], foregroundKeys.toSorted());
+  expect(host.querySelector(`[data-session-key="${z.key}"]`)?.textContent).toBe("7");
 });
 
 it("clears a rendered fallback after the visible snapshot leaves the bounded watch union", async () => {

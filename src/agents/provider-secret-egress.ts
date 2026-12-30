@@ -90,8 +90,6 @@ export function unwrapModelHeaderSentinelsForProviderEgress<
   T extends { headers?: Record<string, unknown> },
 >(model: T, boundary: string): T {
   assertProviderAuthAuthority(model);
-  // Plugin transports read both visible headers and the symbol-attached request
-  // overrides; both can carry sentinels minted by protectPreparedProviderRuntimeAuth.
   const headers = model.headers
     ? unwrapHeaderSentinelsForProviderEgress(model.headers, boundary)
     : model.headers;

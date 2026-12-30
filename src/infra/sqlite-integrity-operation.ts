@@ -3,7 +3,6 @@ import { assertSqliteIntegrityInWorker } from "./sqlite-integrity-worker.js";
 import type { SqliteIntegrityCheck, SqliteIntegrityOperation } from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 
-/** Keep the caller's connection and authority until every native reader closes. */
 export async function runSqliteIntegrityOperationInWorker<T>(
   operation: SqliteIntegrityOperation<T | undefined>,
   options: {
@@ -49,9 +48,7 @@ export async function runSqliteIntegrityOperationInWorker<T>(
       } catch (error) {
         failure = { error };
       }
-      // Neither cancellation nor lost custody may resume an index/schema repair.
       beforeResume();
-      // An FTS-tolerant pass can preserve an image, but cannot certify it as healthy.
       if (!failure && step.value.check !== "quick" && !staleFts) {
         recordSqliteDatabaseIntegrity(step.value.database);
       }
@@ -62,7 +59,6 @@ export async function runSqliteIntegrityOperationInWorker<T>(
             failure = undefined;
           }
         } catch (repairError) {
-          // Preserve the corruption verdict so failed repair retains quarantine policy.
           if (original instanceof Error) {
             original.message += ` Startup FTS repair failed: ${String(repairError)}`;
           }

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
-import { claimResponsesCompactRequest } from "../../../packages/ai/src/transports/openai-responses-compact-request.js";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
-import { createAssistantMessageEventStream } from "../../../packages/ai/src/utils/event-stream.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -24,14 +20,10 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { attemptServerEndpointCompaction } from "../embedded-agent-runner/server-endpoint-compaction.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
-import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -92,65 +84,46 @@ function afterWorkerCommand(type: string, after: () => void | Promise<void>) {
   return vi.spyOn(metadataRuntime, "withSessionMetadataWorker").mockImplementation(intercept);
 }
 
-it("keeps hydrated endpoint history shared and publishes the same durable checkpoint", async () => {
-  const { scope, manager: seed } = await openSession();
-  await appendUser(seed, "remember this");
-  await seed.appendMessageAsync(
-    makeAgentAssistantMessage({
-      model: "synthetic",
-      content: [{ type: "text", text: "remembered" }],
-    }),
-  );
-  const manager = await SessionManager.openAsync(scope);
-  const original = manager[sessionManagerReadTranscriptBranch]();
-  const payloads = original.map((entry) => entry.type === "message" && entry.message);
-  const bytes = JSON.stringify(original);
-  const model = makeProviderModelFixture({
-    id: "synthetic",
-    api: "openai-responses",
-    provider: "openai",
-    baseUrl: "https://api.openai.com/v1",
+/** Commits a custom message through a second manager, leaving the tested view stale. */
+async function appendLateNotice(
+  scope: Awaited<ReturnType<typeof openSession>>["scope"],
+  writer?: SessionManager,
+) {
+  const manager = writer ?? (await SessionManager.openAsync(scope));
+  const id = await manager.appendMessageAsync({
+    role: "custom",
+    customType: "openclaw:shell-approval-outcome",
+    content: "done",
+    display: false,
+    timestamp: 2,
   });
-  const item = { type: "compaction" as const, id: "cmp_test", encrypted_content: "synthetic" };
-  const result = await attemptServerEndpointCompaction({
-    trigger: "manual",
-    model,
-    sessionManager: manager,
-    extraParams: {},
-    requestOptions: {},
-    context: {
-      systemPrompt: "",
-      messages: (await manager[sessionManagerReadInitialContext]()).messages,
-    },
-    streamFn: (_model, _context, options) => {
-      const request = claimResponsesCompactRequest(options);
-      assert(request);
-      request.resolve({
-        item,
-        output: [item],
-        historyMode: "compacted-prefix",
-        model,
-        usage: { input_tokens: 100, output_tokens: 10 },
-        replayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model),
-      });
-      const stream = createAssistantMessageEventStream();
-      void nextTurn().then(() =>
-        stream.end(makeAgentAssistantMessage({ content: [{ type: "text", text: "remembered" }] })),
-      );
-      return stream;
-    },
-  });
-  expect(result).toMatchObject({ item });
-  expect(JSON.stringify(original)).toBe(bytes);
-  for (const [index, entry] of original.entries()) {
-    expect(entry.type === "message" && entry.message).toBe(payloads[index]);
-  }
-  const reopened = await SessionManager.openAsync(scope);
-  expect(manager.getPersistedEntries()).toEqual(reopened.getPersistedEntries());
-  expect(reopened.getLeafEntry()).toMatchObject({
-    message: { providerReplay: { data: "synthetic" } },
-  });
-});
+  assert(id, "Missing late notice ID");
+  return id;
+}
+
+function afterMaintenanceRead(
+  matches: (operation: string) => boolean,
+  after: () => void | Promise<void>,
+) {
+  const prepareHydration = transcriptHydration.prepareSessionTranscriptHydration;
+  let pending = true;
+  return vi
+    .spyOn(transcriptHydration, "prepareSessionTranscriptHydration")
+    .mockImplementation((...args) => {
+      const prepared = prepareHydration(...args);
+      return {
+        ...prepared,
+        readMaintenance: async (request) => {
+          const facts = await prepared.readMaintenance(request);
+          if (pending && matches(request.operation)) {
+            pending = false;
+            await after();
+          }
+          return facts;
+        },
+      };
+    });
+}
 
 it("shares admitted immutable payloads and opaque aliases when preparing and publishing a rewrite", async () => {
   const manager = SessionManager.fromEntries([
@@ -294,6 +267,167 @@ it.each(["read", "receipt"] as const)(
   },
 );
 
+it.each([false, true])(
+  "never trims a session the manager moves to during cleanup (late notice=%s)",
+  async (late) => {
+    const { scope, manager } = await openSession();
+    const other = { ...scope, sessionId: "other", sessionKey: "agent:main:other" };
+    await upsertSessionEntryCore(other, { sessionId: other.sessionId, updatedAt: 1 });
+    for (const target of [manager, await SessionManager.openAsync(other)]) {
+      await appendUser(target, "keep");
+      await appendUser(target, "tail");
+    }
+    if (late) {
+      await appendLateNotice(scope);
+    }
+    const stored = async () => [
+      await loadTranscriptEvents(scope),
+      await loadTranscriptEvents(other),
+    ];
+    const before = await stored();
+    const runExternalRetarget = AsyncLocalStorage.snapshot();
+    const observer = afterMaintenanceRead(
+      (operation) => !late || operation === "version",
+      () => runExternalRetarget(() => manager.setSessionTargetAsync(other)),
+    );
+    await withRestoredMocks([observer], () =>
+      expect(
+        manager.removeTrailingEntriesAsync(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "user" &&
+            entry.message.content === "tail",
+          { [keepPendingResults]: true },
+        ),
+      ).rejects.toThrow("changed during suffix preparation"),
+    );
+    expect(manager.getSessionId()).toBe(other.sessionId);
+    expect(await stored()).toEqual(before);
+  },
+);
+
+it.each(["suffix", "version"] as const)(
+  "retries a trim refused by a notice committed after the %s read",
+  async (boundary) => {
+    const { scope, manager } = await openSession();
+    const kept = await appendUser(manager, "keep");
+    const removed = await appendUser(manager, "temporary");
+    const first = await appendLateNotice(scope);
+    const writer = await SessionManager.openAsync(scope);
+    let second: string | undefined;
+    const observer = afterMaintenanceRead(
+      (operation) => operation === boundary,
+      async () => {
+        // Awaited inside the trim's own write admission, so it runs now instead of queueing.
+        second = await appendLateNotice(scope, writer);
+      },
+    );
+    const before = structuredClone(manager.getPersistedEntries());
+    const trim = () =>
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      });
+    await withRestoredMocks([observer], () =>
+      expect(trim()).rejects.toThrow("changed while preparing rewrite"),
+    );
+    expect(second).toEqual(expect.any(String));
+    expect(manager.getLeafId()).toBe(removed);
+    expect(manager.getPersistedEntries()).toEqual(before);
+    expect((await SessionManager.openAsync(scope)).getBranch().map((entry) => entry.id)).toEqual([
+      kept,
+      removed,
+      first,
+      second,
+    ]);
+
+    expect(await trim()).toBe(1);
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.getBranch().map((entry) => entry.id)).toEqual([kept, first, second]);
+    expect(manager.getBranch()).toEqual(reopened.getBranch());
+  },
+);
+
+it.each(["removed", "earlier"] as const)(
+  "refuses a trim when the %s message was steered to another run before a late notice",
+  async (edited) => {
+    const { scope, manager } = await openSession();
+    await appendUser(manager, "keep");
+    const queued = await manager.appendMessageWithTranscriptAnchorAsync(userMessage("queued", 1));
+    const removed = edited === "removed" ? queued.entryId : await appendUser(manager, "temporary");
+    const { anchor } = queued;
+    assert(anchor, "Missing user anchor");
+    const rewrite = await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+      ...queued.message,
+      __openclaw: { steerTargetRunId: "steered-run" },
+    }));
+    expect(rewrite?.generation).toBe(anchor.generation);
+    await appendLateNotice(scope);
+    const before = await loadTranscriptEvents(scope);
+
+    await expect(
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      }),
+    ).rejects.toThrow("changed while preparing rewrite");
+
+    expect(await loadTranscriptEvents(scope)).toEqual(before);
+    expect(manager.getLeafId()).toBe(removed);
+  },
+);
+
+it("refuses a late notice for callers that did not ask to keep it", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const removed = await appendUser(manager, "temporary");
+  await appendLateNotice(scope);
+  const before = await loadTranscriptEvents(scope);
+
+  await expect(
+    manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {}),
+  ).rejects.toThrow("changed while preparing rewrite");
+
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+  expect(manager.getLeafId()).toBe(removed);
+});
+
+it("trims at the edge of a bounded view and keeps a late notice", async () => {
+  const { scope, manager } = await openSession();
+  const kept = await appendUser(manager, "keep");
+  const removed = await appendUser(manager, "temporary");
+  await waitForSessionTranscriptProjection(scope);
+  const bounded = await SessionManager.openAsync(scope, undefined, {
+    maxEvents: 1,
+    maxBytes: 64_000,
+  });
+  expect(bounded.getBranch().map((entry) => entry.id)).toEqual([removed]);
+  const notice = await appendLateNotice(scope);
+
+  await expect(bounded.removeTrailingEntriesAsync(() => true)).rejects.toThrow(
+    "cannot cross the hydrated removal window",
+  );
+  expect(
+    await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+      [keepPendingResults]: true,
+    }),
+  ).toBe(1);
+
+  expect(bounded.getLeafId()).toBe(notice);
+  const next = await appendUser(bounded, "next");
+  expect((await SessionManager.openAsync(scope)).getBranch().map((entry) => entry.id)).toEqual([
+    kept,
+    notice,
+    next,
+  ]);
+});
+
+it("ignores later rows of any size when nothing is selected for removal", async () => {
+  const { scope, manager } = await openSession();
+  await appendUser(manager, "keep");
+  const writer = await SessionManager.openAsync(scope);
+  await writer.appendCustomEntryAsync("later", { bytes: "x".repeat(4 * 1024 * 1024) });
+  expect(await manager.removeTrailingEntriesAsync(() => false)).toBe(0);
+});
+
 it.each(["same", "independent"] as const)(
   "commits awaited rewrites and fences stale %s writers",
   async (writerKind) => {
@@ -420,7 +554,6 @@ it.each(["append", "identity", "label", "leaf"] as const)(
 it("branches a large selected path and rebuilds its new session projection", async () => {
   const { manager } = await openSession("branch-source-v1");
   await appendUser(manager, "selected");
-  // Exceed inline projection rebuilding without thousands of fixture writes.
   const selected = await manager.appendCustomEntryAsync("retained", {
     bytes: "x".repeat(4 * 1024 * 1024),
   });

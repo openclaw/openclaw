@@ -18,7 +18,6 @@ export type AgentToolUsageState = {
 };
 export type AgentToolUsageStatus = AgentToolUsageState & {
   rows: ToolUsageRow[];
-  /** When this agent first offered each tool to a ranked prompt. */
   firstSeen: Record<string, number>;
 };
 export type AgentToolUsageImportScan = {
