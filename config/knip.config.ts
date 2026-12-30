@@ -308,7 +308,8 @@ const repositoryScriptEntries = [
   "scripts/docker-e2e.mts!",
   // Its inline Node bootstrap imports the shared watchdog by a shell-computed path.
   "scripts/lib/docker-e2e-container.sh!",
-  // test-install-sh-docker.sh imports this server through a shell-supplied file URL.
+  // Its inline Node bootstrap imports the update server through a shell-supplied file URL.
+  "scripts/test-install-sh-docker.sh!",
   "scripts/lib/static-directory-server.mjs!",
   // Docker and package-install harnesses invoke this verifier by path.
   "scripts/docker/verify-fs-safe-native.mjs!",
@@ -702,6 +703,15 @@ function compileShellConsumers(source: string, filePath: string): string {
       /^[ \t]*const \{ ([\w$]+) \} = await import\("\.\/" \+ helper\);$/mu,
     )?.[1];
     return helper && name ? `import { ${name} } from ${JSON.stringify(`../${helper}`)};` : "";
+  }
+  if (path.resolve(filePath) === path.resolve("scripts/test-install-sh-docker.sh")) {
+    const helper = source.match(
+      /"\$HARNESS_ROOT\/scripts\/(lib\/[^"\r\n]+\.mjs)" >"\$UPDATE_SERVER_LOG"/u,
+    )?.[1];
+    const names = source.match(
+      /\bconst\s*\{([^}]+)\}\s*=\s*await\s+import\(pathToFileURL\(serverModule\)\.href\)/u,
+    )?.[1];
+    return helper && names ? `import {${names}} from ${JSON.stringify(`./${helper}`)};` : "";
   }
   if (path.resolve(filePath) === path.resolve("scripts/lib/docker-e2e-container.sh")) {
     const helper = source.match(
