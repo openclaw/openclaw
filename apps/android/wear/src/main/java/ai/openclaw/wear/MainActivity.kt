@@ -341,7 +341,6 @@ internal fun OpenClawWearApp(
           viewModel.cancelPendingRealtimeTalkStart()
         }
         if (event == Lifecycle.Event.ON_STOP) {
-          // A dark display stops the activity too; only leaving the app ends read-aloud.
           if (view.context.getSystemService(PowerManager::class.java).isInteractive) speaker.stop()
           viewModel.suspendRealtimeTalk()
         }
