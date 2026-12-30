@@ -156,21 +156,39 @@ describe("createGatewayEventLoopHealthMonitor", () => {
     await harness.samples(50, { intervalMs: 1_000, delayMaxMs: 20 });
   });
 
-  it("detects a late idle wake with separate wall and elapsed clocks", async () => {
+  it("detects a late idle wake as sampler lateness rather than a main-thread stall", async () => {
     vi.spyOn(mainThreadStall, "createMainThreadStallMonitor").mockReturnValue({
       drain: () => ({ stalls: [], dropped: 0, unattributedDropped: 0, delayMaxMs: 0 }),
       setEventLoopSampling: () => {},
       reset: () => {},
       stop: () => {},
     });
-    const harness = createMonitorHarness({
-      isIdle: () => true,
-      schedulerWallOffsetMs: 1_700_000_000_000,
-    });
-    await harness.samples(500, { degraded: false });
-    harness.elapseWithoutSampling(12_000);
-    nativeDelay.max = 20_000_000;
-    await harness.samples(1, { degraded: true, delayMaxMs: 2_020, reasons: ["event_loop_delay"] });
+    const warn = vi.fn();
+    const rawConsole = loggingState.rawConsole;
+    setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+    loggingState.rawConsole = { ...console, warn };
+    try {
+      const harness = createMonitorHarness({
+        isIdle: () => true,
+        schedulerWallOffsetMs: 1_700_000_000_000,
+      });
+      await harness.samples(500, { degraded: false });
+      harness.elapseWithoutSampling(12_000);
+      nativeDelay.max = 20_000_000;
+      await harness.samples(1, {
+        degraded: true,
+        delayMaxMs: 2_020,
+        reasons: ["event_loop_delay"],
+      });
+      const messages = warn.mock.calls.map((call) => String(call[0]));
+      expect(
+        messages.filter((message) => message.includes("health sampler late: lateMs=2020")),
+      ).toHaveLength(1);
+      expect(messages.filter((message) => message.includes("main-thread stall"))).toEqual([]);
+    } finally {
+      loggingState.rawConsole = rawConsole;
+      setLoggerOverride(null);
+    }
   });
 
   it("keeps idle callback stalls and resumes one-second sampling after degradation", async () => {
