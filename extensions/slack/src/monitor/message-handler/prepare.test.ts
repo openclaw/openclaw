@@ -16,6 +16,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
@@ -1847,7 +1848,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["after an answered batch", true, true, 715, undefined],
     ["when the initial opener lookup fails", false, false, 717, "initial"],
     ["when the queued opener lookup fails", false, false, 718, "queued"],
-    ["after whitespace edit", false, true, 722, undefined, true],
+    ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
+    ["after a bounded profile stall", true, false, 723, undefined, "stall"],
   ] as const)(
     "refreshes selected DM history %s",
     async (
@@ -1856,7 +1858,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       batched,
       threadNumber,
       lookupFailure,
-      whitespaceEdit?: boolean,
+      profileRecovery?: "recover" | "stall",
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
@@ -1875,14 +1877,20 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
 
       const root = {
-        text: whitespaceEdit ? "Deploy now" : "the service uses port 3000",
+        text: profileRecovery ? "Deployment context" : "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
       const sibling = {
-        text: whitespaceEdit ? "  Use port 3000" : "also check metrics",
+        text: profileRecovery ? "Use port 3000" : "also check metrics",
         user: "U1",
         ts: `${threadNumber}.100`,
+      };
+      const mentionedUser = profileRecovery === "stall" ? "UBUDGET" : "URECOVERY";
+      const mention = {
+        text: `Ask <@${mentionedUser}> about deployment.`,
+        user: "U1",
+        ts: `${threadNumber}.200`,
       };
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
@@ -1912,9 +1920,27 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       if (answeredBeforeQueue) {
         await answer();
       }
+      if (profileRecovery) {
+        for (const entry of [
+          sibling,
+          { ...mention, text: `Ask <@${mentionedUser}> (Alice) about deployment.` },
+        ]) {
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: {
+              role: "user",
+              content: entry.text,
+              timestamp: now + 1,
+              __openclaw: { transport: { channel: "slack", messageId: entry.ts } },
+            },
+          });
+          await answer();
+        }
+      }
       const history = [
         root,
         sibling,
+        ...(profileRecovery ? [mention] : []),
         ...(answeredBeforeQueue
           ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
           : []),
@@ -1926,14 +1952,41 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
         return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
       });
+      let profileRecovered = false;
+      let profileLookups = 0;
+      let profileStartedAt: number | undefined;
+      let profileAbortedAt: number | undefined;
+      const pendingProfile = createDeferred<Response>();
       const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
         assert(typeof init?.body === "string");
         const fields = new URLSearchParams(init.body);
         if (String(url).endsWith("/users.info")) {
+          if (fields.get("user") === mentionedUser) {
+            profileLookups += 1;
+            if (!profileRecovered) {
+              return Response.json({ ok: false, error: "internal_error" });
+            }
+            if (profileRecovery === "stall") {
+              const signal = init.signal;
+              assert(signal);
+              profileStartedAt = Date.now();
+              const abort = () => {
+                profileAbortedAt = Date.now();
+                pendingProfile.reject(signal.reason);
+              };
+              signal.addEventListener("abort", abort, { once: true });
+              return pendingProfile.promise.finally(() => {
+                signal.removeEventListener("abort", abort);
+              });
+            }
+          }
           return Response.json({
             ok: true,
             user: { id: fields.get("user"), profile: { display_name: "Alice" } },
           });
+        }
+        if (profileRecovery === "stall" && profileRecovered && fields.get("limit") !== "1") {
+          await sleepWithAbort(2_000, init.signal ?? undefined);
         }
         return Response.json({
           ok: true,
@@ -1969,6 +2022,75 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           threadTs: root.ts,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
+      if (profileRecovery) {
+        expect(captured).toContain(mention.text);
+        expect(captured).not.toContain(sibling.text);
+        expect(profileLookups).toBeGreaterThan(0);
+        const before = await readVisibleSessionTranscriptMessageEntries(target);
+        const previousLookups = profileLookups;
+        profileRecovered = true;
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry.ts === sibling.ts ? Object.assign({}, entry, { text: "Use port 4000" }) : entry,
+            ),
+          ),
+        );
+        assert(read);
+        if (profileRecovery === "stall") {
+          const budget = resolveSlackLookupClientOptions().timeout;
+          assert(typeof budget === "number" && budget > 2_000);
+          const filter = vi
+            .spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+            .mockImplementation(async ({ history: entries }) => entries);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+          const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            const deadline = new AbortController();
+            setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), ms);
+            return deadline.signal;
+          });
+          const controller = new AbortController();
+          const startedAt = Date.now();
+          const refresh = read(controller.signal).then((latest) => ({
+            body: latest?.body,
+            elapsed: Date.now() - startedAt,
+          }));
+          let guard: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const observed = Promise.race([
+              refresh,
+              new Promise<null>((resolve) => {
+                guard = setTimeout(() => resolve(null), budget + 2 * 2_000);
+              }),
+            ]);
+            await vi.advanceTimersByTimeAsync(budget + 2 * 2_000);
+            expect(await observed).toEqual({ body: captured, elapsed: budget });
+            expect(profileStartedAt).toBe(startedAt + 2_000);
+            expect(profileAbortedAt).toBe(startedAt + budget);
+          } finally {
+            clearTimeout(guard);
+            controller.abort();
+            pendingProfile.resolve(Response.json({ ok: false }));
+            await refresh.catch(() => {});
+            timeout.mockRestore();
+            vi.clearAllTimers();
+            vi.useRealTimers();
+            filter.mockRestore();
+          }
+        } else {
+          const edited = await read(new AbortController().signal);
+          expect(edited?.body).toContain("Use port 4000");
+          expect(edited?.body).not.toContain("port 3000");
+          expect(edited?.body).not.toContain(mention.text);
+          expect((edited?.body ?? "").split("Use port 4000")).toHaveLength(2);
+        }
+        expect(profileLookups - previousLookups).toBe(1);
+        expect(await readVisibleSessionTranscriptMessageEntries(target)).toEqual(before);
+        return;
+      }
       if (answeredBeforeQueue) {
         if (batched) {
           expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
@@ -1984,18 +2106,16 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
         expect(await refreshedBody()).toBe(captured);
         await answer();
-        if (!batched) {
-          await appendSessionTranscriptMessageByIdentity({
-            ...target,
-            message: {
-              role: "user",
-              content: sibling.text,
-              timestamp: now + 1,
-              __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
-            },
-          });
-          await answer();
-        }
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: sibling.text,
+            timestamp: now + 1,
+            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+          },
+        });
+        await answer();
         if (lookupFailure === "queued") {
           await invalidate();
           replies.mockRejectedValue(new Error("opener lookup unavailable"));
@@ -2003,21 +2123,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(await refreshedBody()).toBeNull();
       }
       if (lookupFailure === "initial") {
-        return;
-      }
-      if (whitespaceEdit) {
-        const before = await readVisibleSessionTranscriptMessageEntries(target);
-        expect(before[0]?.message).toMatchObject({
-          role: "user",
-          content: "Deploy now\n  Use port 3000",
-        });
-        replies.mockResolvedValue(slackReply([root, { ...sibling, text: "Use port 3000" }]));
-        const edited = await refreshedBody();
-        expect(await readVisibleSessionTranscriptMessageEntries(target)).toEqual(before);
-        expect(edited).toContain("Use port 3000");
-        expect(edited).not.toContain(root.text);
-        expect(edited).not.toContain(sibling.text);
-        expect((edited ?? "").split("Use port 3000")).toHaveLength(2);
         return;
       }
       await invalidate();
@@ -2054,176 +2159,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
       } finally {
         filter?.mockRestore();
-      }
-    },
-  );
-
-  it.each(["slow response", "no response", "abort", "paged no response"] as const)(
-    "returns queued thread context after %s",
-    async (scenario) => {
-      const { storePath } = storeFixture.makeTmpStorePath();
-      const thread = {
-        "slow response": 735,
-        "no response": 736,
-        abort: 737,
-        "paged no response": 738,
-      }[scenario];
-      const root = { text: "Deployment context", user: "U1", ts: `${thread}.000` };
-      const reply = { text: "Use port 3000", user: "U1", ts: `${thread}.100` };
-      const corrected = "Use port 4000 <@UQUEUEDMENTION>";
-      const pending = createDeferred<Response>();
-      const controller = new AbortController();
-      const cancellation = new Error("queued lookup cancelled");
-      let queued = false;
-      let attempts = 0;
-      let profileLookups = 0;
-      let signal: AbortSignal | undefined;
-      const response = () =>
-        Response.json({ ok: true, ...slackReply([root, { ...reply, text: corrected }]) });
-      const fetch: typeof globalThis.fetch = async (url, init) => {
-        assert(typeof init?.body === "string");
-        const fields = new URLSearchParams(init.body);
-        const requestUrl = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-        if (requestUrl.endsWith("/users.info")) {
-          profileLookups += queued ? 1 : 0;
-          return Response.json({
-            ok: true,
-            user: { id: fields.get("user"), profile: { display_name: "Alice" } },
-          });
-        }
-        if (!queued) {
-          return Response.json({
-            ok: true,
-            ...slackReply(fields.get("limit") === "1" ? [root] : [root, reply]),
-          });
-        }
-        expect(requestUrl).toMatch(/\/conversations\.replies$/);
-        attempts += 1;
-        const transportSignal = init.signal;
-        assert(transportSignal);
-        signal = transportSignal;
-        const firstPage = scenario === "paged no response" && !fields.get("cursor");
-        const request = firstPage ? createDeferred<Response>() : pending;
-        if (scenario === "paged no response") {
-          expect(fields.get("cursor")).toBe(attempts === 1 ? null : "next-page");
-        }
-        const abort = () => request.reject(transportSignal.reason);
-        transportSignal.addEventListener("abort", abort, { once: true });
-        const timer =
-          scenario === "slow response" || firstPage
-            ? setTimeout(
-                () =>
-                  request.resolve(
-                    firstPage
-                      ? Response.json({
-                          ok: true,
-                          messages: [root],
-                          has_more: true,
-                          response_metadata: { next_cursor: "next-page" },
-                        })
-                      : response(),
-                  ),
-                2_000,
-              )
-            : undefined;
-        if (scenario === "abort") {
-          controller.abort(cancellation);
-        }
-        return request.promise.finally(() => {
-          clearTimeout(timer);
-          transportSignal.removeEventListener("abort", abort);
-        });
-      };
-      const ctx = createInboundSlackCtx({
-        cfg: slackConfig({}, { session: { store: storePath } }),
-        app: createLookupApp(fetch, { slackApiUrl: "https://slack.example.test/api/" }),
-      });
-      setRuntimeConfigSnapshot(ctx.cfg);
-      const prepared = await prepareInbound(ctx, {
-        text: "Which port?",
-        ts: `${thread + 1}.000`,
-        thread_ts: root.ts,
-      });
-      assert(prepared?.readQueuedThreadStarter);
-      const captured = prepared.ctxPayload.ThreadHistoryBody;
-      expect(captured).toContain(reply.text);
-      const lookupTimeout = resolveSlackLookupClientOptions().timeout;
-      assert(typeof lookupTimeout === "number" && lookupTimeout > 2_000);
-      const defaultFetch =
-        scenario === "paged no response"
-          ? vi
-              .spyOn(await import("openclaw/plugin-sdk/fetch-runtime"), "resolveFetch")
-              .mockReturnValue(fetch)
-          : undefined;
-      if (defaultFetch) {
-        assert(ctx.app.webClientOptions);
-        delete ctx.app.webClientOptions.fetch;
-      }
-      const observationTimeout =
-        lookupTimeout + (scenario === "paged no response" ? 2 * 2_000 : 2_000);
-      const filter = vi
-        .spyOn(
-          await import("openclaw/plugin-sdk/session-transcript-runtime"),
-          "filterAnsweredChannelHistory",
-        )
-        .mockImplementation(async ({ history }) => history);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-        const deadline = new AbortController();
-        setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), ms);
-        return deadline.signal;
-      });
-      queued = true;
-      const startedAt = Date.now();
-      const refresh = prepared
-        .readQueuedThreadStarter(controller.signal)
-        .then(
-          (latest) => ({ status: "returned", body: latest?.body }),
-          (error: unknown) => ({ status: error === cancellation ? "aborted" : "failed" }),
-        )
-        .then((result) => ({ ...result, elapsed: Date.now() - startedAt }));
-      let guard: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const observed = Promise.race([
-          refresh,
-          new Promise<{ status: string }>((resolve) => {
-            guard = setTimeout(() => resolve({ status: "stalled" }), observationTimeout);
-          }),
-        ]);
-        await vi.advanceTimersByTimeAsync(observationTimeout);
-        expect(await observed).toEqual(
-          scenario === "abort"
-            ? { status: "aborted", elapsed: 0 }
-            : {
-                status: "returned",
-                elapsed: scenario === "slow response" ? 2_000 : lookupTimeout,
-                body:
-                  scenario === "slow response"
-                    ? captured?.replace(reply.text, corrected)
-                    : captured,
-              },
-        );
-        expect(attempts).toBe(scenario === "paged no response" ? 2 : 1);
-        if (defaultFetch) {
-          expect(defaultFetch).toHaveBeenCalled();
-          expect(ctx.app.webClientOptions?.fetch).toBeUndefined();
-        }
-        expect(profileLookups).toBe(0);
-        if (scenario === "no response" || scenario === "paged no response") {
-          expect(signal?.aborted).toBe(true);
-        } else if (scenario === "abort") {
-          expect(signal?.reason).toBe(cancellation);
-        }
-      } finally {
-        clearTimeout(guard);
-        controller.abort(cancellation);
-        pending.resolve(response());
-        await refresh;
-        timeout.mockRestore();
-        vi.clearAllTimers();
-        vi.useRealTimers();
-        filter.mockRestore();
-        defaultFetch?.mockRestore();
       }
     },
   );

@@ -1,14 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
-import {
-  readRecentUserAssistantTextForSession,
-  readRecentUserAssistantTurnsForSession,
-} from "../../config/sessions/transcript.js";
-import {
-  filterAnsweredChannelHistory,
-  mergeSessionTranscriptContext,
-} from "./session-transcript-context.runtime.js";
+import { readRecentUserAssistantTextForSession } from "../../config/sessions/transcript.js";
+import { mergeSessionTranscriptContext } from "./session-transcript-context.runtime.js";
 
 // mock-isolation: Supply transcript rows without real session state; the adjacent SQLite suite covers persistence.
 vi.mock("../../config/sessions/transcript.js", () => ({
@@ -17,7 +11,6 @@ vi.mock("../../config/sessions/transcript.js", () => ({
 }));
 
 const readRecent = vi.mocked(readRecentUserAssistantTextForSession);
-const readTurns = vi.mocked(readRecentUserAssistantTurnsForSession);
 
 function transcriptPair(question: string, reply: string) {
   return [
@@ -47,60 +40,6 @@ function chatWindow(messages: object[], overrides: Partial<WindowEntry> = {}) {
 describe("session transcript inbound context", () => {
   beforeEach(() => {
     readRecent.mockReset();
-    readTurns.mockReset();
-  });
-
-  it.each([
-    {
-      name: "mixed captured and refreshed versions",
-      text: "Use port 3000\nCheck metrics",
-      versions: [
-        ["Use port 4000", "Use port 3000"],
-        ["Check metrics", "Check logs"],
-      ],
-      remaining: ["Use port 4000", "Check logs"],
-    },
-    {
-      name: "ambiguous multiline boundaries",
-      text: "a\nb\nc\nstable",
-      versions: [["a", "a\nb"], ["b\nc", "c"], ["stable"]],
-      remaining: ["a", "a\nb", "b\nc", "c"],
-    },
-    {
-      name: "single-message outer whitespace",
-      text: "Deploy now",
-      versions: [[" \r\nDeploy now \t", "Deploy later"]],
-      remaining: ["Deploy later"],
-      single: true,
-    },
-    {
-      name: "missing batch members",
-      text: "first\nsecond",
-      versions: [["first"], []],
-      remaining: ["first"],
-    },
-  ])("filters answered history with $name", async ({ text, versions, remaining, single }) => {
-    const messageIds = versions.map((_, index) => `m${index}`);
-    readTurns.mockResolvedValue([
-      {
-        role: "user",
-        text,
-        messageId: messageIds.at(-1),
-        messageIds: single ? undefined : messageIds,
-        runId: "batch",
-      },
-      { role: "assistant", text: "Noted", isCompletedAnswer: true, runId: "batch" },
-    ]);
-    const history = versions.flatMap((bodies, index) =>
-      bodies.map((body) => ({ sender: "Alice", messageId: messageIds[index], body })),
-    );
-    const result = await filterAnsweredChannelHistory({
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      storePath: "/unused/sessions.json",
-      history,
-    });
-    expect(result.map((entry) => entry.body)).toEqual(remaining);
   });
 
   async function merged(

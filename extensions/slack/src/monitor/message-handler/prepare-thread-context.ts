@@ -368,6 +368,8 @@ export async function resolveSlackThreadContextData(params: {
         readBody: (entry: SlackThreadStarter) => string,
         lookupMode?: "cache-only",
         previousBody?: (entry: SlackThreadStarter) => string,
+        client?: WebClient,
+        signal?: AbortSignal,
       ) => {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
@@ -377,9 +379,12 @@ export async function resolveSlackThreadContextData(params: {
           const body = readBody(entry);
           const versions = [...new Set([body, ...(previousBody ? [previousBody(entry)] : [])])];
           for (const version of versions) {
-            const { render } = await resolveSlackUserMentions([version], (id) =>
-              params.ctx.resolveUserName(id, params.eventScope, lookupMode),
-            );
+            signal?.throwIfAborted();
+            const { render } = await resolveSlackUserMentions([version], async (id) => {
+              signal?.throwIfAborted();
+              return params.ctx.resolveUserName(id, params.eventScope, lookupMode, client);
+            });
+            signal?.throwIfAborted();
             const candidate = {
               sender: entry.userId ?? entry.botId ?? "",
               messageId: entry.ts,
@@ -400,6 +405,7 @@ export async function resolveSlackThreadContextData(params: {
             history,
           }),
         );
+        signal?.throwIfAborted();
         return current.filter((entry) => remaining.has(entry));
       };
       let remainingMessageIds: Set<string | undefined> | undefined;
@@ -503,13 +509,13 @@ export async function resolveSlackThreadContextData(params: {
         }
         if (params.forceInitialHistory) {
           renderQueuedHistory = async (text, signal) => {
-            let latestHistory: SlackThreadStarter[] = [];
+            const refreshSignal = AbortSignal.any([
+              signal,
+              AbortSignal.timeout(SLACK_READ_TIMEOUT_MS),
+            ]);
+            let client: WebClient | undefined;
             const token = threadClient.token?.trim();
-            if (token && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)) {
-              const refreshSignal = AbortSignal.any([
-                signal,
-                AbortSignal.timeout(SLACK_READ_TIMEOUT_MS),
-              ]);
+            if (token) {
               const options = resolveSlackLookupClientOptions({
                 fetch: params.ctx.app.webClientOptions?.fetch,
                 slackApiUrl: threadClient.slackApiUrl,
@@ -517,7 +523,7 @@ export async function resolveSlackThreadContextData(params: {
               });
               const slackFetch = options.fetch;
               if (slackFetch) {
-                const client = new WebClient(token, {
+                client = new WebClient(token, {
                   ...options,
                   fetch: (input, init) =>
                     slackFetch(input, {
@@ -527,12 +533,15 @@ export async function resolveSlackThreadContextData(params: {
                         : refreshSignal,
                     }),
                 });
-                latestHistory = await racePromiseWithAbortSignal(
-                  () => readThreadHistory(() => refreshSignal.throwIfAborted(), client),
-                  refreshSignal,
-                ).catch(() => []);
               }
             }
+            const latestHistory =
+              client && visibleThreadHistory.some((entry) => entry.ts !== params.threadTs)
+                ? await racePromiseWithAbortSignal(
+                    () => readThreadHistory(() => refreshSignal.throwIfAborted(), client),
+                    refreshSignal,
+                  ).catch(() => [])
+                : [];
             signal.throwIfAborted();
             const latestById = new Map(latestHistory.map((entry) => [entry.ts, entry]));
             const readBody = (entry: SlackThreadStarter) => {
@@ -544,12 +553,28 @@ export async function resolveSlackThreadContextData(params: {
                 ? latest.text
                 : historyBody(entry);
             };
-            const remaining = await filterAnsweredHistory(
-              visibleThreadHistory,
-              readBody,
-              "cache-only",
-              historyBody,
+            let remaining = await racePromiseWithAbortSignal(
+              () =>
+                filterAnsweredHistory(
+                  visibleThreadHistory,
+                  readBody,
+                  client ? undefined : "cache-only",
+                  historyBody,
+                  client,
+                  refreshSignal,
+                ),
+              refreshSignal,
             ).catch(() => undefined);
+            signal.throwIfAborted();
+            if (refreshSignal.aborted) {
+              latestById.clear();
+              remaining = await filterAnsweredHistory(
+                visibleThreadHistory,
+                readBody,
+                "cache-only",
+                historyBody,
+              ).catch(() => undefined);
+            }
             signal.throwIfAborted();
             const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
             return (

@@ -4,6 +4,7 @@ import {
   WebAPIPlatformError,
   WebAPIRateLimitedError,
   WebAPIRequestError,
+  type WebClient,
 } from "@slack/web-api";
 import { formatAllowlistMatchMeta } from "openclaw/plugin-sdk/allow-from";
 import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
@@ -454,6 +455,7 @@ function createSlackMonitorContextFields(
     userId: string,
     eventScope?: SlackEventScope,
     mode?: "cache-only" | "interaction" | "fresh",
+    client?: WebClient,
   ): Promise<SlackUserInfo> => {
     try {
       const scope = {
@@ -468,7 +470,7 @@ function createSlackMonitorContextFields(
               ...scope,
               userId,
               refresh: mode === "fresh",
-              client: eventScope?.client ?? params.app.client,
+              client: client ?? eventScope?.client ?? params.app.client,
             });
       if (!profile) {
         return {};
