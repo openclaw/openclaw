@@ -2670,15 +2670,15 @@ jobs:
                       unavailable[pid] = 'no typed events'
                       continue
                   record = dict(zip(keys, counts))
-                  terminal = any(record[k] for k in ('initFailed', 'pollEmpty', 'pollNonempty', 'pollError',
-                          'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed', 'embeddedModelStarted'))
-                  if not (terminal and 0 <= record['ingressStarted'] - record['cycleClosed'] <= 1
-                          and record['pollEmpty'] + record['pollNonempty'] + record['pollError'] <= record['pollStarted']
-                          and (record['ingressStarted'] or not any(counts[2:14]))
-                          and record['batchReceived'] >= record['invalidUpdate'] + record['admitted'] + record['admissionFailed']):
-                      unavailable[pid] = 'incomplete counters'
+                  finished = record['pollEmpty'] + record['pollNonempty'] + record['pollError']
+                  processed = record['invalidUpdate'] + record['admitted'] + record['admissionFailed']
+                  if not (0 <= record['ingressStarted'] - record['cycleClosed'] <= 1
+                          and finished <= record['pollStarted'] and (record['ingressStarted'] or not any(counts[2:14]))
+                          and processed <= record['batchReceived']):
+                      unavailable[pid] = 'inconsistent counters'
                       continue
-                  if record['ingressStarted'] != record['cycleClosed']:
+                  if (record['ingressStarted'] != record['cycleClosed'] or finished < record['pollStarted']
+                          or processed < record['batchReceived']):
                       record['interrupted'] = True
                   records[pid] = record
           for ordinal, pid in enumerate(sorted(launches, key=lambda p: (launches[p], p)), 1):

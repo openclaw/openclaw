@@ -845,29 +845,26 @@ describe("release Telegram QA workflow", () => {
       }
       rmSync(output, { recursive: true });
       mkdirSync(output);
-      const stages = readdirSync(stage);
-      const missing = stages[0];
-      if (!missing) {
-        throw new Error("Missing staged fixture");
-      }
-      rmSync(join(stage, missing));
-      const second = stages[1];
-      if (!second) {
-        throw new Error("Missing interrupted launch");
-      }
-      const interrupted = join(stage, second);
-      const key = Object.keys(JSON.parse(readFileSync(interrupted, "utf8")))[0];
-      if (!key) {
-        throw new Error("Missing launch key");
-      }
+      const stageFor = (pid: number) => {
+        const path = readdirSync(stage)
+          .map((name) => join(stage, name))
+          .find((file) => Object.hasOwn(JSON.parse(readFileSync(file, "utf8")), String(pid)));
+        if (!path) throw new Error(`Missing staged launch ${pid}`);
+        return path;
+      };
+      rmSync(stageFor(1000));
       writeFileSync(
-        interrupted,
-        JSON.stringify({ [key]: [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0] }),
+        stageFor(991),
+        JSON.stringify({ "991": [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0] }),
       );
       const partial = run();
       expect(partial.status, partial.stderr).toBe(0);
-      expect(partial.stderr).toContain("missing or rejected frame");
-      expect(partial.stderr).toContain("incomplete counters");
+      expect(partial.stderr).toContain("launch 1: missing or rejected frame");
+      expect(JSON.parse(readFileSync(join(output, "tail-0"), "utf8"))).toMatchObject({
+        pollStarted: 1,
+        pollEmpty: 0,
+        interrupted: true,
+      });
       expect(readdirSync(output)).toHaveLength(8);
       rmSync(output, { recursive: true });
       mkdirSync(output);

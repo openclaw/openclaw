@@ -393,6 +393,12 @@ it("reports only embedded model starts outside boundary compaction to Telegram Q
     expect(events).toEqual([]);
     await (await fixture.open()).result();
     expect(events).toEqual([15]);
+    await fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
+      await (await checkpointSummaryRequest.run(true, fixture.open)).result();
+    });
+    expect(events).toEqual([15]);
+    await (await fixture.open()).result();
+    expect(events).toEqual([15, 15]);
   } finally {
     diagnostics.unsubscribe(collect);
   }

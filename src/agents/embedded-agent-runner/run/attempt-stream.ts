@@ -434,7 +434,9 @@ export function installEmbeddedAttemptStreamGuards(
         emitModelDispatch();
       }
       if (!boundaryCompaction) {
-        telegramQaDiagnostics.publish(15);
+        if (!checkpointSummaryRequest.getStore()) {
+          telegramQaDiagnostics.publish(15);
+        }
         settleRecreatedNotice(attempt.sessionKey, attempt);
       }
       attempt.onExecutionPhase?.({
