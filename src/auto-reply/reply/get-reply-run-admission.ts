@@ -17,12 +17,15 @@ import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
-import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
+import { cronOwnerAuthContext } from "../../cron/owner-account.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { logWarn } from "../../logger.js";
-import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
+import {
+  replyRunInterruptTargetOperation,
+  waitsForChatResult,
+} from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   getSessionControllerOperation,
@@ -464,9 +467,8 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         isNewSession,
         assertCommitAllowed: assertPreparationActive,
         requesterProfileId: readSessionInputProfileId(ctx),
-        ...transferredCronAuthContext(
+        ...cronOwnerAuthContext(
           job,
-          opts?.operatorAuthority,
           preparedSessionState.sessionEntry,
           authSessionKey,
           selectedProfileId,
@@ -558,7 +560,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const activeRunQueueAction = resolveActiveRunQueueAction({
     hasQueuedFollowups,
     interrupt: activeRunQueueMode === "interrupt" && !isRoomEvent,
-    isActive,
+    isActive: isActive || (sourceInput !== undefined && waitsForChatResult(sourceInput)),
     shouldFollowup,
     resetTriggered: effectiveResetTriggered,
   });

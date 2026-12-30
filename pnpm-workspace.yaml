@@ -128,7 +128,6 @@ packageExtensions:
 
 patchedDependencies:
   "@discord/embedded-app-sdk@2.5.0": patches/@discord__embedded-app-sdk@2.5.0.patch
-  "@shinyoshiaki/binary-data@0.6.1": patches/@shinyoshiaki__binary-data@0.6.1.patch
   playwright-core@1.66.0: patches/playwright-core@1.66.0.patch
   "baileys@7.0.1": patches/baileys@7.0.1.patch
   "matrix-js-sdk@45.4.0": patches/matrix-js-sdk@45.4.0.patch

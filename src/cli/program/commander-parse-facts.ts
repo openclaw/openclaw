@@ -74,12 +74,13 @@ export function getCommanderCommandPath(command: Command): string[] {
 
 export function getCommanderSubcommandFact(
   command: Command,
-  args: readonly string[],
+  unknownArgs: readonly string[],
 ): { kind: "defer" } | { kind: "unknown"; name: string } | undefined {
-  const helpRequested = args.includes("-h") || args.includes("--help");
+  const helpRequested = unknownArgs.includes("-h") || unknownArgs.includes("--help");
   if (helpRequested && lazyCommands.has(command)) {
     return { kind: "defer" };
   }
+  const hasOperand = command.args.length > unknownArgs.length;
   const firstArgument = command.args[0];
   const matchesChild = command.commands.some(
     (child) => child.name() === firstArgument || child.aliases().includes(firstArgument ?? ""),
@@ -87,7 +88,7 @@ export function getCommanderSubcommandFact(
   if (
     command.registeredArguments.length > 0 ||
     firstArgument === undefined ||
-    firstArgument.startsWith("-") ||
+    !hasOperand ||
     matchesChild
   ) {
     return undefined;

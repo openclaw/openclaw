@@ -103,13 +103,13 @@ suite.define(() => {
         const next = {
           role: "user",
           content: nextText,
-          timestamp: now - 100_000,
+          timestamp: now - 2_000,
           __openclaw: { id: "next-request", seq: 3, idempotencyKey: "remote-turn:user" },
         };
         const reply = {
           role: "assistant",
           content: replyText,
-          timestamp: now - 99_000,
+          timestamp: now - 1_000,
           __openclaw: { id: "next-reply", seq: 4, runId: "remote-turn" },
         };
         const saved = [...messages, next, reply];

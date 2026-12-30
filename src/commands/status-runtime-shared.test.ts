@@ -157,7 +157,10 @@ describe("status-runtime-shared", () => {
   it.each([
     [undefined, "Set agents.defaults.systemAgent.agentId"],
     ["ghost", 'Unknown agent id "ghost"'],
-  ] as const)("rejects ambiguous or unknown explicit usage owner %s", async (agentId, error) => {
+    ["客服", "Invalid --agent id. Run openclaw agents list"],
+    ["---", "Invalid --agent id. Run openclaw agents list"],
+    ["ops 中文", "Invalid --agent id. Run openclaw agents list"],
+  ] as const)("rejects ambiguous or invalid usage owner %s", async (agentId, error) => {
     await expect(
       resolveStatusUsageSummary({
         ...createStatusGatewayProbeBudget(),
@@ -212,7 +215,7 @@ describe("status-runtime-shared", () => {
     },
   );
 
-  it("resolves usage auth from an explicitly selected agent", async () => {
+  it.each(["beta", " BETA "])("resolves usage auth from selected agent %j", async (agentId) => {
     const config = explicitAgents({
       alpha: { agentDir: "/tmp/alpha-agent" },
       beta: { agentDir: "/tmp/beta-agent" },
@@ -222,7 +225,7 @@ describe("status-runtime-shared", () => {
       ...createStatusGatewayProbeBudget(2345),
       config,
       sourceConfig: config,
-      agentId: "beta",
+      agentId,
       usage: true,
       gatewayReachable: false,
     });

@@ -71,6 +71,7 @@ export type AdmittedRunOperatorAuthority = Readonly<{
 }>;
 
 export type AdmittedRunInvocationAuthority = Readonly<{
+  scopeLimit?: readonly string[];
   participationAuthority?: AdmittedRunOperatorAuthority;
   participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   assertCurrent: () => void;

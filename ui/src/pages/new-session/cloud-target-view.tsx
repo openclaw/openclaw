@@ -50,6 +50,8 @@ type NativeSessionMenuItem = {
   updateStatus?: NodeUpdateStatus;
   /** Absent when the Gateway does not offer an update for this device. */
   onUpdate?: () => Promise<void>;
+  /** Opens a new chat about a failed update. Absent when this person cannot start one. */
+  onInvestigateUpdate?: (reason: string) => Promise<void>;
   provider?: string;
   trust?: DraftCloudProfile["trust"];
   onSelect: () => void;
@@ -60,8 +62,11 @@ type CloudProfileMenuItemsOptions = {
   selectedId: string;
   selectedOs?: string;
   selectedMachine?: string;
-  onSelectOs?: (osId: string) => void;
-  onSelectMachine?: (machineId: string) => void;
+  onSelectOs?: (osId: string, profileId: string) => void;
+  onSelectMachine?: (machineId: string, profileId: string) => void;
+  profileLabel?: (profile: DraftCloudProfile) => string;
+  selectOnChoice?: boolean;
+  valuePrefix?: string;
   submitting: boolean;
   disabled?: boolean;
   disabledReason?: string;
@@ -72,11 +77,15 @@ type CloudProfileMenuItemsOptions = {
 const UPDATE_CARD_CLOSE_DELAY = 100;
 
 function DeviceUpdateAction(props: {
-  item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
+  item: Pick<
+    NativeSessionMenuItem,
+    "remediation" | "updateStatus" | "onUpdate" | "onInvestigateUpdate"
+  >;
 }) {
   const status = () => props.item.updateStatus;
   const [sending, setSending] = createSignal(false);
   const [requestError, setRequestError] = createSignal<{ text: string; after?: string }>();
+  const [chatError, setChatError] = createSignal<string>();
   const progress = () => {
     switch (status()?.phase) {
       case "preparing":
@@ -97,8 +106,9 @@ function DeviceUpdateAction(props: {
     props.item.remediation === "update-device" && !progress() && Boolean(refusal() || status());
   const needsGuide = () =>
     !needsCommands() && !progress() && Boolean(refusal() || status()?.phase === "failed");
+  const failure = () => refusal() ?? (status()?.phase === "failed" ? status()?.reason : undefined);
   const result = () => {
-    const reason = refusal() ?? (status()?.phase === "failed" && status()?.reason);
+    const reason = failure();
     if (reason) {
       return t("newSession.updateFailed", { reason });
     }
@@ -122,10 +132,17 @@ function DeviceUpdateAction(props: {
     statusElement.focus({ preventScroll: true });
     setSending(true);
     setRequestError(undefined);
+    setChatError(undefined);
     void props.item
       .onUpdate?.()
       .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }))
       .finally(() => setSending(false));
+  });
+  const investigate = nativeListener("click", () => {
+    setChatError(undefined);
+    void props.item
+      .onInvestigateUpdate?.(failure() ?? "")
+      .catch((error: unknown) => setChatError(formatUiError(error)));
   });
   return (
     <>
@@ -141,6 +158,14 @@ function DeviceUpdateAction(props: {
         <button type="button" class="btn btn--sm" ref={update}>
           {t("newSession.updateDevice")}
         </button>
+      </Show>
+      <Show when={props.item.onInvestigateUpdate && !progress() && failure()}>
+        <button type="button" class="btn btn--sm" ref={investigate}>
+          {t("newSession.updateInvestigate")}
+        </button>
+        <Show when={chatError()}>
+          <div role="alert">{chatError()}</div>
+        </Show>
       </Show>
       <Show when={needsCommands()}>
         <UpdateCommands />
@@ -444,8 +469,8 @@ function CloudProfileMenuItem(props: {
     <SessionMenuItem
       submitting={props.params.submitting}
       item={{
-        value: `cloud:${props.profile.id}`,
-        label: props.profile.id,
+        value: `${props.params.valuePrefix ?? "cloud"}:${props.profile.id}`,
+        label: props.params.profileLabel?.(props.profile) ?? props.profile.id,
         hasSubmenu: hasSubmenu(),
         selectedSummary: selected()
           ? [
@@ -500,16 +525,16 @@ function CloudProfileMenuItem(props: {
               selectedMachine={selected() ? (machine()?.id ?? "") : ""}
               submitting={props.params.submitting}
               onSelectOs={(id) => {
-                if (!selected()) {
+                if (!selected() && props.params.selectOnChoice !== false) {
                   props.params.onSelect(props.profile.id, true);
                 }
-                props.params.onSelectOs?.(id);
+                props.params.onSelectOs?.(id, props.profile.id);
               }}
               onSelectMachine={(id) => {
-                if (!selected()) {
+                if (!selected() && props.params.selectOnChoice !== false) {
                   props.params.onSelect(props.profile.id, true);
                 }
-                props.params.onSelectMachine?.(id);
+                props.params.onSelectMachine?.(id, props.profile.id);
               }}
             />
           </div>

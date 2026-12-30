@@ -130,6 +130,13 @@ async function runEmbeddedAttemptOwned(
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
   if (input.sessionForkRequest) {
+    const { onlyAccount } = input.sessionForkRequest;
+    if (
+      onlyAccount &&
+      onlyAccount.authProfileId !== input.runtimePlan?.auth.forwardedAuthProfileId
+    ) {
+      throw new Error("The account that served this session is no longer the one in use.");
+    }
     const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
     if (fork !== input.sessionForkRequest) {
       params = { ...input, sessionForkRequest: fork };

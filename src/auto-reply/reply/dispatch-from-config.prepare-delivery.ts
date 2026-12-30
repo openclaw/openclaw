@@ -43,6 +43,7 @@ function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState
 
 export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyState) {
   const {
+    boundAcpDispatchSessionKey,
     cfg,
     ctx,
     groupId,
@@ -52,27 +53,28 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     turnLedger,
   } = state;
   const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
-  const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
-    ? await withAcpSessionEntryRead(
-        {
-          cfg,
-          agentId: sessionStoreEntry.agentId,
-          sessionKey: sessionStoreEntry.sessionKey,
-          assertCurrent: assertPreparationCurrent,
-        },
-        (session) =>
-          isParentOwnedBackgroundAcpSession(
-            session?.entry ? { ...session.entry, acp: session.acp } : undefined,
-          ),
-        {
-          includeMetadata: (entry) =>
-            Boolean(
-              normalizeOptionalString(entry?.spawnedBy) ||
-              normalizeOptionalString(entry?.parentSessionKey),
+  const suppressAcpChildUserDelivery =
+    sessionStoreEntry.sessionKey && sessionStoreEntry.sessionKey !== boundAcpDispatchSessionKey
+      ? await withAcpSessionEntryRead(
+          {
+            cfg,
+            agentId: sessionStoreEntry.agentId,
+            sessionKey: sessionStoreEntry.sessionKey,
+            assertCurrent: assertPreparationCurrent,
+          },
+          (session) =>
+            isParentOwnedBackgroundAcpSession(
+              session?.entry ? { ...session.entry, acp: session.acp } : undefined,
             ),
-        },
-      )
-    : false;
+          {
+            includeMetadata: (entry) =>
+              Boolean(
+                normalizeOptionalString(entry?.spawnedBy) ||
+                normalizeOptionalString(entry?.parentSessionKey),
+              ),
+          },
+        )
+      : false;
   assertPreparationCurrent();
   const effectiveExplicitDeliverRoute =
     ctx.ExplicitDeliverRoute === true || replyRoute.inheritedExternalRoute === true;
