@@ -44,7 +44,7 @@ import {
 } from "./host-private-capabilities.js";
 import {
   buildAgentHarnessUserInputAnswers,
-  buildAskUserAnswers,
+  buildPendingQuestionAnswers,
   deliverAgentHarnessQuestionPrompt,
   deliverAgentHarnessUserInputPrompt,
   type RunAgentHarnessGatewayQuestionParams,
@@ -440,8 +440,7 @@ async function claimQuestionAnswer(
       return consumed;
     }
     state.answerAuthority?.admitTranscriptAnswer?.(sourceRecorder);
-    const buildAnswers = state.isAskUser ? buildAskUserAnswers : buildAgentHarnessUserInputAnswers;
-    const parsed = buildAnswers(state.questions, params.text);
+    const parsed = buildPendingQuestionAnswers(state.questions, params.text, state.isAskUser);
     const answers = buildAgentQuestionAnswers(parsed);
     const resolutionId = randomBytes(16).toString("hex");
     try {

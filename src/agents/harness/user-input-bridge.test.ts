@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAgentHarnessUserInputAnswers,
-  buildAskUserAnswers,
+  buildAgentHarnessQuestionPromptPayload,
+  buildPendingQuestionAnswers,
   formatAgentHarnessUserInputPrompt,
 } from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
@@ -35,7 +36,10 @@ const described = [
   },
   {
     ...question("checks", "Checks"),
-    options: [{ label: "Unit" }, { label: "Lint", description: "Quick" }],
+    options: [
+      { label: "Unit", description: "Focused" },
+      { label: "Lint", description: "Quick" },
+    ],
   },
 ];
 
@@ -44,10 +48,16 @@ const multi = (id: string, header: string, labels: string[]) => ({
   multiSelect: true,
 });
 
+const promptText = (questions: AgentHarnessUserInputQuestion[]) =>
+  buildAgentHarnessQuestionPromptPayload({ questionId: "ask_1", questions }).text;
+
 describe.each([
-  { reader: "shared questions", buildAnswers: buildAgentHarnessUserInputAnswers },
-  { reader: "ask_user", buildAnswers: buildAskUserAnswers },
-])("numbered replies to $reader", ({ buildAnswers }) => {
+  { reader: "harness questions", isAskUser: false },
+  { reader: "ask_user", isAskUser: true },
+])("numbered replies to $reader", ({ isAskUser }) => {
+  const buildAnswers = (questions: AgentHarnessUserInputQuestion[], reply: string) =>
+    buildPendingQuestionAnswers(questions, reply, isAskUser);
+
   it.each([
     {
       name: "binds numbered reply lines to their questions",
@@ -65,7 +75,7 @@ describe.each([
       name: "does not use a repeated numbered line as another question's answer",
       questions: decision,
       reply: "2. Approved\n2. Approved",
-      expected: { ruling: [], authorization: ["Approved"] },
+      expected: { ruling: [], authorization: [] },
     },
     {
       name: "binds replies that copy the prompt's question labels",
@@ -110,56 +120,46 @@ describe.each([
       expected: { ruling: [], authorization: [] },
     },
     {
-      name: "keeps copied fixed options on their questions",
+      name: "asks again for copied fixed options",
       questions: decision.map((entry) => ({ ...entry, isOther: false })),
       reply: "2. Allow\n1. Approved",
-      expected: { ruling: ["Allow"], authorization: ["Approved"] },
+      expected: { ruling: [], authorization: [] },
     },
     {
-      name: "reads a copied option description",
-      questions: [
-        {
-          ...question("deploy", "Deploy"),
-          isOther: false,
-          options: [{ label: "Staging" }, { label: "Production", description: "Ship to users" }],
-        },
-        { ...question("checks", "Checks", ["Unit", "Lint"]), isOther: false },
-      ],
-      reply: "2. Production - Ship to users\n1. Unit",
-      expected: { deploy: ["Production"], checks: ["Unit"] },
-    },
-    {
-      name: "reads option descriptions in order",
+      name: "keeps copied descriptions as typed",
       questions: described,
       reply: "1. Staging - Safe\n2. Lint - Quick",
-      expected: { deploy: ["Staging"], checks: ["Lint"] },
+      expected: { deploy: ["Staging - Safe"], checks: ["Lint - Quick"] },
     },
     {
-      name: "reads option descriptions by question number",
+      name: "asks again for copied descriptions out of order",
       questions: described,
-      reply: "2. Lint - Quick\n1. Staging - Safe",
-      expected: { deploy: ["Staging"], checks: ["Lint"] },
+      reply: "2. Production\n1. Unit - Focused",
+      expected: { deploy: [], checks: [] },
     },
     {
-      name: "prefers an exact option to a copied description",
+      name: "does not pick between options shown with the same text",
       questions: [
         {
-          ...question("deploy", "Deploy"),
-          options: [{ label: "Staging", description: "Safe" }, { label: "Staging - Safe" }],
+          ...question("region", "Region"),
+          options: [
+            { label: "US", description: "East - blue" },
+            { label: "US - East", description: "blue" },
+          ],
         },
         question("checks", "Checks", ["Unit", "E2E"]),
       ],
-      reply: "Question 1: Staging - Safe\nQuestion 2: E2E",
-      expected: { deploy: ["Staging - Safe"], checks: ["E2E"] },
+      reply: "Question 1: US - East - blue\nQuestion 2: E2E",
+      expected: { region: ["US - East - blue"], checks: ["E2E"] },
     },
     {
-      name: "reads copied recommended options",
+      name: "does not answer a question whose number is missing",
       questions: [
-        question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
-        question("checks", "Checks", ["Unit (Recommended)", "Lint"]),
+        question("deploy", "Deploy", ["Staging", "Production"]),
+        question("checks", "Checks", ["Skip", "Lint"]),
       ],
-      reply: "1. Staging (Recommended)\n1. Unit (Recommended)",
-      expected: { deploy: ["Staging (Recommended)"], checks: ["Unit (Recommended)"] },
+      reply: "1. Staging\n1. Skip",
+      expected: { deploy: [], checks: [] },
     },
     {
       name: "reads equal options in order",
@@ -189,10 +189,10 @@ describe.each([
       expected: { first: ["No"], second: ["No"] },
     },
     {
-      name: "uses the last line for a number",
+      name: "asks again for a question numbered twice",
       questions: yesNo,
       reply: "1. No\n1. Yes\n2. No",
-      expected: { first: ["Yes"], second: ["No"] },
+      expected: { first: [], second: ["No"] },
     },
     {
       name: "asks again when both readings fit",
@@ -360,7 +360,7 @@ describe.each([
       question("first", first, ["Yes", "No"]),
       question("second", second, ["Yes", "No"]),
     ];
-    const labels = formatAgentHarnessUserInputPrompt(questions)
+    const labels = promptText(questions)
       .split("\n")
       .flatMap((line) => line.match(/^([^:]+ \d+): /)?.[1] ?? []);
 
@@ -385,7 +385,7 @@ it.each([
     { ...question("note", "Note"), ...flags },
   ];
 
-  expect(formatAgentHarnessUserInputPrompt(questions)).toBe(
+  expect(promptText(questions)).toContain(
     [
       "Agent needs input:",
       "",
@@ -408,8 +408,18 @@ it("reads option names without (Recommended) after ask_user question numbers", (
     multi("checks", "Checks", ["Unit (Recommended)", "E2E", "Lint"]),
   ];
 
-  expect(buildAskUserAnswers(questions, "2. unit, Lint\n1. Staging").answers).toEqual({
-    deploy: { answers: ["Staging (Recommended)"] },
-    checks: { answers: ["Unit (Recommended)", "Lint"] },
+  expect(buildPendingQuestionAnswers(questions, "2. unit, Lint\n1. Staging", true).answers).toEqual(
+    {
+      deploy: { answers: ["Staging (Recommended)"] },
+      checks: { answers: ["Unit (Recommended)", "Lint"] },
+    },
+  );
+});
+
+it("keeps positional text for direct SDK callers", () => {
+  expect(formatAgentHarnessUserInputPrompt(decision)).toContain("1. Ruling\n");
+  expect(buildAgentHarnessUserInputAnswers(decision, "2. Allow\n1. Approved").answers).toEqual({
+    ruling: { answers: ["2. Allow"] },
+    authorization: { answers: ["1. Approved"] },
   });
 });
