@@ -46,8 +46,8 @@ function isMissingReference(
   const boundaries = owner
     ? [owner]
     : [path.dirname(baseDir), path.dirname(dir), collection, ...projectRoots];
-  const fragment = ref.kind === "path" ? name.indexOf("#") : -1;
-  const relativePaths = fragment === -1 ? [name] : [name.slice(0, fragment), name];
+  const headingPath = ref.kind === "path" ? /^([^#]+\.md)#[\w-]+$/iu.exec(name)?.[1] : undefined;
+  const relativePaths = headingPath ? [name, headingPath] : [name];
   const candidateRoots = new Set([owner ?? baseDir]);
   if (name.startsWith("../")) {
     candidateRoots.add(dir);
