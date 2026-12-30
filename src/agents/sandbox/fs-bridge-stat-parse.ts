@@ -19,7 +19,7 @@ export function parseSandboxStatSize(value: string | undefined): number {
 
 export function parseSandboxStatMtimeMs(value: string | undefined): number {
   const raw = value ?? "0";
-  const epoch = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  const epoch = /^(-?\d+)(?:\.(\d+))?$/.exec(raw);
   if (epoch) {
     const mtimeMs = Number(epoch[1]) * 1000 + Number((epoch[2] ?? "").padEnd(3, "0").slice(0, 3));
     return asDateTimestampMs(mtimeMs) ?? 0;

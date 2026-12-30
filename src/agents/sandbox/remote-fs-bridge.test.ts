@@ -1291,6 +1291,7 @@ describe("remote sandbox fs bridge", () => {
       "8640000000001",
       { type: "file", size: Number.MAX_SAFE_INTEGER, mtimeMs: 0 },
     ],
+    ["1", "12", "-1.875000000", { type: "file", size: 12, mtimeMs: -125 }],
     ["0x2", "12", "2026-05-29 12:00:00.000000000 +0000", { type: "file", size: 12 }],
     ["2", "12", "2026-05-29 12:00:00.000000000 +0000", null],
   ] as const)(
