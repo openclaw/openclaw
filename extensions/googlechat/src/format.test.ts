@@ -65,8 +65,19 @@ describe("formatGoogleChatText", () => {
       input: "- Install:\n  > ```\n  > npm i\n  > ```\n- Restart",
       expected: "* Install:\n> ```\n> npm i\n> ```\n* Restart",
     },
+    {
+      name: "in a quoted list that ends before more text",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n\nDone",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\nDone",
+    },
   ])("closes a list code block $name", ({ input, expected }) => {
     expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
+  it("keeps a code block that ends a quote in one piece", () => {
+    expect(formatGoogleChatText("> Run:\n> ```\n> npm i\n> ```\n\nDone")).toBe(
+      "> Run:\n> \n> ```\n> npm i\n> ```\nDone",
+    );
   });
 
   it("keeps dense bullet-list formatting work bounded", () => {

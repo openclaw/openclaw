@@ -188,6 +188,19 @@ export function formatGoogleChatTextChunks(
     const literalText = characters.join("");
     ir = literalText === ir.text ? ir : { ...ir, text: literalText };
   }
+  {
+    const codeBlocks = ir.styles.filter((span) => span.style === "code_block");
+    const styles = ir.styles.map((span) => {
+      if (span.style !== "blockquote") {
+        return span;
+      }
+      const quotedCodeEnds = codeBlocks
+        .filter((code) => code.start >= span.start && code.start < span.end)
+        .map((code) => code.end);
+      return { ...span, end: Math.max(span.end, quotedCodeEnds.at(-1) ?? 0) };
+    });
+    ir = codeBlocks.length > 0 ? { ...ir, styles } : ir;
+  }
   const markerText = ir.text;
   let candidate = 0;
   const halfSize = 0xc80;
