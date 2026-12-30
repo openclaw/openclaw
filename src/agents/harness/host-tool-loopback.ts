@@ -36,6 +36,7 @@ import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
 import { observeToolOutcome } from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
+import { listYieldAwaitableExecs, type ProcessSession } from "../bash-process-registry.js";
 import { CLI_MCP_DELIVERY_DRAIN_GRACE_MS } from "../cli-runner/execute-tool-tracking.js";
 import { prepareCliLoopbackBundleMcp } from "../cli-runner/loopback-bundle-mcp.js";
 import { mintCliMcpClientGrant } from "../cli-runner/mcp-client-grant.js";
@@ -95,11 +96,15 @@ type HarnessToolLoopbackFacts = AgentHarnessMessagingDeliveryFacts &
     successfulCronAdds: number;
     sourceReplyDelivered?: true;
     didDeliverSourceReplyViaMessageTool?: true;
+    yieldDetected?: true;
+    yieldAcknowledgment?: string;
+    yieldMessageWaitRegistered?: boolean;
   };
 
 export type HarnessToolLoopbackOptions = Readonly<{
   hostOwnedTools?: readonly string[];
   excludedTools?: readonly string[];
+  onPause?: () => void;
 }>;
 
 /** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
@@ -142,7 +147,7 @@ export async function openHarnessToolLoopback(params: {
   options?: HarnessToolLoopbackOptions;
 }): Promise<HarnessToolLoopback | undefined> {
   const { attempt, assertActive } = params;
-  const { hostOwnedTools, excludedTools } = params.options ?? {};
+  const { hostOwnedTools, excludedTools, onPause } = params.options ?? {};
   const agentId = attempt.agentId?.trim();
   if (
     attempt.disableTools === true ||
@@ -332,17 +337,16 @@ export async function openHarnessToolLoopback(params: {
       releaseAll();
       return undefined;
     }
+    const servedTools = exactToolGrant(mcpGrant.context.toolsAllow ?? []);
+    const completionToolsAllow = onPause
+      ? servedTools
+      : isExactToolGrant(runtimeToolsAllowPolicy)
+        ? intersectRuntimeToolGrants(runtimeToolsAllowPolicy, servedTools)
+        : runtimeToolsAllowPolicy;
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
-      ...(runtimeToolsAllowPolicy !== undefined && {
-        sessionEventSourcePolicy: {
-          toolsAllow: isExactToolGrant(runtimeToolsAllowPolicy)
-            ? intersectRuntimeToolGrants(
-                runtimeToolsAllowPolicy,
-                exactToolGrant(mcpGrant.context.toolsAllow ?? []),
-              )
-            : runtimeToolsAllowPolicy,
-        },
+      ...(completionToolsAllow && {
+        sessionEventSourcePolicy: { toolsAllow: completionToolsAllow },
       }),
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
@@ -395,10 +399,42 @@ export async function openHarnessToolLoopback(params: {
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
     const finalSourceReply = new AbortController();
+    const chat = { agentId, sessionKey: attempt.sessionKey };
+    const awaitedExecs = new Set<ProcessSession>();
+    const nothingLeftToResumeThePause = async () => {
+      if (
+        facts.yieldMessageWaitRegistered !== undefined ||
+        awaitedExecs.size === 0 ||
+        ![...awaitedExecs].every(
+          (exec) =>
+            exec.terminalPollObserved ||
+            exec.cancellationRequested ||
+            exec.resumesYieldedRun === false,
+        )
+      ) {
+        return false;
+      }
+      const { listUnsettledRequesterChildren } =
+        await import("../subagents/registry/subagent-registry.js");
+      const children = await listUnsettledRequesterChildren({
+        requesterSessionKey: chat.sessionKey,
+        requesterAgentId: agentId,
+      });
+      return children.every((child) => child.state === "paused");
+    };
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
+      onPause:
+        onPause &&
+        ((_message, acknowledgment, messageWaitRegistered) => {
+          facts.yieldDetected = true;
+          facts.yieldAcknowledgment = acknowledgment;
+          facts.yieldMessageWaitRegistered ??= messageWaitRegistered;
+          listYieldAwaitableExecs(chat).forEach((exec) => awaitedExecs.add(exec));
+          onPause();
+        }),
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
       onToolCallStart: ({ toolName }) => {
@@ -492,6 +528,10 @@ export async function openHarnessToolLoopback(params: {
             });
             if (!idle && possibleSends > 0) {
               facts.didSendViaMessagingTool = true;
+            }
+            if (facts.yieldDetected && (await nothingLeftToResumeThePause())) {
+              delete facts.yieldDetected;
+              delete facts.yieldAcknowledgment;
             }
           } finally {
             try {

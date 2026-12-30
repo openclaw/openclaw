@@ -234,6 +234,8 @@ export async function prepareReplyAgentPayloads(state: {
   const fallbackFailureKnown =
     fallbackAttempts.length > 0 || configuredFallbackModel.persistedAutoFallback;
   const hasSpecificFallbackFailure = fallbackTransition.fallbackActive && fallbackFailureKnown;
+  const isGeneratedToolWarning = (payload: ReplyPayload) =>
+    getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
   const waitingStatusPayload =
     context.execution.status === "failed"
       ? undefined
@@ -246,6 +248,7 @@ export async function prepareReplyAgentPayloads(state: {
           runId: context.runId,
           hasVisibleMessageDelivery,
           steeredInputUnanswered: hasUnansweredSteeredUserInput(replyOperation),
+          hasToolWarning: payloadArray.some(isGeneratedToolWarning),
         });
   const terminalFailure =
     completion.outcome === "delivered" ||
@@ -305,8 +308,6 @@ export async function prepareReplyAgentPayloads(state: {
       ? recorder.getAdmissionReceipt()?.entryId
       : resolveSessionReplyMessageId(sessionCtx);
   const applyDeliveredReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  const isGeneratedToolWarning = (payload: ReplyPayload) =>
-    getReplyPayloadMetadata(payload)?.toolErrorWarning !== undefined;
   const isPayloadLaneEnabled = (payload: ReplyPayload) =>
     (payload.isReasoning !== true || reasoningPayloadsEnabled) &&
     (payload.isCommentary !== true || opts?.commentaryPayloadsEnabled === true);

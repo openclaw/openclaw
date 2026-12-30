@@ -754,6 +754,7 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
+      onYield: options?.onYield ?? options?.onPause,
       orchestrator:
         !options?.requesterIsSubagent &&
         getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId,

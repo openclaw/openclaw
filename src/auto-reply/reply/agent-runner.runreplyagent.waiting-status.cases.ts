@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { assert, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import { markProcessAwaitedByYield } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
@@ -498,6 +501,18 @@ export function registerWaitingStatusCases({
 
   it.each([
     { label: "no acknowledgment", warning: true },
+    { label: "a command wait", commandWait: true, warning: true },
+    {
+      label: "a command wait and explicit status",
+      commandWait: true,
+      acknowledgment: "Research started; results will follow.",
+    },
+    {
+      label: "a command wait and unanswered steered input",
+      commandWait: true,
+      steer: true,
+      expected: "Got your message. Still working on it; the result will follow.",
+    },
     { label: "explicit status", acknowledgment: "Research started; results will follow." },
     {
       label: "room event",
@@ -511,16 +526,29 @@ export function registerWaitingStatusCases({
       { text: "⚠️ Bash failed", isError: true },
       { toolErrorWarning: { toolName: "bash" } },
     );
-    await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, {
-      payloads: [toolWarning],
-      meta: { durationMs: 0, yielded: true, yieldAcknowledgment: testCase.acknowledgment },
+    onTestFinished(resetProcessRegistryForTests);
+    await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async ({ runId }) => {
+      if (testCase.commandWait) {
+        const session = createProcessSessionFixture({ id: "waiting-command", backgrounded: true });
+        session.resumeOwnerRunId = runId;
+        void markProcessAwaitedByYield(session, runId);
+      }
+      if (testCase.steer) {
+        const operation = findSessionControllerOperationByRunId(runId);
+        assert(operation);
+        noteReplyOperationSteeredUserInput(operation);
+      }
+      return {
+        payloads: [toolWarning],
+        meta: { durationMs: 0, yielded: true, yieldAcknowledgment: testCase.acknowledgment },
+      };
     });
     const { run } = createMinimalRun({
       currentInboundEventKind: testCase.roomEvent ? "room_event" : undefined,
     });
 
     await expect(run()).resolves.toMatchObject({
-      text: testCase.warning ? "⚠️ Bash failed" : testCase.acknowledgment,
+      text: testCase.warning ? "⚠️ Bash failed" : (testCase.expected ?? testCase.acknowledgment),
       ...(testCase.warning ? { isError: true } : {}),
       replyToId: "msg",
     });

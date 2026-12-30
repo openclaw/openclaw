@@ -20,6 +20,7 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  emitAgentHarnessAttemptEvent,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -777,6 +778,10 @@ export async function runAcpHarnessAttempt(params: {
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
+  let excludedTools: readonly string[] | undefined;
+  let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
+  let textBeforePause: "current" | "fallback" | "dropped" | undefined;
+  let repliedAfterPause = false;
   const closeLoopback = () => {
     const owned = loopback;
     loopback = undefined;
@@ -987,8 +992,11 @@ export async function runAcpHarnessAttempt(params: {
     let mcpServers = expected?.mcpServers;
     async function attachTools() {
       loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
+        ...(contained && { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }),
+        ...(excludedTools && { excludedTools }),
+        onPause: () => {
+          textBeforePause ??= "current";
+        },
       });
       assertActive();
       mcpServers = loopback
@@ -1242,8 +1250,8 @@ export async function runAcpHarnessAttempt(params: {
       !lastRequestId && !resumed && !bootstrapAppended
         ? (sessionBootstrap ?? (await resolveBootstrap()))
         : undefined;
-    const toolNames = loopback?.toolNames ?? [];
-    const targetToolNames = loopback?.targetToolNames ?? toolNames;
+    let toolNames = loopback?.toolNames ?? [];
+    let targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
     const developerInstructions = [
       ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
@@ -1311,6 +1319,16 @@ export async function runAcpHarnessAttempt(params: {
     const promptToolsAllowed = built.toolsAllow
       ? toolPolicy.createToolPolicyMatcher({ allow: built.toolsAllow })
       : undefined;
+    const withheld = promptToolsAllowed
+      ? targetToolNames.filter((name) => !promptToolsAllowed(name))
+      : [];
+    if (contained && withheld.length === 1 && withheld[0] === "sessions_yield") {
+      excludedTools = withheld;
+      await closeLoopback();
+      prepared = await prepareSession(contained, systemPromptAppend);
+      toolNames = loopback?.toolNames ?? [];
+      targetToolNames = loopback?.targetToolNames ?? toolNames;
+    }
     if (promptToolsAllowed && (!contained || !targetToolNames.every(promptToolsAllowed))) {
       throw new Error("ACP cannot enforce this prompt-hook tool restriction");
     }
@@ -1635,14 +1653,13 @@ export async function runAcpHarnessAttempt(params: {
       }
       return input.onAgentEvent?.(update);
     };
-    const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
+    const { emitExecutionPhaseOnce, emitLifecycleStart } = createAgentHarnessAttemptLifecycle({
       attempt: input,
       backend: "acpx",
       startedAtMs,
       state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
-      emitEvent: async (event) => {
-        await emit(event);
-      },
+      emitEvent: (event) =>
+        emitAgentHarnessAttemptEvent({ ...input, sessionKey }, event, { label: "acpx", log }),
     });
     const promptText = promptParts.join(PART_SEPARATOR);
     emitExecutionPhaseOnce("context_assembled", { phase: "context_assembled" });
@@ -1910,6 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
         }
         started = true;
         recorder?.markSentToProvider?.();
+        emitLifecycleStart({ provider: input.provider, model: input.modelId });
         if (handoffRecord) {
           emitContextHandoff({
             runId: input.runId,
@@ -1943,27 +1961,38 @@ export async function runAcpHarnessAttempt(params: {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
+            const startsAfterPause = textBeforePause === "current" && Boolean(event.text.trim());
             const messageBoundary =
-              event.messageId && segmentMessageId
+              startsAfterPause ||
+              (event.messageId && segmentMessageId
                 ? event.messageId !== segmentMessageId
-                : undefined;
+                : undefined);
             const sameIdentifiedSegment = Boolean(segmentText && messageBoundary === false);
             if (segmentText && (messageBoundary ?? fallbackBoundary)) {
               finishSegment();
               preserveSegmentSpacing =
                 antigravity && messageBoundary === undefined && !toolBoundaryPending;
             }
-            if (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim())) {
+            if (
+              startsAfterPause ||
+              (toolBoundaryPending && (!antigravity || event.messageId || event.text.trim()))
+            ) {
               toolBoundaryPending = false;
               if (!sameIdentifiedSegment) {
                 preToolEmitted = false;
                 if (text.trim()) {
+                  if (textBeforePause === "fallback") {
+                    textBeforePause = "dropped";
+                  }
                   preToolFallbackText = text;
                   text = "";
                   requestTextStart = 0;
                   pendingNewAssistantStream = true;
                 }
               }
+            }
+            if (startsAfterPause) {
+              textBeforePause = "fallback";
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
@@ -2175,6 +2204,9 @@ export async function runAcpHarnessAttempt(params: {
       if (!text && preToolFallbackText) {
         text = preToolFallbackText;
         pendingNewAssistantStream = false;
+        if (textBeforePause === "fallback") {
+          textBeforePause = "current";
+        }
       }
       if (antigravity) {
         text = stripAgyCompletionMarker(text);
@@ -2184,6 +2216,8 @@ export async function runAcpHarnessAttempt(params: {
       } else {
         await publishText(text);
       }
+      repliedAfterPause =
+        textBeforePause !== "current" && Boolean(text.trim()) && text !== SILENT_REPLY_TOKEN;
     }
     await drainPartialReply();
     if (approvalFailure) {
@@ -2194,13 +2228,24 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (!generationFailure && emptyReply && denied) {
+    if (
+      !generationFailure &&
+      denied &&
+      (emptyReply || (toolFacts?.yieldDetected && !repliedAfterPause))
+    ) {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
-      throw new AgentHarnessPreflightError(message, { userMessage: message });
+      if (!toolFacts?.yieldDetected) {
+        throw new AgentHarnessPreflightError(message, { userMessage: message });
+      }
+      lastToolError = {
+        toolName: `${params.label} action without permission`,
+        executionStarted: false,
+        error: message,
+      };
     }
     if (
       !generationFailure &&
-      (emptyReply ||
+      ((emptyReply && !toolFacts?.yieldDetected) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
@@ -2428,8 +2473,8 @@ export async function runAcpHarnessAttempt(params: {
           }
       : {}),
     messagesSnapshot: messages,
-    assistantTexts: text ? [text] : [],
-    lastAssistant: assistant,
+    assistantTexts: text && !lastToolError ? [text] : [],
+    lastAssistant: lastToolError && assistant ? { ...assistant, content: [] } : assistant,
     currentAttemptAssistant: assistant,
     ...(attemptUsage ? { attemptUsage } : {}),
     ...(assistantIdempotencyKey
@@ -2445,6 +2490,9 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     ...deliveredFacts,
+    ...(lastToolError && { lastToolError }),
+    ...(toolFacts?.yieldDetected &&
+      (repliedAfterPause || lastToolError) && { yieldKeepsReply: true }),
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,

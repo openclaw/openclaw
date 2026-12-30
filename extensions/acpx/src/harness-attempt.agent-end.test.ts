@@ -1071,7 +1071,7 @@ it("re-attaches the session with each turn's own bearer before the prompt", asyn
     bearer("Bearer b2"),
     "prompt",
   ]);
-  expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
+  expect(toolsMock.open).toHaveBeenCalledWith({ onPause: expect.any(Function) });
 });
 
 it("applies model and thinking controls before re-attaching with the turn's tool bearer", async () => {
@@ -1261,6 +1261,82 @@ it("reports the message tool's delivery facts in the attempt result", async () =
     replayMetadata: { hadPotentialSideEffects: true },
   });
   expect(result).not.toHaveProperty("toolCallCount");
+});
+
+const PAUSED_ANSWER = "The dev server is up at http://localhost:5173.";
+it.each([
+  { label: "keeps an answer followed by another tool call", text: PAUSED_ANSWER, reply: true },
+  {
+    label: "splits a message that spans the pause",
+    text: PAUSED_ANSWER,
+    messageId: "one",
+    reply: true,
+  },
+  { label: "keeps an answer before a second pause", text: PAUSED_ANSWER, again: true, reply: true },
+  { label: "leaves text before the pause as narration", text: "" },
+  {
+    label: "ignores a completion marker after the pause",
+    text: "<!-- GOAL_COMPLETE -->",
+    antigravity: true,
+  },
+  {
+    label: "keeps an answer before a later completion marker",
+    text: PAUSED_ANSWER,
+    last: "<!-- GOAL_COMPLETE -->",
+    antigravity: true,
+    reply: true,
+  },
+  { label: "stays silent when asked to", text: "NO_REPLY" },
+  { label: "adds no failure text to a silent pause", before: "", text: "", lastTool: "failed" },
+])("announces a paused run once, never cancels it and $label", async (testCase) => {
+  const { before = "Checking the build.", text, lastTool = "completed", messageId } = testCase;
+  const expected = testCase.reply ? text : before;
+  toolsMock.close.mockResolvedValue({
+    ...(await loopback().close()),
+    yieldDetected: true,
+    yieldAcknowledgment: "Waiting for the build.",
+  });
+  const runtime = toolsRuntime();
+  if (testCase.antigravity) {
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+  }
+  const onAgentEvent = vi.fn();
+  const starts = () =>
+    onAgentEvent.mock.calls.filter(
+      ([event]) => event.stream === "lifecycle" && event.data.phase === "start",
+    ).length;
+  let promptSignal: AbortSignal | undefined;
+  streamMock.consume.mockImplementation(async ({ turn, onPromptStarted, onOutputEvent }) => {
+    promptSignal = turn.signal;
+    await onPromptStarted?.({ authoritative: true });
+    expect(starts()).toBe(1);
+    await onPromptStarted?.({ authoritative: true });
+    await onOutputEvent?.({ type: "text_delta", text: before, messageId });
+    toolsMock.open.mock.calls[0]?.[0].onPause();
+    await onOutputEvent?.({
+      type: "tool_call",
+      toolCallId: "yield",
+      status: "completed",
+      text: "",
+    });
+    await onOutputEvent?.({ type: "text_delta", text, messageId });
+    if (testCase.again) {
+      toolsMock.open.mock.calls[0]?.[0].onPause();
+    }
+    await onOutputEvent?.({ type: "tool_call", toolCallId: "last", status: lastTool, text: "" });
+    await onOutputEvent?.({ type: "text_delta", text: testCase.last ?? "" });
+    return { sawOutput: true, terminalStatus: "completed" };
+  });
+  const result = await runToolsTurn(makeInput({ onAgentEvent }), runtime);
+  expect(result).toMatchObject({
+    terminal: { kind: "ok" },
+    assistantTexts: expected ? [expected] : [],
+    yieldDetected: true,
+    yieldAcknowledgment: "Waiting for the build.",
+  });
+  expect(result.yieldKeepsReply).toBe(testCase.reply);
+  expect(promptSignal?.aborted).toBe(false);
+  expect(starts()).toBe(1);
 });
 
 describe("runAcpHarnessAttempt agent_end dispatch", () => {
@@ -2649,18 +2725,31 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
-  it("fails the turn when a denied request leaves no answer", async () => {
+  async function runDeniedTurn(
+    input: ReturnType<typeof makeInput>,
+    runtime?: CompleteAcpRuntime,
+    before = "",
+    after = "",
+  ) {
     streamMock.consume.mockImplementation(
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent?: (event: unknown) => Promise<void>;
       }) => {
+        await params.onOutputEvent?.({ type: "text_delta", text: before });
+        toolsMock.open.mock.calls[0]?.[0].onPause();
         await params.turn.onPermissionRequest(permissionRequest, {
           signal: new AbortController().signal,
         });
+        await params.onOutputEvent?.({ type: "text_delta", text: after });
         return { sawOutput: false, terminalStatus: "completed" };
       },
     );
-    const result = await runAttempt(makeInput());
+    return await runAttempt(input, runtime);
+  }
+
+  it("fails the turn when a denied request leaves no answer", async () => {
+    const result = await runDeniedTurn(makeInput());
     assert.ok(result.terminal.kind === "failed");
     expect(result.terminal.error).toMatchObject({
       userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
@@ -2668,6 +2757,41 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["", ""],
+    ["Let me start a helper.", ""],
+    ["Let me start a helper.", "NO_REPLY"],
+  ])(
+    "reports a denied request after a pause without a reply (before it: %j, after it: %j)",
+    async (before, after) => {
+      toolsMock.close.mockResolvedValue({
+        ...(await loopback().close()),
+        yieldDetected: true,
+        yieldAcknowledgment: "Waiting for the helper.",
+      });
+      const result = await runDeniedTurn(withTools(), toolsRuntime(), before, after);
+      expect(result).toMatchObject({
+        terminal: { kind: "ok" },
+        yieldDetected: true,
+        yieldKeepsReply: true,
+        yieldAcknowledgment: "Waiting for the helper.",
+        assistantTexts: [],
+        lastAssistant: { content: [] },
+        lastToolError: {
+          toolName: "Fixture ACP action without permission",
+          executionStarted: false,
+        },
+      });
+      expect(transcriptMock.appendStrict).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            content: before ? [{ type: "text", text: before }] : [],
+          }),
+        }),
+      );
+    },
+  );
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
@@ -2824,7 +2948,7 @@ describe("runAcpHarnessAttempt contained turns", () => {
     });
     expect(toolsMock.open).toHaveBeenCalledWith({
       hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"],
-      excludedTools: ["sessions_yield"],
+      onPause: expect.any(Function),
     });
     expect(decisions).toEqual([
       { outcome: "selected", optionId: "reject" },
@@ -2859,6 +2983,29 @@ describe("runAcpHarnessAttempt contained turns", () => {
       expect(result.terminal.kind).toBe(kind);
     },
   );
+
+  it("runs without the pause for a hook list that names every other tool", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["read", "message"] }) },
+      ]),
+    );
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockImplementation(async (options) => ({
+      ...loopback(),
+      toolNames: ["read", "message", ...(options?.excludedTools ? [] : ["sessions_yield"])],
+    }));
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(toolsMock.open).toHaveBeenCalledTimes(2);
+    expect(toolsMock.open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ excludedTools: ["sessions_yield"] }),
+    );
+    expect(toolsMock.close).toHaveBeenCalledTimes(2);
+  });
 
   it("refuses a prompt-hook restriction it cannot check behind the catalog controls", async () => {
     initializeGlobalHookRunner(

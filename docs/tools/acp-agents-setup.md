@@ -137,7 +137,7 @@ A native agent uses its own permissions on the Gateway host. OpenClaw cannot enf
 | Runtime configured manually without consent                                        | The Control UI offers an administrator **Continue for this session**. It changes only that chat and clears when the session resets or the runtime changes. Declining keeps the message unsent.                  |
 | Required sandbox, required workspace boundary, or incompatible remote placement    | Cannot be waived. Ask an administrator or choose a compatible runtime.                                                                                                                                          |
 
-**Approvals.** In a **Full access** chat, OpenClaw approves the agent's ACP tool permission requests without a prompt. A request becomes an OpenClaw approval when the chat runs without Full access, or when exec is tightened with `/exec ask=...`, `/exec security=...`, `tools.exec.ask`, or `tools.exec.security`. When tool restrictions keep the agent in a contained workspace, OpenClaw approves only its own `openclaw` MCP tools and denies the agent's native tools. If a request is denied or unanswered and the agent returns no answer, the turn or automation run fails with an error.
+**Approvals.** In a **Full access** chat, OpenClaw approves the agent's ACP tool permission requests without a prompt. A request becomes an OpenClaw approval when the chat runs without Full access, or when exec is tightened with `/exec ask=...`, `/exec security=...`, `tools.exec.ask`, or `tools.exec.security`. When tool restrictions keep the agent in a contained workspace, OpenClaw approves only its own `openclaw` MCP tools and denies the agent's native tools. If a request is denied or unanswered and the agent returns no answer, the turn or automation run fails, or warns if it paused.
 
 **Revoke consent** by removing the runtime ID from `agents.entries.<agentId>.nativeRuntimeConsent`. Disabling and re-enabling the app does not erase it.
 
@@ -147,7 +147,8 @@ A native agent that advertises HTTP MCP servers over ACP (`agentCapabilities.mcp
 
 - **Configured MCP servers:** tools of your enabled `mcp.servers` entries appear as `<server>__<tool>`. The Gateway runs those servers, so the agent never receives their commands, environment, or credentials.
 - **Tool Search:** with [Tool Search](/tools/tool-search) on (the default), the server lists `tool_search`, `tool_describe`, `dispatch_action`, and tools that stay direct, such as `message`. The agent reaches the rest through `dispatch_action`. Set `tools.toolSearch: false` to list every tool directly.
-- **Policy:** OpenClaw's tool policy and approvals apply inside these tools, so calling one needs no extra prompt. `sessions_yield` is not offered. A `message` to the current conversation counts as the turn's reply.
+- **Policy:** OpenClaw's tool policy and approvals apply inside these tools, so calling one needs no extra prompt. A `message` to the current conversation counts as the turn's reply.
+- **Waiting:** with `sessions_yield`, the agent can pause until a helper or background command started through OpenClaw finishes. The chat then continues by itself. OpenClaw does not track commands the agent starts with its own tools.
 - **Name conflict:** servers in `plugins.entries.acpx.config.mcpServers` stay available, but one named `openclaw` makes the turn fail until you rename it.
 - **Restricted Antigravity turns** get none of your configured servers, only `openclaw` when offered. Calls to its built-in tools are denied.
 
