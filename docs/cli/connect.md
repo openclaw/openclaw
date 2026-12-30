@@ -59,7 +59,7 @@ Without `--service`, the node runs until you stop it:
 npx openclaw connect https://gateway.example/j/<shortcode> --display-name "Build Node"
 ```
 
-Here `--session-host` applies only to this run.
+This node also hosts agent sessions unless you [turned that off](/nodes/session-hosting#host-openclaw-sessions). `--session-host` turns it on for this run only.
 
 ### Offer only some commands
 
@@ -92,10 +92,10 @@ The service uses its saved pairing, not Gateway credentials from the environment
 
 ## Reconnect a paired node
 
-If the node stopped, do not use the old join URL again. Start the node with its saved pairing, and repeat `--session-host` if you used it:
+If the node stopped, do not use the old join URL again. Start the node with its saved pairing:
 
 ```bash
-openclaw node run --session-host
+openclaw node run
 ```
 
 `openclaw connect` without a target prints the right command for this machine. If the pairing no longer works, create a new join URL.
