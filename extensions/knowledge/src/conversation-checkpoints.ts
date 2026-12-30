@@ -155,7 +155,8 @@ function tabCursor(line: string, receipts: Receipts) {
   const provenAliases = whole
     ? []
     : [...new Set(first.flatMap(legacyKeys))].filter((name) => name !== key && hasReceipt(name));
-  const owned = whole ? key : provenAliases.length === 1 ? provenAliases[0] : undefined;
+  const wrappedLegacyKey = /^(`+)(main|global)\1$/u.exec(key)?.[2];
+  const owned = whole ? key : provenAliases.length === 1 ? provenAliases[0] : wrappedLegacyKey;
   const legacyKey = key.startsWith("agent:") && first.length === 1 && !/\s/u.test(key);
   const exact = bare || legacyKey;
   const mentions =
@@ -263,7 +264,7 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
     if (
       !reason &&
       ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
-        tokens(next).some((t) => t.startsWith("agent:")))
+        (!qualifiedProgress && !namedProgress && tokens(next).some((t) => t.startsWith("agent:"))))
     ) {
       break;
     }
@@ -631,7 +632,6 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         partialWidens = widens;
       }
     }
-    // An unqualified skip annotation cannot displace saved progress in another note.
     if (
       (unresolvedSkip && !complete && !activePartial) ||
       skipTimes.some(

@@ -944,6 +944,27 @@ it("keeps both exact tab cutoffs when a decorated row mentions the other chat", 
   ]);
 });
 
+it.each(["global", "main"])(
+  "keeps a backtick-wrapped %s tab row attached to its own key",
+  (owner) => {
+    const other = "agent:main:another-chat";
+    const body = [
+      ["`" + owner + "`", iso, `see ${other}`].join("\t"),
+      [other, new Date(through - 1000).toISOString()].join("\t"),
+    ].join("\n");
+    const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
+    expect(resolve(other).cursor?.through).toBe(through - 1000);
+    expect(resolve(owner).cursor?.through).toBe(through);
+  },
+);
+
+it("refuses qualified skip progress even when its trailing remark names another chat", () => {
+  const body = `- ${key} — skipped: history unavailable\n\nLast learned: ${iso} (before switching to agent:main:another-chat)`;
+  expect(() => conversationCheckpoints(new Map([[1, note(1, body)]]), receipts)(key)).toThrow(
+    "ambiguous",
+  );
+});
+
 it("still refuses a tab row with two chat keys in the first field", () => {
   const other = "agent:main:another-chat";
   const row = `\`${key}\` and \`${other}\`\t${iso}`;
