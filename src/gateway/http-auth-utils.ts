@@ -306,14 +306,14 @@ async function checkHttpOperatorCredentials(
           const login = params.resolveDeviceLogin?.(verified.identity);
           if (login) {
             const identity = await ingressAttribution.verifyIdentity();
-            const originFailure = authorizeHttpBrowserOrigin({
+            const nativeOriginFailure = authorizeHttpBrowserOrigin({
               authSurface: "http",
               browserOriginPolicy,
               isLocalClient: false,
               reason: "origin_not_allowed",
             });
-            nativeAppLogin = originFailure
-              ? originFailure
+            nativeAppLogin = nativeOriginFailure
+              ? nativeOriginFailure
               : identity && matchesVerifiedIdentity(login, identity.login)
                 ? {
                     ok: true,
